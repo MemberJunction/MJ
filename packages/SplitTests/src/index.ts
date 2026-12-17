@@ -8,6 +8,8 @@ export * from './CarryoverToken';
 export * from './StratifiedPartitioner';
 export * from './StatisticsEngine';
 export * from './BanditAllocator';
+export * from './BanditConfig';
+export * from './WeightAllocation';
 export * from './PredictiveStudioHook';
 export * from './SplitTestEngine';
 export * from './actions';

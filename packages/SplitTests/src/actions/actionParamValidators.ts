@@ -1,7 +1,6 @@
 import type {
   MJSplitTestAssignmentEntity,
   MJSplitTestEntity_ISplitTestAudienceSource,
-  MJSplitTestEntity_ISplitTestConfiguration,
   MJSplitTestEntity_ISplitTestGoalConfiguration,
   MJSplitTestEntity_ISplitTestVariantConfiguration,
   MJSplitTestGoalEntity,
@@ -12,7 +11,13 @@ import type {
   SplitTestSubjectRef,
 } from '@memberjunction/split-tests-client';
 
-import type { CreateSplitTestGoalInput, CreateSplitTestVariantInput } from '../types';
+import { ParseSplitTestBanditConfig, SPLIT_TEST_BANDIT_CONFIG_KEYS } from '../BanditConfig';
+import type {
+  CreateSplitTestGoalInput,
+  CreateSplitTestVariantInput,
+  SplitTestBanditConfig,
+  SplitTestConfigurationInput,
+} from '../types';
 
 /** Unvalidated value passed into Split Tests action parameter parsers and output slots. */
 export type RawActionParamValue = SplitTestJsonValue | Date | object | undefined;
@@ -310,10 +315,45 @@ export function ValidateAudienceSourceParam(
   };
 }
 
+/**
+ * Validates the top-level {@link SplitTestBanditConfig} keys of a `Configuration` object with the
+ * same rules `ParseSplitTestBanditConfig` applies at runtime. A key that is present (non-null) but
+ * would be dropped by the parser is rejected instead of silently stripped.
+ */
+function validateBanditConfigKeys(raw: SplitTestJsonObject): ParamValidationResult<SplitTestBanditConfig> {
+  const topLevelOnly: SplitTestJsonObject = {};
+  for (const key of SPLIT_TEST_BANDIT_CONFIG_KEYS) {
+    const value = raw[key];
+    if (value !== undefined && value !== null) {
+      topLevelOnly[key] = value;
+    }
+  }
+  const parsed = ParseSplitTestBanditConfig(topLevelOnly);
+  const out: SplitTestBanditConfig = {};
+  for (const key of SPLIT_TEST_BANDIT_CONFIG_KEYS) {
+    if (topLevelOnly[key] === undefined) {
+      continue;
+    }
+    if (parsed[key] === undefined) {
+      return { Ok: false, Error: `Configuration.${key} has an invalid type or is out of range.` };
+    }
+    copyBanditKey(out, parsed, key);
+  }
+  return { Ok: true, Value: out };
+}
+
+function copyBanditKey<K extends keyof SplitTestBanditConfig>(
+  target: SplitTestBanditConfig,
+  source: SplitTestBanditConfig,
+  key: K,
+): void {
+  target[key] = source[key];
+}
+
 /** Validates a parsed `Configuration` action parameter for a Split Test. */
 export function ValidateSplitTestConfigParam(
   raw: RawActionParamValue,
-): ParamValidationResult<MJSplitTestEntity_ISplitTestConfiguration> {
+): ParamValidationResult<SplitTestConfigurationInput> {
   if (!isPlainObject(raw)) {
     return { Ok: false, Error: "Parameter 'Configuration' must be a JSON object." };
   }
@@ -332,10 +372,13 @@ export function ValidateSplitTestConfigParam(
   if (raw['Custom'] !== undefined && raw['Custom'] !== null && !isPlainObject(raw['Custom'])) {
     return { Ok: false, Error: 'Configuration.Custom must be a JSON object.' };
   }
+  const bandit = validateBanditConfigKeys(raw);
+  if (!bandit.Ok) return bandit;
 
   return {
     Ok: true,
     Value: {
+      ...bandit.Value,
       BanditMinWeightFloor: floor.Value,
       SnapshotIntervalMinutes: interval.Value,
       PredictiveModelID: predictiveModelId.Value,

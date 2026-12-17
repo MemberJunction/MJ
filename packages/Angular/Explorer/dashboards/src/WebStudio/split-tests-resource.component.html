@@ -45,7 +45,8 @@
       <mj-split-test-analytics [Test]="SelectedTest" [Analytics]="Analytics" [Loading]="IsLoading" [ErrorMessage]="ErrorMessage"
         [Provider]="ProviderToUse" (RetryRequested)="LoadData()"
         [ChartLayout]="ChartLayout" (ChartLayoutChange)="OnChartLayoutChange($event)"
-        [CollapsedPanels]="CollapsedPanels" (CollapsedPanelsChange)="OnCollapsedPanelsChange($event)" />
+        [CollapsedPanels]="CollapsedPanels" (CollapsedPanelsChange)="OnCollapsedPanelsChange($event)"
+        [CanManageVariants]="CanManageVariants" (DropVariant)="OnDropVariant($event)" (RestoreVariant)="OnRestoreVariant($event)" />
     }
   </mj-page-body>
 </mj-page-layout>

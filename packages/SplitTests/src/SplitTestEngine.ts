@@ -46,19 +46,34 @@ import {
 } from '@memberjunction/split-tests-client';
 
 import {
+  type BanditAllocationOptions,
   type BanditArmState,
   ComputeBanditWeights,
+  EvaluateEliminationCandidates,
+  ResolveBanditAlgorithm,
   SelectBanditArm,
 } from './BanditAllocator';
+import {
+  BuildEliminatedVariantConfiguration,
+  BuildRestoredVariantConfiguration,
+  IsVariantEliminated,
+  ParseSplitTestBanditConfig,
+  ParseVariantEliminationInfo,
+} from './BanditConfig';
 import {
   GenerateCarryoverToken,
   ResolveCarryoverTokenSecret,
   VerifyCarryoverToken,
 } from './CarryoverToken';
 import { ApplyPredictiveScoreToVariant } from './PredictiveStudioHook';
+import { PlanDropWeights, PlanRestoreWeights } from './WeightAllocation';
 import {
   ComputeGoalStatistics,
+  ComputeGoalStatisticsDetailed,
+  type ComputeGoalStatisticsOptions,
   EvaluateGuardrailBreaches,
+  type GoalDecisionMetrics,
+  type GoalStatisticsDetailedOutput,
   FormatGuardrailKillReason,
   type GuardrailEvaluationInput,
   HashStringToSeed,
@@ -80,6 +95,8 @@ import type {
   ComputeSnapshotsResult,
   CreateAndPartitionInput,
   CreateAndPartitionResult,
+  DropSplitTestVariantInput,
+  EliminatedVariantInfo,
   GetResultsInput,
   GoalResultsSummary,
   GuardrailBreachInfo,
@@ -89,9 +106,12 @@ import type {
   RecordExposureInput,
   RecordExposureResult,
   RecordExposureSkipReason,
+  RestoreSplitTestVariantInput,
+  SplitTestBanditConfig,
   SplitTestExecutionOptions,
   SplitTestResultsDTO,
   VariantGoalSnapshotDTO,
+  VariantLifecycleResult,
   VariantResultsSummary,
 } from './types';
 
@@ -327,6 +347,70 @@ const ALLOWED_GOAL_KINDS: readonly MJSplitTestGoalEntity['GoalKind'][] = [
 const ALLOWED_GOAL_ROLES: readonly MJSplitTestGoalEntity['GoalRole'][] = ['Guardrail', 'Primary', 'Secondary'];
 const ALLOWED_GOAL_DIRECTIONS: readonly MJSplitTestGoalEntity['Direction'][] = ['Maximize', 'Minimize'];
 const ALLOWED_AUDIENCE_KINDS: readonly MJSplitTestEntity_ISplitTestAudienceSource['Kind'][] = ['adhoc', 'list', 'view'];
+
+/** Primary-goal statistics for one arm, as consumed by elimination, bandit weighting, and promotion. */
+interface PrimaryArmStat {
+  ExposedCount: number;
+  ConversionsCount: number;
+  BayesianProbBeatBest: number | null;
+  /** Full-precision expected loss (null for holdout/eliminated arms); compared against `ExpectedLossThreshold`. */
+  RawExpectedLoss: number | null;
+}
+
+/** Mutually consistent primary-goal statistics computed over one arm membership. */
+interface PrimaryGoalState {
+  Stats: UUIDMap<PrimaryArmStat>;
+  Decision: GoalDecisionMetrics;
+}
+
+/** Everything needed to (re)compute primary-goal statistics when arm membership changes mid-pass. */
+interface PrimaryGoalContext {
+  State: PrimaryGoalState;
+  Direction: MJSplitTestGoalEntity['Direction'];
+  MetricInputs: VariantGoalMetricInput[];
+  StatsOptions: ComputeGoalStatisticsOptions;
+}
+
+interface BanditPassInputs {
+  Primary: PrimaryGoalContext | null;
+  ExposedByVariant: UUIDMap<number>;
+  Config: MJSplitTestEntity_ISplitTestConfiguration | null;
+  BanditConfig: SplitTestBanditConfig;
+  CanMutateRunningTest: boolean;
+  MinSample: number;
+}
+
+interface BanditPassOutcome {
+  SplitTest: MJSplitTestEntity;
+  BanditWeightsUpdated: boolean;
+  UpdatedWeights: BanditWeightUpdateInfo[];
+  EliminatedVariants: EliminatedVariantInfo[];
+  InBurnIn: boolean;
+  PrimaryDecision: GoalDecisionMetrics | null;
+}
+
+/** In-memory variant mutations produced by one elimination or bandit-weight step (saved later, atomically). */
+interface VariantMutationOutcome {
+  Changed: MJSplitTestVariantEntity[];
+  UpdatedWeights: BanditWeightUpdateInfo[];
+  Eliminated: EliminatedVariantInfo[];
+}
+
+const NO_VARIANT_MUTATIONS: VariantMutationOutcome = { Changed: [], UpdatedWeights: [], Eliminated: [] };
+
+/** Converts detailed goal statistics into the primary-goal state keyed by VariantID. */
+function toPrimaryGoalState(detailed: GoalStatisticsDetailedOutput): PrimaryGoalState {
+  const stats = new UUIDMap<PrimaryArmStat>();
+  for (const v of detailed.Variants) {
+    stats.Set(v.VariantID, {
+      ExposedCount: v.ExposedCount,
+      ConversionsCount: v.ConversionsCount,
+      BayesianProbBeatBest: v.BayesianProbBeatBest,
+      RawExpectedLoss: detailed.RawExpectedLossByVariant.Get(v.VariantID) ?? null,
+    });
+  }
+  return { Stats: stats, Decision: detailed.Decision };
+}
 
 /**
  * Core server-side engine for MemberJunction Split Tests.
@@ -679,22 +763,21 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       options,
     );
 
-    const activeVariants = batch.Variants.filter((v) => !v.IsHoldout);
     const minSample = splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE;
     const exposedByVariant = this.countExposedByVariant(assignmentsByVariant);
-    const inBurnIn = activeVariants.some((v) => (exposedByVariant.Get(v.ID) ?? 0) < minSample);
 
     const banditOutcome = await this.applyRunningBanditAndAutoPromote(
       rv,
       guardrailOutcome.SplitTest,
       batch.Variants,
-      activeVariants,
-      goalOutcome.PrimaryGoalStats,
-      goalOutcome.PrimaryGoalDirection,
-      exposedByVariant,
-      config,
-      guardrailOutcome.SplitTest.Status === 'Running' && !guardrailOutcome.Killed,
-      inBurnIn,
+      {
+        Primary: goalOutcome.Primary,
+        ExposedByVariant: exposedByVariant,
+        Config: config,
+        BanditConfig: ParseSplitTestBanditConfig(splitTest.Configuration),
+        CanMutateRunningTest: guardrailOutcome.SplitTest.Status === 'Running' && !guardrailOutcome.Killed,
+        MinSample: minSample,
+      },
       now,
       options,
     );
@@ -707,12 +790,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       Killed: guardrailOutcome.Killed || finalSplitTest.Status === 'Killed',
       KillReason: guardrailOutcome.KillReason ?? finalSplitTest.KillReason ?? null,
       BreachedGuardrails: guardrailOutcome.BreachedGuardrails,
-      InBurnIn: inBurnIn,
+      InBurnIn: banditOutcome.InBurnIn,
       BanditWeightsUpdated: banditOutcome.BanditWeightsUpdated,
       UpdatedWeights: banditOutcome.UpdatedWeights,
       WinnerVariantID: finalSplitTest.WinnerVariantID ?? null,
       ExcludedMachineEventCount: batch.ExcludedEngagementMachineCount + comms.excludedMachineCount,
       Snapshots: goalOutcome.Snapshots,
+      EliminatedVariants: banditOutcome.EliminatedVariants,
+      PrimaryDecision: banditOutcome.PrimaryDecision,
     };
   }
 
@@ -745,10 +830,15 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     const latestByPair = this.indexLatestSnapshots(snapshots);
-    const goalSummaries = goals.map((goal) => this.buildGoalResultsSummary(goal, variants, latestByPair));
-    const primarySummary = goalSummaries.find((g) => g.GoalRole === 'Primary') ?? null;
+    const banditConfig = ParseSplitTestBanditConfig(splitTest.Configuration);
+    const goalResults = goals.map((goal) => {
+      const summary = this.buildGoalResultsSummary(goal, variants, latestByPair);
+      return this.attachGoalDecisionMetrics(summary, variants, splitTest, banditConfig, options);
+    });
+    const goalSummaries = goalResults.map((r) => r.Summary);
+    const primaryResult = goalResults.find((r) => r.Summary.GoalRole === 'Primary') ?? null;
     const minSample = splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE;
-    const winnerEval = this.resolveRecommendedWinner(splitTest, primarySummary, minSample);
+    const winnerEval = this.resolveRecommendedWinner(splitTest, primaryResult, minSample, banditConfig);
 
     return {
       SplitTestID: splitTest.ID,
@@ -765,6 +855,163 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       RecommendedWinnerVariantID: winnerEval.RecommendedWinnerVariantID,
       Goals: goalSummaries,
     };
+  }
+
+  /**
+   * Manually drops a variant from active traffic: marks it eliminated (`EliminationReason: 'manual'`)
+   * in `Configuration`, sets its `TrafficWeight` to 0, and redistributes its weight proportionally
+   * across the remaining active arms — atomically, inside one entity transaction when supported.
+   * Rejects holdout arms, arms that are already eliminated, and dropping the last active arm.
+   * Existing sticky assignments are preserved for analysis; only new traffic is affected.
+   */
+  public async DropSplitTestVariant(
+    input: DropSplitTestVariantInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<VariantLifecycleResult> {
+    const rv = this.createRunView(options);
+    const txProvider = this.asTransactionalProvider(this.resolveProvider(options));
+    // Reload, validate, plan, and save inside ONE transaction so the last-active-arm check and the
+    // weight redistribution are evaluated against the state actually being committed over.
+    return RunInEntityTransaction(txProvider, async () => {
+      const ctx = await this.loadVariantLifecycleContext(rv, input.SplitTestID, input.VariantID, options);
+      this.validateDropTarget(ctx.Target, ctx.Variants);
+      const probBeatBest = await this.loadLatestPrimaryProbBeatBest(rv, ctx.SplitTest.ID, ctx.Target, options);
+      const outcome = this.applyEliminationToVariants(
+        ctx.Variants,
+        [{ VariantID: ctx.Target.ID, ProbBeatBest: probBeatBest }],
+        'manual',
+        options.Now ?? new Date(),
+      );
+      await this.saveVariants(outcome.Changed);
+      return {
+        SplitTestID: ctx.SplitTest.ID,
+        VariantID: ctx.Target.ID,
+        VariantKey: ctx.Target.VariantKey,
+        Eliminated: true,
+        UpdatedWeights: outcome.UpdatedWeights,
+      };
+    });
+  }
+
+  /**
+   * Restores a previously eliminated (auto or manual) variant to active traffic: clears its
+   * elimination state from `Configuration` and re-plans weights with {@link PlanRestoreWeights}
+   * (exact round-trip of a normal drop; never starves a survivor; preserves the active budget) —
+   * reloaded, validated, and saved inside one entity transaction.
+   */
+  public async RestoreSplitTestVariant(
+    input: RestoreSplitTestVariantInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<VariantLifecycleResult> {
+    const rv = this.createRunView(options);
+    const txProvider = this.asTransactionalProvider(this.resolveProvider(options));
+    return RunInEntityTransaction(txProvider, async () => {
+      const ctx = await this.loadVariantLifecycleContext(rv, input.SplitTestID, input.VariantID, options);
+      this.validateRestoreTarget(ctx.Target);
+      const outcome = this.applyRestoreToVariants(ctx.Variants, ctx.Target);
+      await this.saveVariants(outcome.Changed);
+      return {
+        SplitTestID: ctx.SplitTest.ID,
+        VariantID: ctx.Target.ID,
+        VariantKey: ctx.Target.VariantKey,
+        Eliminated: false,
+        UpdatedWeights: outcome.UpdatedWeights,
+      };
+    });
+  }
+
+  private async loadVariantLifecycleContext(
+    rv: RunView,
+    splitTestId: string,
+    variantId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<{ SplitTest: MJSplitTestEntity; Variants: MJSplitTestVariantEntity[]; Target: MJSplitTestVariantEntity }> {
+    if (!splitTestId || !variantId) {
+      throw new Error('Both SplitTestID and VariantID are required.');
+    }
+    const splitTest = await this.loadSplitTest(rv, splitTestId, undefined, options, true);
+    const variants = await this.loadVariantsForUpdate(rv, splitTest.ID, options);
+    const target = variants.find((v) => UUIDsEqual(v.ID, variantId));
+    if (!target) {
+      throw new Error(`Variant '${variantId}' does not belong to split test '${splitTest.ID}'.`);
+    }
+    return { SplitTest: splitTest, Variants: variants, Target: target };
+  }
+
+  /** Loads every variant of a test straight from the database (cache bypassed) for a lifecycle mutation. */
+  private async loadVariantsForUpdate(
+    rv: RunView,
+    splitTestId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestVariantEntity[]> {
+    const res = await rv.RunView<MJSplitTestVariantEntity>(
+      {
+        EntityName: 'MJ: Split Test Variants',
+        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
+        OrderBy: 'VariantKey ASC',
+        IgnoreMaxRows: true,
+        ResultType: 'entity_object',
+        BypassCache: true,
+      },
+      options.ContextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed to load variants for split test '${splitTestId}': ${res.ErrorMessage}`);
+    }
+    return res.Results;
+  }
+
+  private validateDropTarget(target: MJSplitTestVariantEntity, variants: readonly MJSplitTestVariantEntity[]): void {
+    if (target.IsHoldout) {
+      throw new Error(`Variant '${target.VariantKey}' is a holdout arm and cannot be dropped.`);
+    }
+    if (IsVariantEliminated(target.Configuration)) {
+      throw new Error(`Variant '${target.VariantKey}' is already eliminated.`);
+    }
+    const otherActive = this.filterSurvivingActiveVariants(variants).filter((v) => !UUIDsEqual(v.ID, target.ID));
+    if (otherActive.length === 0) {
+      throw new Error(`Variant '${target.VariantKey}' is the last active arm and cannot be dropped.`);
+    }
+  }
+
+  private validateRestoreTarget(target: MJSplitTestVariantEntity): void {
+    if (target.IsHoldout) {
+      throw new Error(`Variant '${target.VariantKey}' is a holdout arm and cannot be restored.`);
+    }
+    if (!IsVariantEliminated(target.Configuration)) {
+      throw new Error(`Variant '${target.VariantKey}' is not eliminated, so there is nothing to restore.`);
+    }
+  }
+
+  /** Latest primary-goal `BayesianProbBeatBest` for a variant, or `null` when unavailable. */
+  private async loadLatestPrimaryProbBeatBest(
+    rv: RunView,
+    splitTestId: string,
+    target: MJSplitTestVariantEntity,
+    options: SplitTestExecutionOptions,
+  ): Promise<number | null> {
+    const goals = await this.loadBanditGoalProjections(rv, splitTestId, options);
+    const primary = this.resolveBanditOptimizationGoal(goals);
+    if (!primary) {
+      return null;
+    }
+    const latest = await this.loadLatestBanditSnapshots(rv, splitTestId, primary.ID, [target], options);
+    const prob = latest.Get(target.ID)?.BayesianProbBeatBest;
+    return prob != null && Number.isFinite(prob) ? prob : null;
+  }
+
+  private applyRestoreToVariants(
+    variants: readonly MJSplitTestVariantEntity[],
+    target: MJSplitTestVariantEntity,
+  ): { Changed: MJSplitTestVariantEntity[]; UpdatedWeights: BanditWeightUpdateInfo[] } {
+    const survivors = this.filterSurvivingActiveVariants(variants).filter((v) => !UUIDsEqual(v.ID, target.ID));
+    const previous = ParseVariantEliminationInfo(target.Configuration).PreviousTrafficWeight;
+    const plan = PlanRestoreWeights(survivors, previous);
+    // Rewrite Configuration first: it throws on malformed JSON before any weight is mutated.
+    target.Configuration = BuildRestoredVariantConfiguration(target.Configuration);
+    const updatedWeights: BanditWeightUpdateInfo[] = [this.setVariantWeight(target, plan.RestoredWeight)];
+    survivors.forEach((survivor, i) => updatedWeights.push(this.setVariantWeight(survivor, plan.SurvivorWeights[i])));
+    return { Changed: [target, ...survivors], UpdatedWeights: updatedWeights };
   }
 
   /**
@@ -2716,9 +2963,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return { Variant: null, Status: 'GroupMismatch' };
     }
 
-    const matchedVariant = variants.find(
-      (v) => v.VariantKey.toLowerCase() === (verified.VariantKey ?? '').toLowerCase(),
-    );
+    const matchedVariant = this.findCarryoverTargetVariant(variants, verified.VariantKey ?? '');
     if (matchedVariant) {
       return { Variant: matchedVariant, Status: 'Applied' };
     }
@@ -2737,7 +2982,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!priorVariantKey) {
       return { Variant: null, Status: 'NotProvided' };
     }
-    const carried = variants.find((v) => v.VariantKey.toLowerCase() === priorVariantKey.toLowerCase());
+    const carried = this.findCarryoverTargetVariant(variants, priorVariantKey);
     if (carried) {
       return { Variant: carried, Status: 'Applied' };
     }
@@ -2789,15 +3034,32 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return priorVariantRes.Results[0]?.VariantKey ?? null;
   }
 
+  /** Matches a carried-over variant key; eliminated/dropped arms are treated as missing. */
+  private findCarryoverTargetVariant(
+    variants: readonly MJSplitTestVariantEntity[],
+    variantKey: string,
+  ): MJSplitTestVariantEntity | undefined {
+    const key = variantKey.toLowerCase();
+    return variants.find((v) => v.VariantKey.toLowerCase() === key && !IsVariantEliminated(v.Configuration));
+  }
+
   private applyMissingVariantFallback(
     group: MJSplitTestGroupEntity | null,
     variants: readonly MJSplitTestVariantEntity[],
   ): MJSplitTestVariantEntity | null {
     const policy = this.parseGroupConfig(group)?.MissingVariantFallback ?? 'reassign';
-    if (policy === 'control') {
-      return variants.find((v) => v.IsControl) ?? variants.find((v) => !v.IsHoldout) ?? null;
+    if (policy !== 'control') {
+      return null;
     }
-    return null;
+    // Only arms that still receive new traffic are eligible: a dropped/eliminated control is never
+    // re-served via carryover. `null` falls through to fresh selection among the surviving arms.
+    const eligible = this.filterSurvivingActiveVariants(variants);
+    const control = eligible.find((v) => v.IsControl);
+    if (control) {
+      return control;
+    }
+    const hasConfiguredControl = variants.some((v) => v.IsControl && !v.IsHoldout);
+    return hasConfiguredControl ? null : (eligible[0] ?? null);
   }
 
   private resolveControlVariant(variants: readonly MJSplitTestVariantEntity[]): MJSplitTestVariantEntity {
@@ -2897,10 +3159,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): Array<{ VariantID: string; VariantKey: string; TrafficWeight: number; Entity: MJSplitTestVariantEntity }> {
     const holdoutPct = Math.max(0, Math.min(100, splitTest.HoldoutPct ?? 0));
     const holdoutVariants = variants.filter((v) => v.IsHoldout);
-    const activeVariants = variants.filter((v) => !v.IsHoldout);
+    // Eliminated/dropped arms never receive new hash assignments, even if their weight was not zeroed.
+    const activeVariants = this.resolveServableActiveVariants(variants);
+    // Filter (rather than concatenate) so cumulative hash buckets keep their original variant order.
+    const activeIds = new UUIDSet(activeVariants.map((v) => v.ID));
+    const servable = variants.filter((v) => v.IsHoldout || activeIds.Has(v.ID));
 
     if (holdoutPct <= 0 || holdoutVariants.length === 0 || activeVariants.length === 0) {
-      return variants.map((v) => ({
+      return servable.map((v) => ({
         VariantID: v.ID,
         VariantKey: v.VariantKey,
         TrafficWeight: v.TrafficWeight,
@@ -2913,7 +3179,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const activeWeightSum = activeVariants.reduce((sum, v) => sum + Math.max(0, v.TrafficWeight), 0);
     const holdoutPerArm = holdoutShare / holdoutVariants.length;
 
-    return variants.map((v) => {
+    return servable.map((v) => {
       if (v.IsHoldout) {
         return { VariantID: v.ID, VariantKey: v.VariantKey, TrafficWeight: holdoutPerArm, Entity: v };
       }
@@ -3018,7 +3284,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestVariantEntity> {
-    const activeVariants = variants.filter((v) => !v.IsHoldout);
+    const activeVariants = this.resolveServableActiveVariants(variants);
     if (activeVariants.length === 0) {
       return variants[0];
     }
@@ -3053,6 +3319,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       }
     }
 
+    const activeIds = new UUIDSet(activeVariants.map((v) => v.ID));
     const arms: BanditArmState[] = variants.map((v) => {
       const snap = latestByVariant.Get(v.ID);
       const liveExposed = liveExposedByVariant.Get(v.ID) ?? 0;
@@ -3060,6 +3327,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         VariantID: v.ID,
         VariantKey: v.VariantKey,
         IsHoldout: v.IsHoldout,
+        IsControl: v.IsControl,
+        IsEliminated: !v.IsHoldout && !activeIds.Has(v.ID),
         TrafficWeight: v.TrafficWeight,
         ExposedCount: snapshotsClearBurnIn ? (snap?.ExposedCount ?? 0) : Math.max(liveExposed, snap?.ExposedCount ?? 0),
         ConversionsCount: snap?.ConversionsCount ?? 0,
@@ -3069,13 +3338,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       };
     });
 
-    const chosen = SelectBanditArm(arms, {
-      Strategy: splitTest.PartitionStrategy,
-      Direction: optimizationGoal.Direction,
-      MinSampleSizePerVariant: minSample,
-      MinWeightFloor: this.parseSplitTestConfig(splitTest)?.BanditMinWeightFloor,
-      Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:${subjectKey}`),
-    });
+    const chosen = SelectBanditArm(
+      arms,
+      this.buildBanditAllocationOptions(
+        splitTest,
+        optimizationGoal.Direction,
+        ParseSplitTestBanditConfig(splitTest.Configuration),
+        minSample,
+        options.Seed ?? HashStringToSeed(`${splitTest.ID}:${subjectKey}`),
+      ),
+    );
 
     const found = variants.find((v) => UUIDsEqual(v.ID, chosen.VariantID));
     return found ?? variants[0];
@@ -3533,15 +3805,15 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): Promise<{
     Snapshots: VariantGoalSnapshotDTO[];
     GuardrailInputs: GuardrailEvaluationInput[];
-    PrimaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null;
-    PrimaryGoalDirection: MJSplitTestGoalEntity['Direction'];
+    Primary: PrimaryGoalContext | null;
   }> {
     const variantsById = IndexByUUID(batch.Variants, (v) => v.ID);
+    const eliminatedIds = new UUIDSet(batch.Variants.filter((v) => IsVariantEliminated(v.Configuration)).map((v) => v.ID));
+    const ropeHalfWidth = ParseSplitTestBanditConfig(splitTest.Configuration).RopeHalfWidth ?? null;
     const optimizationGoal = this.resolveBanditOptimizationGoal(batch.Goals);
     const persistedSnapshots: VariantGoalSnapshotDTO[] = [];
     const guardrailInputs: GuardrailEvaluationInput[] = [];
-    let primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null = null;
-    let primaryGoalDirection: MJSplitTestGoalEntity['Direction'] = 'Maximize';
+    let primary: PrimaryGoalContext | null = null;
 
     for (const goal of batch.Goals) {
       const metricInputs = await this.buildGoalMetricInputs(
@@ -3557,17 +3829,26 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         options,
         manualGoalMetrics,
       );
-      const statsList = ComputeGoalStatistics(metricInputs, {
+      const statsOptions: ComputeGoalStatisticsOptions = {
         Direction: goal.Direction,
         CredibleLevel: splitTest.ConfidenceThreshold || DEFAULT_CONFIDENCE_THRESHOLD,
         Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:${goal.ID}`),
-      });
-      const goalSnapshots = await this.persistGoalSnapshots(md, splitTest.ID, goal, statsList, now, options);
+        RopeHalfWidth: ropeHalfWidth,
+      };
+      const detailed = ComputeGoalStatisticsDetailed(
+        metricInputs.map((m) => ({ ...m, IsEliminated: eliminatedIds.Has(m.VariantID) })),
+        statsOptions,
+      );
+      const goalSnapshots = await this.persistGoalSnapshots(md, splitTest.ID, goal, detailed.Variants, now, options);
       persistedSnapshots.push(...goalSnapshots);
 
-      if (optimizationGoal && UUIDsEqual(goal.ID, optimizationGoal.ID) && !primaryGoalStats) {
-        primaryGoalDirection = goal.Direction;
-        primaryGoalStats = new Map(goalSnapshots.map((s) => [s.SplitTestVariantID.toLowerCase(), s]));
+      if (optimizationGoal && UUIDsEqual(goal.ID, optimizationGoal.ID) && !primary) {
+        primary = {
+          State: toPrimaryGoalState(detailed),
+          Direction: goal.Direction,
+          MetricInputs: metricInputs,
+          StatsOptions: statsOptions,
+        };
       }
       if (goal.GoalRole === 'Guardrail' && goal.GuardrailKillThreshold != null) {
         guardrailInputs.push(this.buildGuardrailEvaluationInput(splitTest, goal, goalSnapshots, variantsById));
@@ -3577,8 +3858,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return {
       Snapshots: persistedSnapshots,
       GuardrailInputs: guardrailInputs,
-      PrimaryGoalStats: primaryGoalStats,
-      PrimaryGoalDirection: primaryGoalDirection,
+      Primary: primary,
     };
   }
 
@@ -3654,64 +3934,286 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return { SplitTest: currentTest, Killed: killed, KillReason: killReason, BreachedGuardrails: breachedGuardrails };
   }
 
+  /**
+   * Running-test elimination → bandit re-weighting → auto-promotion, as ONE atomic unit.
+   *
+   * The test and every variant are reloaded (cache bypassed) inside a single entity transaction, and
+   * all decisions are re-validated against that fresh state before anything is committed. When the
+   * arm membership changed since the statistics were computed (a concurrent drop/restore), the pass
+   * is skipped rather than acting — or promoting — on stale membership. Whenever arms are eliminated
+   * mid-pass, primary-goal statistics are recomputed over the survivors so P(best), expected loss,
+   * and the decision used for promotion stay mutually consistent.
+   */
   private async applyRunningBanditAndAutoPromote(
     rv: RunView,
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
-    activeVariants: readonly MJSplitTestVariantEntity[],
-    primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null,
-    primaryGoalDirection: MJSplitTestGoalEntity['Direction'],
-    exposedByVariant: UUIDMap<number>,
-    config: MJSplitTestEntity_ISplitTestConfiguration | null,
-    canMutateRunningTest: boolean,
-    inBurnIn: boolean,
+    inputs: BanditPassInputs,
     now: Date,
     options: SplitTestExecutionOptions,
-  ): Promise<{
-    SplitTest: MJSplitTestEntity;
-    BanditWeightsUpdated: boolean;
-    UpdatedWeights: BanditWeightUpdateInfo[];
-  }> {
-    let currentTest = splitTest;
-    let banditWeightsUpdated = false;
-    let updatedWeights: BanditWeightUpdateInfo[] = [];
-
-    if (
-      canMutateRunningTest &&
-      primaryGoalStats !== null &&
-      (currentTest.PartitionStrategy === 'Thompson Sampling' ||
-        currentTest.PartitionStrategy === 'Upper Confidence Bound')
-    ) {
-      const banditResult = await this.updateBanditWeights(
-        rv,
-        currentTest,
-        variants,
-        primaryGoalStats,
-        primaryGoalDirection,
-        exposedByVariant,
-        config,
-        options,
-      );
-      currentTest = banditResult.SplitTest;
-      banditWeightsUpdated = banditResult.WeightsShifted;
-      updatedWeights = banditResult.UpdatedWeights;
+  ): Promise<BanditPassOutcome> {
+    const idle = this.buildIdleBanditOutcome(splitTest, variants, inputs);
+    const primary = inputs.Primary;
+    if (!inputs.CanMutateRunningTest || !primary) {
+      return idle;
     }
+    const txProvider = this.asTransactionalProvider(this.resolveProvider(options));
+    return RunInEntityTransaction(txProvider, async () => {
+      const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
+      if (freshTest.Status !== 'Running') {
+        return { ...idle, SplitTest: freshTest };
+      }
+      const freshVariants = await this.loadVariantsForUpdate(rv, freshTest.ID, options);
+      if (!this.hasSameLifecycleMembership(variants, freshVariants)) {
+        return this.buildIdleBanditOutcome(freshTest, freshVariants, inputs);
+      }
+      return this.runBanditPassOnFreshState(freshTest, freshVariants, primary, inputs, now, options);
+    });
+  }
 
-    if (
-      canMutateRunningTest &&
-      currentTest.Status === 'Running' &&
-      !inBurnIn &&
-      config?.AutoPromoteWinner === true &&
-      primaryGoalStats
-    ) {
-      currentTest = await this.tryAutoPromoteWinner(rv, currentTest, activeVariants, primaryGoalStats, now, options);
-    }
-
+  private buildIdleBanditOutcome(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+    inputs: BanditPassInputs,
+  ): BanditPassOutcome {
     return {
-      SplitTest: currentTest,
-      BanditWeightsUpdated: banditWeightsUpdated,
-      UpdatedWeights: updatedWeights,
+      SplitTest: splitTest,
+      BanditWeightsUpdated: false,
+      UpdatedWeights: [],
+      EliminatedVariants: [],
+      InBurnIn: this.isSurvivingInBurnIn(variants, inputs),
+      PrimaryDecision: inputs.Primary?.State.Decision ?? null,
     };
+  }
+
+  private isSurvivingInBurnIn(variants: readonly MJSplitTestVariantEntity[], inputs: BanditPassInputs): boolean {
+    return this.filterSurvivingActiveVariants(variants).some(
+      (v) => (inputs.ExposedByVariant.Get(v.ID) ?? 0) < inputs.MinSample,
+    );
+  }
+
+  /** True when `fresh` has exactly the same arms as `expected`, with the same holdout and elimination state. */
+  private hasSameLifecycleMembership(
+    expected: readonly MJSplitTestVariantEntity[],
+    fresh: readonly MJSplitTestVariantEntity[],
+  ): boolean {
+    if (expected.length !== fresh.length) {
+      return false;
+    }
+    const freshById = IndexByUUID(fresh, (v) => v.ID);
+    return expected.every((v) => {
+      const match = freshById.Get(v.ID);
+      return (
+        match != null &&
+        match.IsHoldout === v.IsHoldout &&
+        IsVariantEliminated(match.Configuration) === IsVariantEliminated(v.Configuration)
+      );
+    });
+  }
+
+  /** Runs elimination, bandit weighting, and promotion over freshly loaded (in-transaction) state. */
+  private async runBanditPassOnFreshState(
+    splitTest: MJSplitTestEntity,
+    variants: MJSplitTestVariantEntity[],
+    primary: PrimaryGoalContext,
+    inputs: BanditPassInputs,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<BanditPassOutcome> {
+    const mutation = this.applyEliminationAndBanditWeights(splitTest, variants, primary, inputs, now, options);
+    await this.saveVariants(mutation.Changed);
+
+    const inBurnIn = this.isSurvivingInBurnIn(variants, inputs);
+    let finalTest = splitTest;
+    if (!inBurnIn && inputs.Config?.AutoPromoteWinner === true) {
+      const surviving = this.filterSurvivingActiveVariants(variants);
+      finalTest = await this.tryAutoPromoteWinner(splitTest, surviving, mutation.State, inputs.BanditConfig, now);
+    }
+    return {
+      SplitTest: finalTest,
+      BanditWeightsUpdated: mutation.UpdatedWeights.length > 0,
+      UpdatedWeights: mutation.UpdatedWeights,
+      EliminatedVariants: mutation.Eliminated,
+      InBurnIn: inBurnIn,
+      PrimaryDecision: mutation.State.Decision,
+    };
+  }
+
+  /**
+   * Applies auto-elimination then bandit re-weighting in memory, recomputing primary-goal statistics
+   * over the surviving arms after each step that eliminated something.
+   */
+  private applyEliminationAndBanditWeights(
+    splitTest: MJSplitTestEntity,
+    variants: MJSplitTestVariantEntity[],
+    primary: PrimaryGoalContext,
+    inputs: BanditPassInputs,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): VariantMutationOutcome & { State: PrimaryGoalState } {
+    const changed = new UUIDMap<MJSplitTestVariantEntity>();
+    let state = primary.State;
+    const elimination = this.applyAutoElimination(variants, state, inputs, now);
+    elimination.Changed.forEach((v) => changed.Set(v.ID, v));
+    if (elimination.Eliminated.length > 0) {
+      state = this.recomputePrimaryGoalState(primary, variants);
+    }
+    let updatedWeights = elimination.UpdatedWeights;
+    const eliminated = [...elimination.Eliminated];
+    if (ResolveBanditAlgorithm(splitTest.PartitionStrategy) !== null) {
+      const seed = options.Seed ?? HashStringToSeed(`${splitTest.ID}:bandit`);
+      const bandit = this.computeBanditWeights(splitTest, variants, state, primary.Direction, inputs, seed, now);
+      bandit.Changed.forEach((v) => changed.Set(v.ID, v));
+      updatedWeights = this.mergeWeightUpdates(updatedWeights, bandit.UpdatedWeights);
+      eliminated.push(...bandit.Eliminated);
+      if (bandit.Eliminated.length > 0) {
+        state = this.recomputePrimaryGoalState(primary, variants);
+      }
+    }
+    return { Changed: [...changed.Values()], UpdatedWeights: updatedWeights, Eliminated: eliminated, State: state };
+  }
+
+  /** Recomputes primary-goal statistics with the variants' CURRENT elimination state. */
+  private recomputePrimaryGoalState(
+    primary: PrimaryGoalContext,
+    variants: readonly MJSplitTestVariantEntity[],
+  ): PrimaryGoalState {
+    const eliminatedIds = new UUIDSet(variants.filter((v) => IsVariantEliminated(v.Configuration)).map((v) => v.ID));
+    const detailed = ComputeGoalStatisticsDetailed(
+      primary.MetricInputs.map((m) => ({ ...m, IsEliminated: eliminatedIds.Has(m.VariantID) })),
+      primary.StatsOptions,
+    );
+    return toPrimaryGoalState(detailed);
+  }
+
+  /** Non-holdout, non-eliminated variants (the arms competing for new traffic). */
+  private filterSurvivingActiveVariants(variants: readonly MJSplitTestVariantEntity[]): MJSplitTestVariantEntity[] {
+    return variants.filter((v) => !v.IsHoldout && !IsVariantEliminated(v.Configuration));
+  }
+
+  /** Same as {@link filterSurvivingActiveVariants}, falling back to all non-holdout variants when every arm is eliminated. */
+  private resolveServableActiveVariants(variants: readonly MJSplitTestVariantEntity[]): MJSplitTestVariantEntity[] {
+    const surviving = this.filterSurvivingActiveVariants(variants);
+    return surviving.length > 0 ? surviving : variants.filter((v) => !v.IsHoldout);
+  }
+
+  /** Merges a later weight pass into an earlier one, keeping the earliest `PreviousWeight` per variant. */
+  private mergeWeightUpdates(
+    first: readonly BanditWeightUpdateInfo[],
+    second: readonly BanditWeightUpdateInfo[],
+  ): BanditWeightUpdateInfo[] {
+    const merged = new UUIDMap<BanditWeightUpdateInfo>();
+    for (const update of [...first, ...second]) {
+      const existing = merged.Get(update.VariantID);
+      merged.Set(update.VariantID, existing ? { ...existing, NewWeight: update.NewWeight } : { ...update });
+    }
+    return [...merged.Values()];
+  }
+
+  private buildPrimaryArms(
+    variants: readonly MJSplitTestVariantEntity[],
+    primaryStats: UUIDMap<PrimaryArmStat>,
+    exposedByVariant: UUIDMap<number>,
+  ): BanditArmState[] {
+    return variants.map((v) => {
+      const stat = primaryStats.Get(v.ID);
+      return {
+        VariantID: v.ID,
+        VariantKey: v.VariantKey,
+        IsHoldout: v.IsHoldout,
+        IsControl: v.IsControl,
+        IsEliminated: IsVariantEliminated(v.Configuration),
+        TrafficWeight: v.TrafficWeight,
+        ExposedCount: stat?.ExposedCount ?? exposedByVariant.Get(v.ID) ?? 0,
+        ConversionsCount: stat?.ConversionsCount ?? 0,
+        BayesianProbBeatBest: stat?.BayesianProbBeatBest ?? null,
+        AlphaPrior: v.AlphaPrior,
+        BetaPrior: v.BetaPrior,
+      };
+    });
+  }
+
+  /**
+   * Per-arm `P(best) < AutoEliminateThreshold` auto-elimination (any partition strategy), applied in
+   * memory: eliminated arms are marked in `Configuration`, set to `TrafficWeight = 0`, and their
+   * weight is redistributed across the surviving active arms.
+   */
+  private applyAutoElimination(
+    variants: readonly MJSplitTestVariantEntity[],
+    state: PrimaryGoalState,
+    inputs: BanditPassInputs,
+    now: Date,
+  ): VariantMutationOutcome {
+    const banditConfig = inputs.BanditConfig;
+    if (banditConfig.AutoEliminateThreshold == null) {
+      return NO_VARIANT_MUTATIONS;
+    }
+    const candidates = EvaluateEliminationCandidates(
+      this.buildPrimaryArms(variants, state.Stats, inputs.ExposedByVariant),
+      {
+        AutoEliminateThreshold: banditConfig.AutoEliminateThreshold,
+        MinSampleSizeBeforeElimination: banditConfig.MinSampleSizeBeforeElimination ?? inputs.MinSample,
+        ProtectControlFromElimination: banditConfig.ProtectControlFromElimination,
+      },
+    );
+    if (candidates.length === 0) {
+      return NO_VARIANT_MUTATIONS;
+    }
+    return this.applyEliminationToVariants(
+      variants,
+      candidates.map((c) => ({ VariantID: c.VariantID, ProbBeatBest: c.ProbBeatBest })),
+      'bayesian_prob_below_threshold',
+      now,
+    );
+  }
+
+  /**
+   * Marks `targets` eliminated in memory (Configuration + `TrafficWeight = 0`) and redistributes their
+   * weight proportionally across the remaining surviving active variants. Returns the changed entities.
+   */
+  private applyEliminationToVariants(
+    variants: readonly MJSplitTestVariantEntity[],
+    targets: ReadonlyArray<{ VariantID: string; ProbBeatBest: number | null }>,
+    reason: EliminatedVariantInfo['EliminationReason'],
+    now: Date,
+  ): VariantMutationOutcome {
+    const targetIds = new UUIDSet(targets.map((t) => t.VariantID));
+    const survivors = this.filterSurvivingActiveVariants(variants).filter((v) => !targetIds.Has(v.ID));
+    const targetVariants = variants.filter((v) => targetIds.Has(v.ID));
+    const plan = PlanDropWeights(survivors, targetVariants);
+    const probById = new UUIDMap<number | null>(targets.map((t) => [t.VariantID, t.ProbBeatBest]));
+    const eliminatedAt = now.toISOString();
+
+    const updatedWeights: BanditWeightUpdateInfo[] = [];
+    const eliminated: EliminatedVariantInfo[] = [];
+    targetVariants.forEach((variant, i) => {
+      const info: EliminatedVariantInfo = {
+        VariantID: variant.ID,
+        VariantKey: variant.VariantKey,
+        EliminatedAt: eliminatedAt,
+        EliminationReason: reason,
+        EliminationProbBeatBest: probById.Get(variant.ID) ?? null,
+        PreviousTrafficWeight: plan.PreviousWeights[i],
+      };
+      variant.Configuration = BuildEliminatedVariantConfiguration(variant.Configuration, info);
+      updatedWeights.push(this.setVariantWeight(variant, 0));
+      eliminated.push(info);
+    });
+    survivors.forEach((survivor, i) => updatedWeights.push(this.setVariantWeight(survivor, plan.SurvivorWeights[i])));
+    return { Changed: [...targetVariants, ...survivors], UpdatedWeights: updatedWeights, Eliminated: eliminated };
+  }
+
+  private setVariantWeight(variant: MJSplitTestVariantEntity, nextWeight: number): BanditWeightUpdateInfo {
+    const previous = variant.TrafficWeight;
+    variant.TrafficWeight = nextWeight;
+    return { VariantID: variant.ID, VariantKey: variant.VariantKey, PreviousWeight: previous, NewWeight: nextWeight };
+  }
+
+  /** Saves variant entities in order; callers run this inside their own entity transaction. */
+  private async saveVariants(variants: readonly MJSplitTestVariantEntity[]): Promise<void> {
+    for (const variant of variants) {
+      await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
+    }
   }
 
   private async loadResultsBatchInputs(
@@ -3776,6 +4278,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     let latestAt: Date | null = null;
     const variantSummaries: VariantResultsSummary[] = variants.map((variant) => {
       const snap = latestByPair.get(this.snapshotPairKey(variant.ID, goal.ID));
+      const elimination = ParseVariantEliminationInfo(variant.Configuration);
       if (snap) {
         const snapDate = snap.SnapshotAt instanceof Date ? snap.SnapshotAt : new Date(snap.SnapshotAt);
         if (!latestAt || snapDate.getTime() > latestAt.getTime()) {
@@ -3800,6 +4303,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         FrequentistPValue: snap?.FrequentistPValue ?? null,
         CredibleIntervalLow: snap?.CredibleIntervalLow ?? null,
         CredibleIntervalHigh: snap?.CredibleIntervalHigh ?? null,
+        ExpectedLoss: null,
+        Eliminated: elimination.Eliminated,
+        EliminationReason: elimination.EliminationReason,
+        EliminatedAt: elimination.EliminatedAt,
+        EliminationProbBeatBest: elimination.EliminationProbBeatBest,
       };
     });
 
@@ -3812,22 +4320,89 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       GuardrailKillThreshold: goal.GuardrailKillThreshold ?? null,
       LatestSnapshotAt: latestAt,
       Variants: variantSummaries,
+      Decision: null,
     };
+  }
+
+  /**
+   * Recomputes every competitive metric — `BayesianProbBeatBest`, `ExpectedLoss`, and goal-level
+   * decision metrics (value remaining, ROPE) — together from the latest snapshot counts against the
+   * CURRENT arm membership (same deterministic seed as snapshot computation). Stored snapshot P(best)
+   * values may predate a drop/restore, so they are never mixed with recomputed loss/decision values;
+   * eliminated and holdout arms report `null`. Also returns full-precision expected loss for the
+   * stopping rule.
+   */
+  private attachGoalDecisionMetrics(
+    summary: GoalResultsSummary,
+    variants: readonly MJSplitTestVariantEntity[],
+    splitTest: MJSplitTestEntity,
+    banditConfig: SplitTestBanditConfig,
+    options: SplitTestExecutionOptions,
+  ): { Summary: GoalResultsSummary; RawExpectedLoss: UUIDMap<number> } {
+    if (summary.LatestSnapshotAt === null || summary.Variants.length === 0) {
+      return { Summary: summary, RawExpectedLoss: new UUIDMap<number>() };
+    }
+    const variantsById = IndexByUUID(variants, (v) => v.ID);
+    const inputs: VariantGoalMetricInput[] = summary.Variants.map((v) => ({
+      VariantID: v.VariantID,
+      VariantKey: v.VariantKey,
+      IsControl: v.IsControl,
+      IsHoldout: v.IsHoldout,
+      IsEliminated: v.Eliminated === true,
+      AssignedCount: v.AssignedCount,
+      ExposedCount: v.ExposedCount,
+      ConversionsCount: v.ConversionsCount,
+      ValueSum: v.ValueSum,
+      AlphaPrior: variantsById.Get(v.VariantID)?.AlphaPrior ?? null,
+      BetaPrior: variantsById.Get(v.VariantID)?.BetaPrior ?? null,
+    }));
+    const detailed = ComputeGoalStatisticsDetailed(inputs, {
+      Direction: summary.Direction,
+      CredibleLevel: splitTest.ConfidenceThreshold || DEFAULT_CONFIDENCE_THRESHOLD,
+      Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:${summary.GoalID}`),
+      RopeHalfWidth: banditConfig.RopeHalfWidth ?? null,
+    });
+    const statsById = IndexByUUID(detailed.Variants, (v) => v.VariantID);
+    const recomputed: GoalResultsSummary = {
+      ...summary,
+      Variants: summary.Variants.map((v) => {
+        const stat = statsById.Get(v.VariantID);
+        return {
+          ...v,
+          BayesianProbBeatBest: stat?.BayesianProbBeatBest ?? null,
+          ExpectedLoss: stat?.ExpectedLoss ?? null,
+        };
+      }),
+      Decision: detailed.Decision,
+    };
+    return { Summary: recomputed, RawExpectedLoss: detailed.RawExpectedLossByVariant };
   }
 
   private resolveRecommendedWinner(
     splitTest: MJSplitTestEntity,
-    primarySummary: GoalResultsSummary | null,
+    primaryResult: { Summary: GoalResultsSummary; RawExpectedLoss: UUIDMap<number> } | null,
     minSample: number,
+    banditConfig: SplitTestBanditConfig,
   ): { HasReachedMinSampleSize: boolean; RecommendedWinnerVariantID: string | null } {
-    const activePrimaryVariants = (primarySummary?.Variants ?? []).filter((v) => !v.IsHoldout);
+    const activePrimaryVariants = (primaryResult?.Summary.Variants ?? []).filter(
+      (v) => !v.IsHoldout && v.Eliminated !== true,
+    );
     const hasReachedMinSample =
       activePrimaryVariants.length > 0 && activePrimaryVariants.every((v) => v.ExposedCount >= minSample);
 
     let recommendedWinnerId: string | null = splitTest.WinnerVariantID ?? null;
     if (!recommendedWinnerId && hasReachedMinSample && splitTest.Status !== 'Killed') {
       const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-      recommendedWinnerId = this.selectBestWinningVariantId(activePrimaryVariants, threshold);
+      const rawLoss = primaryResult?.RawExpectedLoss ?? new UUIDMap<number>();
+      recommendedWinnerId = this.selectWinnerByDecisionRules(
+        activePrimaryVariants.map((v) => ({
+          VariantID: v.VariantID,
+          BayesianProbBeatBest: v.BayesianProbBeatBest,
+          ExpectedLoss: rawLoss.Get(v.VariantID) ?? null,
+        })),
+        threshold,
+        banditConfig.ExpectedLossThreshold ?? null,
+      );
     }
 
     return {
@@ -4805,6 +5380,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         FrequentistPValue: stat.FrequentistPValue,
         CredibleIntervalLow: stat.CredibleIntervalLow,
         CredibleIntervalHigh: stat.CredibleIntervalHigh,
+        ExpectedLoss: stat.ExpectedLoss,
         SnapshotAt: now,
       });
     }
@@ -4821,98 +5397,160 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return counts;
   }
 
-  private async updateBanditWeights(
-    rv: RunView,
+  private buildBanditAllocationOptions(
     splitTest: MJSplitTestEntity,
-    variants: readonly MJSplitTestVariantEntity[],
-    primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null,
     direction: MJSplitTestGoalEntity['Direction'],
-    exposedByVariant: UUIDMap<number>,
-    config: MJSplitTestEntity_ISplitTestConfiguration | null,
-    options: SplitTestExecutionOptions,
-  ): Promise<{
-    SplitTest: MJSplitTestEntity;
-    WeightsShifted: boolean;
-    UpdatedWeights: BanditWeightUpdateInfo[];
-  }> {
-    if (!primaryGoalStats) {
-      return { SplitTest: splitTest, WeightsShifted: false, UpdatedWeights: [] };
-    }
-    const arms: BanditArmState[] = variants.map((v) => {
-      const snap = primaryGoalStats?.get(v.ID.toLowerCase());
-      return {
-        VariantID: v.ID,
-        VariantKey: v.VariantKey,
-        IsHoldout: v.IsHoldout,
-        TrafficWeight: v.TrafficWeight,
-        ExposedCount: snap?.ExposedCount ?? exposedByVariant.Get(v.ID) ?? 0,
-        ConversionsCount: snap?.ConversionsCount ?? 0,
-        BayesianProbBeatBest: snap?.BayesianProbBeatBest ?? null,
-        AlphaPrior: v.AlphaPrior,
-        BetaPrior: v.BetaPrior,
-      };
-    });
-
-    const computed = ComputeBanditWeights(arms, {
+    banditConfig: SplitTestBanditConfig,
+    minSample: number,
+    seed: number,
+  ): BanditAllocationOptions {
+    return {
       Strategy: splitTest.PartitionStrategy,
       Direction: direction,
-      MinSampleSizePerVariant: splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE,
-      MinWeightFloor: config?.BanditMinWeightFloor,
-      Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:bandit`),
+      MinSampleSizePerVariant: minSample,
+      MinWeightFloor: banditConfig.MinWeightFloor,
+      Seed: seed,
+      BanditAlgorithm: banditConfig.BanditAlgorithm,
+      Epsilon: banditConfig.Epsilon,
+      EpsilonDecay: banditConfig.EpsilonDecay,
+      SoftmaxTemperature: banditConfig.SoftmaxTemperature,
+      TopTwoBeta: banditConfig.TopTwoBeta,
+    };
+  }
+
+  /** Recomputes bandit weights in memory (including any threshold eliminations it performs). */
+  private computeBanditWeights(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+    state: PrimaryGoalState,
+    direction: MJSplitTestGoalEntity['Direction'],
+    inputs: BanditPassInputs,
+    seed: number,
+    now: Date,
+  ): VariantMutationOutcome {
+    const banditConfig = inputs.BanditConfig;
+    const computed = ComputeBanditWeights(this.buildPrimaryArms(variants, state.Stats, inputs.ExposedByVariant), {
+      ...this.buildBanditAllocationOptions(splitTest, direction, banditConfig, inputs.MinSample, seed),
+      AutoEliminateThreshold: banditConfig.AutoEliminateThreshold,
+      MinSampleSizeBeforeElimination: banditConfig.MinSampleSizeBeforeElimination ?? inputs.MinSample,
+      ProtectControlFromElimination: banditConfig.ProtectControlFromElimination,
     });
-
-    if (computed.InBurnIn || !computed.WeightsShifted) {
-      return { SplitTest: splitTest, WeightsShifted: false, UpdatedWeights: [] };
+    if (!computed.WeightsShifted) {
+      return NO_VARIANT_MUTATIONS;
     }
-
-    // Re-check persisted lifecycle status immediately before shifting bandit traffic weights.
-    const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
-    if (freshTest.Status !== 'Running') {
-      return { SplitTest: freshTest, WeightsShifted: false, UpdatedWeights: [] };
-    }
-
+    const eliminated = this.markBanditEliminations(variants, computed.EliminatedArms, now);
     const variantsById = IndexByUUID(variants, (v) => v.ID);
+    const changed: MJSplitTestVariantEntity[] = [];
     for (const weightUpdate of computed.Weights) {
       const variant = variantsById.Get(weightUpdate.VariantID);
       if (variant) {
         variant.TrafficWeight = weightUpdate.NewWeight;
-        await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
+        changed.push(variant);
       }
     }
-
-    return { SplitTest: freshTest, WeightsShifted: true, UpdatedWeights: computed.Weights };
+    return { Changed: changed, UpdatedWeights: computed.Weights, Eliminated: eliminated };
   }
 
-  private async tryAutoPromoteWinner(
-    rv: RunView,
-    splitTest: MJSplitTestEntity,
-    activeVariants: readonly MJSplitTestVariantEntity[],
-    primaryGoalStats: Map<string, VariantGoalSnapshotDTO>,
+  /**
+   * Writes elimination state onto variants newly eliminated by {@link ComputeBanditWeights}, recording
+   * the same effective `PreviousTrafficWeight` a manual drop would (uniform share when all weights are 0).
+   */
+  private markBanditEliminations(
+    variants: readonly MJSplitTestVariantEntity[],
+    eliminatedArms: ReadonlyArray<{ VariantID: string; ProbBeatBest: number }>,
     now: Date,
-    options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestEntity> {
-    const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-    const winnerVariantId = this.selectBestWinningVariantId(
-      activeVariants.map((variant) => ({
+  ): EliminatedVariantInfo[] {
+    const eliminatedIds = new UUIDSet(eliminatedArms.map((a) => a.VariantID));
+    const active = this.filterSurvivingActiveVariants(variants);
+    const targets = active.filter((v) => eliminatedIds.Has(v.ID));
+    const plan = PlanDropWeights(active.filter((v) => !eliminatedIds.Has(v.ID)), targets);
+    const probById = new UUIDMap<number>(eliminatedArms.map((a) => [a.VariantID, a.ProbBeatBest]));
+    return targets.map((variant, i) => {
+      const info: EliminatedVariantInfo = {
         VariantID: variant.ID,
-        BayesianProbBeatBest: primaryGoalStats.get(variant.ID.toLowerCase())?.BayesianProbBeatBest ?? null,
-      })),
-      threshold,
+        VariantKey: variant.VariantKey,
+        EliminatedAt: now.toISOString(),
+        EliminationReason: 'bayesian_prob_below_threshold',
+        EliminationProbBeatBest: probById.Get(variant.ID) ?? null,
+        PreviousTrafficWeight: plan.PreviousWeights[i],
+      };
+      variant.Configuration = BuildEliminatedVariantConfiguration(variant.Configuration, info);
+      return info;
+    });
+  }
+
+  /**
+   * Promotes the decision-rule winner among the SURVIVING arms of the freshly loaded (in-transaction)
+   * test, using primary-goal statistics computed over that same membership and full-precision loss.
+   */
+  private async tryAutoPromoteWinner(
+    splitTest: MJSplitTestEntity,
+    survivingActiveVariants: readonly MJSplitTestVariantEntity[],
+    state: PrimaryGoalState,
+    banditConfig: SplitTestBanditConfig,
+    now: Date,
+  ): Promise<MJSplitTestEntity> {
+    const candidates = survivingActiveVariants.map((variant) => {
+      const stat = state.Stats.Get(variant.ID);
+      return {
+        VariantID: variant.ID,
+        BayesianProbBeatBest: stat?.BayesianProbBeatBest ?? null,
+        ExpectedLoss: stat?.RawExpectedLoss ?? null,
+      };
+    });
+    const winnerVariantId = this.selectWinnerByDecisionRules(
+      candidates,
+      splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD,
+      banditConfig.ExpectedLossThreshold ?? null,
     );
     if (!winnerVariantId) {
       return splitTest;
     }
+    splitTest.WinnerVariantID = winnerVariantId;
+    splitTest.Status = 'Promoted';
+    splitTest.EndedAt = now;
+    await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+    return splitTest;
+  }
 
-    // Reload immediately before promotion so concurrent status changes are never overwritten.
-    const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
-    if (freshTest.Status !== 'Running') {
-      return freshTest;
+  /** `ConfidenceThreshold` rule first; then, when configured, the expected-loss stopping rule. */
+  private selectWinnerByDecisionRules(
+    candidates: ReadonlyArray<{ VariantID: string; BayesianProbBeatBest: number | null; ExpectedLoss?: number | null }>,
+    confidenceThreshold: number,
+    expectedLossThreshold: number | null,
+  ): string | null {
+    const byConfidence = this.selectBestWinningVariantId(candidates, confidenceThreshold);
+    if (byConfidence || expectedLossThreshold == null) {
+      return byConfidence;
     }
-    freshTest.WinnerVariantID = winnerVariantId;
-    freshTest.Status = 'Promoted';
-    freshTest.EndedAt = now;
-    await this.saveEntityOrThrow(freshTest, 'MJ: Split Tests');
-    return freshTest;
+    return this.selectExpectedLossWinnerId(candidates, expectedLossThreshold);
+  }
+
+  /**
+   * Picks the unique candidate with the lowest finite `ExpectedLoss <= threshold` (ties broken by
+   * higher `BayesianProbBeatBest`; `null` on an exact tie of both). Callers pass FULL-PRECISION loss
+   * so a positive sub-1e-6 loss never rounds down to pass a zero threshold.
+   */
+  private selectExpectedLossWinnerId(
+    candidates: ReadonlyArray<{ VariantID: string; BayesianProbBeatBest: number | null; ExpectedLoss?: number | null }>,
+    threshold: number,
+  ): string | null {
+    let best: { VariantID: string; Loss: number; Prob: number } | null = null;
+    let isExactTie = false;
+    for (const candidate of candidates) {
+      const loss = candidate.ExpectedLoss;
+      if (loss == null || !Number.isFinite(loss) || loss > threshold) {
+        continue;
+      }
+      const prob = candidate.BayesianProbBeatBest ?? Number.NEGATIVE_INFINITY;
+      if (!best || loss < best.Loss || (loss === best.Loss && prob > best.Prob)) {
+        best = { VariantID: candidate.VariantID, Loss: loss, Prob: prob };
+        isExactTie = false;
+      } else if (loss === best.Loss && prob === best.Prob) {
+        isExactTie = true;
+      }
+    }
+    return best && !isExactTie ? best.VariantID : null;
   }
 
   // -------------------------------------------------------------------------

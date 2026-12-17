@@ -32,6 +32,7 @@ function metric(key: string, rate: number, low: number, high: number, isControl:
     return {
         VariantID: key, VariantKey: key, Name: key, IsControl: isControl, IsHoldout: false, TrafficWeight: 50, TrafficShare: 0.5, Assigned: 100, Exposed: 100,
         Conversions: Math.round(rate * 100), ConversionRate: rate, LiftVsControl: null, CredibleLow: low, CredibleHigh: high, ProbBeatBest: 0.5, PValue: null,
+        ExpectedLoss: null, Eliminated: false, EliminationReason: null, EliminatedAt: null, EliminationProbBeatBest: null,
     };
 }
 

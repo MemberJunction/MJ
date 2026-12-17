@@ -673,3 +673,113 @@ describe('SplitTestAnalyticsWidgetComponent — layout + collapsible panels', ()
         expect(Query(fixture, '[data-testid="st-toggle-variants"]')?.getAttribute('aria-expanded')).toBe('true');
     });
 });
+
+describe('SplitTestAnalyticsWidgetComponent — elimination, expected loss, value remaining, ROPE', () => {
+    afterEach(() => {
+        TestBed.resetTestingModule();
+    });
+
+    const ROPE_TEST: SplitTestRow = { ...TEST, Configuration: JSON.stringify({ RopeHalfWidth: 0.02, BanditAlgorithm: 'Top-Two Thompson Sampling' }) };
+
+    /** A–D arms; `eliminated` maps a key to its elimination reason (its Configuration). */
+    function managedAnalytics(eliminated: Record<string, 'manual' | 'bayesian_prob_below_threshold'> = {}, keys: readonly string[] = ['A', 'B', 'C', 'D'], test: SplitTestRow = ROPE_TEST): SplitTestAnalytics {
+        const world = buildWorld(keys, (k) => 20 + 6 * keys.indexOf(k));
+        const variants = keys.map((k, i) => ({
+            ID: variantID(k), SplitTestID: TEST_ID, VariantKey: k, Name: `Variant ${k}`, IsControl: i === 0, IsHoldout: false, TrafficWeight: eliminated[k] ? 0 : 1, AlphaPrior: null, BetaPrior: null,
+            Configuration: eliminated[k]
+                ? JSON.stringify({ Eliminated: true, EliminatedAt: '2027-02-05T00:00:00.000Z', EliminationReason: eliminated[k], EliminationProbBeatBest: 0.012, PreviousTrafficWeight: 1 })
+                : null,
+        }));
+        return ComputeSplitTestAnalytics({
+            Test: test, Variants: variants as MJSplitTestVariantEntity[], Goals: GOALS as MJSplitTestGoalEntity[], Snapshots: [], Assignments: world.Assignments, Events: world.Events, Now: NOW,
+        });
+    }
+
+    function rowFor(fixture: ComponentFixture<SplitTestAnalyticsWidgetComponent>, key: string): Element | undefined {
+        return QueryAll(fixture, '[data-testid="st-variant-row"]').find((r) => r.querySelector('.st-key')?.textContent?.trim() === key);
+    }
+
+    it('renders the Expected loss column with its header tooltip, and — for eliminated arms', async () => {
+        const analytics = managedAnalytics({ C: 'manual' });
+        const fixture = render({ Test: ROPE_TEST, Analytics: analytics });
+        await settle(fixture);
+        const header = Query(fixture, '[data-testid="st-expected-loss-header"]');
+        expect(header?.textContent?.trim()).toBe('Expected loss');
+        expect(header?.getAttribute('title')).toBe("Expected conversion rate lost if you pick this arm and it isn't actually best");
+        const cells = QueryAll(fixture, '[data-testid="st-expected-loss"]').map((c) => c.textContent?.trim());
+        expect(cells).toHaveLength(4);
+        const d = analytics.Variants.find((v) => v.VariantKey === 'D');
+        expect(rowFor(fixture, 'D')?.querySelector('[data-testid="st-expected-loss"]')?.textContent?.trim()).toBe(`${((d?.ExpectedLoss ?? 0) * 100).toFixed(2)}%`);
+        expect(rowFor(fixture, 'C')?.querySelector('[data-testid="st-expected-loss"]')?.textContent?.trim()).toBe('—');
+    });
+
+    it('shows Value remaining and ROPE chips in the posterior header, and the bandit algorithm in the subtitle', async () => {
+        const analytics = managedAnalytics();
+        const fixture = render({ Test: ROPE_TEST, Analytics: analytics });
+        await settle(fixture);
+        expect(analytics.ValueRemaining).not.toBeNull();
+        expect(Text(fixture, '[data-testid="st-value-remaining"]')).toBe(`Value remaining ${((analytics.ValueRemaining ?? 0) * 100).toFixed(2)}%`);
+        expect(Query(fixture, '[data-testid="st-value-remaining"]')?.getAttribute('title')).toContain('95th percentile');
+        expect(Text(fixture, '[data-testid="st-prob-rope"]')).toBe(`ROPE ${((analytics.ProbInROPE ?? 0) * 100).toFixed(1)}%`);
+        expect(Query(fixture, '[data-testid="st-prob-rope"]')?.getAttribute('title')).toContain('Region of Practical Equivalence');
+        expect(Text(fixture, '[data-testid="st-variants-subtitle"]')).toContain('Top-Two Thompson Sampling');
+    });
+
+    it('hides the ROPE chip without a configured ROPE and falls back to PartitionStrategy', async () => {
+        const fixture = render({ Test: TEST, Analytics: managedAnalytics({}, ['A', 'B', 'C', 'D'], TEST) });
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="st-prob-rope"]')).toBeNull();
+        expect(Text(fixture, '[data-testid="st-variants-subtitle"]')).toContain('Thompson Sampling');
+    });
+
+    it('badges eliminated (auto) and dropped (manual) arms, mutes their rows, and explains them in a tooltip', async () => {
+        const fixture = render({ Test: ROPE_TEST, Analytics: managedAnalytics({ B: 'bayesian_prob_below_threshold', C: 'manual' }) });
+        await settle(fixture);
+        const auto = rowFor(fixture, 'B');
+        const manual = rowFor(fixture, 'C');
+        expect(auto?.classList.contains('st-row--eliminated')).toBe(true);
+        expect(manual?.classList.contains('st-row--eliminated')).toBe(true);
+        expect(rowFor(fixture, 'A')?.classList.contains('st-row--eliminated')).toBe(false);
+        const autoBadge = auto?.querySelector('[data-testid="st-arm-badge"]');
+        expect(autoBadge?.textContent?.trim()).toBe('Eliminated');
+        expect(autoBadge?.classList.contains('st-arm-badge--auto')).toBe(true);
+        expect(autoBadge?.getAttribute('title')).toContain('P(best) fell below the elimination threshold');
+        expect(autoBadge?.getAttribute('title')).toContain('P(best) was 1.2%');
+        const manualBadge = manual?.querySelector('[data-testid="st-arm-badge"]');
+        expect(manualBadge?.textContent?.trim()).toBe('Dropped');
+        expect(manualBadge?.classList.contains('st-arm-badge--manual')).toBe(true);
+        expect(manualBadge?.getAttribute('title')).toContain('Dropped manually');
+        expect(QueryAll(fixture, '[data-testid="st-arm-badge"]')).toHaveLength(2);
+    });
+
+    it('renders no Actions column and no Drop/Restore buttons unless CanManageVariants', async () => {
+        const fixture = render({ Test: ROPE_TEST, Analytics: managedAnalytics({ C: 'manual' }) });
+        await settle(fixture);
+        expect(QueryAll(fixture, 'th').map((t) => t.textContent?.trim())).not.toContain('Actions');
+        expect(Query(fixture, '[data-testid="st-drop-variant"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="st-restore-variant"]')).toBeNull();
+    });
+
+    it('emits DropVariant / RestoreVariant with the variant ID', async () => {
+        const fixture = render({ Test: ROPE_TEST, Analytics: managedAnalytics({ C: 'manual' }), CanManageVariants: true });
+        await settle(fixture);
+        expect(QueryAll(fixture, 'th').map((t) => t.textContent?.trim())).toContain('Actions');
+        expect(QueryAll(fixture, '[data-testid="st-drop-variant"]')).toHaveLength(3);
+        expect(QueryAll(fixture, '[data-testid="st-restore-variant"]')).toHaveLength(1);
+        const drops = Capture(fixture.componentInstance.DropVariant);
+        const restores = Capture(fixture.componentInstance.RestoreVariant);
+        (rowFor(fixture, 'B')?.querySelector('[data-testid="st-drop-variant"]') as HTMLElement).click();
+        (rowFor(fixture, 'C')?.querySelector('[data-testid="st-restore-variant"]') as HTMLElement).click();
+        expect(drops).toEqual([variantID('B')]);
+        expect(restores).toEqual([variantID('C')]);
+    });
+
+    it('hides Drop when only one active arm remains (Restore still offered)', async () => {
+        const fixture = render({ Test: ROPE_TEST, Analytics: managedAnalytics({ B: 'manual' }, ['A', 'B']), CanManageVariants: true });
+        await settle(fixture);
+        expect(fixture.componentInstance.ActiveNonHoldoutCount).toBe(1);
+        expect(Query(fixture, '[data-testid="st-drop-variant"]')).toBeNull();
+        expect(QueryAll(fixture, '[data-testid="st-restore-variant"]')).toHaveLength(1);
+        expect(rowFor(fixture, 'A')?.querySelector('.st-muted')?.textContent?.trim()).toBe('—');
+    });
+});
