@@ -41,6 +41,9 @@ export interface RealtimePerceptionToggle {
   styleUrl: './realtime-perception-chip.component.css'
 })
 export class RealtimePerceptionChipComponent {
+  /** The chat floater has its own labelled controls, separate from other compact hosts. */
+  @Input() FloatingCall = false;
+
   /** The video sources the agent can or could see. The chip is hidden while this is empty. */
   @Input() Sources: readonly VideoSourceState[] = [];
 
@@ -82,6 +85,12 @@ export class RealtimePerceptionChipComponent {
       return `Agent can see ${enabled.length} sources`;
     }
     return seen.length === 1 ? `Agent sees: ${seen[0].Label}` : `Agent sees ${seen.length} of ${enabled.length} sources`;
+  }
+
+  public get ViewedSource(): string | null {
+    const seen = this.EnabledSources.filter(IsVideoTransmitting);
+    if (!seen.length) return null;
+    return seen.length === 1 ? seen[0].Label : seen.length + ' sources';
   }
 
   /** Whether the user may pick a source: some source that is on is not one the agent sees. */

@@ -1,5 +1,19 @@
 @if (Sources.length > 0) {
-  <div class="perception-chip" [class.perception-chip--off]="EnabledSources.length === 0">
+  <div class="perception-chip" [class.floating]="FloatingCall" [class.perception-chip--off]="EnabledSources.length === 0">
+    @if (FloatingCall) {
+      <button type="button" class="source-picker" [attr.aria-label]="TriggerLabel"
+              [attr.aria-expanded]="Expanded" (click)="TogglePanel()">
+        <i class="fa-solid fa-display" aria-hidden="true"></i>
+        <span>
+          @if (ViewedSource; as source) {
+            <small>Agent sees</small><b>{{ source }}</b>
+          } @else {
+            <b>{{ Summary }}</b>
+          }
+        </span>
+        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+      </button>
+    } @else {
     <button type="button" mjButton variant="outline" size="sm" class="perception-chip__trigger"
             aria-haspopup="true"
             [attr.aria-expanded]="Expanded"
@@ -10,6 +24,7 @@
       <span class="perception-chip__summary">{{ Summary }}</span>
     </button>
 
+    }
     @if (Sharing) {
       <button type="button" mjButton Variant="danger" Size="sm" class="perception-chip__stop"
               data-mj-tab-control-exclude

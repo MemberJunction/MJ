@@ -7,6 +7,8 @@
 "@memberjunction/ng-explorer-core": patch
 ---
 
+The floating live call now has one header, labeled controls and a shared panel for screen visibility and optional tab control. Its minimized bar keeps a green call indicator on a softer, theme-aware background.
+
 Users can mute and unmute the microphone from the minimized live call bar. The floating bar and expanded controls share the same microphone state.
 
 Realtime agents prefer direct app tools during screen sharing. Users can stop sharing and revoke control from the source indicator without leaving the call.

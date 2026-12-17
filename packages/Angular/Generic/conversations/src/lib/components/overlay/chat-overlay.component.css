@@ -6,6 +6,9 @@
 /* Percentages in translate refer to the actual pill size. Clamp on every layout,
    including rotation, zoom, and a panel minimized into a smaller viewport. */
 .chat-overlay-live-call {
+    /* Keep the bright signal on the handset; tint the rest of the island toward the app surface. */
+    --call-accent: color-mix(in srgb, var(--mj-status-success) 68%, var(--mj-brand-primary));
+    --call-surface: color-mix(in srgb, var(--call-accent) 21%, var(--mj-bg-surface-elevated));
     --call-right: max(8px, env(safe-area-inset-right));
     --call-bottom: max(8px, env(safe-area-inset-bottom));
     --call-default-left: calc(100vw - 100% - clamp(12px, 3vw, 24px));
@@ -19,10 +22,10 @@
     display: inline-flex;
     align-items: stretch;
     border-radius: var(--mj-radius-full);
-    border: 1px solid var(--mj-status-success-border);
-    background: var(--mj-status-success);
-    color: var(--mj-status-on-success);
-    box-shadow: var(--mj-shadow-lg);
+    border: 1px solid var(--call-accent);
+    background: var(--call-surface);
+    color: var(--mj-text-primary);
+    box-shadow: var(--mj-shadow-lg), 0 0 0 3px color-mix(in srgb, var(--call-accent) 15%, transparent);
     font-weight: 600;
     font-size: 0.9375rem;
     user-select: none;
@@ -56,9 +59,20 @@
 
 .chat-overlay-live-call-expand {
     gap: 0.5rem;
-    padding: 0.25rem 0.375rem 0.25rem 0.75rem;
+    padding: 0.25rem 0.25rem 0.25rem 0.5rem;
     border-radius: 0 var(--mj-radius-full) var(--mj-radius-full) 0;
     cursor: pointer;
+}
+
+.chat-overlay-live-call-expand > i {
+    display: inline-grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-status-success);
+    color: var(--mj-status-on-success);
+    font-size: 0.875rem;
 }
 
 .chat-overlay-live-call-mic {
@@ -77,12 +91,13 @@
 }
 
 .chat-overlay-live-call button:enabled:hover {
-    background: var(--mj-status-success-hover);
+    background: color-mix(in srgb, var(--call-accent) 14%, transparent);
 }
 
 .chat-overlay-live-call .chat-overlay-live-call-mic.is-muted {
     background: var(--mj-text-primary);
     color: var(--mj-text-inverse);
+    box-shadow: inset 0 0 0 0.25rem var(--call-surface);
 }
 
 .chat-overlay-live-call .chat-overlay-live-call-mic.is-muted:enabled:hover {
@@ -104,7 +119,7 @@
     gap: 0.375rem;
     padding: 0.375rem 0.625rem;
     border-radius: var(--mj-radius-full);
-    background: color-mix(in srgb, currentColor 12%, transparent);
+    background: var(--mj-bg-surface-elevated);
     font-size: 0.8125rem;
 }
 
@@ -115,18 +130,18 @@
     padding: 0.375rem 0.75rem;
     border: 1px solid currentColor;
     border-radius: var(--mj-radius-full);
-    background: var(--mj-status-error);
-    color: var(--mj-status-on-error);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
     cursor: pointer;
     font: inherit;
     font-size: 0.875rem;
 }
 
 .chat-overlay-live-call .chat-overlay-stop-control:enabled:hover {
-    background: var(--mj-status-error-hover);
+    background: color-mix(in srgb, var(--mj-status-error) 12%, var(--mj-status-error-bg));
 }
 
-@media (max-width: 30rem) {
+@media (max-width: 32rem) {
     .chat-overlay-live-call--controlling {
         display: grid;
         grid-template-columns: auto 1fr auto;
@@ -139,14 +154,19 @@
     }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 390px) {
     .chat-overlay-live-call-expand {
         gap: 0.375rem;
         padding-left: 0.5rem;
         font-size: 0.875rem;
     }
 
-    .chat-overlay-live-call-expand > i,
+    .chat-overlay-live-call-expand > i {
+        width: 0.625rem;
+        height: 0.625rem;
+        font-size: 0;
+    }
+
     .chat-overlay-live-call-action i {
         display: none;
     }
@@ -391,6 +411,12 @@
     animation: overlayPanelIn 0.25s ease;
     max-height: calc(100vh - 3rem);
     max-width: calc(100vw - 3rem);
+}
+
+.chat-overlay-panel--call {
+    border: 1px solid var(--mj-border-strong);
+    border-radius: var(--mj-radius-xl);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .chat-overlay-panel.maximized {
@@ -701,8 +727,8 @@
         bottom: 0 !important;
         right: 0;
         width: 100% !important;
-        height: 100vh !important;
-        max-height: 100vh;
+        height: 100dvh !important;
+        max-height: 100dvh;
         border-radius: 0;
     }
 

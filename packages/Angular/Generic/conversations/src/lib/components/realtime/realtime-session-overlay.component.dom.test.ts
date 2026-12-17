@@ -34,6 +34,7 @@ import { WhiteboardState } from '@memberjunction/ng-whiteboard';
 import { RealtimeSessionOverlayComponent } from './realtime-session-overlay.component';
 import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeAgentBannerComponent } from './realtime-agent-banner.component';
+import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { RealtimeAvatarChannel } from './avatar/realtime-avatar-channel';
@@ -742,6 +743,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
     });
 
     const renderWithCapture = async (channel: RealtimeCameraChannel | RealtimeScreenShareChannel, states: RealtimeCaptureStates) => {
+      const host = { CallElapsed$: new BehaviorSubject('04:16'), Collapse: vi.fn(), ToggleMaximize: vi.fn(), OnOpenFullChatWorkspace: vi.fn(), Maximized: false };
       const control = {
         State$: new BehaviorSubject<SharedSurfaceControlState>({ Available: false, Enabled: false, Message: 'Share this MJ tab to enable control.' }),
         SetEnabled: vi.fn(),
@@ -764,6 +766,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       channel.Initialize(context);
       const f = renderComponentFixture(RealtimeSessionOverlayComponent, {
         providers: [
+          { provide: FLOATING_CALL_HOST, useValue: host },
           { provide: RealtimeTabControlService, useValue: control },
           { provide: RealtimeSessionService, useValue: session.service },
           { provide: ErrorHandler, useValue: { handleError: (error: unknown) => reported.push(error) } },
@@ -776,7 +779,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       await settle();
       session.activity$.next(channel);
       await settle();
-      return { f, channel, control, ...session };
+      return { f, host, channel, control, ...session };
     };
 
     const renderWithCamera = () => renderWithCapture(new RealtimeCameraChannel(), {
@@ -786,6 +789,62 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
 
     const minimizeShare = 'button[aria-label="Minimize screen share preview"]';
     const restoreShare = 'button[aria-label="Restore screen share preview"]';
+
+    it('keeps labelled call actions available while typing, toggling captions and using the host menu', async () => {
+      const { f, host, calls, offers$, state$ } = await renderWithCapture(new RealtimeScreenShareChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      state$.next('speaking');
+      await settle();
+      expect(query(f, '.hero__sub')?.textContent).toBe('Speaking');
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.small-orb')).not.toBeNull();
+      await pick(f, '.floating-call-header', 'Maximize');
+      expect(host.ToggleMaximize).toHaveBeenCalledOnce();
+      click(f, '.floating-dock .captions');
+      await settle();
+      expect(query(f, '.floating-dock .captions')?.getAttribute('aria-pressed')).toBe('true');
+      await pick(f, '.floating-call-header', 'Type a message');
+      expect(query(f, '.dock__input')).not.toBeNull();
+      expect(queryAll(f, '.floating-dock button')).toHaveLength(4);
+      click(f, '.floating-dock button:nth-child(2)');
+      expect(calls).toEqual(['StartScreenShare:any']);
+    });
+
+    it('consolidates floating call identity, permission, preview and stop without minimizing the shared session', async () => {
+      const { f, host, control, calls, sources$ } = await renderWithCapture(new RealtimeScreenShareChannel(), {
+        ...REALTIME_CAPTURES_OFF, Screen: { Status: 'on', Stream: emptyStream('tab'), Surface: 'tab' },
+      });
+      f.componentRef.setInput('FloatingCall', true);
+      f.componentRef.setInput('AgentName', 'Sage');
+      sources$.next([{
+        SourceID: 'capture:screen', Label: 'Shared screen', Kind: 'screen', Enabled: true, Active: true, FramesSent: 1,
+      }]);
+      control.State$.next({ Available: true, Enabled: false, Message: '' });
+      await settle();
+      expect(query(f, '.floating-call-header')?.textContent).toContain('04:16');
+      expect(query(f, '.floating-call-header')?.textContent).toContain('Sage');
+      expect(query(f, '.hero__name')).toBeNull();
+      expect(query(f, '.source-picker')?.textContent).toContain('Shared screen');
+      expect(query(f, '.floating-dock')?.textContent).not.toContain('Share');
+      const permission = query(f, '.floating-share [role=switch]') as HTMLInputElement;
+      expect(permission.checked).toBe(false);
+      expect(control.SetEnabled).not.toHaveBeenCalled();
+      permission.click();
+      expect(control.SetEnabled).toHaveBeenCalledWith(true, expect.any(Event));
+      control.State$.next({ Available: true, Enabled: true, Message: 'Agent control is on.' });
+      click(f, restoreShare);
+      await settle();
+      expect(permission.checked).toBe(true);
+      click(f, minimizeShare);
+      await settle();
+      click(f, '.floating-call-header [aria-label=Minimize]');
+      expect(host.Collapse).toHaveBeenCalledOnce();
+      expect(calls).toEqual([]);
+      click(f, '.stop-sharing');
+      expect(control.Revoke).toHaveBeenCalledOnce();
+      expect(calls).toEqual(['StopScreenShare']);
+    });
 
     it('requests control only from a checkbox click and keeps revoke available through both minimizations', async () => {
       const { f, control, calls, captures$ } = await renderWithCapture(new RealtimeScreenShareChannel(), {

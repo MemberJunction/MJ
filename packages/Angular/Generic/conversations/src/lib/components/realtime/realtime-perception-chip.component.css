@@ -92,3 +92,47 @@
 .perception-chip__auto {
   margin-top: 8px;
 }
+
+.floating {
+  padding: 0;
+  position: static;
+}
+.source-picker {
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  text-align: start;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  min-height: 54px;
+  max-width: 100%;
+}
+.source-picker span { min-width: 0; }
+.source-picker b {
+  font-weight: 600;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-picker small { color: var(--mj-text-secondary); }
+.source-picker i:first-child { font-size: 16px; color: var(--mj-brand-primary); }
+.source-picker:hover b { text-decoration: underline; }
+.floating .perception-chip__panel {
+  left: 0;
+  right: 0;
+  max-width: none;
+  min-width: 0;
+  max-height: calc(100cqh - 190px);
+  overflow: auto;
+  box-sizing: border-box;
+}
+.floating .perception-chip__row { flex-wrap: wrap; gap: 6px; }
+.floating .perception-chip__status { flex-shrink: 1; }
+@container floating (max-width: 365px) {
+  .source-picker i:last-child { display: none; }
+}

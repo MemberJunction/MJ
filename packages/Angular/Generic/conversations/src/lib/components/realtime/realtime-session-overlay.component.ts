@@ -30,7 +30,8 @@ import {
   type RealtimeMicrophoneState,
   type INotetakerAudioTap,
 } from '@memberjunction/realtime-runtime';
-import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
@@ -225,6 +226,7 @@ export interface RealtimeAvatarCaption {
     RemoteBrowserSurfaceComponent,
     MJStorageMediaPlayerComponent,
     MJAlertComponent,
+    MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective,
     MJButtonDirective
   ],
   templateUrl: './realtime-session-overlay.component.html',
@@ -561,6 +563,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
   private realtime = inject(RealtimeSessionService);
+  /** Only the floating chat host uses the single-header call layout. */
+  @Input() FloatingCall = false;
+  public readonly FloatingHost = inject(FLOATING_CALL_HOST, { optional: true });
+  public SmallOrb = false;
+  public PreviewOpened = false;
+
   public readonly TabControl = inject(RealtimeTabControlService);
   private cdr = inject(ChangeDetectorRef);
 
@@ -1204,7 +1212,11 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public SetSharePreviewMinimized(minimized: boolean): void {
     const share = this.ScreenSharePip;
     if (!share) return;
-    share.Model.PreviewMinimized = minimized;
+    if (this.FloatingCall) {
+      this.PreviewOpened = !minimized;
+    } else {
+      share.Model.PreviewMinimized = minimized;
+    }
     afterNextRender(() => {
       const host: HTMLElement = this.hostRef.nativeElement;
       host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
@@ -1241,6 +1253,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** The captures changed: the composer follows them, and a share that is over no longer holds its panel. */
   private onCapturesChanged(states: RealtimeCaptureStates): void {
+    if (states.Screen.Status !== 'on') this.PreviewOpened = false;
     this.CaptureStates = states;
     if (!isCapturing(states.Screen)) {
       this.sharedPanelKey = null;
@@ -2070,7 +2083,11 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** App-bar Minimize: hide the call view (CSS) — the call stays fully live. */
   public OnMinimize(): void {
-    this.realtime.SetMinimized(true);
+    if (this.FloatingCall && this.FloatingHost) {
+      this.FloatingHost.Collapse();
+    } else {
+      this.realtime.SetMinimized(true);
+    }
     this.Minimized.emit();
     this.ControlInvoked.emit('minimize');
   }
@@ -2098,8 +2115,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Short first-person status line for the pure-audio hero. */
   public HeroStateLabel(state: RealtimeConnectionState): string {
     switch (state) {
-      case 'speaking': return `${this.AgentName} is speaking…`;
-      case 'thinking': return `${this.AgentName} is working…`;
+      case 'speaking': return this.FloatingCall ? 'Speaking' : `${this.AgentName} is speaking…`;
+      case 'thinking': return this.FloatingCall ? 'Working' : `${this.AgentName} is working…`;
       case 'listening': return 'Listening';
       case 'connecting': return 'Connecting…';
       case 'error': return this.CallEndLabel ?? 'Connection error';
