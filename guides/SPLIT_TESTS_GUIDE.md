@@ -1,5 +1,8 @@
 # Split Tests Guide
 
+> **Video walkthrough:** Watch the live 5-minute Web Studio demo — jump to **`02:17` (6-Arm Thompson Sampling Split Tests)** in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md#live-video-walkthrough-504-1080p) ([direct MP4](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)).
+
+
 MemberJunction Split Tests run controlled experiments across every surface MJ renders — public pages, emails, AI prompts, AI agents, checkout offers and guided tours — with one engine, one data model and one statistics pipeline. A split test assigns each subject (an anonymous visitor, a signed-in user, or any entity record) to a variant **stickily**, measures exposures and conversions from engagement events and communication activity, computes Bayesian and frequentist statistics, optionally shifts traffic with a multi-armed bandit, and automatically kills the whole test (serving control to non-holdout subjects) when a guardrail metric is breached.
 
 This guide covers the data model, `SplitTestEngine`, stratified audience partitioning with `MJ: Lists` write-back, signed cross-channel carryover (`?mj_stg=`), the statistics and bandit modules, flicker-free server-side rendering on public pages, the four Core Actions, and a production checklist. Package-level API detail lives in the [`@memberjunction/split-tests` README](../packages/SplitTests/README.md) and the [`@memberjunction/split-tests-client` README](../packages/SplitTestsClient/README.md).

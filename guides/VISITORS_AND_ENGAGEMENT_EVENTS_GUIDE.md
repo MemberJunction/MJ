@@ -1,5 +1,8 @@
 # Visitors and Engagement Events Guide
 
+> **Video walkthrough:** Watch the live 5-minute Web Studio demo — jump to **`03:03` (Visitors & Engagement Stream)** in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md#live-video-walkthrough-504-1080p) ([direct MP4](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)).
+
+
 How MemberJunction recognizes a browser across public pages, forms, checkouts and widgets without an account,
 records what that browser does, honors its privacy choices, and joins its anonymous history to a known person
 once they identify themselves. Read this before you embed the engagement beacon on a public site, before you
