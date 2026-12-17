@@ -80,6 +80,13 @@ export class LocalDevProvider extends BaseAuthProvider {
   }
 
   /**
+   * MJ mints local-dev tokens itself from a User record, so there is no outside account to bind.
+   */
+  ExtractSubject(_payload: JwtPayload): string | undefined {
+    return undefined;
+  }
+
+  /**
    * Extracts user identity from a local-dev JWT payload.
    */
   extractUserInfo(payload: JwtPayload): AuthUserInfo {

@@ -543,6 +543,7 @@ import { MJUserConnectedAccountBindingFormComponent } from "./Entities/MJUserCon
 import { MJUserConnectedAccountFormComponent } from "./Entities/MJUserConnectedAccount/mjuserconnectedaccount.form.component";
 import { MJUserConnectedAccountTokenFormComponent } from "./Entities/MJUserConnectedAccountToken/mjuserconnectedaccounttoken.form.component";
 import { MJUserConnectedAccountTypeFormComponent } from "./Entities/MJUserConnectedAccountType/mjuserconnectedaccounttype.form.component";
+import { MJUserExternalIdentityFormComponent } from "./Entities/MJUserExternalIdentity/mjuserexternalidentity.form.component";
 import { MJUserFavoriteFormComponent } from "./Entities/MJUserFavorite/mjuserfavorite.form.component";
 import { MJUserFormComponent } from "./Entities/MJUser/mjuser.form.component";
 import { MJUserNotificationFormComponent } from "./Entities/MJUserNotification/mjusernotification.form.component";
@@ -633,6 +634,7 @@ declarations: [
     MJMeetingParticipantFormComponent,
     MJNotetakerSessionParticipantFormComponent,
     MJUserConnectedAccountBindingFormComponent,
+    MJUserExternalIdentityFormComponent,
     MJVisitorFormComponent
 ],
 imports: [
