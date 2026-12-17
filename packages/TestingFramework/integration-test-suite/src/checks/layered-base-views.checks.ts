@@ -1,5 +1,5 @@
 /**
- * layered-base-views.checks.ts — the 'layered-base-views' bundle (LBV1–LBV6).
+ * layered-base-views.checks.ts — the 'layered-base-views' bundle (LBV1–LBV7).
  *
  * Proves the LAYERED base view arrangement against a live database, rather than against a
  * hand-built `EntityInfo`. When `Entity.GeneratedBaseViewName` is set, CodeGen writes its full
@@ -41,6 +41,10 @@
  *   LBV5 every inner-view column is inherited by the outer view
  *   LBV6 a CodeGen-generated column that is NOT a base-table column reaches the public surface,
  *        is registered as a virtual EntityField, and is queryable through RunView
+ *   LBV7 (PostgreSQL only) spRebindLayeredOuterView handles a quoted mixed-case inner view with a
+ *        non-g alias, preserves reloptions on the normal path, and on 42P16 CASCADE restores a
+ *        two-level dependent view chain, a dependent function, and non-PUBLIC grants without
+ *        leaking PUBLIC EXECUTE
  */
 import type { EntityInfo } from '@memberjunction/core';
 import { RunView } from '@memberjunction/core';
@@ -78,6 +82,7 @@ function requireLayered(ctx: IntegrationCheckContext): EntityInfo[] {
  */
 interface CatalogQueryProvider {
     PlatformKey?: string;
+    ConfigData?: { MJCoreSchemaName?: string };
     ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
@@ -323,6 +328,135 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
 
             Assert(proven > 0,
                 'no layered entity exposes a CodeGen-generated related-entity display field — the arrangement is in place but nothing proves it delivers a column the custom layer did not write itself');
+        }
+    },
+    {
+        Id: 'layered-base-views.LBV7',
+        Name: 'LBV7: PostgreSQL spRebindLayeredOuterView preserves quoted non-g alias, reloptions, transitive views, functions, and grants across 42P16',
+        Fn: async (ctx): Promise<void> => {
+            const access = catalogAccess(ctx);
+            if (!access || access.kind !== 'postgresql') {
+                SkipCheck('spRebindLayeredOuterView is PostgreSQL-only; SQL Server refreshes layered views via sp_refreshview.');
+            }
+            const privRows = await access!.run<{ can_create: boolean }>(
+                `SELECT pg_catalog.has_database_privilege(current_database(), 'CREATE') AS can_create`
+            );
+            if (!privRows[0]?.can_create) {
+                SkipCheck('PostgreSQL database login lacks CREATE privilege required to run the isolated LBV7 schema test.');
+            }
+            const roleRows = await access!.run<{ rolname: string }>(
+                `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('cdp_Developer', 'cdp_UI', 'cdp_Integration') ORDER BY rolname LIMIT 1`
+            );
+            const grantRole = roleRows[0]?.rolname;
+            if (!grantRole) {
+                SkipCheck('No cdp_Developer / cdp_UI / cdp_Integration role present to verify non-PUBLIC grant preservation.');
+            }
+
+            const rawCore = (ctx.Provider as unknown as CatalogQueryProvider).ConfigData?.MJCoreSchemaName || '__mj';
+            const coreSchema = rawCore.replace(/[^A-Za-z0-9_]/g, '') || '__mj';
+            const testSchema = `lbv7_rebind_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
+            const qCore = `"${coreSchema}"`;
+            const qSchema = `"${testSchema}"`;
+            const qRole = `"${grantRole!.replace(/"/g, '""')}"`;
+
+            try {
+                await access!.run(`
+                    CREATE SCHEMA ${qSchema};
+                    CREATE TABLE ${qSchema}."LbvItem" ("ID" uuid PRIMARY KEY, "Name" text NOT NULL);
+                    INSERT INTO ${qSchema}."LbvItem" VALUES ('11111111-1111-1111-1111-111111111111', 'Alice');
+
+                    CREATE VIEW ${qSchema}."vwLbvItemGenerated" AS
+                        SELECT i."ID", i."Name" FROM ${qSchema}."LbvItem" i;
+
+                    -- Mixed-case quoted inner view name with a non-'g' alias ('f') and multiline clause
+                    CREATE VIEW ${qSchema}."vwLbvItem" WITH (security_invoker = true, security_barrier = true) AS
+                        SELECT f.*, upper(f."Name") AS "UpperName"
+                        FROM ${qSchema}."vwLbvItemGenerated" AS f
+                        WHERE f."Name" IS NOT NULL;
+                    GRANT SELECT ON ${qSchema}."vwLbvItem" TO ${qRole};
+
+                    CREATE VIEW ${qSchema}."vwLbvDepth1" WITH (security_invoker = true) AS
+                        SELECT o."ID", o."UpperName" FROM ${qSchema}."vwLbvItem" o;
+                    GRANT SELECT ON ${qSchema}."vwLbvDepth1" TO ${qRole};
+
+                    CREATE VIEW ${qSchema}."vwLbvDepth2" AS
+                        SELECT d1."ID", d1."UpperName" FROM ${qSchema}."vwLbvDepth1" d1;
+                    GRANT SELECT ON ${qSchema}."vwLbvDepth2" TO ${qRole};
+
+                    CREATE FUNCTION ${qSchema}."fnLbvDepth2"(p_id uuid)
+                    RETURNS SETOF ${qSchema}."vwLbvDepth2"
+                    LANGUAGE plpgsql AS $fn_lbv$
+                    BEGIN
+                        RETURN QUERY SELECT * FROM ${qSchema}."vwLbvDepth2" WHERE "ID" = p_id;
+                    END;
+                    $fn_lbv$;
+                    REVOKE ALL ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) FROM PUBLIC;
+                    GRANT EXECUTE ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) TO ${qRole};
+                `);
+
+                // 1. No-op path: OID unchanged and reloptions preserved
+                const beforeNoop = await access!.run<{ oid: string }>(
+                    `SELECT c.oid::text AS oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${testSchema}' AND c.relname = 'vwLbvItem'`
+                );
+                await access!.run(
+                    `SELECT ${qCore}."spRebindLayeredOuterView"('${testSchema}', 'vwLbvItem', 'vwLbvItemGenerated')`
+                );
+                const afterNoop = await access!.run<{ oid: string; opts: string }>(
+                    `SELECT c.oid::text AS oid, coalesce(array_to_string(c.reloptions, ','), '') AS opts FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${testSchema}' AND c.relname = 'vwLbvItem'`
+                );
+                AssertEqual(afterNoop[0]?.oid, beforeNoop[0]?.oid, 'no-op rebind unexpectedly dropped and recreated vwLbvItem');
+                Assert(afterNoop[0]?.opts.includes('security_invoker=true') && afterNoop[0]?.opts.includes('security_barrier=true'),
+                    `no-op rebind cleared vwLbvItem reloptions: got '${afterNoop[0]?.opts}'`);
+
+                // 2. Force 42P16 by adding a column to the inner view (shifts UpperName from ordinal 3 to 4)
+                await access!.run(`
+                    ALTER TABLE ${qSchema}."LbvItem" ADD COLUMN "Extra" text;
+                    CREATE OR REPLACE VIEW ${qSchema}."vwLbvItemGenerated" AS
+                        SELECT i."ID", i."Name", i."Extra" FROM ${qSchema}."LbvItem" i;
+                    SELECT ${qCore}."spRebindLayeredOuterView"('${testSchema}', 'vwLbvItem', 'vwLbvItemGenerated');
+                `);
+
+                const cols = await access!.run<{ cols: string }>(
+                    `SELECT string_agg(a.attname, ',' ORDER BY a.attnum) AS cols FROM pg_catalog.pg_attribute a WHERE a.attrelid = '${qSchema}."vwLbvItem"'::regclass AND a.attnum > 0 AND NOT a.attisdropped`
+                );
+                AssertEqual(cols[0]?.cols, 'ID,Name,Extra,UpperName',
+                    `expected vwLbvItem columns ID,Name,Extra,UpperName after rebind (quoted non-g alias), got '${cols[0]?.cols}'`);
+
+                const checks = await access!.run<{
+                    outer_opts: string;
+                    d1_opts: string;
+                    d2_exists: boolean;
+                    fn_val: string;
+                    outer_role: boolean;
+                    d1_role: boolean;
+                    d2_role: boolean;
+                    fn_role: boolean;
+                    fn_public: boolean;
+                }>(`
+                    SELECT
+                        coalesce((SELECT array_to_string(reloptions, ',') FROM pg_catalog.pg_class WHERE oid = '${qSchema}."vwLbvItem"'::regclass), '') AS outer_opts,
+                        coalesce((SELECT array_to_string(reloptions, ',') FROM pg_catalog.pg_class WHERE oid = '${qSchema}."vwLbvDepth1"'::regclass), '') AS d1_opts,
+                        to_regclass('${qSchema}."vwLbvDepth2"') IS NOT NULL AS d2_exists,
+                        (SELECT "UpperName" FROM ${qSchema}."fnLbvDepth2"('11111111-1111-1111-1111-111111111111')) AS fn_val,
+                        has_table_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."vwLbvItem"', 'SELECT') AS outer_role,
+                        has_table_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."vwLbvDepth1"', 'SELECT') AS d1_role,
+                        has_table_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."vwLbvDepth2"', 'SELECT') AS d2_role,
+                        has_function_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_role,
+                        has_function_privilege('public', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_public
+                `);
+                const r = checks[0];
+                Assert(r.outer_opts.includes('security_invoker=true') && r.outer_opts.includes('security_barrier=true'), `outer reloptions lost: '${r.outer_opts}'`);
+                Assert(r.d1_opts.includes('security_invoker=true'), `depth-1 reloptions lost: '${r.d1_opts}'`);
+                Assert(r.d2_exists, 'depth-2 dependent view vwLbvDepth2 was not restored');
+                AssertEqual(r.fn_val, 'ALICE', `dependent function fnLbvDepth2 returned unexpected value '${r.fn_val}'`);
+                Assert(r.outer_role && r.d1_role && r.d2_role, `SELECT grant to ${grantRole} was not preserved on all views`);
+                Assert(r.fn_role, `EXECUTE grant to ${grantRole} was not preserved on fnLbvDepth2`);
+                Assert(!r.fn_public, 'fnLbvDepth2 leaked EXECUTE privilege to PUBLIC after restore');
+
+                console.log(`      → spRebindLayeredOuterView preserved quoted non-g alias, reloptions, 2-level views, fnLbvDepth2, and ${grantRole} grants (no PUBLIC leak)`);
+            } finally {
+                await access!.run(`DROP SCHEMA IF EXISTS ${qSchema} CASCADE`);
+            }
         }
     }
 ];

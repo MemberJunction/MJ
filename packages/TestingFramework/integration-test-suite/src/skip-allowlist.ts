@@ -124,6 +124,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Needs a database login with VIEW DEFINITION (db_owner/sa) to read catalog definitions; a least-privilege login cannot.'
     },
     {
+        CheckId: 'layered-base-views.LBV7',
+        Gate: 'not-applicable',
+        Reason: 'spRebindLayeredOuterView is PostgreSQL-only (or requires CREATE database privilege and a cdp_* role to verify non-PUBLIC grants); SQL Server refreshes layered views via sp_refreshview.'
+    },
+    {
         CheckId: 'ai-vendor-effort.AVE1',
         Gate: 'credentials',
         Reason: 'Calls real models: needs a credential for an effort-capable model (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>).'
