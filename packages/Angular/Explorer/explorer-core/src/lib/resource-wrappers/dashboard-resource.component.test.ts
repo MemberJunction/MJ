@@ -60,6 +60,7 @@ const doubles = vi.hoisted(() => ({
   artifactTypes: { Config: vi.fn(async () => undefined) },
   userInfo: { GetSetting: vi.fn((_key: string): string | undefined => undefined), SetSettingDebounced: vi.fn() },
   resolveAgent: vi.fn(async () => ({ ID: 'agent-dashboards', Name: 'Dashboards Expert' })),
+  isDashboardAuthorized: vi.fn(() => true),
   componentMeta: new Map<Function, { template?: string }>(),
 }));
 
@@ -117,6 +118,10 @@ vi.mock('@memberjunction/ng-shared', async () => ({
 
 vi.mock('@memberjunction/ng-notifications', () => ({
   MJNotificationService: { Instance: { CreateSimpleNotification: doubles.notify } },
+}));
+
+vi.mock('../guards/dashboard-authorization', () => ({
+  IsDashboardAuthorized: doubles.isDashboardAuthorized,
 }));
 
 vi.mock('@memberjunction/ng-conversations', () => ({
@@ -1671,5 +1676,18 @@ describe('DashboardResource AI pane', () => {
 
     await vi.waitFor(() => expect(LogError).toHaveBeenCalledWith('Dashboard tab: could not open Queries: no such nav item'));
     expect(openNavItem).toHaveBeenCalledExactlyOnceWith('Queries', undefined, undefined, { queryParams: undefined });
+  });
+
+  it('refuses to load a dashboard when the authorization guard denies access', async () => {
+    doubles.isDashboardAuthorized.mockReturnValueOnce(false);
+    const { resource, internals } = await configTab({ editor: null });
+    const notifyLoadComplete = vi.spyOn(resource as unknown as { NotifyLoadComplete(): void }, 'NotifyLoadComplete');
+    internals['Data'] = { ResourceRecordID: 'dash-config', Configuration: {} };
+
+    await (resource as unknown as { loadDashboard(): Promise<void> }).loadDashboard();
+
+    expect(resource.errorMessage).toBe('You do not have permission to view this dashboard.');
+    expect(resource.ConfigDashboardId).toBeNull();
+    expect(notifyLoadComplete).toHaveBeenCalledTimes(1);
   });
 });
