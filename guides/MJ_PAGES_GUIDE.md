@@ -12,6 +12,34 @@ pages on a custom domain, or change anything in the publish path. For how Pages 
 edge, visitor telemetry and deployment, read the
 [Public-Facing Architecture Guide](./PUBLIC_FACING_ARCHITECTURE_GUIDE.md).
 
+## Live Video Walkthrough (5:04, 1080p)
+
+Watch a full narrated, 100% live walkthrough of **MemberJunction Web Studio** running on MJ Explorer and `PagesEdgeRouter` SSR — covering all four core primitives, native drop-in Open App widgets (`MJ Form` and `Orders Checkout`), custom entity forms, Home Dashboard widgets, how `bizapps-marketing` layers on top, and how six other Open App families reuse these primitives.
+
+[![Watch MemberJunction Web Studio Live Demo (5:04, 1080p)](./assets/web-studio/web-studio-demo-poster.png)](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)
+
+> **Watch / Download:** [MemberJunction-Web-Studio-Demo.mp4 (1080p, 43 MB)](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4) · [WebVTT Captions](./assets/web-studio/web-studio-demo.vtt) ([CDN copy](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.vtt))  
+> *(Hosted as a non-latest GitHub release asset to keep git clones lean.)*
+
+| Time | Chapter |
+|---|---|
+| `00:00` | MemberJunction Web Studio — Core Digital Experience Primitives |
+| `00:18` | Brand Kits & Custom Entity Form |
+| `00:53` | Pages Composer & `MJ: Page Widget Types` Registry (`MJ Form` & `Orders Checkout`) |
+| `01:40` | Live Public SSR Page — Hydrated Form & Checkout |
+| `02:17` | Split Tests — 6-Arm Thompson Sampling & Custom Entity Form |
+| `03:03` | Visitors — Live Engagement Stream & Inspector |
+| `03:27` | Drop-In Home Dashboard Widgets |
+| `03:48` | How `bizapps-marketing` Layers Over Web Studio |
+| `04:24` | Downstream Open App Reuse & Closing |
+
+<details>
+<summary>Preview all 12 demo keyframes (4×3 contact sheet)</summary>
+
+![MemberJunction Web Studio Demo Keyframes](./assets/web-studio/web-studio-demo-contact-sheet.png)
+
+</details>
+
 | Package | Layer | Role |
 |---|---|---|
 | `@memberjunction/public-pages-core` (`packages/PublicPagesCore/`) | L0 runtime | Zero-dependency page AST, validation, sanitization, block registry, brand CSS, SSR renderer, CSP, path helpers. Runs on the server, in the browser and in tests |
@@ -833,7 +861,19 @@ Hidden fields reach `PublicTrackingContext` only when their names are in the end
 
 ![Web Studio Pages composer in MJ Explorer](./assets/web-studio/web-studio-pages-composer.png)
 
-*The **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, `Visitors`) in MJ Explorer showing `Summit 2027 Landing` — page list rail, 7-block spec editor, variant selector, validation summary, and sandboxed live preview.*
+*The **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, `Visitors`) in MJ Explorer showing `Summit 2027 Landing` — resizable/collapsible page list rail, 7-block spec editor, variant selector, validation summary, and resizable sandboxed live preview.*
+
+![Web Studio Pages composer with MJ Form interactive widget block configured](./assets/page-widget-types/01-pages-composer-mj-form-widget.png)
+
+*Configuring an `MJ Form` widget block inside `<mj-pages-workspace>` using the `MJ: Page Widget Types` registry.*
+
+![Web Studio Pages composer with Orders Checkout interactive widget block configured](./assets/page-widget-types/02-pages-composer-orders-checkout-widget.png)
+
+*Configuring an `Orders Checkout` widget block alongside live sanitized HTML preview.*
+
+![Live SSR Public Page with hydrated MJ Form and Orders Checkout widget islands](./assets/page-widget-types/03-ssr-live-form-and-checkout-widgets.png)
+
+*Server-rendered public page served by `PagesEdgeRouter` with live hydrated `MJ Form` and `Orders Checkout` islands under per-request nonce CSP.*
 
 The composer is a set of Generic Angular widgets that never navigate and never import
 `@angular/router`; they read and write only through their `Provider` input and announce intent

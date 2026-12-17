@@ -4,7 +4,7 @@
     <div meta>
       <mj-stat-badge data-testid="vs-live" [Icon]="IsPaused ? 'fa-solid fa-pause' : 'fa-solid fa-circle'"
         [Label]="IsPaused ? 'Paused' : 'Live · newest first'" [Variant]="IsPaused ? 'warning' : 'success'" />
-      <mj-stat-badge data-testid="vs-count" [Count]="FilteredRows.length" [Total]="AllRows.length" Label="events" />
+      <mj-stat-badge data-testid="vs-count" [Count]="TotalFilteredCount" [Total]="Kpis.EventCount" Label="events" />
     </div>
     <div actions>
       <button mjButton Variant="secondary" Size="sm" data-testid="vs-pause" (click)="ToggleStreamPause()">
@@ -14,7 +14,7 @@
           <i class="fa-solid fa-pause" aria-hidden="true"></i> Pause stream
         }
       </button>
-      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="RefreshData()"></mj-refresh-button>
     </div>
     <div toolbar>
       <mj-page-search Placeholder="Search visitors, events, pages, variants..." [Value]="Filters.SearchText" (ValueChange)="OnSearch($event)" />
@@ -26,13 +26,22 @@
   </mj-page-header>
 
   <mj-page-body>
-    @if (IsLoading && AllRows.length === 0 && Visitors.length === 0) {
+    @if (IsLoading && !HasLoaded) {
       <mj-loading text="Loading visitors..."></mj-loading>
-    } @else if (ErrorMessage) {
+    } @else if (ErrorMessage && !HasLoaded) {
       <mj-empty-state Variant="error" Icon="fa-solid fa-triangle-exclamation" Title="Visitors could not be loaded" [Message]="ErrorMessage"
-        ActionText="Retry" ActionIcon="fa-solid fa-rotate" (Action)="LoadData()" />
+        ActionText="Retry" ActionIcon="fa-solid fa-rotate" (Action)="RefreshData()" />
     } @else {
       <div class="vs-body">
+        @if (ErrorMessage) {
+          <div class="vs-alert" role="alert" data-testid="vs-load-error">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span class="vs-alert-text">{{ ErrorMessage }}</span>
+            <button mjButton Variant="secondary" Size="sm" (click)="RefreshData()">
+              <i class="fa-solid fa-rotate" aria-hidden="true"></i> Retry
+            </button>
+          </div>
+        }
         <div class="vs-kpis" data-testid="vs-kpis">
           <div class="vs-kpi">
             <span class="vs-kpi-label">Visitors</span>
@@ -56,19 +65,40 @@
           </div>
         </div>
 
-        <div class="vs-main">
-          <section class="vs-card vs-stream-card" data-testid="vs-stream-card">
-            <header class="vs-card-header">
-              <div>
+        <div class="vs-main" #vsMain data-testid="vs-main" [class.vs-main--inspector-collapsed]="InspectorCollapsed"
+          [class.vs-main--resizing]="IsResizingInspector" [style.--vs-inspector-width]="InspectorWidthPx + 'px'">
+          <section class="vs-card vs-stream-card" data-testid="vs-stream-card" [class.vs-stream-card--loading]="IsLoadingPage" [attr.aria-busy]="IsLoadingPage">
+            <header class="vs-card-header vs-stream-header">
+              <div class="vs-card-heading">
                 <h3 class="vs-card-title">Engagement stream</h3>
                 <p class="vs-card-subtitle">MJ: Engagement Events · click a row to inspect the visitor</p>
               </div>
-              @if (LastRefreshedAt) {
-                <span class="vs-refreshed">Updated {{ LastRefreshedAt | date: 'shortTime' }}</span>
-              }
+              <div class="vs-card-header-actions">
+                @if (LastRefreshedAt) {
+                  <span class="vs-refreshed">Updated {{ LastRefreshedAt | date: 'shortTime' }}</span>
+                }
+                <button mjButton Variant="secondary" Size="sm" data-testid="vs-inspector-toggle"
+                  [attr.aria-controls]="InspectorCollapsed ? null : InspectorElementId"
+                  [attr.aria-expanded]="!InspectorCollapsed" (click)="ToggleInspector()">
+                  @if (InspectorCollapsed) {
+                    <i class="fa-solid fa-table-columns" aria-hidden="true"></i> Show profile
+                  } @else {
+                    <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i> Hide profile
+                  }
+                </button>
+              </div>
             </header>
-            @if (FilteredRows.length > 0) {
-              <div class="vs-table-wrap">
+            @if (PageErrorMessage) {
+              <div class="vs-alert" role="alert" data-testid="vs-page-error">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span class="vs-alert-text">{{ PageErrorMessage }}</span>
+                <button mjButton Variant="secondary" Size="sm" data-testid="vs-page-retry" [disabled]="IsLoading || IsLoadingPage" (click)="RetryStreamPage()">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i> Retry
+                </button>
+              </div>
+            }
+            @if (Rows.length > 0) {
+              <div class="vs-table-wrap" #vsTableWrap>
                 <table class="vs-table" data-testid="vs-stream">
                   <thead>
                     <tr>
@@ -83,9 +113,10 @@
                     </tr>
                   </thead>
                   <tbody>
-                    @for (r of FilteredRows; track r.EventID) {
-                      <tr data-testid="vs-row" tabindex="0" [class.vs-row--machine]="r.Traffic === 'Machine'" [class.vs-row--selected]="IsSelected(r)"
-                        [attr.aria-selected]="IsSelected(r)" (click)="SelectRow(r)" (keydown.enter)="SelectRow(r)">
+                    @for (r of Rows; track r.EventID) {
+                      <tr data-testid="vs-row" [attr.tabindex]="r.VisitorID ? 0 : null" [class.vs-row--machine]="r.Traffic === 'Machine'"
+                        [class.vs-row--selected]="IsSelected(r)" [class.vs-row--selectable]="!!r.VisitorID"
+                        [attr.aria-selected]="r.VisitorID ? IsSelected(r) : null" (click)="SelectRow(r)" (keydown.enter)="SelectRow(r)">
                         <td class="vs-nowrap vs-muted">{{ r.OccurredAt | date: 'MMM d, h:mm a' }}</td>
                         <td class="vs-strong">{{ r.VisitorName }}</td>
                         <td><span class="vs-identity" [attr.data-identity]="IdentityClass(r.Identity)">{{ r.Identity }}</span></td>
@@ -106,13 +137,35 @@
                 </table>
               </div>
             } @else {
-              <mj-empty-state Size="compact" [Variant]="AllRows.length > 0 ? 'no-results' : 'empty'" Icon="fa-solid fa-wave-square"
-                [Title]="AllRows.length > 0 ? 'No events match' : 'No engagement yet'"
-                [Message]="AllRows.length > 0 ? 'Clear the search or filters to see the full stream.' : 'Events appear here as visitors view pages, submit forms and convert.'" />
+              <mj-empty-state Size="compact" [Variant]="Kpis.EventCount > 0 ? 'no-results' : 'empty'" Icon="fa-solid fa-wave-square"
+                [Title]="Kpis.EventCount > 0 ? 'No events match' : 'No engagement yet'"
+                [Message]="Kpis.EventCount > 0 ? 'Clear the search or filters to see the full stream.' : 'Events appear here as visitors view pages, submit forms and convert.'" />
+            }
+            @if (TotalFilteredCount > 0) {
+              <nav class="vs-pagination" data-testid="vs-pagination" aria-label="Engagement stream pages">
+                <span class="vs-pagination-summary" data-testid="vs-pagination-summary" aria-live="polite">Showing {{ PageRangeStart | number }}–{{ PageRangeEnd | number }} of {{ TotalFilteredCount | number }} events</span>
+                <div class="vs-pagination-actions">
+                  <button mjButton Variant="secondary" Size="sm" data-testid="vs-page-prev" aria-label="Previous page"
+                    [disabled]="!HasPreviousPage || IsLoading || IsLoadingPage" (click)="PreviousPage()">
+                    <i class="fa-solid fa-chevron-left" aria-hidden="true"></i> Previous
+                  </button>
+                  <span class="vs-pagination-page" data-testid="vs-page-indicator">Page {{ CurrentPage + 1 | number }} of {{ TotalPages | number }}</span>
+                  <button mjButton Variant="secondary" Size="sm" data-testid="vs-page-next" aria-label="Next page"
+                    [disabled]="!HasNextPage || IsLoading || IsLoadingPage" (click)="NextPage()">
+                    Next <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+                  </button>
+                </div>
+              </nav>
             }
           </section>
 
-          <section class="vs-card vs-inspector" data-testid="vs-inspector">
+          @if (!InspectorCollapsed) {
+          <div class="vs-splitter" data-testid="vs-splitter" role="separator" aria-orientation="vertical" tabindex="0"
+            aria-label="Resize visitor profile panel" [attr.aria-controls]="InspectorElementId"
+            [attr.aria-valuenow]="InspectorWidthPx" [attr.aria-valuemin]="MinInspectorWidthPx" [attr.aria-valuemax]="MaxInspectorWidthPx"
+            (pointerdown)="OnSplitterPointerDown($event)" (keydown)="OnSplitterKeydown($event)" (dblclick)="ResetInspectorWidth()"></div>
+
+          <section class="vs-card vs-inspector" [id]="InspectorElementId" data-testid="vs-inspector">
             <header class="vs-card-header">
               <div>
                 <h3 class="vs-card-title">Visitor profile &amp; consent</h3>
@@ -126,7 +179,7 @@
                 <div class="vs-bar-row">
                   <span class="vs-bar-label">{{ b.Label }}</span>
                   <span class="vs-bar"><span class="vs-bar-fill" [attr.data-identity]="IdentityClass(b.Label)" [style.width.%]="BreakdownWidth(b.Count, Kpis.VisitorCount)"></span></span>
-                  <span class="vs-bar-count">{{ b.Count }}</span>
+                  <span class="vs-bar-count">{{ b.Count | number }}</span>
                 </div>
               }
             </div>
@@ -136,13 +189,22 @@
                 <div class="vs-bar-row">
                   <span class="vs-bar-label">{{ b.Label }}</span>
                   <span class="vs-bar"><span class="vs-bar-fill vs-bar-fill--consent" [attr.data-consent]="b.Label" [style.width.%]="BreakdownWidth(b.Count, Kpis.VisitorCount)"></span></span>
-                  <span class="vs-bar-count">{{ b.Count }}</span>
+                  <span class="vs-bar-count">{{ b.Count | number }}</span>
                 </div>
               }
             </div>
 
-            @if (Inspected) {
-              <div class="vs-profile" data-testid="vs-profile">
+            @if (InspectorError) {
+              <div class="vs-alert" role="alert" data-testid="vs-inspector-error">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span class="vs-alert-text">{{ InspectorError }}</span>
+                <button mjButton Variant="secondary" Size="sm" data-testid="vs-inspector-retry" (click)="RetryInspector()">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i> Retry
+                </button>
+              </div>
+            }
+            @if (Inspected && InspectedMatchesSelection) {
+              <div class="vs-profile" data-testid="vs-profile" [attr.aria-busy]="IsLoadingInspector">
                 <div class="vs-profile-head">
                   <span class="vs-avatar" aria-hidden="true"><i class="fa-solid fa-user"></i></span>
                   <div>
@@ -162,7 +224,7 @@
                   <dt>Last seen</dt>
                   <dd>{{ Inspected.Visitor.LastSeenAt | date: 'MMM d, y, h:mm a' }}</dd>
                   <dt>Events</dt>
-                  <dd>{{ Inspected.EventCount }}</dd>
+                  <dd>{{ Inspected.EventCount | number }}</dd>
                 </dl>
                 <div class="vs-touches">
                   @for (touch of Inspected.Touches; track touch.Label) {
@@ -178,10 +240,13 @@
                   }
                 </div>
               </div>
-            } @else {
+            } @else if (IsLoadingInspector) {
+              <mj-loading data-testid="vs-inspector-loading" text="Loading visitor..." size="small"></mj-loading>
+            } @else if (!InspectorError) {
               <mj-empty-state Size="compact" Icon="fa-solid fa-user" Title="No visitor selected" Message="Click a stream row to inspect that visitor." />
             }
           </section>
+          }
         </div>
       </div>
     }

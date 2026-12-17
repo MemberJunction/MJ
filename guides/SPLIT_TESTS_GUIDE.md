@@ -1,5 +1,8 @@
 # Split Tests Guide
 
+> **Video walkthrough:** Watch the live 5-minute Web Studio demo — jump to **`02:17` (6-Arm Thompson Sampling Split Tests)** in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md#live-video-walkthrough-504-1080p) ([direct MP4](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)).
+
+
 MemberJunction Split Tests run controlled experiments across every surface MJ renders — public pages, emails, AI prompts, AI agents, checkout offers and guided tours — with one engine, one data model and one statistics pipeline. A split test assigns each subject (an anonymous visitor, a signed-in user, or any entity record) to a variant **stickily**, measures exposures and conversions from engagement events and communication activity, computes Bayesian and frequentist statistics, optionally shifts traffic with a multi-armed bandit, and automatically kills the whole test (serving control to non-holdout subjects) when a guardrail metric is breached.
 
 This guide covers the data model, `SplitTestEngine`, stratified audience partitioning with `MJ: Lists` write-back, signed cross-channel carryover (`?mj_stg=`), the statistics and bandit modules, flicker-free server-side rendering on public pages, the four Core Actions, and a production checklist. Package-level API detail lives in the [`@memberjunction/split-tests` README](../packages/SplitTests/README.md) and the [`@memberjunction/split-tests-client` README](../packages/SplitTestsClient/README.md).
@@ -7,6 +10,14 @@ This guide covers the data model, `SplitTestEngine`, stratified audience partiti
 ![Web Studio Split Tests view for Summit 2027 Hero CTA: Control A vs Treatment B with Bayesian win probability, cumulative conversion rate chart, posterior intervals, and guardrail status](./assets/web-studio/web-studio-split-tests.png)
 
 *MJ Explorer **Web Studio → Split Tests** (`SplitTestsResource`) displaying live database results for `Summit 2027 Hero CTA` — Control `A` vs Treatment `B`, per-arm sample counts, Bayesian `P(B beats A)`, Beta-Binomial 95% credible intervals, cumulative conversion rate over time, and `Healthy` guardrail goals.*
+
+![Web Studio Split Tests 6-arm Thompson Sampling experiment rendered on a 2400x1080 ultrawide display with 1:1 responsive SVG charts](./assets/web-studio-home-widgets/01-split-tests-ultrawide-2400.png)
+
+*6-arm (`A`–`F`) Thompson Sampling experiment on a `2400×1080` ultrawide monitor — `<mj-split-test-analytics>` measures its containers via `ResizeObserver` and renders 1:1 pixel-matched SVGs so text stays crisp (`10–12px`) and all 6 arms stay legible above the fold.*
+
+![Custom MJ: Split Tests Entity Form displaying embedded live Bayesian analytics and Variants table](./assets/web-studio-forms/02-split-test-entity-form-6-arm.png)
+
+*The custom `MJ: Split Tests` Entity Form reusing the same `<mj-split-test-analytics>` L2 widget with container-query compact table and chart layouts.*
 
 ---
 
