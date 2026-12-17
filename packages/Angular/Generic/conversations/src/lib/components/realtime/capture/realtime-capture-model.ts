@@ -46,6 +46,8 @@ export interface RealtimeCaptureChange {
  * reports that as a failed capture.
  */
 export class RealtimeCaptureModel {
+  /** Local presentation state follows this share across overlay remounts. It never changes the stream or exposure. */
+  public PreviewMinimized = false;
   private reason: string | null = null;
   private capture: RealtimeCaptureState = { Status: 'off' };
   private agentCanSee = false;
@@ -106,6 +108,9 @@ export class RealtimeCaptureModel {
    */
   public FollowCapture(capture: RealtimeCaptureState): void {
     const was = this.capture;
+    if (capture.Status !== 'on' || capture.Stream !== was.Stream) {
+      this.PreviewMinimized = false;
+    }
     this.capture = capture;
     if (capture.Status === 'on') {
       this.reason = null;

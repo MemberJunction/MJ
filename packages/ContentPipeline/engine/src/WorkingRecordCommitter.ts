@@ -9,7 +9,7 @@ import { BaseEntity, CompositeKey, IMetadataProvider, LogError, LogStatus, RunVi
 import { KnowledgeHubMetadataEngine, MJContentSourceEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { FieldConfidenceMap, PipelineStageRequest, RetryBackoff, RetryDelayMs, WellKnownField, WorkingRecord } from '@memberjunction/content-pipeline-base';
-import { FieldMapping, GetEntityFieldMap, GetEntityName, GetStatusFields } from './EntityFieldMap.js';
+import { FieldMapping, GetEntityFieldMap, GetEntityName, GetStatusFields, IsOptionalStatusField } from './EntityFieldMap.js';
 import { LookupNames } from './LookupNames.js';
 import { WhereEqual } from './Filters.js';
 import { BASE_ITEM_ENTITY, ItemEntityResolver } from './ItemEntityResolver.js';
@@ -46,11 +46,13 @@ const FRAMEWORK_OWNED_COLUMNS: ReadonlySet<string> = new Set([
     'TaggingStatus',
     'SegmentationStatus',
     'EmbeddingStatus',
+    'SummaryStatus',
     'DeleteStatus',
     'LastExtractedAt',
     'LastTaggedAt',
     'LastSegmentedAt',
     'LastEmbeddedAt',
+    'LastSummarizedAt',
     'LastDiscoveredAt',
     'LastSyncedAt',
     'VectorRecordID',
@@ -648,7 +650,9 @@ export class WorkingRecordCommitter {
     /** Put every later stage back to Pending — flat, so it never relies on an intermediate stage running. */
     private resetDownstream(child: WorkingRecord, entityObject: BaseEntity, statusField: string): string[] {
         const fields = GetStatusFields(child.Entity);
-        const later = fields.slice(fields.indexOf(statusField) + 1);
+        const later = fields
+            .slice(fields.indexOf(statusField) + 1)
+            .filter((f) => !IsOptionalStatusField(f) || this.readColumn(entityObject, f) != null);
         // New content is a fresh start: a wait left by an earlier Retry no longer applies.
         return [...this.applyValues(entityObject, Object.fromEntries(later.map((f) => [f, 'Pending']))), ...this.clearRetrySchedule(entityObject)];
     }
@@ -1010,6 +1014,9 @@ export class WorkingRecordCommitter {
                 return false;
             }
             const current = this.readColumn(entityObject, f);
+            if (IsOptionalStatusField(f)) {
+                return current === 'Pending';
+            }
             return current === 'Pending' || current == null;
         });
         written.push(...this.applyValues(entityObject, Object.fromEntries(pending.map((f) => [f, 'Skipped']))));

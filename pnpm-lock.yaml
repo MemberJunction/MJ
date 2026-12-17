@@ -2150,6 +2150,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.5
         version: link:../../Core
+      '@memberjunction/ai-gemini-live-protocol':
+        specifier: 6.3.0-edge.5
+        version: link:../GeminiLiveProtocol
       '@memberjunction/global':
         specifier: 6.3.0-edge.5
         version: link:../../../MJGlobal
@@ -2163,6 +2166,19 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/AI/Providers/GeminiLiveProtocol:
+    dependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.5
+        version: link:../../Core
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/AI/Providers/Groq:
     dependencies:
@@ -2393,6 +2409,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.5
         version: link:../../Core
+      '@memberjunction/ai-openai-live-protocol':
+        specifier: 6.3.0-edge.5
+        version: link:../OpenAILiveProtocol
       '@memberjunction/global':
         specifier: 6.3.0-edge.5
         version: link:../../../MJGlobal
@@ -2409,6 +2428,19 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/AI/Providers/OpenAILiveProtocol:
+    dependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.5
+        version: link:../../Core
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/AI/Providers/OpenRouter:
     dependencies:
@@ -3026,6 +3058,12 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.5
         version: link:../Core
+      '@memberjunction/ai-gemini-live-protocol':
+        specifier: 6.3.0-edge.5
+        version: link:../Providers/GeminiLiveProtocol
+      '@memberjunction/ai-openai-live-protocol':
+        specifier: 6.3.0-edge.5
+        version: link:../Providers/OpenAILiveProtocol
       '@memberjunction/global':
         specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
@@ -4293,6 +4331,9 @@ importers:
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.5
         version: link:../../ContentAutotagging
+      '@memberjunction/content-pipeline-base':
+        specifier: 6.3.0-edge.5
+        version: link:../../ContentPipeline/base
       '@memberjunction/core':
         specifier: 6.3.0-edge.5
         version: link:../../MJCore
@@ -12342,6 +12383,9 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.5
+        version: link:../../UnitTesting
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
@@ -12713,6 +12757,9 @@ importers:
         specifier: ^1.1.4
         version: 1.1.4
     devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.5
+        version: link:../UnitTesting
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11

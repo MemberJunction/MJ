@@ -99,6 +99,12 @@ Pure (no DOM, no Node APIs), so the browser and the meeting bot read avatar piec
 - **Meeting attributes**: `realtimeAgentVision.ts` (`mj.agentCanSee` and `mj.agentWatches`: `AllowsAgentVision`, `IsAgentWatching`, `AgentVisionAttributes`, `AgentWatchesAttributes`; only `'true'` counts as consent) and `realtimeAgentAvatar.ts` (`REALTIME_AGENT_AVATAR_TRACK_NAME`, the `agent-avatar` camera track a meeting bot shows the avatar on, and `mj.agentAvatar`: `AgentAvatarAttributes`, `AgentAvatarAudioOnlyAttributes`, `ReadAgentAvatarAttribute`).
 - **Resumption** (`realtimeSessionResumption.ts`): `RealtimeSessionResumption` moves a session to a new connection with the provider's handle when the provider says the connection is ending or it drops, with retries and a deadline.
 
+### Realtime event processing
+
+`BaseRealtimeEventProcessor<TFrame, TResult>` owns the state shared by realtime adapters. A driver creates one processor per logical call and feeds it frames through `Receive`. The provider subclass chooses the stream IDs and the boundaries at which speech becomes final. Starting a stream leaves every other stream open. Use `Flush()` at the last speech boundary and `Reset()` before reusing a processor for a different call.
+
+The protected helpers emit incremental transcript fragments and a single complete final per stream, track tool calls by ID, and convert cumulative usage counters to increments. Use the total for elapsed time and increments for token counts. Providers that already deliver per-response token counts can pass them through. The driver owns the connection, microphone, playback, and credentials.
+
 ### MJAPI's realtime proxy and relay (`realtimeProxyRegistry.ts`)
 
 `RealtimeProxyRegistry` (a `BaseSingleton`) is the shared state between a provider driver that mints and MJAPI, which serves:

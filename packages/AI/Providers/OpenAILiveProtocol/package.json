@@ -1,0 +1,30 @@
+{
+  "name": "@memberjunction/ai-openai-live-protocol",
+  "type": "module",
+  "version": "6.3.0-edge.5",
+  "description": "Browser-safe OpenAI GPT Live event processing for MemberJunction realtime sessions.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "sideEffects": false,
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "dependencies": {
+    "@memberjunction/ai": "6.3.0-edge.5"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

@@ -64,6 +64,9 @@ import {
     FormatAIReviewStatusLabel,
     IsDecisionOverrulingAI,
     ParseCanonReviewBrief,
+    BuildProvenanceSnippet,
+    DescribeEvidenceMatch,
+    ParseEvidenceHighlight,
     SortReviewQueueByImpact,
     type CanonReviewQueueViewItem,
 } from '../canon-review-queue.helpers';
@@ -198,6 +201,55 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
         vi.clearAllMocks();
         mockConfirmDelete.mockResolvedValue(true);
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(makeUser('00000000-0000-4000-8000-000000000000'));
+    });
+
+    describe('Evidence highlights in review briefs', () => {
+        it('parses a located evidence passage and keeps context around the quote', () => {
+            const brief = ParseCanonReviewBrief(
+                JSON.stringify({
+                    WhatIsProposed: { Title: 'Grace Period', Claim: '60 days' },
+                    EvidenceLinks: [
+                        {
+                            SourceEntityName: 'MJ: Content Item Chunks',
+                            SourceRecordID: 'chunk-1',
+                            Label: 'Bylaws',
+                            Excerpt: 'Renewals are processed monthly.',
+                            Highlight: { Status: 'Exact', Quote: 'renew up to 60 days', Before: 'Members may ', Match: 'renew up to 60 days', After: ' after expiry.' },
+                        },
+                        { SourceEntityName: 'MJ: Content Item Chunks', SourceRecordID: 'chunk-2', Label: 'Old', Excerpt: 'No evidence recorded' },
+                    ],
+                }),
+                { Claim: '60 days' },
+            );
+            expect(brief.EvidenceLinks[0].Highlight?.Match).toBe('renew up to 60 days');
+            expect(brief.EvidenceLinks[0].Highlight?.Before).toBe('Members may ');
+            expect(brief.EvidenceLinks[1].Highlight).toBeNull();
+        });
+
+        it('drops a highlight without a match and labels each match kind for reviewers', () => {
+            expect(ParseEvidenceHighlight({ Status: 'Exact', Match: '   ' })).toBeNull();
+            expect(ParseEvidenceHighlight(null)).toBeNull();
+            expect(DescribeEvidenceMatch('Exact')).toContain('verbatim');
+            expect(DescribeEvidenceMatch('Fuzzy')).toContain('Close match');
+        });
+
+        it('shows the located passage ONLY when readable chunk text is supplied, and falls back to chunk reference when unreadable', () => {
+            const chunkText = 'Policy: Members may renew up to 60 days after expiry. Late fees apply afterwards.';
+            const quote = 'Members may renew up to 60 days after expiry.';
+            const start = chunkText.indexOf(quote);
+            const locatorAttrs = JSON.stringify({
+                Evidence: { Status: 'Exact', StartOffset: start, EndOffset: start + quote.length, Coverage: 1 },
+            });
+            const legacyAttrs = JSON.stringify({ Evidence: { Status: 'Exact', SourceText: quote } });
+            // Readable chunk -> slices exact passage
+            expect(BuildProvenanceSnippet(locatorAttrs, 'abcdef0123', 0.9, chunkText)).toBe(`\u201C${quote}\u201D`);
+            expect(BuildProvenanceSnippet(legacyAttrs, 'abcdef0123', 0.9, chunkText)).toBe(`\u201C${quote}\u201D`);
+            // Unreadable chunk (null / omitted) -> NEVER leaks source text, even from legacy edge attributes
+            expect(BuildProvenanceSnippet(locatorAttrs, 'abcdef0123', 0.9, null)).toBe('Chunk abcdef01 (Confidence: 90%)');
+            expect(BuildProvenanceSnippet(legacyAttrs, 'abcdef0123', 0.9)).toBe('Chunk abcdef01 (Confidence: 90%)');
+            expect(BuildProvenanceSnippet(JSON.stringify({ Evidence: { Status: 'NotFound', StartOffset: null, EndOffset: null } }), 'abcdef0123', 0.9, chunkText)).toBe('Chunk abcdef01 (Confidence: 90%)');
+            expect(BuildProvenanceSnippet(null, 'abcdef0123', null, chunkText)).toBe('Chunk abcdef01 (Confidence: 100%)');
+        });
     });
 
     describe('Pure Review Queue Presentation Helpers', () => {
