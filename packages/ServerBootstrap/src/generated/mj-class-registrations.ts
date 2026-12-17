@@ -1430,9 +1430,10 @@ import {
     LLMReranker,
 } from '@memberjunction/ai-reranker';
 
-// @memberjunction/ai-segmentation (8 classes)
+// @memberjunction/ai-segmentation (9 classes)
 import {
     AdaptiveBoundarySegmenter,
+    AutoHtmlContentCleaner,
     FixedWindowSegmenter,
     HtmlContentCleaner,
     PagedContentSegmenter,
@@ -3415,6 +3416,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DecisionReranker,
     LLMReranker,
     AdaptiveBoundarySegmenter,
+    AutoHtmlContentCleaner,
     FixedWindowSegmenter,
     HtmlContentCleaner,
     PagedContentSegmenter,
@@ -3606,11 +3608,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
-    PdfExtractor,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    PdfExtractor,
     PlainTextExtractor,
     PresentationExtractor,
     SectionSummaryStage,
@@ -3810,11 +3812,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
-    MJRubricEvaluationEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
@@ -4014,11 +4016,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
-    GetGraphContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetGraphContextAction,
     GetListRecordsAction,
     GetMeetingTranscriptAction,
     GetMetadataAction,
@@ -4218,11 +4220,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
-    DiagnosticsGetMySessionStatusServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
     DiagnosticsRevokeSenderServerOperation,
@@ -4254,7 +4256,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1811;
+export const CLASS_REGISTRATIONS_COUNT = 1812;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
