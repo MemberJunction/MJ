@@ -131,7 +131,8 @@
 .chat-overlay-bubble {
     position: fixed;
     bottom: 1.5rem;
-    right: 1.5rem;
+    right: calc(1.5rem + env(safe-area-inset-right, 0px));
+    margin-bottom: env(safe-area-inset-bottom, 0px);
     width: 3.5rem;
     height: 3.5rem;
     border-radius: 50%;
@@ -310,7 +311,8 @@
 
 .chat-overlay-sliver {
     position: fixed;
-    right: 0;
+    right: env(safe-area-inset-right, 0px);
+    margin-bottom: env(safe-area-inset-bottom, 0px);
     width: 0.875rem;        /* 14px sliver */
     height: 5rem;           /* 80px tall */
     padding: 0;
@@ -670,13 +672,16 @@
    in portrait (≥768px) keep the floating-panel treatment because they have the
    real estate for it. */
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
     .chat-overlay-panel {
         bottom: 0 !important;
         right: 0;
         width: 100% !important;
-        height: 100vh !important;
-        max-height: 100vh;
+        height: 100dvh !important;
+        max-height: 100dvh;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        box-sizing: border-box;
         border-radius: 0;
     }
 
@@ -687,7 +692,9 @@
            touch target while ~38% less occluding than the desktop 3.5rem. */
         width: 2.75rem;
         height: 2.75rem;
-        right: 1rem;
+        min-width: 44px;
+        min-height: 44px;
+        right: calc(0.75rem + env(safe-area-inset-right, 0px));
     }
 
     .chat-overlay-bubble-icon {

@@ -560,7 +560,7 @@ export interface MJLeftNavSection {
       background: var(--mj-brand-primary);
     }
 
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       .mj-left-nav__collapse-toggle,
       .mj-left-nav__collapse-divider,
       .mj-left-nav__resize-handle {
@@ -568,7 +568,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    @media (min-width: 701px) {
+    @media (min-width: 769px) {
       /* ITEM labels are HIDDEN VISUALLY, NOT REMOVED. display:none would drop them from the
          accessibility tree too, leaving every rail button unnamed — an icon-only rail a screen
          reader cannot read. This keeps the name and only takes the pixels. (The tooltips/aria the
@@ -642,7 +642,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    /* ── Mobile drawer pattern (≤700px) ──────────────────────────────────────
+    /* ── Mobile drawer pattern (≤768px) ──────────────────────────────────────
        Desktop shows the rail inline. On mobile the rail would otherwise eat the
        top of the screen, so we hide it off-canvas and surface a compact section
        switcher in its place. Tapping the switcher slides the full rail in from
@@ -657,7 +657,7 @@ export interface MJLeftNavSection {
       display: none;
     }
 
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       /* Host collapses to the switcher's footprint; the rail goes out of flow. */
       :host {
         width: 100% !important;
@@ -788,7 +788,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    @media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+    @media (max-width: 768px) and (prefers-reduced-motion: reduce) {
       .mj-left-nav,
       .mj-left-nav__scrim {
         transition: none;
@@ -938,7 +938,7 @@ export class MJLeftNavComponent implements OnDestroy {
 
   private readonly mediaQuery: MediaQueryList | null =
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 700px)')
+      ? window.matchMedia('(max-width: 768px)')
       : null;
 
   // matchMedia 'change' fires OUTSIDE Angular's zone, so re-enter before flipping state the
