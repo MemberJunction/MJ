@@ -30,7 +30,8 @@ import {
   type RealtimeMicrophoneState,
   type INotetakerAudioTap,
 } from '@memberjunction/realtime-runtime';
-import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
@@ -225,6 +226,7 @@ export interface RealtimeAvatarCaption {
     RemoteBrowserSurfaceComponent,
     MJStorageMediaPlayerComponent,
     MJAlertComponent,
+    MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective,
     MJButtonDirective
   ],
   templateUrl: './realtime-session-overlay.component.html',
@@ -561,6 +563,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
   private realtime = inject(RealtimeSessionService);
+  /** Only the floating chat host uses the single-header call layout. */
+  @Input() FloatingCall = false;
+  public readonly FloatingHost = inject(FLOATING_CALL_HOST, { optional: true });
+  public SmallOrb = false;
+  public PreviewOpened = false;
+
   public readonly TabControl = inject(RealtimeTabControlService);
   private cdr = inject(ChangeDetectorRef);
 
@@ -1009,6 +1017,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.recomputeUi(); }),
       // The call's microphone and the ones it can move to: the composer's device menu lists them.
       this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
+      // The minimized call bar can change mute while this panel is hidden or unmounted.
+      this.realtime.MicrophoneMuted$.subscribe(muted => {
+        this.Muted = muted;
+        this.FocusPillMuted = muted;
+        this.cdr.markForCheck();
+      }),
       // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
       // ends its share.
       this.sharePanelRegistry.PanelsFor$(this.hostRef.nativeElement).subscribe(panels => {
@@ -1198,15 +1212,20 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public SetSharePreviewMinimized(minimized: boolean): void {
     const share = this.ScreenSharePip;
     if (!share) return;
-    share.Model.PreviewMinimized = minimized;
+    if (this.FloatingCall) {
+      this.PreviewOpened = !minimized;
+    } else {
+      share.Model.PreviewMinimized = minimized;
+    }
     afterNextRender(() => {
       const host: HTMLElement = this.hostRef.nativeElement;
       host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
     }, { injector: this.injector });
   }
 
-  /** The composer's Stop sharing. */
+  /** Stop sharing from the source chip, minimized preview or composer. */
   public OnStopShareRequested(): void {
+    this.TabControl.Revoke();
     this.realtime.StopScreenShare();
     this.ControlInvoked.emit('share');
   }
@@ -1234,6 +1253,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** The captures changed: the composer follows them, and a share that is over no longer holds its panel. */
   private onCapturesChanged(states: RealtimeCaptureStates): void {
+    if (states.Screen.Status !== 'on') this.PreviewOpened = false;
     this.CaptureStates = states;
     if (!isCapturing(states.Screen)) {
       this.sharedPanelKey = null;
@@ -2063,7 +2083,11 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** App-bar Minimize: hide the call view (CSS) — the call stays fully live. */
   public OnMinimize(): void {
-    this.realtime.SetMinimized(true);
+    if (this.FloatingCall && this.FloatingHost) {
+      this.FloatingHost.Collapse();
+    } else {
+      this.realtime.SetMinimized(true);
+    }
     this.Minimized.emit();
     this.ControlInvoked.emit('minimize');
   }
@@ -2091,8 +2115,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Short first-person status line for the pure-audio hero. */
   public HeroStateLabel(state: RealtimeConnectionState): string {
     switch (state) {
-      case 'speaking': return `${this.AgentName} is speaking…`;
-      case 'thinking': return `${this.AgentName} is working…`;
+      case 'speaking': return this.FloatingCall ? 'Speaking' : `${this.AgentName} is speaking…`;
+      case 'thinking': return this.FloatingCall ? 'Working' : `${this.AgentName} is working…`;
       case 'listening': return 'Listening';
       case 'connecting': return 'Connecting…';
       case 'error': return this.CallEndLabel ?? 'Connection error';
@@ -3064,15 +3088,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * The composer dock toggled the mic. Syncs the overlay's single {@link Muted} source (and
-   * the focus pill) and surfaces the {@link MuteChanged} / {@link ControlInvoked} outputs.
+   * Report the local action to the host. The session publishes mute state to all controls.
    */
   public OnComposerMuteChanged(muted: boolean): void {
-    if (muted !== this.Muted) {
-      this.Muted = muted;
-      this.FocusPillMuted = muted;
-      this.cdr.markForCheck();
-    }
     this.MuteChanged.emit(muted);
     this.ControlInvoked.emit('mute');
   }
@@ -3121,11 +3139,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * {@link ControlInvoked}.
    */
   public ToggleMute(): void {
-    this.Muted = this.realtime.ToggleMute();
-    this.FocusPillMuted = this.Muted;
-    this.MuteChanged.emit(this.Muted);
-    this.ControlInvoked.emit('mute');
-    this.cdr.markForCheck();
+    this.OnComposerMuteChanged(this.realtime.ToggleMute());
   }
 
   /**

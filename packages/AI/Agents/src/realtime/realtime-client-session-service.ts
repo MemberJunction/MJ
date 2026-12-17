@@ -143,6 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
+    REALTIME_APP_CONTROL_GUIDANCE,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -3980,6 +3981,7 @@ export class RealtimeClientSessionService {
                 `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
                 `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
                 `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
+                REALTIME_APP_CONTROL_GUIDANCE +
                 `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
                 `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
                 `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +

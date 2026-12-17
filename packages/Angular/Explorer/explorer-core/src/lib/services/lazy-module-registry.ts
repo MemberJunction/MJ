@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import { MJGlobal } from '@memberjunction/global';
+import { ScheduleBrowserIdleWork } from './browser-idle';
 
 /**
  * One lazy-loadable chunk: a stable identity plus the dynamic import that loads it.
@@ -33,23 +34,6 @@ function normalizeBaseClassName(name: string): string {
 function subclassKeyOf(compoundKey: string): string {
   const separator = compoundKey.indexOf('::');
   return separator < 0 ? compoundKey : compoundKey.slice(separator + 2);
-}
-
-/**
- * Fallback delay (ms) used when `requestIdleCallback` is unavailable (e.g. Safari/jsdom).
- * Rationale: 1500 ms yields the main thread past initial paint and first-view hydration
- * before warming lazy chunks in the background.
- */
-const IDLE_PREFETCH_FALLBACK_DELAY_MS = 1500;
-
-/**
- * Maximum idle wait timeout (ms) passed to `requestIdleCallback` so background prefetch still
- * runs within a few seconds even on continuously animated pages.
- */
-const IDLE_PREFETCH_TIMEOUT_MS = 4000;
-
-interface IdleCallbackGlobal {
-  requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
 }
 
 /**
@@ -158,12 +142,7 @@ export class LazyModuleRegistry {
       }
     };
 
-    const idleHost = globalThis as IdleCallbackGlobal;
-    if (typeof idleHost.requestIdleCallback === 'function') {
-      idleHost.requestIdleCallback(runPrefetch, { timeout: IDLE_PREFETCH_TIMEOUT_MS });
-    } else {
-      setTimeout(runPrefetch, IDLE_PREFETCH_FALLBACK_DELAY_MS);
-    }
+    ScheduleBrowserIdleWork(runPrefetch);
   }
 
   /**
