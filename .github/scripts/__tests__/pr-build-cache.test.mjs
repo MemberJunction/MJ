@@ -66,6 +66,20 @@ describe('same-PR build cache', () => {
         expect(readdirSync(empty).sort()).toEqual(names(warm));
     });
 
+    it('skips a linked or overlong digest without losing the other builds', () => {
+        for (const hash of [first, warm, post]) pair(paths.dir, hash);
+        // All three entries have different metadata hashes, so a linked
+        // checksum must point at the original value to exercise this path.
+        const file = join(paths.dir, first + '.sha256');
+        const outside = join(root, 'original');
+        writeFileSync(outside, readFileSync(file));
+        rmSync(file);
+        symlinkSync(outside, file);
+        writeFileSync(join(paths.dir, post + '.sha256'), '0'.repeat(65));
+        restore(paths);
+        expect(readdirSync(paths.cache).sort()).toEqual(names(warm));
+    });
+
     it('combines active local hits and both build phases, dropping inactive imports before handoff', () => {
         const { dir, cache } = paths;
         pair(cache, base);

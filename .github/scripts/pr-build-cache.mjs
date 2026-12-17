@@ -1,7 +1,7 @@
 // Turbo always resolves every task by its own hash. The shared next seed and
 // private PR delta carry build archives only, never run summaries or tests.
 import {
-    appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync,
+    appendFileSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
     readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -33,6 +33,21 @@ function pair(dir, hash, cap = CAP) {
 // Check for accidental corruption in transit. The isolation boundary is
 // the PR ref, not this digest (which travels with the archive).
 const digestSize = 64;
+// Read the same file we checked, even if a cache entry disappears during
+// restoration. Missing or invalid digests should only cost that entry.
+function readDigest(file) {
+    let fd;
+    try {
+        fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const stat = fstatSync(fd);
+        if (stat.isFile() && stat.size === digestSize) return readFileSync(fd, 'utf8');
+    } catch {
+        return undefined;
+    } finally {
+        if (fd !== undefined) closeSync(fd);
+    }
+}
+
 function digest(dir, hash) {
     const sha = createHash('sha256');
     for (const suffix of suffixes) sha.update(readFileSync(join(dir, hash + suffix)));
@@ -63,9 +78,8 @@ export function restore({ dir, cache, imported }) {
             if (!hash || suffixes.some(s => lstatSync(join(cache, hash + s), { throwIfNoEntry: false }))) continue;
             const entry = pair(dir, hash);
             if (!entry || bytes + entry.bytes + digestSize > CAP) continue;
-            const checksum = join(dir, hash + '.sha256');
-            const stat = lstatSync(checksum, { throwIfNoEntry: false });
-            if (!stat?.isFile() || stat.size !== digestSize || readFileSync(checksum, 'utf8') !== digest(dir, hash)) continue;
+            const checksum = readDigest(join(dir, hash + '.sha256'));
+            if (!checksum || checksum !== digest(dir, hash)) continue;
             copyPair(dir, cache, hash);
             hashes.push(hash);
             bytes += entry.bytes + digestSize;
@@ -150,10 +164,8 @@ export function stage({ dir, cache, imported, seed, runs }, cap = CAP) {
     const reused = entries.filter(e => isReused(e.hash)).length;
     const stamp = join(dir, 'selection.sha256');
     const overflow = selected.length < entries.length;
-    const stat = overflow && lstatSync(stamp, { throwIfNoEntry: false });
     const unchanged = overflow && prior.size > 0 && reused === prior.size &&
-        stat?.isFile() && stat.size === digestSize &&
-        readFileSync(stamp, 'utf8') === selectionDigest(entries, prior, cap);
+        readDigest(stamp) === selectionDigest(entries, prior, cap);
     const save = !unchanged && selected.some(hash => !isReused(hash));
     let stagedBytes = bytes;
     rmSync(dir, { recursive: true, force: true });
