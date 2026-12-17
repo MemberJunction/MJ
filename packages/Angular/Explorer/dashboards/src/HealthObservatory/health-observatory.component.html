@@ -541,7 +541,7 @@
                 <!-- KPI Grid -->
                 <div class="telemetry-kpi-grid">
                     @for (agg of DisplayCategoryAggregates; track agg.category) {
-                        <div class="kpi-card">
+                        <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="sm" Gap="xs">
                             <div class="kpi-header">
                                 <span class="kpi-category">{{ agg.category }}</span>
                                 <span class="kpi-count">{{ agg.eventCount.toLocaleString() }} ops</span>
@@ -562,7 +562,7 @@
                                     <span>{{ agg.totalInputTokens.toLocaleString() }} in / {{ agg.totalOutputTokens.toLocaleString() }} out tokens</span>
                                 </div>
                             }
-                        </div>
+                        </mj-card>
                     }
                 </div>
 

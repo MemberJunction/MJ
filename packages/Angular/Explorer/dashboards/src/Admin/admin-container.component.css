@@ -1,12 +1,5 @@
 :host { display: block; height: 100%; }
 
-/* Keep the active-section badge in the DOM for accessibility/tests without adding an extra
-   visual pill row underneath the page header subtitle (the active section is already highlighted
-   in the left rail, matching the clean single-row mockup header). */
-:host ::ng-deep .admin-header-meta-sr {
-    display: none !important;
-}
-
 .admin-header-actions {
     display: flex;
     align-items: center;

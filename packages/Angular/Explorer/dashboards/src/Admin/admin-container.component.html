@@ -3,13 +3,6 @@
         [Title]="ContainerTitle"
         [Icon]="ContainerIcon"
         [Subtitle]="ContainerSubtitle">
-        @if (ActiveSectionLabel) {
-            <div meta class="admin-header-meta-sr">
-                <mj-badge class="admin-active-section-badge" Tone="info" Variant="subtle" Size="sm" Pill>
-                    {{ ActiveSectionLabel }}
-                </mj-badge>
-            </div>
-        }
         @if (ShowWindowControls) {
             <div actions class="admin-header-actions">
                 <div class="admin-seg-group" role="group" aria-label="Reporting window">

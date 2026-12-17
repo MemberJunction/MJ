@@ -75,6 +75,8 @@ export class MJPageHeaderComponent {
    * Visual presentation variant:
    * - `'default'` — full elevated page header band with drop shadow.
    * - `'inline'` — compact, borderless inline header for sub-pages rendered inside a left-nav shell.
+   *
+   * @deprecated Use `<mj-page-header-interior>` for sub-pages rendered inside a left-nav shell.
    */
   @Input() Variant: 'default' | 'inline' = 'default';
 }

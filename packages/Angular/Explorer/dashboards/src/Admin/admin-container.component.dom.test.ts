@@ -124,22 +124,25 @@ describe('Admin container (DOM)', () => {
         active = null;
     });
 
-    it('labels the header badge with the active section label, not its URL id', async () => {
+    it('resolves ActiveSectionLabel and renders the requested section on initial mount', async () => {
         const { fixture } = await render({ section: 'app-roles' });
         active = fixture;
 
         expect(fixture.componentInstance.ActiveSection).toBe('app-roles');
-        expect(Text(fixture, '.admin-active-section-badge')).toBe('App Roles');
+        expect(fixture.componentInstance.ActiveSectionLabel).toBe('App Roles');
+        expect(Text(fixture, '.spec-roles')).toBe('roles');
     });
 
-    it('relabels the header badge when the user switches section', async () => {
+    it('updates ActiveSectionLabel and swaps rendered content when the user switches section', async () => {
         const { fixture } = await render({ section: 'app-roles' });
         active = fixture;
 
         fixture.componentInstance.OnNavItemClicked({ id: 'security', label: 'Security Center' });
         await settle(fixture);
 
-        expect(Text(fixture, '.admin-active-section-badge')).toBe('Security Center');
+        expect(fixture.componentInstance.ActiveSection).toBe('security');
+        expect(fixture.componentInstance.ActiveSectionLabel).toBe('Security Center');
+        expect(Text(fixture, '.spec-security')).toBe('security');
     });
 
     it('drops the previous section\'s query params when the user switches section from the nav', async () => {

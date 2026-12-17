@@ -134,10 +134,9 @@
                                 InputId="authz-flag-is-active"
                                 [ngModel]="auth.IsActive"
                                 (ngModelChange)="ToggleAuthFlag('IsActive')"
-                                [Disabled]="IsSaving || !CanEditAuthorizations"
-                                AriaLabel="IsActive">
+                                [Disabled]="IsSaving || !CanEditAuthorizations">
                             </mj-switch>
-                            <label for="authz-flag-is-active">IsActive</label>
+                            <label for="authz-flag-is-active">Active</label>
                         </div>
                         <div class="admin-authz__toggle-item">
                             <mj-switch
