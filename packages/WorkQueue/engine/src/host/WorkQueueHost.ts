@@ -255,7 +255,7 @@ export class WorkQueueHost implements IShutdownable {
         this.resolveHandler = dependencies.ResolveHandler ?? ResolveWorkHandler;
         // Planning runs on every reconcile, so it must not construct handlers. With the default resolver the
         // ClassFactory answers directly; an injected resolver (tests) is probed once per key and remembered.
-        this.handlerRegistered = dependencies.ResolveHandler ? MemoizedProbe(dependencies.ResolveHandler) : IsWorkHandlerRegistered;
+        this.handlerRegistered = dependencies.ResolveHandler ? memoizedProbe(dependencies.ResolveHandler) : IsWorkHandlerRegistered;
     }
 
     /** The most recently started host in this process, for health reporting. */
@@ -339,13 +339,13 @@ export class WorkQueueHost implements IShutdownable {
     }
 
     public Kick(subscriptionName: string): void {
-        this.running.get(Key(subscriptionName))?.Runtime.Kick();
+        this.running.get(key(subscriptionName))?.Runtime.Kick();
     }
 
     public GetHealth(): WorkQueueHostHealth {
         return {
             InstanceID: this.config.InstanceID,
-            Subscriptions: this.states.map(s => ({ ...s, InFlight: this.running.get(Key(s.Name))?.Runtime.InFlightCount ?? 0 })),
+            Subscriptions: this.states.map(s => ({ ...s, InFlight: this.running.get(key(s.Name))?.Runtime.InFlightCount ?? 0 })),
         };
     }
 
@@ -379,7 +379,7 @@ export class WorkQueueHost implements IShutdownable {
             this.sweeper ??= this.newSweeper();
             return await this.sweeper.RunOnce();
         } catch (error) {
-            this.log.Error('Sweeper pass failed', AsError(error));
+            this.log.Error('Sweeper pass failed', asError(error));
             return { Pass: -1 };
         }
     }
@@ -389,7 +389,7 @@ export class WorkQueueHost implements IShutdownable {
         try {
             plans = await PlanHostedSubscriptions(this.config.Subscriptions, this.engine, this.handlerRegistered);
         } catch (error) {
-            this.log.Error('Planning hosted subscriptions failed; keeping current runtimes', AsError(error));
+            this.log.Error('Planning hosted subscriptions failed; keeping current runtimes', asError(error));
             return;
         }
         await this.stopObsolete(plans);
@@ -404,7 +404,7 @@ export class WorkQueueHost implements IShutdownable {
         const desired = new Map<string, RunnableSubscriptionPlan>();
         for (const plan of plans) {
             if (plan.Kind === 'Runnable') {
-                desired.set(Key(plan.Name), plan);
+                desired.set(key(plan.Name), plan);
             }
         }
         const stopping: Promise<void>[] = [];
@@ -418,15 +418,15 @@ export class WorkQueueHost implements IShutdownable {
     }
 
     private async ensureRunning(plan: RunnableSubscriptionPlan): Promise<HostedState> {
-        if (this.running.has(Key(plan.Name))) {
+        if (this.running.has(key(plan.Name))) {
             return { Name: plan.Name, State: 'Running', Reason: null };
         }
         try {
-            this.running.set(Key(plan.Name), await this.startEntry(plan));
+            this.running.set(key(plan.Name), await this.startEntry(plan));
             return { Name: plan.Name, State: 'Running', Reason: null };
         } catch (error) {
-            this.log.Error(`Could not start subscription '${plan.Name}'`, AsError(error));
-            return { Name: plan.Name, State: 'Error', Reason: AsError(error).message };
+            this.log.Error(`Could not start subscription '${plan.Name}'`, asError(error));
+            return { Name: plan.Name, State: 'Error', Reason: asError(error).message };
         }
     }
 
@@ -495,7 +495,7 @@ export class WorkQueueHost implements IShutdownable {
         try {
             await entry.Runtime.Stop();
         } catch (error) {
-            this.log.Error(`Stopping subscription '${entry.Plan.Name}' failed`, AsError(error));
+            this.log.Error(`Stopping subscription '${entry.Plan.Name}' failed`, asError(error));
         }
         await this.closeConsumer(entry.Consumer, entry.Plan.Name);
     }
@@ -504,13 +504,13 @@ export class WorkQueueHost implements IShutdownable {
         try {
             await consumer.Close();
         } catch (error) {
-            this.log.Error(`Closing the consumer of subscription '${name}' failed`, AsError(error));
+            this.log.Error(`Closing the consumer of subscription '${name}' failed`, asError(error));
         }
     }
 
     private kickTopic(topicName: string): void {
         for (const entry of this.running.values()) {
-            if (Key(entry.Plan.Topic.Name) === Key(topicName)) {
+            if (key(entry.Plan.Topic.Name) === key(topicName)) {
                 entry.Runtime.Kick();
             }
         }
@@ -543,7 +543,7 @@ export class WorkQueueHost implements IShutdownable {
     }
 }
 
-function MemoizedProbe(resolve: WorkHandlerResolver): WorkHandlerProbe {
+function memoizedProbe(resolve: WorkHandlerResolver): WorkHandlerProbe {
     const known = new Map<string, boolean>();
     return handlerKey => {
         const cached = known.get(handlerKey);
@@ -556,10 +556,10 @@ function MemoizedProbe(resolve: WorkHandlerResolver): WorkHandlerProbe {
     };
 }
 
-function Key(value: string): string {
+function key(value: string): string {
     return value.trim().toLowerCase();
 }
 
-function AsError(error: unknown): Error {
+function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }

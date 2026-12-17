@@ -227,6 +227,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
      * the question could not be asked (no elevated reader, or a failed read) — callers fail closed.
      * Protected so a host with its own permission store can supply the state; `accountIDs` arrive validated and normalized.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadAccountPermissionState(
         accountIDs: string[],
         provider?: IMetadataProvider
@@ -262,6 +263,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
      * The identity the permission rows and the `MJ: Files` mapping are read with: the MJ system user for `provider`'s
      * connection, or `null` when this process has none. Protected so a host can supply a different elevated reader.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ResolveElevatedReader(provider: IMetadataProvider): Promise<UserInfo | null> {
         try {
             return await WellKnownUserSource.Instance.GetSystemUser(provider);
@@ -353,6 +355,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
      * ({@link StorageObjectKeyOf}: `ProviderKey`, else `Name`), lower-cased, is one of `lookupValues` (already lower-cased). Batched, never truncated.
      * Returns `null` when the read could not be made. Protected so a host can change the mapping.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async FindTrackedFiles(
         fileStorageProviderID: string,
         lookupValues: string[],

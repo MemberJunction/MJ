@@ -221,7 +221,7 @@ interface ActionOutputMapping {
  *
  * @since 2.127.0
  */
-export interface FlowAgentExecuteParams {
+export interface FlowAgentExecuteParams {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /**
      * Start execution at a specific step instead of the flow's entry point.
      *

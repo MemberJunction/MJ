@@ -35,6 +35,7 @@ import type { RealtimeToolCall } from '@memberjunction/ai';
 import type { AgentRunContext } from '../AgentRunContext';
 
 /** Resolved realtime model, vendor driver, and metadata identifiers for a session-driven run. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRealtimeModelResolution {
     model: BaseRealtimeModel;
     modelID: string;

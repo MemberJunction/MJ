@@ -23,6 +23,7 @@ const DEFAULT_NODE_HEIGHT = 96;
 /** Cap stored viewport entries so the single User Setting JSON payload remains small. */
 export const MAX_STORED_VIEWPORTS = 100;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FlowViewportState {
     x: number;
     y: number;

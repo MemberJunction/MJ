@@ -4,11 +4,13 @@
 
 import { DatabaseDocumentation } from '../types/state.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CSVGeneratorOptions {
   approvedOnly?: boolean;
   confidenceThreshold?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CSVExport {
   tables: string;
   columns: string;

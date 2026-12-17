@@ -9,6 +9,7 @@ import { ConversationEngine } from '@memberjunction/core-entities';
 /**
  * Represents an active agent task that is currently running
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActiveTask {
   id: string;
   agentName: string;

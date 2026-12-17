@@ -332,6 +332,7 @@ export type APIKeyEncoding = 'hex' | 'base64url';
  *
  * All properties are optional — omitted values use the defaults shown below.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface APIKeyGenerationConfig {
     /**
      * Prefix prepended to generated API keys (e.g., `'mj_sk_'`, `'skip-'`).
@@ -366,6 +367,7 @@ export interface APIKeyGenerationConfig {
 /**
  * Configuration for the API Key Engine
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface APIKeyEngineConfig {
     /** Whether scope enforcement is enabled (default: true) */
     enforcementEnabled?: boolean;

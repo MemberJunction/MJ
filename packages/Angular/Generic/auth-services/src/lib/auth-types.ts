@@ -23,6 +23,7 @@
  * console.log(`Email: ${userInfo.email}`);
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StandardUserInfo {
   /**
    * Unique user identifier from the auth provider
@@ -87,6 +88,7 @@ export interface StandardUserInfo {
  * console.log(`Token expires at: ${new Date(tokenInfo.expiresAt)}`);
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StandardAuthToken {
   /**
    * The ID token as a JWT string
@@ -243,6 +245,7 @@ export enum AuthErrorType {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StandardAuthError {
   /**
    * Semantic error type for programmatic handling
@@ -288,6 +291,7 @@ export interface StandardAuthError {
  * keeps the user within their scoped app. This is a UI-confinement signal —
  * data access is still enforced server-side by the user's role/permissions.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SessionScope {
   /** When set, the session is locked to this single Application (by ID). */
   restrictedToApplicationId?: string;
@@ -305,6 +309,7 @@ export interface SessionScope {
  * verification (the server validates via JWKS); never trust these for security
  * decisions, only for UI display + app confinement.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MagicLinkSessionClaims {
   iss?: string;
   aud?: string;
@@ -348,6 +353,7 @@ export interface MagicLinkSessionClaims {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TokenRefreshResult {
   /**
    * Whether the refresh was successful
@@ -395,6 +401,7 @@ export interface TokenRefreshResult {
  * });
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthState {
   /**
    * Whether user is currently authenticated

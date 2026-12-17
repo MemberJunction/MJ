@@ -9,6 +9,7 @@ import type { WorkQueueServerSettings } from './publishRequests';
 import { APIKeyScopeAuthorizer } from './scopeAuthorizer';
 
 /** The fields MJServer's unified auth middleware sets on req.userPayload that this endpoint reads. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkQueueRequestPayload {
     userRecord?: UserInfo;
     apiKeyHash?: string;

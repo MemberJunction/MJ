@@ -33,7 +33,7 @@ const SMALL_ENTITY = 'MJ: Query Categories';
 const ROW_DELTA_ENTITY = 'MJ: AI Prompt Categories';
 
 /** The saved record's primary-key values by field name, taken before `Delete()` resets the instance. */
-function KeyValuesOf(entity: BaseEntity): Record<string, string> {
+function keyValuesOf(entity: BaseEntity): Record<string, string> {
     return Object.fromEntries(entity.PrimaryKey.KeyValuePairs.map(kv => [kv.FieldName, String(kv.Value)]));
 }
 
@@ -123,23 +123,23 @@ export function LastRowDeltaMatching(
 }
 
 /** A record-shaped payload row names the saved record when every primary-key field matches. */
-function RowIsRecord(row: Record<string, unknown>, entityInfo: EntityInfo, key: Record<string, string>): boolean {
+function rowIsRecord(row: Record<string, unknown>, entityInfo: EntityInfo, key: Record<string, string>): boolean {
     return entityInfo.PrimaryKeys.every(pk => UUIDsEqual(String(row[pk.Name]), key[pk.Name]));
 }
 
-function AssertUpsertDelta(payload: CacheRowDeltaPayload, entityInfo: EntityInfo, savedKey: Record<string, string>, baselineCount: number): void {
+function assertUpsertDelta(payload: CacheRowDeltaPayload, entityInfo: EntityInfo, savedKey: Record<string, string>, baselineCount: number): void {
     AssertEqual(payload.upsertedRows.length, 1, 'S34: the delta must carry exactly the one upserted row');
-    Assert(RowIsRecord(payload.upsertedRows[0], entityInfo, savedKey), 'S34: the upserted row must be the saved record');
+    Assert(rowIsRecord(payload.upsertedRows[0], entityInfo, savedKey), 'S34: the upserted row must be the saved record');
     AssertEqual(payload.deletedPrimaryKeys.length, 0, 'S34: a save deletes nothing');
     AssertEqual(payload.primaryKeyFields.join(','), entityInfo.PrimaryKeys.map(pk => pk.Name).join(','), 'S34: primaryKeyFields names the entity key');
     AssertEqual(payload.rowCount, baselineCount + 1, 'S34: rowCount is the authoritative post-mutation slot size');
     Assert(typeof payload.maxUpdatedAt === 'string' && payload.maxUpdatedAt.length > 0, 'S34: maxUpdatedAt is carried');
 }
 
-function AssertRemovalDelta(payload: CacheRowDeltaPayload, entityInfo: EntityInfo, savedKey: Record<string, string>, baselineCount: number): void {
+function assertRemovalDelta(payload: CacheRowDeltaPayload, entityInfo: EntityInfo, savedKey: Record<string, string>, baselineCount: number): void {
     AssertEqual(payload.upsertedRows.length, 0, 'S34: a delete upserts nothing');
     AssertEqual(payload.deletedPrimaryKeys.length, 1, 'S34: the delta names exactly the one deleted key');
-    Assert(RowIsRecord(payload.deletedPrimaryKeys[0], entityInfo, savedKey), 'S34: the deleted key is the removed record');
+    Assert(rowIsRecord(payload.deletedPrimaryKeys[0], entityInfo, savedKey), 'S34: the deleted key is the removed record');
     AssertEqual(payload.rowCount, baselineCount, 'S34: rowCount returns to the baseline after the delete');
 }
 
@@ -1271,7 +1271,7 @@ export const ServerCacheChecks: NamedCheck[] = [
             ctx.Storage.ResetCounts();
             Assert(await category.Save(), `S34 save failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
             // Delete() resets the instance, so hold the saved key's values for the later assertions.
-            const savedKey = KeyValuesOf(category);
+            const savedKey = keyValuesOf(category);
             let deleted = false;
             try {
                 // Let ALL of the save's slot writes land before reading any of them, then pick the one
@@ -1279,10 +1279,10 @@ export const ServerCacheChecks: NamedCheck[] = [
                 await WaitForRowDeltaQuiet(ctx);
                 const upsert = LastRowDeltaMatching(
                     ctx,
-                    (p, w) => IsPlainEntitySlot(w.Key, ROW_DELTA_ENTITY) && p.upsertedRows.some(r => RowIsRecord(r, entityInfo!, savedKey)),
+                    (p, w) => IsPlainEntitySlot(w.Key, ROW_DELTA_ENTITY) && p.upsertedRows.some(r => rowIsRecord(r, entityInfo!, savedKey)),
                     'S34 upsert'
                 );
-                AssertUpsertDelta(upsert.payload, entityInfo!, savedKey, baselineCount);
+                assertUpsertDelta(upsert.payload, entityInfo!, savedKey, baselineCount);
                 Assert(upsert.bytes < slotBytes + 2000, 'S34: the broadcast payload must be compact (one row), not the whole cached array');
 
                 // ResetCounts() here so the removal is selected only from the delete's own writes: the
@@ -1294,16 +1294,16 @@ export const ServerCacheChecks: NamedCheck[] = [
                 await WaitForRowDeltaQuiet(ctx);
                 const removal = LastRowDeltaMatching(
                     ctx,
-                    (p, w) => IsPlainEntitySlot(w.Key, ROW_DELTA_ENTITY) && p.deletedPrimaryKeys.some(k => RowIsRecord(k, entityInfo!, savedKey)),
+                    (p, w) => IsPlainEntitySlot(w.Key, ROW_DELTA_ENTITY) && p.deletedPrimaryKeys.some(k => rowIsRecord(k, entityInfo!, savedKey)),
                     'S34 removal'
                 );
-                AssertRemovalDelta(removal.payload, entityInfo!, savedKey, baselineCount);
+                assertRemovalDelta(removal.payload, entityInfo!, savedKey, baselineCount);
 
                 // Prove the maintained cache slot itself ends in the baseline state with the deleted row gone.
                 const afterDelete = await rv.RunView<Record<string, string>>(makeParams(), ctx.User);
                 Assert(afterDelete.Success, `S34 post-delete read failed: ${afterDelete.ErrorMessage}`);
                 AssertEqual(afterDelete.Results.length, baselineCount, 'S34: cached slot row count returns to baseline after delete');
-                Assert(!afterDelete.Results.some(r => RowIsRecord(r, entityInfo!, savedKey)), 'S34: deleted record must be absent from the cached slot');
+                Assert(!afterDelete.Results.some(r => rowIsRecord(r, entityInfo!, savedKey)), 'S34: deleted record must be absent from the cached slot');
             } finally {
                 if (!deleted) {
                     await category.Delete().catch(() => undefined); // best-effort cleanup; never masks the real failure

@@ -59,6 +59,7 @@ export const ModelingPlanSpecSchema = z
   .passthrough();
 
 /** Discriminated result of a validation attempt. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PlanValidationResult =
   | { ok: true; value: ModelingPlanSpec }
   | { ok: false; error: string };

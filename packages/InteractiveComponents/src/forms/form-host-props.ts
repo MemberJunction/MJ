@@ -14,6 +14,7 @@ import { SimpleEntityFieldInfo } from '../data-requirements';
 export type FormMode = 'view' | 'edit' | 'create';
 
 /** Subset of the entity's metadata the form needs at render time. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormEntityMetadata {
     /** Field list, simplified (plain objects, no BaseEntity methods). */
     fields: SimpleEntityFieldInfo[];
@@ -30,6 +31,7 @@ export interface FormEntityMetadata {
  * the `CompositeKey` class; the Angular wrapper reconstructs one when it has to
  * load or save. `null` indicates a not-yet-persisted record (create flow).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormHostProps {
     entityName: string;
     /** Composite-key field values as a plain object, or `null` for new records. */

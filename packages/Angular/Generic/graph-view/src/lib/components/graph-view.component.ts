@@ -721,7 +721,7 @@ const GRAPH_VIEW_CSS = `
                 <g [attr.transform]="'translate(' + PanX + ',' + PanY + ') scale(' + Scale + ')'">
                     <!-- Edges Layer -->
                     @let edges = VisibleEdges;
-                    @let lookup = CreateEdgeLookup(edges);
+                    @let lookup = createEdgeLookup(edges);
                     @for (edge of edges; track edge.ID) {
                         @let source = lookup ? lookup(edge.SourceID) : undefined;
                         @let target = lookup ? lookup(edge.TargetID) : undefined;
@@ -730,10 +730,10 @@ const GRAPH_VIEW_CSS = `
                                 class="mj-edge-path"
                                 [class.is-highlighted]="IsEdgeHighlighted(edge)"
                                 [class.mj-edge-animated]="edge.Animated"
-                                [attr.x1]="lookup ? NodeX(source) : GetNodeX(edge.SourceID)"
-                                [attr.y1]="lookup ? NodeY(source) : GetNodeY(edge.SourceID)"
-                                [attr.x2]="lookup ? NodeX(target) : GetNodeX(edge.TargetID)"
-                                [attr.y2]="lookup ? NodeY(target) : GetNodeY(edge.TargetID)"
+                                [attr.x1]="lookup ? nodeX(source) : GetNodeX(edge.SourceID)"
+                                [attr.y1]="lookup ? nodeY(source) : GetNodeY(edge.SourceID)"
+                                [attr.x2]="lookup ? nodeX(target) : GetNodeX(edge.TargetID)"
+                                [attr.y2]="lookup ? nodeY(target) : GetNodeY(edge.TargetID)"
                                 [attr.stroke]="GetEdgeStroke(edge)"
                                 [attr.stroke-width]="GetEdgeStrokeWidth(edge)"
                                 [attr.stroke-dasharray]="GetEdgeDashArray(edge)"
@@ -743,8 +743,8 @@ const GRAPH_VIEW_CSS = `
                             <text
                                 class="mj-edge-text"
                                 [style.fill]="edge.Color || (edge.Animated ? '#fb7185' : '')"
-                                [attr.x]="(lookup ? NodeX(source) + NodeX(target) : GetNodeX(edge.SourceID) + GetNodeX(edge.TargetID)) / 2"
-                                [attr.y]="(lookup ? NodeY(source) + NodeY(target) : GetNodeY(edge.SourceID) + GetNodeY(edge.TargetID)) / 2 - 4">
+                                [attr.x]="(lookup ? nodeX(source) + nodeX(target) : GetNodeX(edge.SourceID) + GetNodeX(edge.TargetID)) / 2"
+                                [attr.y]="(lookup ? nodeY(source) + nodeY(target) : GetNodeY(edge.SourceID) + GetNodeY(edge.TargetID)) / 2 - 4">
                                 {{ edge.Label }}
                             </text>
                         </g>
@@ -1452,7 +1452,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
      * animation tick penalizes a large graph with just a few early endpoints.
      * Keep the original callback sequence when a consumer customizes either axis.
      */
-    protected CreateEdgeLookup(edges: readonly GraphEdge[]): ((id: string) => GraphNode | undefined) | null {
+    protected createEdgeLookup(edges: readonly GraphEdge[]): ((id: string) => GraphNode | undefined) | null {
         if (this.GetNodeX !== GraphViewComponent.defaultX || this.GetNodeY !== GraphViewComponent.defaultY) {
             return null;
         }
@@ -1482,15 +1482,15 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         };
     }
 
-    protected NodeX(node?: GraphNode): number { return node?.X ?? node?.x ?? 0; }
-    protected NodeY(node?: GraphNode): number { return node?.Y ?? node?.y ?? 0; }
+    protected nodeX(node?: GraphNode): number { return node?.X ?? node?.x ?? 0; }
+    protected nodeY(node?: GraphNode): number { return node?.Y ?? node?.y ?? 0; }
 
     public GetNodeX(id: string): number {
-        return this.NodeX(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
+        return this.nodeX(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
     }
 
     public GetNodeY(id: string): number {
-        return this.NodeY(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
+        return this.nodeY(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
     }
 
     public GetCategoryConfig(category?: string): GraphCategoryConfig {

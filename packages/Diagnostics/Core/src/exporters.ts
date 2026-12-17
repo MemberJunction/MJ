@@ -5,6 +5,7 @@
 
 import type { DiagnosticBundleData } from './types.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PerfettoTraceEvent {
     name: string;
     cat: string;
@@ -16,6 +17,7 @@ export interface PerfettoTraceEvent {
     args?: Record<string, unknown>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PerfettoTraceDocument {
     traceEvents: PerfettoTraceEvent[];
     displayTimeUnit: 'ms';
@@ -112,6 +114,7 @@ export function ExportToPerfettoTrace(data: DiagnosticBundleData): PerfettoTrace
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OtlpAttributeValue {
     stringValue?: string;
     intValue?: string;
@@ -119,11 +122,13 @@ export interface OtlpAttributeValue {
     boolValue?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OtlpKeyValue {
     key: string;
     value: OtlpAttributeValue;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OtlpSpan {
     traceId: string;
     spanId: string;
@@ -136,6 +141,7 @@ export interface OtlpSpan {
     status: { code: number; message?: string };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OtlpTraceExportDocument {
     resourceSpans: Array<{
         resource: { attributes: OtlpKeyValue[] };

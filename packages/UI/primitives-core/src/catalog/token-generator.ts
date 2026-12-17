@@ -31,6 +31,7 @@ export function CompileTokensCssFromScss(tokensScss: string): string {
 }
 
 /** Cross-platform token export document written to `catalog/tokens.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrossPlatformTokensDocument {
   coarsePointer: Record<string, string>;
   controlHeights: {

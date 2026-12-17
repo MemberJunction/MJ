@@ -5,6 +5,7 @@ import { MJFileStorageAccountEntity, MJFileStorageProviderEntity } from "../gene
 /**
  * Represents a storage account with its associated provider details
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StorageAccountWithProvider {
     account: MJFileStorageAccountEntity;
     provider: MJFileStorageProviderEntity;

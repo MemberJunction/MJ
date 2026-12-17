@@ -52,6 +52,7 @@ export function EmbeddedGeoVirtualNames(foreignKeyField: string): { lat: string;
 }
 
 /** One EmbeddedRecord FK that should bubble lat/lng onto the parent view. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbeddedGeoSpec = {
     foreignKeyField: string;
     relatedEntityID: string;

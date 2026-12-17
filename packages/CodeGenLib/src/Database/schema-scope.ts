@@ -70,6 +70,7 @@ export function FindUnmatchedIncludeSchemas(allSchemas: string[], includeSchemas
 }
 
 /** The subset of the CodeGen config this module reads and mutates. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaScopeConfig {
   includeSchemas?: string[];
   excludeSchemas?: string[];

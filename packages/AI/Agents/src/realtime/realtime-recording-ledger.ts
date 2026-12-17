@@ -62,6 +62,7 @@ export interface FinishAssemblyInput {
 }
 
 /** Input to {@link IRealtimeRecordingLedger.StampFile}. An omitted field is left as stored. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StampFileInput {
     /** The recording's `MJ: Files` id. */
     fileID?: string;

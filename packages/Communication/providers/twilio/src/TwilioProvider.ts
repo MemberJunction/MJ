@@ -37,6 +37,7 @@ import * as Config from "./config";
  * **TEMPORARY INTERFACE**: This interface is part of the interim credential solution for 2.x patch release.
  * In a future release, this will be integrated with the comprehensive credential management system.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioCredentials extends ProviderCredentialsBase {
   /** Twilio Account SID */
   accountSid?: string;

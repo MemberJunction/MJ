@@ -57,6 +57,7 @@ const CONVERSATION_ENTITY = 'MJ: Conversations';
  * What an owned browser scope supplies: an `MJ: AI Agent Sessions` row (a realtime call), or an owned
  * `MJ: Conversations` row (text chat), which has no agent and no config.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OwnedBrowserScope {
   ID: string;
   AgentID: string | null;
@@ -1277,6 +1278,7 @@ export class RemoteBrowserActionResolver extends ResolverBase {
   }
 
   /** This server's conversation-browser settings (a seam for tests). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ConversationBrowserSettings(): ConversationBrowserConfig {
     return configInfo.realtime.conversationBrowser;
   }

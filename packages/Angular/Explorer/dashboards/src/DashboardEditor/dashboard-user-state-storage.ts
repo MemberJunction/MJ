@@ -42,17 +42,20 @@ export const HOME_DASHBOARD_FALLBACK_ID = '5E425BD5-A7AE-486D-8A4B-B06D15B05B88'
 export const MAX_SAVED_CARD_GRID_VERSIONS = 20;
 
 /** Persisted per-user last-render View-Mode thumbnail for dashboard gallery cards. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardLastRenderThumbnail {
     dataUrl: string;
     capturedAt: string;
 }
 
 /** Placement override extended with optional 2D row-break flag (`startNewRow`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type CardGridPlacementOverrideWithRowBreak = CardGridUserPlacementOverride & {
     startNewRow?: boolean;
 };
 
 /** A named or auto-saved Card Grid layout snapshot stored in `MJ: Dashboard User States`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardLayoutVersion {
     id: string;
     name: string;
@@ -63,6 +66,7 @@ export interface DashboardLayoutVersion {
 }
 
 /** Complete Card Grid personal layout state persisted inside `MJDashboardUserStateEntity.UserState.cardGridLayout`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardCardGridUserState {
     overlay: CardGridUserOverrides;
     versions: DashboardLayoutVersion[];
@@ -75,6 +79,7 @@ export interface DashboardCardGridUserState {
 }
 
 /** Input when appending a new layout snapshot via {@link AppendLayoutVersion}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NewLayoutVersionInput {
     id?: string;
     name: string;

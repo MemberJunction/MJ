@@ -11,6 +11,7 @@ import {
 import { EscapeSQLString, IsValidUUID, UUIDSet } from '@memberjunction/global';
 
 /** Optional provenance tuple stamped onto `MJ: Conversation Details` rows for non-chat turns. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface TurnSourceProvenance {
     sourceTypeId?: string | null;
     sourceEntityId?: string | null;

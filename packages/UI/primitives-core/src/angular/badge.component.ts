@@ -125,6 +125,7 @@ export class MJBadgeComponent {
     return readOwnCssVar(this.computedProps().CssVars, name);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnActivate(): void {
     if (!this.computedProps().IsInteractive) {
       return;
@@ -132,6 +133,7 @@ export class MJBadgeComponent {
     this.Activated.emit({ Reason: 'user' });
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnKeyActivate(event: Event): void {
     if (!this.computedProps().IsInteractive) {
       return;

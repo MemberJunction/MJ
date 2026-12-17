@@ -157,7 +157,7 @@ export class ArtifactGraphIndexer extends BaseSingleton<ArtifactGraphIndexer> {
         if (!artifactID) {
             return;
         }
-        const provider = entityEvent.provider ?? AsMetadataProvider(entityEvent.baseEntity.ProviderToUse) ?? Metadata.Provider;
+        const provider = entityEvent.provider ?? asMetadataProvider(entityEvent.baseEntity.ProviderToUse) ?? Metadata.Provider;
         const targets = this.loadedTargets();
         if (targets && targets.length === 0) {
             return; // Nothing configured to index artifacts: no timer, no work.
@@ -526,7 +526,7 @@ function recordLinkDedupKey(entityID: string, recordID: string): string {
 }
 
 /** The entity's provider when it is also a metadata provider (it is, on a server), else `null`. */
-function AsMetadataProvider(provider: object | null | undefined): IMetadataProvider | null {
+function asMetadataProvider(provider: object | null | undefined): IMetadataProvider | null {
     return provider && 'EntityByName' in provider && 'GetEntityObject' in provider ? (provider as IMetadataProvider) : null;
 }
 

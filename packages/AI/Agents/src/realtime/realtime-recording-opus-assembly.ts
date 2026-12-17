@@ -30,6 +30,7 @@ import {
 } from './realtime-recording-store';
 
 /** A silent range of the assembled recording and the shard indexes whose absence caused it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordingGap {
     /** First silent sample (48 kHz). */
     startSample: number;

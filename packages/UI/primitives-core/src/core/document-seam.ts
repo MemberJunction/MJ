@@ -4,6 +4,7 @@
  */
 
 /** Minimal structural representation of a DOM `<style>` element. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StructuralStyleElement {
   id: string;
   nonce?: string;
@@ -11,6 +12,7 @@ export interface StructuralStyleElement {
 }
 
 /** Minimal structural representation of a DOM element for event dispatch and focus management. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StructuralElement {
   tagName: string;
   id?: string;
@@ -26,6 +28,7 @@ export interface StructuralElement {
 }
 
 /** Minimal structural representation of a DOM Document passed via explicit DI or host seam. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StructuralDocument {
   head?: { appendChild(node: StructuralStyleElement): void } | null;
   body?: { appendChild(node: StructuralElement): void } | null;

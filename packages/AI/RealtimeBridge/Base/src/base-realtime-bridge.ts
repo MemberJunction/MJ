@@ -429,6 +429,7 @@ export abstract class BaseRealtimeBridge {
      * @param featureName The `IBridgeProviderFeatures` flag to require.
      * @throws {BridgeCapabilityNotSupportedError} when the flag is not enabled.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RequireFeature(featureName: keyof IBridgeProviderFeatures): void {
         if (this.features[featureName] !== true) {
             throw new BridgeCapabilityNotSupportedError(

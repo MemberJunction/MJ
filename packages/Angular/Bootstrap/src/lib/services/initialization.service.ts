@@ -25,6 +25,7 @@ import { MJEnvironmentConfig, MJ_ENVIRONMENT, MJStartupValidationService, MJ_STA
  */
 const NO_USER_ROLES_PERMISSION_TEXT = /does not have read permissions on (MJ: )?User Roles/;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InitializationResult {
   success: boolean;
   error?: {

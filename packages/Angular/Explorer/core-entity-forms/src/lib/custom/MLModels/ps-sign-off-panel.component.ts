@@ -342,6 +342,7 @@ export class PSSignOffPanelComponent extends BaseAngularComponent implements OnI
   }
 
   /** The evidence of the model through `PredictiveStudio.GetModelEvidence`; throws its error message when refused. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadEvidence(modelId: string): Promise<PredictiveStudioEvidenceSnapshot> {
     const result = await new PredictiveStudioGetModelEvidenceOperation().Execute({ modelId }, this.opContext());
     if (!result.Success || !result.Output) throw new Error(result.ErrorMessage || 'The stored evidence could not be read.');
@@ -352,6 +353,7 @@ export class PSSignOffPanelComponent extends BaseAngularComponent implements OnI
    * The pinned protocol's sign-off policy (null when the model pins none) and when the newest no-sign-off refusal of the
    * model was recorded, the wait's opening (one batched `RunViews`).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadPolicy(model: MJMLModelEntity): Promise<Pick<LoadedEvidence, 'Policy' | 'WithheldAt'>> {
     const protocolId = model.EvaluationProtocolID;
     const results = await RunView.FromMetadataProvider(this.ProviderToUse).RunViews([

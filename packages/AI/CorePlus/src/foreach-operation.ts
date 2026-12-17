@@ -20,6 +20,7 @@
  *
  * @since 6.2.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoopBodyActionStep {
     /**
      * Optional handle for referencing outputs from later steps in the same iteration (`steps.<id>.*`).
@@ -49,6 +50,7 @@ export interface LoopBodyActionStep {
  * Loop agents receive this from LLM responses.
  * @since 2.112.0
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ForEachOperation {
     /**
      * Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or `static:[...]`).
@@ -145,6 +147,7 @@ export interface ForEachOperation {
 /**
  * WorkQueue fan-out configuration when a `ForEach` loop dispatches iterations via `Enqueue`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ForEachEnqueueOperation {
     /** Destination WorkQueue topic name (defaults to `Limits.TaskGraphQueue.DefaultEnqueueTopicName`). */
     topic?: string;

@@ -18,8 +18,9 @@ export interface ProcedureParam {
  * correct too.
  */
 export abstract class ProcedureCallBuilder {
-    constructor(protected readonly Context: SqlBuilderContext) {}
+    constructor(protected readonly Context: SqlBuilderContext) {}  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Call(procedure: WorkQueueProcedureName, params: ProcedureParam[]): SqlStatement {
         const list = new SqlParamList(this.Context);
         const placeholders = params.map(param => {
@@ -30,14 +31,17 @@ export abstract class ProcedureCallBuilder {
     }
 
     /** For the rare raw statement (test-only helpers); never for a queue write. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Table(name: WorkQueueTableName): string {
         return QualifiedTable(this.Context, name);
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected NewParams(): SqlParamList {
         return new SqlParamList(this.Context);
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Statement(sql: string, params: SqlParamList): SqlStatement {
         return { SQL: sql.trim(), Params: params.Values };
     }

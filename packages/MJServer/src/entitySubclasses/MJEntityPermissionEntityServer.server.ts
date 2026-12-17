@@ -61,6 +61,7 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     this.CheckStartSubmissionTimer();
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static CheckStartSubmissionTimer(): void {
     if (this._submissionTimer === null) {
       this.StartSubmissionTimer();
@@ -71,12 +72,14 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static StartSubmissionTimer(): void {
     this._submissionTimer = setTimeout(() => {
       this.SubmitQueue();
     }, this._submissionDelay);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async SubmitQueue(): Promise<void> {
     this._lastModifiedTime = null;
 

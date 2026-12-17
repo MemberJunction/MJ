@@ -53,6 +53,7 @@ export const DEFAULT_CONSUMER_EMAIL_DOMAINS: readonly string[] = [
  * `channels.config.IdentityVerification`, and the snapshot stored on the session). Renaming one would
  * rename a configuration key that deployments and stored sessions already use.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IdentityVerificationPolicy {
     /** Refuse consumer mailbox domains (see {@link DEFAULT_CONSUMER_EMAIL_DOMAINS}). Default `false`. */
     requireBusinessDomain?: boolean;
@@ -83,6 +84,7 @@ export interface IdentityVerificationPolicy {
  * A policy with every knob resolved. camelCase for the same reason as {@link IdentityVerificationPolicy}:
  * it is that shape with its defaults applied.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedIdentityVerificationPolicy {
     requireBusinessDomain: boolean;
     blockedDomains: string[];

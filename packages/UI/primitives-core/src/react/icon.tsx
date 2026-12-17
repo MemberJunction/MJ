@@ -3,6 +3,7 @@ import { ComputeIconProps, ResolveIconSvgPaths, type IconInputProps } from '../c
 import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `Icon` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IconProps extends IconInputProps {
   className?: string;
   style?: CSSProperties;

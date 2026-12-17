@@ -88,6 +88,7 @@ export const LIVENESS_STALLED_MS = 5 * 60_000;
 /** Minimum gap between re-check requests from one message. The pill re-evaluates every second. */
 export const LIVENESS_RECHECK_THROTTLE_MS = 30_000;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MessageAttachment {
   id: string;
   type: 'Image' | 'Video' | 'Audio' | 'Document';
@@ -114,6 +115,7 @@ export interface MessageAttachment {
  * report plus a standalone generated infographic), so the message renders an
  * array of these — one card each.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MessageArtifactRef {
   artifact: MJArtifactEntity;
   version: MJArtifactVersionEntity;
@@ -127,6 +129,7 @@ export interface MessageArtifactRef {
  * can be arbitrarily large. Carrying the display data rather than a bare count means the
  * placeholder can name what is arriving and match its final styling.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MessagePendingArtifactRef {
   artifactId: string;
   artifactName: string;

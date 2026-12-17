@@ -3,6 +3,7 @@ import { RecordSourceContext } from './record-open-style';
 /**
  * Options for controlling navigation behavior
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NavigationOptions {
   /**
    * Origin override for record opens (records-style origin crumb).
@@ -68,6 +69,7 @@ export interface NavigationOptions {
 /**
  * Options for NavigationService.OpenDashboard
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardNavigationOptions extends NavigationOptions {
   /**
    * The application the dashboard's tab belongs to. When omitted, or when that application is not

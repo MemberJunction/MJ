@@ -8,6 +8,7 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactSelectionResult {
   artifact: MJArtifactEntity;
   action: 'new-version' | 'update-version';

@@ -62,6 +62,7 @@ export type RemoteBrowserModifier = 'Shift' | 'Control' | 'Alt' | 'Meta';
  * moves/clicks/down/up and scrolls carry VIEWPORT coordinates, a scroll also carries wheel deltas, a key
  * carries the pressed key string. Pointer clicks/down/up and keys also carry any held `modifiers`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RemoteBrowserHumanInputEvent {
   /** Which input occurred. */
   kind: 'pointer-move' | 'pointer-click' | 'pointer-down' | 'pointer-up' | 'key' | 'text' | 'scroll';

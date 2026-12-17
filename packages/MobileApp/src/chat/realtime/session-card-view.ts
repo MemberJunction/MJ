@@ -59,7 +59,7 @@ export function BuildRealtimeSessionCardView(
     viewerUserID: string | null = null,
 ): RealtimeSessionCardView {
     const countLabel = SessionCardMessageCountLabel(group);
-    const range = FormatRange(group);
+    const range = formatRange(group);
     return {
         Title: SessionCardTitle(meta),
         Chip: SessionCardStatusChip(meta),
@@ -82,7 +82,7 @@ export function BuildRealtimeSessionCardView(
  * A same-day range prints the date once and only the time on the right, so "Sep 14, 9:00 AM →
  * 9:40 AM" reads as one session rather than two timestamps.
  */
-function FormatRange(group: RealtimeSessionTimelineGroup): string | null {
+function formatRange(group: RealtimeSessionTimelineGroup): string | null {
     if (!group.StartedAt) return null;
     const date = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
     const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });

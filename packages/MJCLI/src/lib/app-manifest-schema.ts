@@ -27,7 +27,7 @@ export type AppManifestSchema = {
  *   schema then would repeat the misdiagnosis this lookup exists to prevent.
  */
 export function FindAppManifestSchema(dir: string | undefined, cwd: string): AppManifestSchema | null {
-  const manifestPath = FindManifestPath(dir, cwd);
+  const manifestPath = findManifestPath(dir, cwd);
   if (!manifestPath) {
     return null;
   }
@@ -47,7 +47,7 @@ export function FindAppManifestSchema(dir: string | undefined, cwd: string): App
   return { ManifestPath: manifestPath, SchemaName: result.Manifest.schema?.name };
 }
 
-function FindManifestPath(dir: string | undefined, cwd: string): string | null {
+function findManifestPath(dir: string | undefined, cwd: string): string | null {
   if (dir) {
     let current = path.resolve(cwd, dir.replace(/^filesystem:/, ''));
     for (;;) {

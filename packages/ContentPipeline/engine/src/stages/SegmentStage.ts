@@ -118,7 +118,7 @@ export class SegmentStage extends BasePipelineStage {
         const hasPages = Array.isArray(pages) && pages.length > 0;
 
         if (!storedText && !hasCues && !hasPages) {
-            const passthrough = await this.SegmentTextlessMedia(record, media, context);
+            const passthrough = await this.segmentTextlessMedia(record, media, context);
             if (passthrough) {
                 return passthrough;
             }
@@ -195,7 +195,7 @@ export class SegmentStage extends BasePipelineStage {
      * to the embedding model's clip duration, or falls back to a single `MediaPassthrough` chunk.
      * Protected so subclasses can plug in custom media segmenters (e.g., scene detection or ASR).
      */
-    protected async SegmentTextlessMedia(
+    protected async segmentTextlessMedia(
         record: WorkingRecord,
         media: MediaReference | undefined,
         context: StageContext,
@@ -267,11 +267,11 @@ export class SegmentStage extends BasePipelineStage {
         resolved: ResolvedSegmentation,
         context: StageContext,
     ): Promise<StageOutcome | null> {
-        const durationMs = await this.ProbeMediaDuration(record, fileID, context);
+        const durationMs = await this.probeMediaDuration(record, fileID, context);
         if (durationMs == null || durationMs <= 0) {
             return null;
         }
-        const clipCapMs = await this.ResolveMediaClipCapMs(record, modality, context);
+        const clipCapMs = await this.resolveMediaClipCapMs(record, modality, context);
         const configuredWindowMs = (resolved.Options as FixedWindowSegmentationOptions).WindowMs;
         const windowMs =
             clipCapMs != null
@@ -349,7 +349,7 @@ export class SegmentStage extends BasePipelineStage {
         if (modality !== 'audio' && modality !== 'video') {
             return options;
         }
-        const clipCapMs = await this.ResolveMediaClipCapMs(record, modality, context);
+        const clipCapMs = await this.resolveMediaClipCapMs(record, modality, context);
         if (clipCapMs == null) {
             return options;
         }
@@ -363,7 +363,7 @@ export class SegmentStage extends BasePipelineStage {
      * `FileID` to a temp file and invoking the registered {@link BaseMediaClipProcessor}.
      * Protected so subclasses/tests can provide duration without `ffprobe`.
      */
-    protected async ProbeMediaDuration(
+    protected async probeMediaDuration(
         record: WorkingRecord,
         fileID: string | null,
         context: StageContext,
@@ -395,7 +395,7 @@ export class SegmentStage extends BasePipelineStage {
      * Resolves the embedding model's safe clip duration ceiling in ms for an audio/video item.
      * Protected so subclasses/tests can supply a model cap directly.
      */
-    protected async ResolveMediaClipCapMs(
+    protected async resolveMediaClipCapMs(
         record: WorkingRecord,
         modality: 'audio' | 'video',
         context: StageContext,

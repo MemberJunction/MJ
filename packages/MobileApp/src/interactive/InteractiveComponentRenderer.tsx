@@ -230,7 +230,7 @@ async function compileSpec(
             returnType: 'both',
         });
 
-        const compiled = UnwrapRootComponent(result.rootComponent);
+        const compiled = unwrapRootComponent(result.rootComponent);
         if (!result.success || !compiled) {
             if (hierarchy.Unresolved.length > 0) {
                 return {
@@ -312,7 +312,7 @@ async function compileSpec(
     }
 }
 
-function UnwrapRootComponent(root: RuntimeValue): CompiledComponent | null {
+function unwrapRootComponent(root: RuntimeValue): CompiledComponent | null {
     if (typeof root === 'function') return root as CompiledComponent;
     if (root && typeof root === 'object' && 'component' in root) {
         const inner = Reflect.get(root, 'component');

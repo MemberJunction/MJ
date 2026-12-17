@@ -16,6 +16,7 @@ import {
 } from './actionable-command-handler.base';
 import { DataCacheService } from './data-cache.service';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionableCommandRequest {
   command: ActionableCommand;
   conversationId?: string | null;

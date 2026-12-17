@@ -239,6 +239,7 @@ export class VideoStudioAgent extends BaseAgent {
      * clears stale downstream evidence (when the stage succeeded), evaluates `G1`–`G6`,
      * derives `Status`, and emits a single live progress update.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ApplyStageResult(
         params: ExecuteAgentParams,
         stageName: string,

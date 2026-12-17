@@ -91,6 +91,7 @@ export const DEFAULT_SAMPLE_RATE = 24000;
 export const DEFAULT_CHANNELS = 1;
 
 /** One PCM audio frame as `@livekit/rtc-node` represents it. VERIFY: `frame.data` is an `Int16Array`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcAudioFrame {
     /** Interleaved 16-bit PCM samples. */
     data: Int16Array;
@@ -103,6 +104,7 @@ export interface RtcAudioFrame {
 }
 
 /** A participant as `@livekit/rtc-node` reports it. VERIFY: `identity` / `name` / `attributes` / `trackPublications`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcParticipant {
     /** The participant's stable application identity. */
     identity: string;
@@ -118,6 +120,7 @@ export interface RtcParticipant {
 }
 
 /** A subscribed media track. VERIFY: `kind` compared against `TrackKind.KIND_AUDIO` / `KIND_VIDEO`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcTrack {
     /** The track kind (audio/video). */
     kind: number;
@@ -189,6 +192,7 @@ export interface RtcVideoStream {
 }
 
 /** The audio source the bot publishes its voice through. VERIFY: `captureFrame(frame)` is async. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcAudioSource {
     /** Pushes one PCM frame onto the published track. */
     captureFrame(frame: RtcAudioFrame): Promise<void>;
@@ -199,6 +203,7 @@ export interface RtcAudioSource {
 }
 
 /** The bot's published local audio track. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcLocalAudioTrack {
     /** Marker — the concrete track object handed to `publishTrack`. */
     readonly __isLocalAudioTrack?: true;
@@ -250,6 +255,7 @@ export interface RtcLocalTrackPublication {
 }
 
 /** The bot's local participant — its publish surface. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcLocalParticipant {
     /** The bot's own identity. */
     identity: string;
@@ -281,6 +287,7 @@ export interface RtcOptionsBag {
 }
 
 /** The LiveKit `Room` surface this wrapper drives. VERIFY against @livekit/rtc-node. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcRoom {
     /** The room name once connected. */
     name?: string;
@@ -368,6 +375,7 @@ export interface RtcNodeModule {
 }
 
 /** Opaque marker for a constructed `TrackPublishOptions` proto handed to `publishTrack`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtcTrackPublishOptions {
     /** The track source (e.g. `SOURCE_MICROPHONE`). */
     readonly source?: number;

@@ -100,6 +100,7 @@ export function IsRecordsRegionTab(configuration: Record<string, unknown> | unde
  * claim. All fields optional because capture is best-effort (e.g. no active
  * app at open time, or the source tab has since been closed).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordSourceContext {
   sourceAppId?: string;
   sourceAppName?: string;

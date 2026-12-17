@@ -4,6 +4,7 @@ import { VectorDBBase } from "@memberjunction/ai-vectordb";
 import { BaseEntity, UserInfo } from "@memberjunction/core";
 import { MJEntityDocumentEntity, MJTemplateContentEntity, MJTemplateEntityExtended } from "@memberjunction/core-entities";
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type VectorizeEntityParams = {
     entityID: string;
     entityDocumentID?: string;
@@ -46,6 +47,7 @@ export type VectorizeEntityParams = {
     OnProgress?: (update: VectorizeProgressUpdate) => void;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type VectorizeEntityOptions = {
     /** Delay in ms between API calls to avoid rate limiting */
     delayTimeMS?: number;
@@ -72,6 +74,7 @@ export type VectorizeProgressUpdate = {
     Errors?: { RecordID: string; Message: string }[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type VectorizeEntityResponse = {
     success: boolean;
     status: string;
@@ -103,6 +106,7 @@ export type EmbeddingData = {
     VectorIndexID?: string;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type VectorEmeddingData = {
     /**
      * @deprecated Use {@link embeddingRunner}. Embedding now goes through AIEmbeddingRunner, which
@@ -132,6 +136,7 @@ export type VectorEmeddingData = {
  * @deprecated Worker contexts are no longer used since worker_threads were replaced
  * with main-thread async processing. Kept for backward compatibility.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AnnotateWorkerContext = {
     executionId: number;
     entity: BaseEntity;
@@ -147,6 +152,7 @@ export type AnnotateWorkerContext = {
  * @deprecated Worker contexts are no longer used since worker_threads were replaced
  * with main-thread async processing. Kept for backward compatibility.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ArchiveWorkerContext = {
     executionId: number;
     entity: BaseEntity;

@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/ai';
 
 /** Overridable scalar fields of {@link ModelUsage} (`totalTokens` / `totalInputTokens` are computed getters). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModelUsageOverrides {
   promptTokens?: number;
   completionTokens?: number;
@@ -58,6 +59,7 @@ export function makeModelUsage(overrides: ModelUsageOverrides = {}): ModelUsage 
 }
 
 /** Options for {@link makeSuccessChatResult}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SuccessChatResultOptions {
   usage?: ModelUsage;
   /** API name of the model reported back by the provider (ChatResultData.model). */
@@ -97,6 +99,7 @@ export function makeSuccessChatResult(content = 'test response', options: Succes
 }
 
 /** Options for {@link makeFailedChatResult}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FailedChatResultOptions {
   errorMessage?: string;
   /** Leave unset to model an undiagnosed driver failure (no errorInfo at all). */

@@ -75,6 +75,7 @@ export class PredictiveStudioStatusGuard {
    * The hook's body: `true` for an allowed save (and for every other entity), else the refusal message. A refusal drops
    * the instance's evidence authorisation too, so no authorisation of a refused save is left behind.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async Check(entity: BaseEntity, contextUser: UserInfo | undefined): Promise<boolean | string> {
     if (entity.EntityInfo?.Name !== PredictiveStudioStatusGuard.EntityName) return true;
     if (!(entity instanceof MJMLModelEntity)) {
@@ -86,6 +87,7 @@ export class PredictiveStudioStatusGuard {
   }
 
   /** The decision for one save of a model row. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async Decide(entity: MJMLModelEntity, contextUser: UserInfo | undefined): Promise<boolean | string> {
     const authorised = StatusWriteAuthorisations.Instance.Take(entity);
     const persisted = await PredictiveStudioStatusGuard.ReadPersistedStatus(entity, contextUser);
@@ -101,6 +103,7 @@ export class PredictiveStudioStatusGuard {
    * `unreadable` when the provider is not a metadata provider, there is no user, the read fails, finds no row or a flag
    * that is not a boolean (fail closed, N7).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadPersistedStatus(entity: MJMLModelEntity, contextUser: UserInfo | undefined): Promise<PersistedStatus> {
     if (!entity.IsSaved) return { Kind: 'create' };
     const ctx = GuardContexts.ForSave(entity.ProviderToUse, contextUser);
@@ -121,6 +124,7 @@ export class PredictiveStudioStatusGuard {
    * the stored rows, and `Published → Unevaluated` only for a Registry Check job run. A read that fails is
    * `stored-row-unreadable` (fail closed).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async CheckAuthorisedTransition(model: MJMLModelEntity, t: StatusWriteAuthorisation, contextUser: UserInfo | undefined): Promise<boolean | string> {
     const ctx = GuardContexts.ForSave(model.ProviderToUse, contextUser);
     if (ctx === null) return PredictiveStudioStatusGuard.refusal(model, 'stored-row-unreadable', 'the provider cannot read the stored rows this transition is checked against');
@@ -139,6 +143,7 @@ export class PredictiveStudioStatusGuard {
    * `Archived`; refuses with the loader's refusal kind, the re-verification's reason, or `incumbent-not-current` when a
    * model is still Published or `Replaces` is not this pipeline's archived incumbent.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReverifyPublish(model: MJMLModelEntity, t: StatusWriteAuthorisation, ctx: RegistryContext): Promise<boolean | string> {
     const loaded = await StoredPublishInputsLoader.Load(model.ID, t.Initiator, ctx);
     if ('kind' in loaded) {
@@ -160,6 +165,7 @@ export class PredictiveStudioStatusGuard {
    * that is now `Archived`. A model still Published at the publish save is refused, whether or not `Replaces` names it:
    * the save would leave two Published rows; with neither, the publish is a pipeline's first.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ResolveIncumbent(
     model: MJMLModelEntity, t: StatusWriteAuthorisation, loaded: StoredPublishInputs, ctx: RegistryContext,
   ): Promise<{ readonly Ok: true; readonly ModelID: string | null } | { readonly Ok: false; readonly Detail: string }> {
@@ -178,6 +184,7 @@ export class PredictiveStudioStatusGuard {
   }
 
   /** `Published → Unevaluated` only for a Registry Check job run (R9): the run's job's type is resolved by name. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async CheckDemotionInitiator(model: MJMLModelEntity, initiator: Actor, ctx: RegistryContext): Promise<boolean | string> {
     const why = await RegistryCheckInitiators.RefusalOf(initiator, ctx);
     if (why === null) return true;

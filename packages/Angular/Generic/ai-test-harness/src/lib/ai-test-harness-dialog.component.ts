@@ -10,6 +10,7 @@ import { ChatMessage } from '@memberjunction/ai';
  * Provides all necessary options for initializing the dialog with appropriate
  * agent/prompt data, dimensions, and initial variable configurations.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AITestHarnessDialogData {
     /** ID of the AI agent to load (alternative to providing agent entity) */
     agentId?: string;

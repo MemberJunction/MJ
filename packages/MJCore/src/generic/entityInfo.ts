@@ -1190,6 +1190,7 @@ export type EntityFieldValueListType = typeof EntityFieldValueListType[keyof typ
 /**
  * Configuration for joining additional fields from a related entity into the base view.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RelatedEntityJoinFieldConfig {
     /**
      * Controls how this config interacts with default NameField behavior.
@@ -1209,6 +1210,7 @@ export interface RelatedEntityJoinFieldConfig {
 /**
  * Individual field configuration for a related entity join.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RelatedEntityJoinField {
     /**
      * Name of the field on the related entity to join.
@@ -3339,6 +3341,7 @@ export class EntityDocumentTypeInfo extends BaseInfo {
  * Metadata about a single field category: its icon and description.
  * Optionally indicates that the category contains fields inherited from an IS-A parent entity.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FieldCategoryInfo = {
     /** Font Awesome icon class (e.g. "fa-solid fa-chart-line") */
     icon: string;

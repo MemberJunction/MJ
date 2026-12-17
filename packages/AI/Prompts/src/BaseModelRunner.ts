@@ -95,6 +95,7 @@ export interface DriverCapabilities {
 /**
  * Represents a model-vendor pair candidate for execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModelVendorCandidate {
   model: MJAIModelEntityExtended;
   vendorId?: string;
@@ -143,6 +144,7 @@ export interface ModelSelectionPreviewItem {
  * `protected` method documented as an override point — a subclass cannot name its own return type
  * otherwise, which made the documented extension point unusable from outside this package.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FailoverConfiguration {
   strategy: 'SameModelDifferentVendor' | 'NextBestModel' | 'PowerRank' | 'None';
   maxAttempts: number;
@@ -154,6 +156,7 @@ export interface FailoverConfiguration {
 /**
  * Tracks information about a failover attempt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FailoverAttempt {
   attemptNumber: number;
   modelId: string;
@@ -259,6 +262,7 @@ export abstract class BaseModelRunner {
    * The category {@link logError} records when the caller passes none. Override it so a runner's
    * uncategorized errors are attributed to that runner rather than to the base.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get DefaultLogCategory(): string {
     return 'BaseModelRunner';
   }
@@ -316,6 +320,7 @@ export abstract class BaseModelRunner {
    * @param modelVendor The model vendor to check
    * @returns true if the vendor is an inference provider
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected IsInferenceProvider(modelVendor: MJAIModelVendorEntity): boolean {
     return AIEngine.Instance.IsInferenceProvider(modelVendor);
   }
@@ -382,6 +387,7 @@ export abstract class BaseModelRunner {
    * @param params - The prompt execution parameters containing contextUser and optional credentialId
    * @returns The API key/configuration string to pass to the LLM constructor
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveCredentialForExecution(
     driverClass: string,
     promptId: string | undefined,
@@ -507,6 +513,7 @@ export abstract class BaseModelRunner {
    * without instantiating it. Defaults to `{ RequiresAPIKey: true, RequiresExplicitVendorOptIn: false }`
    * for unregistered or non-LLM drivers.
    */
+  // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
   protected GetDriverCapabilities(driverClass: string): DriverCapabilities {
     const registration = MJGlobal.Instance.ClassFactory?.GetRegistration?.(BaseLLM, driverClass);
     const subClass = registration?.SubClass as
@@ -521,6 +528,7 @@ export abstract class BaseModelRunner {
   /**
    * Returns true when `MJ_ENABLE_CLI_HARNESS_LLMS` environment opt-in is enabled (`'1'` or `'true'`).
    */
+  // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
   protected IsCliHarnessEnvOptInEnabled(): boolean {
     const flag = process.env.MJ_ENABLE_CLI_HARNESS_LLMS;
     return flag === '1' || flag?.toLowerCase() === 'true';
@@ -551,6 +559,7 @@ export abstract class BaseModelRunner {
    * @param params - The prompt execution parameters
    * @returns true if credentials are available, false otherwise
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected HasCredentialsAvailable(
     driverClass: string,
     promptId: string | undefined,
@@ -626,6 +635,7 @@ export abstract class BaseModelRunner {
    * using `UUIDsEqual`.
    * Throws a descriptive error if the model type is not found in the engine metadata.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected RequiredModelTypeID(): string {
     const requiredType = this.RequiredModelType?.trim().toLowerCase();
     if (!requiredType) {
@@ -654,6 +664,7 @@ export abstract class BaseModelRunner {
    * error naming the prompt, the prompt's configured type (resolved to name if possible), and the runner's
    * required type.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected AssertPromptMatchesRequiredType(prompt: MJAIPromptEntityExtended): void {
     if (!prompt.AIModelTypeID) {
       return;
@@ -681,6 +692,7 @@ export abstract class BaseModelRunner {
    * @param preferredVendorId - Preferred vendor ID
    * @returns Ordered array of model-vendor candidates (highest priority first)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildModelVendorCandidates(
     prompt: MJAIPromptEntityExtended,
     explicitModelId?: string,
@@ -1830,6 +1842,7 @@ export abstract class BaseModelRunner {
    * otherwise -1. The caller moves it into `index`. So the ranked order still decides which model
    * runs, credentials included, and the row only decides which of that model's vendors serves it.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected PromptModelVendorIndex(
     candidates: ModelVendorCandidate[],
     index: number,
@@ -1849,6 +1862,7 @@ export abstract class BaseModelRunner {
   }
 
   /** The key credential probes are cached under: driver, model and vendor. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CandidateKey(candidate: ModelVendorCandidate): string {
     return `${candidate.driverClass}:${candidate.model.ID}:${candidate.vendorId || 'default'}`;
   }
@@ -1865,6 +1879,7 @@ export abstract class BaseModelRunner {
    * outage, worse for a model-level failure (retired APIName, refusal, bad ModelConfiguration). Calls
    * that span several driver classes also skip the last-resort cross-provider attempt.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected SelectCandidate(
     candidates: ModelVendorCandidate[],
     hasCredentials: (candidate: ModelVendorCandidate) => boolean,
@@ -1930,6 +1945,7 @@ export abstract class BaseModelRunner {
    *   **It must be synchronous.** An `async` callback type-checks against this signature, but any
    *   field it sets after its first `await` races the INSERT and can miss the row.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CreateRunRecord(
     prompt: MJAIPromptEntityExtended,
     model: MJAIModelEntityExtended,
@@ -2191,6 +2207,7 @@ export abstract class BaseModelRunner {
    *   vendor, driver and prompt-model fields, not those of the first candidate.
    * @param createErrorResult Builds the result returned when every candidate has failed.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ExecuteWithFailover<TResult extends BaseResult>(
     prompt: MJAIPromptEntityExtended,
     params: AIPromptParams,
@@ -2522,6 +2539,7 @@ export abstract class BaseModelRunner {
    * Whether a failure was caused by the caller cancelling the request: its classification is
    * `Cancelled`, or the older shape drivers built before that type existed.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected IsCallerCancellation(errorInfo: AIErrorInfo | undefined): boolean {
     return IsCancellationErrorInfo(errorInfo);
   }
@@ -2533,6 +2551,7 @@ export abstract class BaseModelRunner {
    *
    * @param message The message to keep, when a driver already reported the cancellation.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildCancellationError(message?: string): Error & { errorInfo: AIErrorInfo } {
     return CreateCancellationError({ message: message || 'Chat completion was cancelled' });
   }
@@ -2544,6 +2563,7 @@ export abstract class BaseModelRunner {
    *
    * For any runner whose driver call is not already bounded by the driver itself.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RaceWithinBound<T>(call: Promise<T>, bound: ExecutionBound, prompt: MJAIPromptEntityExtended): Promise<T> {
     const signal = bound.Signal;
     if (!signal) {
@@ -2659,6 +2679,7 @@ export abstract class BaseModelRunner {
    * Subclasses (or a host application's runner subclass) can override this to impose a global
    * safety ceiling on every prompt call.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get DefaultPromptTimeoutMS(): number | undefined {
     return undefined;
   }
@@ -2773,6 +2794,7 @@ export abstract class BaseModelRunner {
     return delay;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ApplyRetryDelay(prompt: MJAIPromptEntityExtended, attemptNumber: number, suggestedDelaySeconds?: number): Promise<void> {
     const delay = this.calculateRetryDelay(prompt, attemptNumber, suggestedDelaySeconds);
     const delaySeconds = (delay / 1000).toFixed(1);
@@ -3174,6 +3196,7 @@ export abstract class BaseModelRunner {
    *   already set, and may refine them (for example `ErrorDetails` or `Status = 'Cancelled'`).
    *   **It must be synchronous.**
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async FinalizeRunRecord(
     promptRun: MJAIPromptRunEntityExtended,
     success: boolean,
@@ -3321,6 +3344,7 @@ export abstract class BaseModelRunner {
    * @param reported The usage the driver returned, if any.
    * @param counted The runner's own count as `ModelUsage.ForMedia`, or undefined when it has none.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveUsageToRecord(reported: ModelUsage | undefined, counted: ModelUsage | undefined): ModelUsage | undefined {
     if (this.reportsUsageQuantity(reported) || !counted) {
       return reported;
@@ -3340,6 +3364,7 @@ export abstract class BaseModelRunner {
    *
    * Call it from the {@link FinalizeRunRecord} callback.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ApplyUsageToRunRecord(run: PromptRunUsageFields, usage: ModelUsage | undefined): void {
     if (!usage) {
       return;

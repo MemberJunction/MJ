@@ -414,7 +414,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
     public PendingDeleteUnreadableCount = 0;
     public PendingDeleteCheckError: string | null = null;
-    protected CheckCanonSoleSourceHandler:
+    protected checkCanonSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 
@@ -2239,7 +2239,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         const evalRes = await EvaluateContentSourceCanonDeleteWarning({
             SourceID: card.ID,
             Provider: this.ProviderToUse,
-            CheckHandler: this.CheckCanonSoleSourceHandler,
+            CheckHandler: this.checkCanonSoleSourceHandler,
         });
         if (evalRes.ShouldShowWarningDialog) {
             this.PendingDeleteSourceCard = card;

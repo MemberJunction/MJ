@@ -111,12 +111,12 @@ export class DatabaseTransportDriver implements ITransportDriver {
 
     public async ValidateBindings(topic: TopicBinding, subscriptions: SubscriptionBinding[]): Promise<BindingValidationIssue[]> {
         const issues: BindingValidationIssue[] = [];
-        if (!HasText(topic.Config['TopicID'])) {
+        if (!hasText(topic.Config['TopicID'])) {
             issues.push({ Severity: 'Error', Subject: topic.TopicName, Message: 'Database topic binding is missing Config.TopicID' });
         }
         for (const subscription of subscriptions) {
             const name = subscription.Policy.SubscriptionName;
-            if (!HasText(subscription.Config['SubscriptionID'])) {
+            if (!hasText(subscription.Config['SubscriptionID'])) {
                 issues.push({ Severity: 'Error', Subject: name, Message: 'Database subscription binding is missing Config.SubscriptionID' });
             }
             if (subscription.HostType === 'External') {
@@ -207,6 +207,6 @@ export class DatabaseTransportDriver implements ITransportDriver {
     }
 }
 
-function HasText(value: WorkJson | undefined): boolean {
+function hasText(value: WorkJson | undefined): boolean {
     return typeof value === 'string' && value.trim() !== '';
 }

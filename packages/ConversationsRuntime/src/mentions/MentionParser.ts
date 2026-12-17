@@ -16,6 +16,7 @@ import { MJAIAgentEntityExtended, ConversationUtility } from '@memberjunction/ai
 import { UserInfo } from '@memberjunction/core';
 
 /** A single parsed mention. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Mention {
     type: 'agent' | 'user' | 'entity' | 'query' | 'skill';
     id: string;
@@ -25,6 +26,7 @@ export interface Mention {
 }
 
 /** Result of parsing all mentions out of a message. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MentionParseResult {
     /** All mentions, in order of appearance. */
     mentions: Mention[];

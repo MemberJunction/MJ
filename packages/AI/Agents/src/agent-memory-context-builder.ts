@@ -34,6 +34,7 @@ export type AgentMemoryStatusLogger = (message: string, verboseOnly?: boolean) =
 /**
  * Error logging callback. Mirrors the subset of `BaseAgent.logError` used by RAG injection.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentMemoryErrorLogger = (
     error: Error | string,
     options?: { category?: string; agent?: MJAIAgentEntityExtended }
@@ -42,6 +43,7 @@ export type AgentMemoryErrorLogger = (
 /**
  * Observability context for run-step tracking, derived by the caller from the active agent run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentMemoryObservability {
     /** Current agent run ID for tracing. */
     agentRunID: string;

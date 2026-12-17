@@ -395,6 +395,7 @@ export interface AlternateBaseViewDependencyEntry {
     ReferencedType?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AlternateBaseViewAuditInput {
     entityName: string;
     entitySchemaName: string;
@@ -685,6 +686,7 @@ export class SQLCodeGenBase {
     }
 
     /** Records a failure of a step that has no single entity, such as a custom SQL script. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordSQLPassStepFailure(step: string, message: string): void {
         this.sqlPassFailures.push({ Step: step, EntityName: null, Message: message });
     }
@@ -701,6 +703,7 @@ export class SQLCodeGenBase {
      * routine the batch names, or to no entity when it names none of them. Returns how many it
      * recorded; 0 means the provider gave no object-level detail.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordSQLObjectFailures(step: string, entities: EntityInfo[]): number {
         const failures = this._dbProvider.SQLObjectFailures;
         if (failures.length === 0) return 0;
@@ -735,6 +738,7 @@ export class SQLCodeGenBase {
      * by earlier steps (a failed before-sql script) are cleared first, so they are not reported
      * here or tied to an entity.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ExecuteEntitySQLFiles(files: string[], entities: EntityInfo[]): Promise<boolean> {
         const step = 'Executing entity SQL files';
         const utility = this.SQLUtilityObject;
@@ -1598,6 +1602,7 @@ export class SQLCodeGenBase {
      * regeneration that follows sees the current relationships.
      * @returns false when the cleanup failed
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CleanupStaleRelationships(pool: CodeGenConnection, manageMD: ManageMetadataBase): Promise<boolean> {
         const dryRun = configInfo.cleanupStaleRelationships !== true;
         if (!await manageMD.CleanupStaleEntityRelationships(pool, configInfo.excludeSchemas ?? [], { DryRun: dryRun })) {

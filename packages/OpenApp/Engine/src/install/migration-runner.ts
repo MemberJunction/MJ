@@ -204,11 +204,11 @@ export async function RunAppMigrations(options: MigrationRunOptions): Promise<Mi
         // ImportSkywayClass) so this module compiles and loads even when the optional
         // packages are not installed — and a genuinely-missing package gets the actionable
         // optionalDependencies guidance instead of a raw resolver error.
-        const Skyway = await ImportSkywayClass('@memberjunction/skyway-core', 'Skyway', 'the Skyway migration engine');
+        const Skyway = await importSkywayClass('@memberjunction/skyway-core', 'Skyway', 'the Skyway migration engine');
         AssertPasswordSourceTransport(DatabaseConfig);
         const config = BuildSkywayConfig(MigrationsDir, SchemaName, DatabaseConfig, MJCoreSchema, ExtraPlaceholders, platform, TransactionMode);
         // Skyway 0.6.x requires an explicit provider, selected by platform.
-        config.Provider = await CreateSkywayProvider(platform, config.Database);
+        config.Provider = await createSkywayProvider(platform, config.Database);
 
         if (Verbose) {
             console.log(`Running Skyway migrations for schema '${SchemaName}'`);
@@ -293,12 +293,12 @@ export function AssertPasswordSourceTransport(database: { PasswordSource?: () =>
  * packages are optionalDependencies of this package — only the one matching the
  * target database needs to be installed. Mirrors MJCLI's `createSkywayProvider`.
  */
-async function CreateSkywayProvider(platform: DatabasePlatform, dbConfig: SkywayConfig['Database']): Promise<unknown> {
+async function createSkywayProvider(platform: DatabasePlatform, dbConfig: SkywayConfig['Database']): Promise<unknown> {
     if (platform === 'postgresql') {
-        const PostgresProvider = await ImportSkywayClass('@memberjunction/skyway-postgres', 'PostgresProvider', 'the PostgreSQL provider');
+        const PostgresProvider = await importSkywayClass('@memberjunction/skyway-postgres', 'PostgresProvider', 'the PostgreSQL provider');
         return new PostgresProvider(dbConfig);
     }
-    const SqlServerProvider = await ImportSkywayClass('@memberjunction/skyway-sqlserver', 'SqlServerProvider', 'the SQL Server provider');
+    const SqlServerProvider = await importSkywayClass('@memberjunction/skyway-sqlserver', 'SqlServerProvider', 'the SQL Server provider');
     return new SqlServerProvider(dbConfig);
 }
 
@@ -311,12 +311,12 @@ async function CreateSkywayProvider(platform: DatabasePlatform, dbConfig: Skyway
  * so the common failure mode (all skyway packages absent together under --no-optional)
  * gets the actionable message too.
  */
-async function ImportSkywayClass(moduleId: string, exportName: string, label: string): Promise<new (...args: unknown[]) => unknown> {
+async function importSkywayClass(moduleId: string, exportName: string, label: string): Promise<new (...args: unknown[]) => unknown> {
     let mod: Record<string, unknown>;
     try {
         mod = await import(moduleId);
     } catch (error: unknown) {
-        if (IsModuleResolutionFailure(error)) {
+        if (isModuleResolutionFailure(error)) {
             throw new Error(
                 `Cannot run Open App migrations: ${label} (${moduleId}) is not installed. It is an ` +
                     `optionalDependency of @memberjunction/open-app-engine — check for --no-optional installs or a registry that does not carry it.`,
@@ -350,7 +350,7 @@ async function ImportSkywayClass(moduleId: string, exportName: string, label: st
  * because the two packages cannot depend on each other and cross-package re-exports
  * are disallowed.
  */
-function IsModuleResolutionFailure(error: unknown): boolean {
+function isModuleResolutionFailure(error: unknown): boolean {
     const { code, message } = (error as { code?: string; message?: string }) ?? {};
     if (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
         return true;

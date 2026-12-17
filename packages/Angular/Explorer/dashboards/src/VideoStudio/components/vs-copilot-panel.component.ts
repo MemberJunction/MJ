@@ -48,6 +48,7 @@ export const VIDEO_STUDIO_AGENT_NAME = 'Video Studio';
 export const VIDEO_STUDIO_AGENT_MISSING_MESSAGE =
   "Video Studio isn't installed or you can't run it";
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VSCopilotConversationCreatedEvent {
   conversation: MJConversationEntity;
   pendingMessage?: string;

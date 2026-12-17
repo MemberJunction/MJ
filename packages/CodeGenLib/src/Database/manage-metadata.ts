@@ -471,6 +471,7 @@ export interface OrganicKeyConfig {
 }
 
 /** What the organic-key config pass did, per key. A key is `updated` when it or any of its related rows was written. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OrganicKeyConfigResult {
    success: boolean;
    createdCount: number;

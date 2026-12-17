@@ -35,6 +35,7 @@ interface RovingContextValue {
 const RovingGroupContext = createContext<RovingContextValue | null>(null);
 
 /** Props for {@link RovingGroup}, coordinating composite roving tabindex in React trees. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RovingGroupProps {
   role: 'listbox' | 'menu' | 'menubar';
   'aria-label'?: string;
@@ -89,6 +90,7 @@ export function RovingGroup({
 }
 
 /** Props for the plain Web React `Row` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RowProps extends RowInputProps {
   children?: ReactNode;
   className?: string;

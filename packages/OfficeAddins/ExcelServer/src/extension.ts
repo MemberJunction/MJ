@@ -167,6 +167,7 @@ export class ExcelAddinServerExtension extends BaseServerExtension {
      * Where the built pane lives: `dist/web` of `@memberjunction/excel-addin`. Protected so a host or
      * a test can serve it from elsewhere. Throws when the pane hasn't been built.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveWebRoot(): string {
         const require = createRequire(import.meta.url);
         const packageJson = require.resolve('@memberjunction/excel-addin/package.json');

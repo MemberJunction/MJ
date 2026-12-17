@@ -115,6 +115,7 @@ export function initAgentRunStep(step: MJAIAgentRunStepEntity, opts: InitAgentRu
 }
 
 /** Inputs for {@link finalizeAgentRunStep} — the "completion" field set of an agent run step. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FinalizeAgentRunStepOptions {
     /** Whether the step succeeded — drives `Status` (`Completed`/`Failed`) and `Success`. */
     success: boolean;
@@ -258,6 +259,7 @@ export function ApplyResolvedPayloadAtEnd<
 }
 
 /** Diagnostics returned by {@link AgentRunStepSaveQueue.Flush}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRunStepFlushResult {
     /** Saves that rejected (threw) OR resolved `false`. */
     failures: number;

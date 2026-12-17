@@ -253,6 +253,7 @@ export class LifecycleGate {
    * `ctx.ContextUser` holds every permission the adoption writes with ({@link PUBLISH_WRITES}) and the initiator is a run
    * of a Registry Check job ({@link RegistryCheckInitiators.RefusalOf}, R9). Checked before any lock or write.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckAdoptInitiator(initiator: Actor, ctx: GateContext): Promise<TransitionRefusal | null> {
     const permitted = this.CheckContextUserMayPublish(initiator, ctx);
     if (permitted !== null) return permitted;
@@ -267,6 +268,7 @@ export class LifecycleGate {
    * then, after the commit, its scoring Action disabled and the pipeline's incumbent rolled back
    * ({@link RollBackToIncumbent}). A lock that times out, or a model no longer Published, changes nothing (`refused`).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async DemoteAdoption(model: MJMLModelEntity, request: PublishRequest, refusal: TransitionRefusal, ctx: GateContext): Promise<AdoptOutcome> {
     const recorded = await ProviderTransactions.Run(ctx, `the demotion of ML Model ${model.ID}`, () => this.demoteLocked(model, request, refusal, ctx), (r) => r.Kind === 'recorded');
     if (recorded.Kind === 'refused') return { Kind: 'refused', ModelID: model.ID, Refusal: recorded.Refusal, Transient: recorded.Refusal.kind === 'publish-in-progress' };
@@ -281,6 +283,7 @@ export class LifecycleGate {
    * training run and an artifact that verifies now) is published again through {@link Publish} (`purpose: 'rollback'`);
    * null when the pipeline has none (scoring then refuses `model-not-published` until a re-evaluation publishes).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RollBackToIncumbent(pipelineId: string, initiator: Actor, ctx: GateContext): Promise<PublishOutcome | null> {
     const candidate = await RollbackCandidates.Find(pipelineId, this.artifactLoader, ctx);
     if (candidate === null) return null;
@@ -295,6 +298,7 @@ export class LifecycleGate {
    *
    * @throws Error when the read or a save fails (the caller's transaction rolls the publish back)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RetireServingModels(published: MJMLModelEntity, initiator: Actor, ctx: GateContext): Promise<string[]> {
     const r = await StoredRowReads.Run<MJMLModelEntity>(
       { EntityName: 'MJ: ML Models', ExtraFilter: `PipelineID='${EscapeSQLString(published.PipelineID)}' AND Status='Unevaluated' AND ServingWhileUnevaluated=1`, ResultType: 'entity_object' },
@@ -316,6 +320,7 @@ export class LifecycleGate {
    * transaction), each waiting up to 30 s ({@link PublishLocks.Acquire}); the model lock's row is the persisted status.
    * A wait that runs out is `publish-in-progress` (transient); a model row the lock finds absent is `model-not-found`.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LockPipelineAndModel(pipelineId: string, modelId: string, ctx: GateContext): Promise<LockResult> {
     const started = this.clock.Now();
     const pipeline = await PublishLocks.Acquire(PUBLISH_LOCK_QUERIES.LockPipeline, { PipelineID: pipelineId }, ctx, this.clock);
@@ -350,6 +355,7 @@ export class LifecycleGate {
    * Record Change names them; `MissingGrant` false). A sign-off of another model, or a reject, is not checked here: the sign-off lookup returns null for it, so a
    * protocol that requires a sign-off withholds the publish `no-sign-off` ({@link FindRequestSignOff}).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckInitiator(request: PublishRequest, ctx: GateContext): InitiatorRefusal | null {
     const permitted = this.CheckContextUserMayPublish(request.initiator, ctx);
     if (permitted !== null) return { Refusal: permitted, MissingGrant: true };
@@ -364,6 +370,7 @@ export class LifecycleGate {
    * `ctx.ContextUser` holds every permission a publish, rollback or restore writes with as the caller —
    * {@link PUBLISH_WRITES}, kept beside {@link applyPublish}, the code that writes.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckContextUserMayPublish(initiator: Actor, ctx: GateContext): TransitionRefusal | null {
     return this.CheckContextUserMayWrite(LifecycleGate.PUBLISH_WRITES, initiator, ctx);
   }
@@ -373,6 +380,7 @@ export class LifecycleGate {
    * (`EntityInfo.GetUserPermisions` per entity; an entity the provider does not know, or permissions that cannot be
    * read, fail closed). The lists are {@link PUBLISH_WRITES}, {@link EVALUATE_WRITES} and {@link RUN_RECORD_WRITES}.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckContextUserMayWrite(writes: readonly GateWritePermission[], initiator: Actor, ctx: GateContext): TransitionRefusal | null {
     const permitted = writes.every((w) => {
       const permissions = ctx.Provider.EntityByName(w.EntityName)?.GetUserPermisions(ctx.ContextUser);
@@ -391,6 +399,7 @@ export class LifecycleGate {
    * @throws Error when the provider offers no system user (a process with no server-side user source): the refusal of
    *   a caller missing a grant cannot be recorded, and the attempt fails loudly rather than unrecorded
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async GateWriteContext(ctx: GateContext): Promise<GateContext> {
     const system = await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider);
     if (system === null) {
@@ -400,6 +409,7 @@ export class LifecycleGate {
   }
 
   /** `illegal-transition` (naming both states, D4-90) unless the §5.1 table has a row from the model's persisted status to `to`. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckPersistedStatus(model: MJMLModelEntity, to: MJMLModelEntity['Status']): TransitionRefusal | null {
     if (StatusWriteRules.IsAuthorisedTransition(model.Status, to)) return null;
     return { kind: 'illegal-transition', from: LifecycleStates.FromPersisted(model.Status), to: LifecycleStates.FromPersisted(to) };
@@ -410,6 +420,7 @@ export class LifecycleGate {
    * request's approving sign-off (made over the evidence the stored rows give now, {@link FindRequestSignOff}) overrides
    * every flag kind; otherwise `unacknowledged-leakage-flags` naming each kind it does not cover, once.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckLeakageFlags(model: MJMLModelEntity, request: PublishRequest, ctx: GateContext): Promise<TransitionRefusal | null> {
     const run = model.TrainingRunID ? await StoredRuns.Read(model.TrainingRunID, ctx) : null;
     const kinds = [...new Set((run?.Trainer?.leakageFlags || []).map((f) => f.kind))];
@@ -426,12 +437,14 @@ export class LifecycleGate {
    * lookup; null when the request names none or the lookup returns null (a reject, another model's or purpose's record, or
    * a sign-off over evidence that has changed since).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async FindRequestSignOff(request: PublishRequest, evidenceSha256: string, ctx: GateContext): Promise<SignOff | null> {
     if (request.signOffId === null) return null;
     return ctx.SignOffLookup.FindApproving(request, evidenceSha256, ctx);
   }
 
   /** The stored publish inputs of the model for this attempt's initiator, or the refusal naming what the stored rows lack. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadStoredPublishInputs(modelId: string, initiator: Actor, ctx: GateContext): Promise<StoredPublishInputs | TransitionRefusal> {
     return StoredPublishInputsLoader.Load(modelId, initiator, ctx);
   }
@@ -448,6 +461,7 @@ export class LifecycleGate {
    * the pinned protocol sets `requiresHumanSignOff`, and consumed (recorded on the publish, its approver the approver)
    * whenever the request names one that matches; then who approved.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckPublishable(model: MJMLModelEntity, inputs: StoredPublishInputs, request: PublishRequest, ctx: GateContext): Promise<PublishCheck> {
     const rollback = request.purpose === 'rollback';
     const reverified = PublishRules.ReverifyPublish(rollback ? { ...inputs, CurrentPublishedModelID: null } : inputs);
@@ -480,6 +494,7 @@ export class LifecycleGate {
    * @param initiator who started the gate call; the guard re-derives a move into `Published` for this initiator
    * @throws Error when a save fails or `replaces` names no model (the caller's transaction rolls everything back)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ApplyTransition(model: MJMLModelEntity, to: MJMLModelEntity['Status'], replaces: string | null, initiator: Actor, ctx: GateContext): Promise<void> {
     if (replaces !== null) {
       const old = await this.readModel(replaces, ctx);
@@ -506,6 +521,7 @@ export class LifecycleGate {
    * @throws Error when the existing rows cannot be read or a save fails (with the entity's `LatestResult` message), so
    *   the caller's transaction rolls the attempt back
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CreateOutputBindings(model: MJMLModelEntity, semantics: OutputSemantics, ctx: GateContext): Promise<void> {
     const existing = await SemanticsChecker.ReadBindings(model.ID, ctx);
     const missing = SemanticsRules.DefaultBindings(semantics).filter((d) => !existing.some((e) => e.Surface === d.Surface));
@@ -522,6 +538,7 @@ export class LifecycleGate {
   }
 
   /** Writes the `publish` record of an applied publish (the re-derived decision, the evidence and its hash, the approver). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WritePublishRecord(model: MJMLModelEntity, request: PublishRequest, check: PassedCheck, ctx: GateContext): Promise<string> {
     return PublishRecords.WritePublish({
       ModelID: model.ID, TrainingRunID: model.TrainingRunID, Purpose: request.purpose, Approver: check.Approver, Initiator: request.initiator,
@@ -548,6 +565,7 @@ export class LifecycleGate {
    * @throws Error when a `{ modelId }` subject comes with no request (a model-level refusal is always the refusal of a
    *   publish request: a publish, or the publish attempt an Evaluate runs inside, D4-143)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WriteRefusalRecord(
     subject: EvaluateSubject, initiator: Actor, request: PublishRequest | null, refusal: TransitionRefusal, transient: boolean, ctx: GateContext,
     identity: RefusalWriteIdentity,
@@ -571,6 +589,7 @@ export class LifecycleGate {
    *
    * @throws Error when the model names no protocol or the protocol row is gone
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CreateMonitoringJob(model: MJMLModelEntity, ctx: GateContext): Promise<string> {
     const protocol = model.EvaluationProtocolID ? await StoredRuns.ReadProtocol(model.EvaluationProtocolID, ctx) : null;
     if (protocol === null) throw new Error(`Predictive Studio lifecycle gate: ML Model ${model.ID} names no Evaluation Protocol row to build its monitoring job from`);
@@ -586,6 +605,7 @@ export class LifecycleGate {
    * @param model the committed model row
    * @param to the status the committed transition moved it to
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async SyncScoringAction(model: MJMLModelEntity, to: MJMLModelEntity['Status'], ctx: GateContext): Promise<void> {
     try {
       if (to === 'Published') await this.scoringActions.GenerateForModel(model, ctx.ContextUser, ctx.Provider);

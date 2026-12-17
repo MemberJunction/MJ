@@ -13,6 +13,7 @@ const RESOLVABLE_STATUSES = new Set<string>(["Active", "Provisional"]);
  * structural shape (rather than importing `AIPromptParams`) so the apply step is unit-testable
  * and free of a hard prompt-runtime dependency — `AIPromptParams` is structurally assignable to it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopedPromptConfigTarget {
     override?: { modelId?: string; vendorId?: string };
     configurationId?: string;

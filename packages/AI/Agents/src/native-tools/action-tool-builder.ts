@@ -9,6 +9,7 @@ import type { MJActionEntityExtended } from '@memberjunction/actions-base';
 import { CoerceValueToSchema, type ParamValueSchema, ResolveParamElementSchema } from './action-param-schema';
 
 /** One Action, and the provider-legal tool name it was declared under. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionToolBinding {
     /** Discriminant shared with the control-flow bindings in `control-tools.ts`. */
     kind: 'action';
@@ -28,6 +29,7 @@ export interface ActionToolBinding {
  * the framework cannot tell which Action to dispatch. It is built alongside the declarations so
  * the two can never disagree.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionToolSet {
     tools: ChatTool[];
     /** Keyed by the sanitized tool name. */

@@ -190,6 +190,7 @@ export abstract class RelatedEntityDisplayComponentGeneratorBase {
      * @returns The name of the foreign key field
      * @throws Error if the foreign key field cannot be found
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetForeignKeyName(entityName: string, relatedEntityName: string): string {
         const f = this.GetForeignKey(entityName, relatedEntityName);
         return f.Name;
@@ -205,6 +206,7 @@ export abstract class RelatedEntityDisplayComponentGeneratorBase {
      * @returns The parent key column the FK references
      * @throws Error if a composite-key parent's FK does not resolve to one of its key columns
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetParentKeyFieldName(parentEntity: EntityInfo, fk: EntityFieldInfo): string {
         if (parentEntity.PrimaryKeys.length === 1) {
             return parentEntity.FirstPrimaryKey.Name; // first-pk-ok: single-column parent key; an FK targets exactly one column so it is this one
@@ -228,6 +230,7 @@ export abstract class RelatedEntityDisplayComponentGeneratorBase {
      * @returns The EntityFieldInfo object for the foreign key field
      * @throws Error if the entity or foreign key field cannot be found
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetForeignKey(entityName: string, relatedEntityName: string): EntityFieldInfo {
         // find a foreign key field that links the entity to the related entity
         const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider

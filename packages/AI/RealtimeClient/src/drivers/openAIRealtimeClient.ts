@@ -14,6 +14,7 @@ import {
 // server-side OpenAIRealtime driver tests).
 
 /** The subset of `RTCDataChannel` this client uses. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IRealtimeDataChannel {
     /** The channel's connection state (`'open'` once usable). */
     readonly readyState: RTCDataChannelState;
@@ -31,6 +32,7 @@ export interface IRealtimeRtpSender {
 }
 
 /** The subset of `RTCPeerConnection` this client uses. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IRealtimePeerConnection {
     ontrack: ((event: RTCTrackEvent) => void) | null;
     /** The aggregate ICE/DTLS state; `'disconnected'` and `'failed'` are how a lost network path shows up. */
@@ -45,6 +47,7 @@ export interface IRealtimePeerConnection {
 }
 
 /** The subset of the hidden `<audio>` sink element this client uses. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IRealtimeAudioSink {
     srcObject: MediaProvider | null;
     remove(): void;

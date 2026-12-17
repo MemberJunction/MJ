@@ -62,7 +62,7 @@ const BUNDLE_DEDUP_LINGER_MS = 1500;
  */
 const OUTLIVE_LINGER_MS = BUNDLE_DEDUP_LINGER_MS + 500;
 
-function Sleep(ms: number): Promise<void> {
+function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
@@ -218,7 +218,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             const first = await rv.RunView(params);
             // Outlive the client-side dedup linger window so the second call truly
             // round-trips to the server (exercising the server cache hit path).
-            await Sleep(OUTLIVE_LINGER_MS);
+            await sleep(OUTLIVE_LINGER_MS);
             const second = await rv.RunView(params);
             Assert(first.Success && second.Success, 'both calls must succeed');
             AssertRowShape(first.Results[0], ['ID', 'Name', 'BaseView'], 'first (server miss) shape');
@@ -242,10 +242,10 @@ export const ClientCacheChecks: NamedCheck[] = [
             const first = await rv.RunView(params);
             Assert(first.Success, `first call failed: ${first.ErrorMessage}`);
             AssertRowShape(first.Results[0], ['ID', 'Name', 'SchemaName'], 'first-call shape (requested fields + PK)');
-            await Sleep(300); // the stale-path client cache write is fire-and-forget
+            await sleep(300); // the stale-path client cache write is fire-and-forget
             Assert(ctx.Storage.SetItemCount > 0, 'first CacheLocal call must write a client cache slot');
 
-            await Sleep(OUTLIVE_LINGER_MS); // outlive the dedup linger window
+            await sleep(OUTLIVE_LINGER_MS); // outlive the dedup linger window
             const setsBefore = ctx.Storage.SetItemCount;
             ctx.Storage.GetItemsCount = 0;
             const second = await rv.RunView(params);
@@ -274,7 +274,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             // validated as 'current' for this request and silently served rows WITHOUT
             // Description. The per-Fields slot forces a fresh fetch with the right columns.
             AssertRowShape(result.Results[0], ['ID', 'Name', 'Description'], 'own-slot shape must include Description');
-            await Sleep(300); // fire-and-forget slot write
+            await sleep(300); // fire-and-forget slot write
             Assert(ctx.Storage.SetItemCount > setsBefore, 'the new subset must write its own client slot');
         }
     },
@@ -310,7 +310,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             Assert(first.Results.length > 0, 'expected at least one query category');
             Assert(first.Results[0] instanceof BaseEntity, 'entity_object results must be BaseEntity instances');
 
-            await Sleep(OUTLIVE_LINGER_MS); // outlive linger; second call validates the slot and re-materializes
+            await sleep(OUTLIVE_LINGER_MS); // outlive linger; second call validates the slot and re-materializes
             const second = await rv.RunView<BaseEntity>(params);
             Assert(second.Success, `second call failed: ${second.ErrorMessage}`);
             Assert(second.Results[0] instanceof BaseEntity, 'cache-served entity_object results must re-materialize as BaseEntity');
@@ -377,7 +377,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             const before = await rv.RunView(makeParams());
             Assert(before.Success, `pre-query failed: ${before.ErrorMessage}`);
             AssertEqual(before.Results.length, 0, 'setting must not exist yet');
-            await Sleep(500); // let the slot write land
+            await sleep(500); // let the slot write land
 
             // Save through the SAME client (a real GraphQL mutation end-to-end)
             const setting = await md.GetEntityObject<MJUserSettingEntity>('MJ: User Settings');
@@ -386,7 +386,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             setting.Value = 'integration-test';
             Assert(await setting.Save(), `client-side Save must succeed: ${setting.LatestResult?.CompleteMessage ?? ''}`);
             try {
-                await Sleep(OUTLIVE_LINGER_MS); // outlive linger so the next call truly revalidates the slot
+                await sleep(OUTLIVE_LINGER_MS); // outlive linger so the next call truly revalidates the slot
                 const after = await rv.RunView(makeParams());
                 Assert(after.Success, `post-save query failed: ${after.ErrorMessage}`);
                 AssertEqual(after.Results.length, 1, 'slot revalidation must surface the saved row');
@@ -394,7 +394,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             } finally {
                 Assert(await setting.Delete(), `client-side Delete must succeed: ${setting.LatestResult?.CompleteMessage ?? ''}`);
             }
-            await Sleep(OUTLIVE_LINGER_MS);
+            await sleep(OUTLIVE_LINGER_MS);
             const final = await rv.RunView(makeParams());
             Assert(final.Success, `post-delete query failed: ${final.ErrorMessage}`);
             AssertEqual(final.Results.length, 0, 'slot revalidation must drop the deleted row');
@@ -435,7 +435,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             ctx.Storage.ResetCounts();
             const first = await rq.RunQuery({ QueryID: queryId, CacheLocal: true, MaxRows: 5 });
             Assert(first.Success, `first run failed: ${first.ErrorMessage}`);
-            await Sleep(300); // slot write is fire-and-forget
+            await sleep(300); // slot write is fire-and-forget
             Assert(ctx.Storage.SetCount('RunQueryCache') > 0, 'first CacheLocal run must write a client RunQueryCache slot');
 
             const second = await rq.RunQuery({ QueryID: queryId, CacheLocal: true, MaxRows: 5 });
@@ -476,7 +476,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                     CacheLocal: true
                 });
                 Assert(narrow.Success, `narrow failed: ${narrow.ErrorMessage}`);
-                await Sleep(300);
+                await sleep(300);
                 AssertEqual(ctx.Storage.SetCount('RunViewCache'), 0,
                     'a stamp-less response must NOT be cached (it could never validate later)');
 
@@ -491,11 +491,11 @@ export const ClientCacheChecks: NamedCheck[] = [
                 };
                 const first = await rv.RunView({ ...params });
                 Assert(first.Success, `first failed: ${first.ErrorMessage}`);
-                await Sleep(300);
+                await sleep(300);
                 Assert(ctx.Storage.SetCount('RunViewCache') > 0,
                     'a stamped response must be cached (client validation is DB-checked per request, independent of Trust)');
 
-                await Sleep(OUTLIVE_LINGER_MS); // outlive linger so the second call truly revalidates
+                await sleep(OUTLIVE_LINGER_MS); // outlive linger so the second call truly revalidates
                 const second = await rv.RunView({ ...params });
                 Assert(second.Success, `second failed: ${second.ErrorMessage}`);
                 AssertEqual(second.Results.length, first.Results.length, 'revalidated results must match');
@@ -519,7 +519,7 @@ export const ClientCacheChecks: NamedCheck[] = [
 
             const warm = await rv.RunView({ EntityName: SMALL_ENTITY, ExtraFilter: filter, Aggregates: [A, B], ResultType: 'simple', CacheLocal: true });
             Assert(warm.Success, `warm failed: ${warm.ErrorMessage}`);
-            await Sleep(OUTLIVE_LINGER_MS); // outlive linger so the reversed read truly revalidates the slot
+            await sleep(OUTLIVE_LINGER_MS); // outlive linger so the reversed read truly revalidates the slot
 
             const reversed = await rv.RunView({ EntityName: SMALL_ENTITY, ExtraFilter: filter, Aggregates: [B, A], ResultType: 'simple', CacheLocal: true });
             Assert(reversed.Success, `reversed failed: ${reversed.ErrorMessage}`);
@@ -559,11 +559,11 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const ids = categories.map(c => c.ID.toUpperCase()).sort();
                 let stored = await clientSlotIds(ctx, fingerprint);
                 for (let waited = 0; JSON.stringify(stored) !== JSON.stringify(ids) && waited < 5000; waited += 50) {
-                    await Sleep(50);
+                    await sleep(50);
                     stored = await clientSlotIds(ctx, fingerprint);
                 }
                 AssertEqual(JSON.stringify(stored), JSON.stringify(ids), 'the client slot holds every row the group saved');
-                await Sleep(1000); // count any write that lands a moment later as well
+                await sleep(1000); // count any write that lands a moment later as well
                 AssertEqual(ctx.Storage.SetCountForKey(fingerprint) - writesBefore, 1, `the client slot is written once for the group of ${GROUP_ROWS} rows`);
             } finally {
                 if (submitted) {
@@ -649,7 +649,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const coldEngine = TestF5Engine.SimulateBrowserF5(ctx.Provider.InstanceConnectionString);
                 TestF5Engine.ConfigureFilters(catFilter, qCatFilter);
                 await coldEngine.Config(false, undefined, ctx.Provider);
-                await Sleep(300); // allow background cache writes to settle
+                await sleep(300); // allow background cache writes to settle
 
                 AssertEqual(coldEngine.Categories.length, 1, 'cold engine must load the seeded category');
                 Assert(coldEngine.Categories[0] instanceof BaseEntity, 'cold engine Categories must be BaseEntity instances');
@@ -661,7 +661,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 Assert(qCatWritesAfterCold >= 1, 'cold engine load must write QueryCategories slot');
 
                 // 2. Simulated Browser F5: evict singleton in-memory state while LocalCacheManager persists
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const f5Engine = TestF5Engine.SimulateBrowserF5(ctx.Provider.InstanceConnectionString);
                 Assert(f5Engine !== coldEngine, 'SimulateBrowserF5 must construct a fresh engine instance');
                 AssertEqual(f5Engine.Categories.length, 0, 'fresh F5 engine instance starts with empty Categories');
@@ -670,7 +670,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const { calls } = await withWireSpy(ctx, async () => {
                     await f5Engine.Config(false, undefined, ctx.Provider);
                 });
-                await Sleep(300);
+                await sleep(300);
 
                 AssertEqual(
                     callsMatching(calls, 'RunViewsWithCacheCheck').length,
@@ -746,7 +746,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const coldEngine = TestF5Engine.SimulateBrowserF5(ctx.Provider.InstanceConnectionString);
                 TestF5Engine.ConfigureFilters(catFilter, qCatFilter);
                 await coldEngine.Config(false, undefined, ctx.Provider);
-                await Sleep(300);
+                await sleep(300);
 
                 AssertEqual(coldEngine.Categories.length, 2, 'cold engine must load 2 initial categories');
                 const preMutationSlot = await LocalCacheManager.Instance.GetRunViewResult(catFp);
@@ -757,7 +757,7 @@ export const ClientCacheChecks: NamedCheck[] = [
 
                 // 2. Simulate an out-of-band server mutation (another user updates catB and inserts catC while
                 // this browser's IndexedDB still holds preMutationSlot).
-                await Sleep(50);
+                await sleep(50);
                 catB.Description = 'Updated B out-of-band';
                 Assert(await catB.Save(), `catB update failed: ${catB.LatestResult?.CompleteMessage ?? ''}`);
 
@@ -781,12 +781,12 @@ export const ClientCacheChecks: NamedCheck[] = [
                 );
 
                 // 3. Simulated F5 reload: engine sends preMutationSlot cacheStatus and merges differential/updated state
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const f5Engine = TestF5Engine.SimulateBrowserF5(ctx.Provider.InstanceConnectionString);
                 const { calls } = await withWireSpy(ctx, async () => {
                     await f5Engine.Config(false, undefined, ctx.Provider);
                 });
-                await Sleep(300);
+                await sleep(300);
 
                 AssertEqual(callsMatching(calls, 'RunViewsWithCacheCheck').length, 1, 'F5 reload must use RunViewsWithCacheCheck');
                 AssertEqual(f5Engine.Categories.length, 3, 'F5 engine must hold all 3 categories after differential merge');
@@ -844,7 +844,7 @@ export const ClientCacheChecks: NamedCheck[] = [
 
             try {
                 // Allow server-side QueryEngine auto-refresh to pick up the newly saved query
-                await Sleep(400);
+                await sleep(400);
                 await LocalCacheManager.Instance.InvalidateRunQueryResultsForQuery(query.ID);
 
                 // 1. Cold RunQuery with CacheLocal: true — routes through RunQueriesWithCacheCheck
@@ -860,7 +860,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                     1,
                     'cold CacheLocal RunQuery must route through RunQueriesWithCacheCheck so the slot is stamped on first fetch'
                 );
-                await Sleep(300);
+                await sleep(300);
 
                 fingerprint = first.CacheKey ?? '';
                 Assert(fingerprint.length > 0, 'cold CacheLocal RunQuery must return its CacheKey fingerprint');
@@ -877,7 +877,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const { result: second, calls: warmCalls } = await withWireSpy(ctx, async () => {
                     return rq.RunQuery(queryParams);
                 });
-                await Sleep(300);
+                await sleep(300);
 
                 Assert(second.Success, `warm F5 RunQuery failed: ${second.ErrorMessage}`);
                 AssertEqual(second.CacheHit, true, 'warm F5 RunQuery must be served from the local slot (CacheHit=true)');
@@ -899,7 +899,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 );
 
                 // 3. Out-of-band server mutation: insert rowB, restore pre-mutation client slot, and verify F5 refreshes
-                await Sleep(50);
+                await sleep(50);
                 rowB = await md.GetEntityObject<MJActionCategoryEntity>(GROUP_ENTITY);
                 rowB.NewRecord();
                 rowB.Name = `${prefix}-B (mj-integration-test — safe to delete)`;
@@ -920,7 +920,7 @@ export const ClientCacheChecks: NamedCheck[] = [
 
                 const writesBeforeStaleF5 = ctx.Storage.SetCount('RunQueryCache');
                 const third = await rq.RunQuery(queryParams);
-                await Sleep(300);
+                await sleep(300);
 
                 Assert(third.Success, `post-mutation F5 RunQuery failed: ${third.ErrorMessage}`);
                 AssertEqual(third.Results.length, 2, 'post-mutation F5 RunQuery must return both rowA and rowB');
@@ -968,18 +968,18 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const tabA = await rv.RunView(tabAParams);
                 Assert(tabA.Success && tabA.Results.length > 100, `Tab A RunView failed: ${tabA.ErrorMessage}`);
                 AssertRowShape(tabA.Results[0], ['ID', 'Name', 'BaseView'], 'Tab A row shape');
-                await Sleep(300);
+                await sleep(300);
 
                 // 2. Simulate Tab B (fresh browser profile with empty local IndexedDB hitting the warm server)
                 await LocalCacheManager.Instance.InvalidateRunViewResult(fpA);
                 await LocalCacheManager.Instance.InvalidateRunViewResult(fpBNarrow);
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
 
                 const writesBeforeTabB = ctx.Storage.SetCountForKey(fpA);
                 const { result: tabB, calls } = await withWireSpy(ctx, async () => {
                     return rv.RunView(tabAParams);
                 });
-                await Sleep(300);
+                await sleep(300);
 
                 Assert(tabB.Success, `Tab B RunView failed: ${tabB.ErrorMessage}`);
                 AssertEqual(tabB.Results.length, tabA.Results.length, 'Tab B row count must match Tab A');
@@ -1023,7 +1023,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             olderRow.Status = 'Active';
             Assert(await olderRow.Save(), `olderRow save failed: ${olderRow.LatestResult?.CompleteMessage ?? ''}`);
 
-            await Sleep(50);
+            await sleep(50);
 
             const newerRow = await md.GetEntityObject<MJActionCategoryEntity>(GROUP_ENTITY);
             newerRow.NewRecord();
@@ -1035,7 +1035,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             try {
                 const warm = await rv.RunView<{ ID: string; Name: string }>(params);
                 Assert(warm.Success && warm.Results.length === 2, 'warm RunView must return both rows');
-                await Sleep(300);
+                await sleep(300);
 
                 const preDeleteSlot = await LocalCacheManager.Instance.GetRunViewResult(fp);
                 Assert(preDeleteSlot !== null && preDeleteSlot.rowCount === 2, 'pre-delete slot must hold 2 rows');
@@ -1058,7 +1058,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                     ctx.Provider
                 );
 
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const afterF5 = await rv.RunView<{ ID: string; Name: string }>(params);
                 Assert(afterF5.Success, `post-delete F5 RunView failed: ${afterF5.ErrorMessage}`);
                 AssertEqual(
@@ -1115,7 +1115,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 // Warm current and stale slots; leave cold uncached
                 const warmRes = await rv.RunViews([paramsCurrent, paramsStale]);
                 Assert(warmRes[0].Success && warmRes[1].Success, 'warming current and stale views must succeed');
-                await Sleep(300);
+                await sleep(300);
 
                 // Backdate paramsStale's local slot so the server classifies it as stale/differential
                 await LocalCacheManager.Instance.SetRunViewResult(
@@ -1129,7 +1129,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 );
                 await LocalCacheManager.Instance.InvalidateRunViewResult(fpCold);
 
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const writesBeforeCurrent = ctx.Storage.SetCountForKey(fpCurrent);
                 const writesBeforeStale = ctx.Storage.SetCountForKey(fpStale);
                 const writesBeforeCold = ctx.Storage.SetCountForKey(fpCold);
@@ -1137,7 +1137,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                 const { result: batchResults, calls } = await withWireSpy(ctx, async () => {
                     return rv.RunViews([paramsCurrent, paramsStale, paramsCold]);
                 });
-                await Sleep(300);
+                await sleep(300);
 
                 AssertEqual(
                     callsMatching(calls, 'RunViewsWithCacheCheck').length,
@@ -1200,7 +1200,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             try {
                 const warm = await rv.RunView<{ ID: string; Name: string }>(params);
                 Assert(warm.Success && warm.Results.length > 0, `warm failed: ${warm.ErrorMessage}`);
-                await Sleep(300);
+                await sleep(300);
 
                 // Inject a future timestamp (+60s) and an extra synthetic row into the client slot.
                 // When sent to MJAPI, resolveFromServerCache triggers SmartCache MONOTONICITY-EVICT,
@@ -1221,9 +1221,9 @@ export const ClientCacheChecks: NamedCheck[] = [
                     ctx.Provider
                 );
 
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const reconciled = await rv.RunView<{ ID: string; Name: string }>(params);
-                await Sleep(300);
+                await sleep(300);
 
                 Assert(reconciled.Success, `reconciled RunView failed: ${reconciled.ErrorMessage}`);
                 AssertEqual(
@@ -1257,7 +1257,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             try {
                 const warm = await rv.RunView<{ ID: string; Name: string }>(params);
                 Assert(warm.Success && warm.Results.length > 0, `warm failed: ${warm.ErrorMessage}`);
-                await Sleep(300);
+                await sleep(300);
 
                 const stored = await ctx.Storage.GetItem<CachedRunViewData>(fp, 'RunViewCache');
                 Assert(stored !== null && typeof stored.schemaHash === 'string' && stored.schemaHash.length > 0, 'warm slot must carry a schemaHash');
@@ -1276,9 +1276,9 @@ export const ClientCacheChecks: NamedCheck[] = [
                 };
                 await ctx.Storage.SetItem(fp, driftedPayload, 'RunViewCache');
 
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const healed = await rv.RunView<{ ID: string; Name: string }>(params);
-                await Sleep(300);
+                await sleep(300);
 
                 Assert(healed.Success, `healed RunView failed: ${healed.ErrorMessage}`);
                 AssertEqual(healed.Results.length, warm.Results.length, 'schema-drifted slot must be rejected and refetched in full');
@@ -1333,7 +1333,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                         rv.RunView(paramsC),
                     ]);
                 });
-                await Sleep(300);
+                await sleep(300);
 
                 Assert(resA.Success && resB.Success && resC.Success, 'all 3 coalesced RunView calls must succeed');
                 Assert(resA.Results.length > 0 && resB.Results.length > 0 && resC.Results.length === 5, 'each caller must receive its own slice of results');
@@ -1396,7 +1396,7 @@ export const ClientCacheChecks: NamedCheck[] = [
             try {
                 const warm = await rv.RunView<{ ID: string; Name: string }>(params);
                 Assert(warm.Success && warm.Results.length > 0, `warm failed: ${warm.ErrorMessage}`);
-                await Sleep(300);
+                await sleep(300);
 
                 const slot = await LocalCacheManager.Instance.GetRunViewResult(fp);
                 Assert(slot !== null, 'warm slot must exist');
@@ -1419,7 +1419,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                     ctx.Provider
                 );
 
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const fromWarmSlot = await rv.RunView<{ ID: string; Name: string }>(params);
                 Assert(fromWarmSlot.Success, `warm-slot read failed: ${fromWarmSlot.ErrorMessage}`);
                 AssertEqual(
@@ -1428,7 +1428,7 @@ export const ClientCacheChecks: NamedCheck[] = [
                     'precondition: normal CacheLocal read serves the local slot when maxUpdatedAt and rowCount match'
                 );
 
-                await Sleep(OUTLIVE_LINGER_MS);
+                await sleep(OUTLIVE_LINGER_MS);
                 const bypassed = await rv.RunView<{ ID: string; Name: string }>({
                     ...params,
                     BypassCache: true,

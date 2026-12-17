@@ -14,6 +14,7 @@ interface PluginConfigFile {
 }
 
 /** Outcome of {@link CLIPluginRegistry.LoadPluginsFromConfig}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PluginLoadResult {
   /** Specifiers that imported successfully. */
   loaded: string[];
@@ -22,6 +23,7 @@ export interface PluginLoadResult {
 }
 
 /** Tier-1 domain map entry. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UsageDomainSummary {
   domain: string;
   summary: string;
@@ -29,12 +31,14 @@ export interface UsageDomainSummary {
 }
 
 /** Tier-1 result payload. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UsageDomainMap {
   guidance: string;
   domains: UsageDomainSummary[];
 }
 
 /** Tier-2 result payload (one domain's commands). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UsageDomainDetail {
   domain: string;
   commands: PluginUsage[];

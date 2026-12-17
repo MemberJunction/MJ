@@ -66,12 +66,16 @@ export class AutotagWebsite extends AutotagBase {
     // plus two levels of in-domain links by default (~root + sections + content pages).
     // CrawlOtherSitesInTopLevelDomain stays false to avoid accidentally fanning out
     // across sibling paths of the seed URL unless explicitly opted in.
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CrawlOtherSitesInTopLevelDomain: boolean = false;
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CrawlSitesInLowerLevelDomain: boolean = true;
     protected MaxDepth: number = 2;
     // RootURL / URLPattern are optional — when unset, `getAllLinksFromContentSource`
     // derives RootURL from the seed URL's parent and treats URLPattern as `.*`.
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RootURL: string | undefined;
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected URLPattern: string | undefined;
     protected visitedURLs: Set<string>;
 
@@ -423,11 +427,11 @@ export class AutotagWebsite extends AutotagBase {
      * layer of {@link DiscoverCrawlLayers}, ranked with the others.
      */
     private typeDefaultCrawlParams(request: DiscoverRequest): Map<string, ContentSourceTypeParamValue> {
-        const own = SettingsOf(request);
+        const own = settingsOf(request);
         const defaults = new Map<string, ContentSourceTypeParamValue>();
         for (const key of FLAT_CRAWL_SETTINGS) {
             const value = request.Parameters[key];
-            if (value !== undefined && IsUnset(own?.[key])) {
+            if (value !== undefined && isUnset(own?.[key])) {
                 defaults.set(key, value);
             }
         }
@@ -438,6 +442,7 @@ export class AutotagWebsite extends AutotagBase {
      * The crawl a walk runs. A product overrides it to run its own {@link WebsiteCrawl} subclass (its own link
      * reading, scope or politeness) with the options and fetchers this driver resolved.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateCrawl(options: CrawlOptions, fetchers: CrawlFetchers): WebsiteCrawl {
         return new WebsiteCrawl(options, fetchers);
     }
@@ -447,6 +452,7 @@ export class AutotagWebsite extends AutotagBase {
      * its render policy decides, else over HTTP with the SSRF guard and the session applied to its own origins. A
      * product overrides it to read the web its own way (another fetcher, a proxy).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateCrawlFetchers(request: DiscoverRequest, web: WebFetchSettings, tuning: ResolvedPipelineTuning): CrawlFetchers {
         const renderer = web.PageRenderer ? BasePageRenderer.Resolve(web.PageRenderer) : null;
         if (web.PageRenderer && !renderer) {
@@ -1030,26 +1036,26 @@ export function DiscoverCrawlLayers(request: DiscoverRequest): SourceConfigurati
     }
     const flat: Record<string, unknown> = {};
     for (const key of FLAT_CRAWL_SETTINGS) {
-        const value = CoerceCrawlSetting(key, settings[key]);
+        const value = coerceCrawlSetting(key, settings[key]);
         if (value !== undefined) {
             flat[key] = value;
         }
     }
     // Only what the settings' own `Website` sets wins over a flat value: a blank or null key there falls through.
     const nested = IsPlainObject(settings.Website)
-        ? Object.fromEntries(Object.entries(settings.Website as Record<string, unknown>).filter(([, value]) => !IsUnset(value)))
+        ? Object.fromEntries(Object.entries(settings.Website as Record<string, unknown>).filter(([, value]) => !isUnset(value)))
         : {};
     return { ...layers, Settings: { ...settings, Website: { ...flat, ...nested } } };
 }
 
 /** The source's own settings (`SourceSpecificConfiguration`), before any type default was filled in. */
-function SettingsOf(request: DiscoverRequest): Readonly<Record<string, unknown>> | undefined {
+function settingsOf(request: DiscoverRequest): Readonly<Record<string, unknown>> | undefined {
     return DiscoverConfigurationLayers(request).Settings;
 }
 
 /** A flat crawl setting as `Website` types it (a form saves numbers and booleans as strings); undefined when unset or unreadable. */
-function CoerceCrawlSetting(key: (typeof FLAT_CRAWL_SETTINGS)[number], value: unknown): number | boolean | string | undefined {
-    if (IsUnset(value)) {
+function coerceCrawlSetting(key: (typeof FLAT_CRAWL_SETTINGS)[number], value: unknown): number | boolean | string | undefined {
+    if (isUnset(value)) {
         return undefined;
     }
     if (key === 'MaxDepth') {
@@ -1067,6 +1073,6 @@ function CoerceCrawlSetting(key: (typeof FLAT_CRAWL_SETTINGS)[number], value: un
 }
 
 /** Unset as the configuration layers read it: null, undefined or a blank string. */
-function IsUnset(value: unknown): boolean {
+function isUnset(value: unknown): boolean {
     return value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0);
 }

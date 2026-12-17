@@ -133,6 +133,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetLowercaseMetadataEntitiesList(user: UserInfo, forceRefresh: boolean = false): Promise<string[]> {
         if (forceRefresh || __metadata_DatasetItems.length === 0) {
             const rv = new RunView(); // cache this, veyr simple - should use an engine for this stuff later
@@ -151,6 +152,7 @@ export class SyncDataResolver {
         return __metadata_DatasetItems;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DoSyncItemsAffectMetadata(user: UserInfo, items: ActionItemInputType[]): Promise<boolean> {
         // check to see if any of the items affect any of these entities:
         const entitiesToCheck = await this.GetLowercaseMetadataEntitiesList(user, false);
@@ -162,6 +164,7 @@ export class SyncDataResolver {
         return false; // didn't find any
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncSingleItem(item: ActionItemInputType, context: AppContext, md: IMetadataProvider, userPayload: UserPayload): Promise<ActionItemOutputType> {
         const result = new ActionItemOutputType();
         result.AlternateKey = item.AlternateKey;
@@ -213,6 +216,7 @@ export class SyncDataResolver {
     }
 
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncSingleItemDeleteWithFilter(entityName: string, filter: string, result: ActionItemOutputType, user: UserInfo, userPayload: UserPayload, providerOverride?: IMetadataProvider) {
         try {
             // Run the view to find matching records, then delete them all atomically —
@@ -259,6 +263,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadFromAlternateKey(entityName: string, alternateKey: CompositeKey, user: UserInfo, provider?: IMetadataProvider): Promise<BaseEntity> {
         try {
             // no primary key provided, attempt to look up the primary key based on the
@@ -288,6 +293,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncSingleItemCreateOrUpdate(entityObject: BaseEntity, pk: CompositeKey, ak: CompositeKey, fieldValues: any, result: ActionItemOutputType, userPayload: UserPayload) {
         if (!pk || pk.KeyValuePairs.length === 0) {
             // no primary key try to load from alt key
@@ -311,6 +317,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncSingleItemDelete(entityObject: BaseEntity, pk: CompositeKey, ak: CompositeKey, result: ActionItemOutputType, userPayload: UserPayload) {
         if (!pk || pk.KeyValuePairs.length === 0) {
             const altKeyResult = await this.LoadFromAlternateKey(entityObject.EntityInfo.Name, ak, entityObject.ContextCurrentUser);
@@ -359,6 +366,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncSingleItemCreate(entityObject: BaseEntity, fieldValues: any, result: ActionItemOutputType, userPayload: UserPayload) {
         // make sure we strip out the primary key from fieldValues before we pass it in because otherwise it will appear to be an existing record to the BaseEntity
         const noPKValues = {...fieldValues};
@@ -385,6 +393,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncSingleItemUpdate(entityObject: BaseEntity, pk: CompositeKey, ak: CompositeKey, fieldValues: any, result: ActionItemOutputType, userPayload: UserPayload) {
         if (!pk || pk.KeyValuePairs.length === 0) {
             // no pk, attempt to load by alt key
@@ -406,6 +415,7 @@ export class SyncDataResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async InnerSyncSingleItemUpdate(entityObject: BaseEntity, fieldValues: any, result: ActionItemOutputType, userPayload: UserPayload) {
         entityObject.SetMany(fieldValues);
         if (await entityObject.Save()) {

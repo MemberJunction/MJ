@@ -108,6 +108,7 @@ export class NativeVectorBackend extends BaseSingleton<NativeVectorBackend> {
   }
 
   /** Resolves the usearch module. Throws when it is not installed or its binary cannot load. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected RequireUsearch(): UsearchModule {
     const requireFromHere = createRequire(import.meta.url);
     return requireFromHere('usearch') as UsearchModule;

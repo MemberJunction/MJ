@@ -41,6 +41,7 @@ export type GraphProviderMode = 'host' | 'independent';
  */
 export type GraphSettleOutcome = 'committed' | 'rolledBack';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphProviderPoolOptions {
   mode: GraphProviderMode;
   log?: (message: string) => void;

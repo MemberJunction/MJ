@@ -39,6 +39,7 @@ export class DiffEngine {
     private _provider?: IMetadataProvider;
 
     /** Returns the active provider — explicit override if set, otherwise the global default. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ProviderToUse(): IMetadataProvider {
         return this._provider ?? Metadata.Provider;
     }

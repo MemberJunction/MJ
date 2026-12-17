@@ -45,6 +45,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 5000;
  * How the app should bootstrap authentication, derived from the catalog plus any prior
  * user selection.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthProviderResolution {
   /**
    * The provider to wire into Angular DI for this page load. Null when the catalog is

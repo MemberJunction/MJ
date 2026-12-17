@@ -10,6 +10,7 @@ const MAX_OAUTH_RESPONSE_BYTES = 1024 * 1024;
 /** Default HTTPS port used for pinned OAuth requests. */
 const HTTPS_DEFAULT_PORT = 443;
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolvedDnsRecord {
     readonly address: string;
     readonly family: 4 | 6;

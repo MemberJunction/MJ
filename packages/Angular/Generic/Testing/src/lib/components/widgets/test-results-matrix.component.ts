@@ -9,6 +9,7 @@ import {
 /**
  * Event emitted when a cell is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixCellClickEvent {
   testRunId: string;
   testId: string;
@@ -20,6 +21,7 @@ export interface MatrixCellClickEvent {
 /**
  * Event emitted when a row header (test name) is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixRowClickEvent {
   testId: string;
   testName: string;
@@ -28,6 +30,7 @@ export interface MatrixRowClickEvent {
 /**
  * Event emitted when a column header (suite run) is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixColumnClickEvent {
   suiteRunId: string;
   date: Date;

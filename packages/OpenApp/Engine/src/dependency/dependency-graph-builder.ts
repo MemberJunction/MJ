@@ -21,6 +21,7 @@ import { CheckDependencyVersionCompatibility, IsOnCompatibleMajorLine } from './
  * Minimal manifest shape needed for graph construction. The full manifest carries
  * far more, but the graph builder only cares about identity and dependency edges.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FetchedManifest {
     /** App name (from the dependency's manifest) */
     name: string;
@@ -127,7 +128,7 @@ interface QueuedEdge {
 /**
  * Extracts version range and optional repository from a dependency value.
  */
-function ParseDependencyValue(value: DependencyValue): { versionRange: string; repository?: string; subpath?: string } {
+function parseDependencyValue(value: DependencyValue): { versionRange: string; repository?: string; subpath?: string } {
     if (typeof value === 'string') {
         return { versionRange: value };
     }
@@ -158,11 +159,11 @@ export async function ResolveDependencyGraph(
     fetchManifest: ManifestFetcher,
     resolveVersion?: DependencyVersionResolver
 ): Promise<GraphResolutionResult> {
-    const { graph, errors, warnings } = await BuildGraph(root, installedApps, fetchManifest, resolveVersion);
+    const { graph, errors, warnings } = await buildGraph(root, installedApps, fetchManifest, resolveVersion);
 
     // Cycle detection is structural — report it first so a genuine cycle isn't
     // masked by version-conflict noise it may have produced along the way.
-    const sorted = TopologicalSort(graph);
+    const sorted = topologicalSort(graph);
     if (sorted.CycleError) {
         return { Success: false, ErrorMessage: sorted.CycleError, Warnings: warnings };
     }
@@ -195,7 +196,7 @@ export async function ResolveDependencyGraph(
  * assembles the complete graph. Version compatibility is validated per-edge so
  * conflicts from any requiring parent are caught. Returns the graph plus any non-structural errors and warnings.
  */
-async function BuildGraph(
+async function buildGraph(
     root: RootApp,
     installedApps: InstalledAppMap,
     fetchManifest: ManifestFetcher,
@@ -220,7 +221,7 @@ async function BuildGraph(
 
     while (queue.length > 0) {
         const edge = queue.shift()!;
-        await ProcessEdge(edge, graph, installedApps, fetchManifest, resolveVersion, errors, warnings, queue);
+        await processEdge(edge, graph, installedApps, fetchManifest, resolveVersion, errors, warnings, queue);
     }
 
     return { graph, errors, warnings };
@@ -233,7 +234,7 @@ async function BuildGraph(
  * (when uninstalled), creates it and reads that version's dependencies to enqueue
  * its own transitive edges.
  */
-async function ProcessEdge(
+async function processEdge(
     edge: QueuedEdge,
     graph: Map<string, GraphNode>,
     installedApps: InstalledAppMap,
@@ -244,7 +245,7 @@ async function ProcessEdge(
     queue: QueuedEdge[]
 ): Promise<void> {
     const depName = edge.name;
-    const { versionRange, repository, subpath } = ParseDependencyValue(edge.value);
+    const { versionRange, repository, subpath } = parseDependencyValue(edge.value);
     const installed = installedApps[depName];
 
     // Validate every edge that requires an already-installed dependency, so a
@@ -263,7 +264,7 @@ async function ProcessEdge(
         // A repeat edge to an uninstalled node: the version chosen for the first
         // parent must also satisfy this parent's range.
         if (!existing.AlreadyInstalled) {
-            CheckRepeatEdge(existing, edge.parent, versionRange, errors, warnings);
+            checkRepeatEdge(existing, edge.parent, versionRange, errors, warnings);
         }
         return;
     }
@@ -286,7 +287,7 @@ async function ProcessEdge(
     // a developer who runs the app from its default branch wants that branch instead.
     const fromHead = installed?.FromHead === true && resolvedRepo !== '';
     if (installed?.Dependencies && !fromHead) {
-        SetNodeDependencies(node, installed.Dependencies, queue);
+        setNodeDependencies(node, installed.Dependencies, queue);
         return;
     }
 
@@ -318,13 +319,13 @@ async function ProcessEdge(
         : await fetchManifest(resolvedRepo, node.Subpath, fetchVersion, fetchAppName);
     if (fetched.Success && fetched.Manifest) {
         node.EffectiveVersion = node.ResolvedVersion ?? fetched.Manifest.version;
-        SetNodeDependencies(node, fetched.Manifest.dependencies ?? {}, queue);
+        setNodeDependencies(node, fetched.Manifest.dependencies ?? {}, queue);
     } else if (fromHead && installed?.Dependencies) {
         warnings.push(
             `The default branch of installed app '${depName}' (v${node.InstalledVersion}) could not be read from ` +
             `${resolvedRepo} (${fetched.ErrorMessage ?? 'unknown error'}): its recorded dependencies are used`
         );
-        SetNodeDependencies(node, installed.Dependencies, queue);
+        setNodeDependencies(node, installed.Dependencies, queue);
     } else if (node.AlreadyInstalled) {
         // A leaf: the app is already in place, so this does not stop the operation.
         warnings.push(
@@ -340,7 +341,7 @@ async function ProcessEdge(
 }
 
 /** Records what a node depends on and enqueues an edge for each of those dependencies. */
-function SetNodeDependencies(node: GraphNode, dependencies: Record<string, DependencyValue>, queue: QueuedEdge[]): void {
+function setNodeDependencies(node: GraphNode, dependencies: Record<string, DependencyValue>, queue: QueuedEdge[]): void {
     node.Dependencies = dependencies;
     for (const [name, value] of Object.entries(dependencies)) {
         queue.push({ name, value, parent: node.AppName });
@@ -348,7 +349,7 @@ function SetNodeDependencies(node: GraphNode, dependencies: Record<string, Depen
 }
 
 /** True when a declared range puts no constraint on the version. */
-function IsUnconstrainedRange(range: string): boolean {
+function isUnconstrainedRange(range: string): boolean {
     const trimmed = (range ?? '').trim();
     return trimmed === '' || trimmed === '*' || trimmed.toLowerCase() === 'latest';
 }
@@ -359,8 +360,8 @@ function IsUnconstrainedRange(range: string): boolean {
  * The root node and nodes with no known version (no repository, or a failed
  * fetch already reported) are skipped.
  */
-function CheckRepeatEdge(node: GraphNode, parent: string, versionRange: string, errors: string[], warnings: string[]): void {
-    if (!node.RequiredBy || !node.EffectiveVersion || IsUnconstrainedRange(versionRange)) {
+function checkRepeatEdge(node: GraphNode, parent: string, versionRange: string, errors: string[], warnings: string[]): void {
+    if (!node.RequiredBy || !node.EffectiveVersion || isUnconstrainedRange(versionRange)) {
         return;
     }
     const compat = CheckDependencyVersionCompatibility(node.EffectiveVersion, versionRange);
@@ -385,7 +386,7 @@ function CheckRepeatEdge(node: GraphNode, parent: string, versionRange: string, 
  * Returns app names in leaf-first (post-order) install order, or a cycle error
  * describing the chain (e.g. "A -> B -> A").
  */
-function TopologicalSort(graph: Map<string, GraphNode>): { Order?: string[]; CycleError?: string } {
+function topologicalSort(graph: Map<string, GraphNode>): { Order?: string[]; CycleError?: string } {
     const color = new Map<string, number>();
     for (const name of graph.keys()) {
         color.set(name, WHITE);

@@ -772,6 +772,7 @@ function matchDollarQuoteTag(sql: string, pos: number): string | null {
     return j < sql.length && sql[j] === '$' ? sql.slice(pos, j + 1) : null;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StripSqlCommentsAndLiteralsOptions {
     /**
      * When `true` (default, matching PostgreSQL), nested block comments track nesting depth.

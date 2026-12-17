@@ -52,6 +52,7 @@ const PROACTIVE_USAGE_QUERY_LIMIT = 500;
 const PROACTIVE_EXTERNAL_KEY_PREFIX = 'proactive-delegation:';
 
 /** Provenance record persisted (summary/reference only — zero raw message bodies) after a delegation decision. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveDelegationRecord {
     ownerUserId: string;
     fingerprint: string;
@@ -70,6 +71,7 @@ export interface ProactiveDelegationRecord {
 }
 
 /** Update applied to a pre-dispatch reservation once the delegated sub-agent finishes or is refused pre-flight. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveDelegationReconcileUpdate {
     /** The reserved amount originally written by the pre-dispatch reservation. */
     reservedCostUSD: number;

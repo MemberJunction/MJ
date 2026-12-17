@@ -114,6 +114,7 @@ export function SafeTopK(topK: number, max = 1000): number {
  * existing VECTOR column on an entity table (the migration shape for systems that already store
  * embeddings on their own tables).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlServerIndexTarget {
     /** Schema-qualified table the vectors live in, already bracket-quoted (e.g. `[__mj].[vec_x]`). */
     qualifiedTable: string;
@@ -144,6 +145,7 @@ function filterColumnRef(field: string, mode: 'jsonMetadata' | 'column'): string
 }
 
 /** A parameterized SQL fragment for SQL Server (`@pN` placeholders). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlServerFragment {
     /** Clause text without a leading `WHERE`/`AND`, or empty string if no conditions. */
     clause: string;
@@ -224,12 +226,14 @@ export function BuildFilterFragment(
 }
 
 /** A fully-built parameterized statement. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuiltQuery {
     sql: string;
     params: unknown[];
 }
 
 /** Shared inputs to the vector query builders. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlServerQueryBuild {
     target: SqlServerIndexTarget;
     dimension: number;

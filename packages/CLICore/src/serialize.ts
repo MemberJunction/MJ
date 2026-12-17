@@ -1,6 +1,7 @@
 import { MJ_CLI_RESULT_VERSION, type MJCLIResult, type OutputFormat } from './types';
 
 /** Options for {@link SerializeResult}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SerializeOptions {
   /**
    * Pretty-print with 2-space indent. Defaults to false.

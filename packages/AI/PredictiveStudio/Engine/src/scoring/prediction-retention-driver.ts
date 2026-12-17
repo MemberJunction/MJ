@@ -84,11 +84,13 @@ export class PredictiveStudioPredictionRetentionJobDriver extends BaseScheduledJ
   }
 
   /** Step 1: the binding backfill (§5.8.7), before any sweep. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BackfillViewAuthorizations(ctx: PredictionRetentionContext): Promise<BackfillOutcome> {
     return PredictionRetention.Backfill(ctx);
   }
 
   /** Step 2: the sweep of every binding with a `RetentionDays`, active or withdrawn. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async SweepBindings(ctx: PredictionRetentionContext, sweepDate: Date): Promise<BindingSweepOutcome[]> {
     const bindings = await ctx.Store.ReadRetainedBindings();
     const out: BindingSweepOutcome[] = [];
@@ -101,6 +103,7 @@ export class PredictiveStudioPredictionRetentionJobDriver extends BaseScheduledJ
   }
 
   /** Step 3: the job run's `Details` from the two steps. Pure. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected WriteDetails(backfill: BackfillOutcome, swept: readonly BindingSweepOutcome[], sweepDate: Date): PredictionRetentionDetails {
     return {
       BackfilledBindings: backfill.Updated, AuthorizationLoaded: backfill.AuthorizationLoaded, BackfillFailures: backfill.Failures,

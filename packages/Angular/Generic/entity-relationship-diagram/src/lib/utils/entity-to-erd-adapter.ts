@@ -114,6 +114,7 @@ export function findEntityByNodeId(nodeId: string, entities: EntityInfo[]): Enti
 /**
  * Options for building ERD data from entities.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuildERDDataOptions {
   /** Include incoming relationships (entities that reference these entities). Default: true */
   includeIncoming?: boolean;
@@ -128,6 +129,7 @@ export interface BuildERDDataOptions {
 /**
  * Result of building ERD data from entities.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuildERDDataResult {
   nodes: ERDNode[];
   links: ERDLink[];

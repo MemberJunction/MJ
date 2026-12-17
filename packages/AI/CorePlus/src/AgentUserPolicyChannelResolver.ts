@@ -27,6 +27,7 @@ export type ChannelPolicyHost = LegacyPolicyChannelColumns & {
     readonly Status?: MJAIAgentUserPolicyEntity['Status'] | null;
 };
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface LoadEffectiveChannelPolicyOptions {
     provider?: IMetadataProvider | null;
     /** Optional pre-loaded channel rows (avoids DB query in tests or callers that already loaded them). */

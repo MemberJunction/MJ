@@ -99,6 +99,7 @@ export class GoldenLabelQualityRig {
     }
 
     /** Whether a parsed value is one labeler A case. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static IsLabelerACase(c: unknown): c is LabelerACase {
         if (typeof c !== 'object' || c === null || !('ID' in c) || !('Input' in c) || !('Expected' in c) || !('Labeler' in c)) {
             return false;
@@ -313,6 +314,7 @@ export class GoldenLabelQualityRig {
     }
 
     /** Whether a parsed value is a checkpoint (the answers were checked when they were saved). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static IsCheckpoint(v: unknown): v is LabelCheckpoint {
         return typeof v === 'object' && v !== null && 'Key' in v && typeof v.Key === 'string' && 'Answers' in v
             && typeof v.Answers === 'object' && v.Answers !== null && 'Spend' in v && typeof v.Spend === 'object' && v.Spend !== null
@@ -340,6 +342,7 @@ export class GoldenLabelQualityRig {
     }
 
     /** Whether a parsed value is a golden case (ID, Input, Expected, LabelSource). `unknown` because it comes from JSON.parse. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static IsGoldenCase(c: unknown): c is GoldenCase {
         return typeof c === 'object' && c !== null && 'ID' in c && typeof c.ID === 'string' && 'Input' in c && typeof c.Input === 'object'
             && c.Input !== null && 'Expected' in c && typeof c.Expected === 'object' && c.Expected !== null && 'LabelSource' in c;

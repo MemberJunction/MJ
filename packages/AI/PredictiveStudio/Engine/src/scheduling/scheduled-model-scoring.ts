@@ -70,6 +70,7 @@ export type { ScoringValueKind } from '../scoring/scoring-process-shared';
  * Recurrence for the scheduled scoring run. The named cadences map to a fixed cron
  * (see {@link CADENCE_CRON}); supply `{ cron }` for any other recurrence.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ScoringCadence = 'Monthly' | 'Weekly' | 'Daily' | { cron: string };
 
 /**
@@ -94,6 +95,7 @@ export type ScheduledScoringScope = ScoringProcessScope;
  *
  * Either way a `MJ: ML Model Scoring Bindings` row (`Mode='Scheduled'`) is created.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScheduleModelScoringOptions {
   /** The `MJ: ML Models` id to score with. */
   modelId: string;
@@ -150,6 +152,7 @@ const HELPER_NAME = 'CreateScheduledModelScoring';
  * *records* it (the latter is what the model-prediction form panel and "Models in
  * Production" dashboard read).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScheduledModelScoringResult {
   /** The saved scheduled `MJ: Record Processes` entity (its owned scheduled job already reconciled). */
   recordProcess: MJRecordProcessEntity;

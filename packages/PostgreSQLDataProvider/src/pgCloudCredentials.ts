@@ -40,6 +40,7 @@ export class AzureEntraPgCredentialProvider extends CachingPgCredentialProvider 
     }
 
     /** Builds the credential once. Overridable for tests. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateCredential(): Promise<AzureTokenCredential> {
         // Dynamic import: optional peer dependency, needed only in this auth mode.
         const identity = await import('@azure/identity').catch((err: Error) => {
@@ -70,6 +71,7 @@ export class AwsRdsIamPgCredentialProvider extends CachingPgCredentialProvider {
     }
 
     /** Builds a signer for one login. Overridable for tests. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateSigner(request: PgCredentialRequest): Promise<RdsTokenSigner> {
         // Dynamic import: optional peer dependency, needed only in this auth mode.
         const rds = await import('@aws-sdk/rds-signer').catch((err: Error) => {

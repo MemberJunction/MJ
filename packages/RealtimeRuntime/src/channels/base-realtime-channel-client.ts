@@ -380,6 +380,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * The host context, available from {@link Initialize} until {@link Dispose}.
    * `null` outside that window — guard with `?.` in any code that can run early/late.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected Context: RealtimeChannelContext | null = null;
 
   /**
@@ -603,6 +604,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * state-engine subscriptions (e.g. state change → `Context.RequestSave(...)`) here.
    * Default: no-op.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnInitialize(): void {
     // default: nothing to initialize
   }
@@ -648,7 +650,9 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * poll interval it re-checks on. Protected so tests can shrink the wait; production keeps the
    * defaults (the real mint race is sub-second, 8s is generous headroom).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected SessionIdWaitTimeoutMs = 8000;
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected SessionIdWaitIntervalMs = 200;
 
   /**
@@ -665,6 +669,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * `null` if it's still unbound after {@link SessionIdWaitTimeoutMs} — or the channel was
    * {@link Dispose}d in the meantime (`Context` goes null, so we stop waiting on a torn-down session).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveAgentSessionId(): Promise<string | null> {
     const immediate = this.Context?.AgentSessionID ?? null;
     if (immediate) {
@@ -871,6 +876,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * name minus {@link ToolNamePrefix}. Protected so a channel with an unusual naming scheme can
    * override it.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveVerbForTool(toolName: string): string {
     const declared = this.GetDescriptor().Verbs.find((v) => v.NativeToolName === toolName);
     if (declared) {
@@ -881,6 +887,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
   }
 
   /** Maps a verb to the native tool name it is reachable as (inverse of {@link ResolveVerbForTool}). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveNativeToolName(verb: string): string {
     const wanted = verb.trim().toLowerCase();
     const declared = this.GetDescriptor().Verbs.find((v) => v.Name.toLowerCase() === wanted);
@@ -991,6 +998,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * Subclass hook for {@link Open}: apply the (already validated) seed `inputs`. Return a failure
    * result to refuse the open; return nothing for success. Default: nothing to do.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnOpen(_inputs: JSONObject): void | RealtimeChannelVerbResult | Promise<void | RealtimeChannelVerbResult> {
     // default: a channel with no seed data has nothing to apply
   }
@@ -1032,9 +1040,11 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
   private readonly warnedStateIssueKeys = new Set<string>();
 
   /** Tuning for the perception coalescer (debounce window, max note size). Override to change it. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected PerceptionOptions: ChannelPerceptionOptions = DEFAULT_CHANNEL_PERCEPTION_OPTIONS;
 
   /** The id of the latest state change (0 before any). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get CurrentChangeId(): number {
     return this.channelChangeSeq;
   }
@@ -1054,6 +1064,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    *   — like the Whiteboard's scene deltas — passes `false`).
    * @returns The change's id.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected RecordChange(options: { Author?: RealtimeChannelActor | 'system'; Perceive?: boolean } = {}): number {
     const id = ++this.channelChangeSeq;
     this.EmitChannelEvent('state_changed', options.Author ? { author: options.Author } : {}, id);
@@ -1073,6 +1084,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * @param changeId The change id the event relates to, when it relates to one.
    * @param instanceId The instance the event is about, for a multi-instance channel (default: the primary instance).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EmitChannelEvent(name: string, payload: JSONObject = {}, changeId?: number, instanceId: string = this.InstanceId): void {
     const event: RealtimeChannelEvent = {
       Channel: this.ChannelName,
@@ -1088,6 +1100,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
   }
 
   /** Sends any pending coalesced perception note now (e.g. before a surface is torn down). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected FlushPerception(): void {
     this.channelPerception?.Flush();
   }
@@ -1305,6 +1318,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * `videoBridge`: channels that predate the pump (the Remote Browser, app channels) declare their own
    * private `videoBridge`, and a second private of the same name in the base class would stop them compiling.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected VisualVideoBridge: ChannelInboundVideoBridge | null = null;
   /** Stops refreshing the model's picture when the bridge's source is sent again; set while the bridge exists. */
   private stopRefreshOnSourceActivated: (() => void) | null = null;
@@ -1331,6 +1345,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * @param provider Renders the channel's current picture as a base64 JPEG (or `null`).
    * @param options See {@link VisualPerceptionOptions}.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EnableVisualPerception(provider: IChannelFrameProvider, options: VisualPerceptionOptions = {}): void {
     this.visualFrameProvider = provider;
     this.visualPerceptionOptions = options;
@@ -1347,6 +1362,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * respecting the cadence. Resolves when the decision has been carried out; never rejects. A no-op
    * until {@link EnableVisualPerception} ran and the session has an inbound video track.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected NotifyVisualChange(): Promise<void> {
     return this.visualFramePump ? this.visualFramePump.OnChange() : Promise.resolve();
   }
@@ -1356,6 +1372,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * now and tell the model not to narrate its own change. Call only on SUCCESS — confirming a failed
    * action would assert an edit landed that did not. A no-op until {@link EnableVisualPerception} ran.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ConfirmVisualChange(): Promise<void> {
     return this.visualFramePump ? this.visualFramePump.Confirm() : Promise.resolve();
   }
@@ -1364,6 +1381,7 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
    * Returns the shared frame bridge, creating it if needed and (only when the channel opted into the
    * legacy poller) starting its fixed-rate poll once the video track is up. `null` when no context is bound.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EnsureVideoBridge(): ChannelInboundVideoBridge | null {
     if (!this.VisualVideoBridge && this.Context && this.visualFrameProvider) {
       // The channel registers as a SOURCE with the session's video arbiter (the single writer of inbound

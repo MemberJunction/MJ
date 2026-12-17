@@ -41,6 +41,7 @@ export type PillColorType = 'success' | 'warning' | 'danger' | 'info' | 'neutral
 /**
  * Metadata for a field to display in a card
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardDisplayField {
   /** Field name from the entity */
   name: string;
@@ -53,6 +54,7 @@ export interface CardDisplayField {
 /**
  * Auto-generated card template based on entity metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardTemplate {
   /**
    * One or more field names that together form the card title.
@@ -78,6 +80,7 @@ export interface CardTemplate {
 /**
  * Column definition for the grid view
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridColumnDef {
   /** Field name from the entity */
   field: string;
@@ -106,6 +109,7 @@ export interface GridColumnDef {
 /**
  * Event emitted when a record is selected (clicked)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordSelectedEvent {
   /** The selected record (plain object from ResultType: 'simple') */
   record: Record<string, unknown>;
@@ -118,6 +122,7 @@ export interface RecordSelectedEvent {
 /**
  * Event emitted when a record should be opened (double-click or open button)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordOpenedEvent {
   /** The record to open (may be undefined for FK navigation where record isn't loaded) */
   record?: Record<string, unknown>;
@@ -130,6 +135,7 @@ export interface RecordOpenedEvent {
 /**
  * Event emitted when data is loaded
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataLoadedEvent {
   /** Total number of records available */
   totalRowCount: number;
@@ -144,6 +150,7 @@ export interface DataLoadedEvent {
 /**
  * Event emitted when filtered count changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilteredCountChangedEvent {
   /** Number of records after filtering */
   filteredCount: number;
@@ -159,6 +166,7 @@ export type SortDirection = 'asc' | 'desc' | null;
 /**
  * Sort state for a column
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SortState {
   /** Field name to sort by */
   field: string;
@@ -169,6 +177,7 @@ export interface SortState {
 /**
  * Event emitted when sort changes in the grid
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SortChangedEvent {
   /** The new sort state (null if no sorting) */
   sort: SortState | null;
@@ -177,6 +186,7 @@ export interface SortChangedEvent {
 /**
  * Pagination state for server-side paging
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PaginationState {
   /** Current page number (0-based) */
   currentPage: number;
@@ -193,6 +203,7 @@ export interface PaginationState {
 /**
  * Event emitted when pagination changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PaginationChangedEvent {
   /** The new pagination state */
   pagination: PaginationState;
@@ -201,6 +212,7 @@ export interface PaginationChangedEvent {
 /**
  * Event emitted when requesting to load more data
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadMoreEvent {
   /** Current page being requested (0-based) */
   page: number;
@@ -211,6 +223,7 @@ export interface LoadMoreEvent {
 /**
  * Event emitted when grid state changes (column resize, reorder, etc.)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridStateChangedEvent {
   /** The updated grid state */
   gridState: ViewGridState;
@@ -230,6 +243,7 @@ export type EntityViewerChrome = 'workspace' | 'embedded';
 /**
  * Configuration options for the EntityViewer component
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EntityViewerConfig {
   /**
    * Chrome density. `embedded` fills in compact defaults (no filter, no view-mode toggle,
@@ -441,6 +455,7 @@ export type GridDisplayState = MJUserViewEntity_IGridDisplayState;
  * View display state - persisted in UserView.DisplayState
  * Contains the default view mode and mode-specific configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewDisplayState {
   /** The default view mode to show when loading this view */
   defaultMode: EntityViewMode;

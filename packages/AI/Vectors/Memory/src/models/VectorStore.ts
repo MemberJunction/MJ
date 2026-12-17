@@ -51,7 +51,7 @@ const COMPACT_RATIO = 0.25;
 /** Most recent row changes remembered for {@link VectorStore.ChangedRowsSince}. */
 const CHANGE_LOG_CAPACITY = 8192;
 
-const DEFAULT_ALLOCATOR: VectorBufferAllocator = (byteLength: number) => new ArrayBuffer(byteLength);
+const dEFAULT_ALLOCATOR: VectorBufferAllocator = (byteLength: number) => new ArrayBuffer(byteLength);
 
 let nextStoreID = 1;
 
@@ -87,7 +87,7 @@ export class VectorStore<TMetadata> {
 
   constructor(precision: VectorPrecision = 'float64', allocate?: VectorBufferAllocator) {
     this.precision = precision;
-    this.allocate = allocate ?? DEFAULT_ALLOCATOR;
+    this.allocate = allocate ?? dEFAULT_ALLOCATOR;
     this.data = precision === 'float32' ? new Float32Array(0) : new Float64Array(0);
   }
 

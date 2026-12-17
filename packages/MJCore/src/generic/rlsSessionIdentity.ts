@@ -74,6 +74,7 @@ export interface RLSStampSQLParts {
 /**
  * Minimal client interface required by `GenericDatabaseProvider`'s transaction-local stamping template.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RLSTransactionLocalClient {
     query(sql: string, params?: Array<string | boolean>): Promise<unknown>;
     escapeLiteral?: (str: string) => string;
@@ -533,6 +534,7 @@ class SyncFallbackRLSIdentityTracker implements IRLSRequestIdentityTracker {
     }
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolveRLSStampOptions {
     /** Whether to consult the ambient AsyncLocalStorage request user when `explicitUser` is omitted. Defaults to `true`. */
     readonly allowAmbientFallback?: boolean;

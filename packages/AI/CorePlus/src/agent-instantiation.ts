@@ -26,6 +26,7 @@ export interface AgentConfigJsonObject {
 /**
  * Named communication-style preset displayed in agent-instantiation UX and onboarding prompts.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IAgentPersonalityPreset {
     label: string;
     tone: string;
@@ -37,6 +38,7 @@ export interface IAgentPersonalityPreset {
  * Optional UX hints authored under `AIAgent.TypeConfiguration.instantiation` on agents
  * with `InstantiationMode` of `'Optional'` or `'Required'`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IAgentInstantiationConfig {
     suggestedNames?: string[];
     suggestedIcons?: string[];
@@ -202,6 +204,7 @@ export function DeepMergeAgentConfigObjects(
  * Strongly-typed entry inside `AIAgent.Configuration.helperPlugins` (or `TypeConfiguration.helperPlugins`)
  * configuring a per-agent pluggable `BaseAgent*Helper` seam override (Extension Point #3).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentHelperPluginEntry {
     /** Canonical seam key (e.g. `'messaging'`, `'payload'`, `'compaction'`, `'prompt'`, `'actions'`). */
     seam: string;

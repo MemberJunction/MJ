@@ -2,6 +2,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { BaseRubricEvaluator } from './RubricEvaluator.js';
 import type { RubricEvaluatorRun, RubricEvaluatorType } from './evaluatorServices.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DraftEvaluationInput {
     versionId: string;
     rubricId: string;
@@ -10,11 +11,13 @@ export interface DraftEvaluationInput {
     assigneeId: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluationDraftStore {
     /** Creates a Draft evaluation pinned to the version. Does not submit it. */
     createDraft(input: DraftEvaluationInput): Promise<{ id: string }>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricTaskStore {
     /** Creates a task for the person who will fill the draft in. */
     create(input: { assigneeId: string; evaluationId: string; title: string }): Promise<{ id: string }>;

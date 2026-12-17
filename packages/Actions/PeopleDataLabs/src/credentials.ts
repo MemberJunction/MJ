@@ -25,6 +25,7 @@ export const NO_PDL_KEY_MESSAGE =
     `contain { "apiKey": "…" }, or set the PDL_API_KEY environment variable.`;
 
 /** Where a resolved key came from, so an action can say so in its output. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedPDLKey {
     apiKey: string;
     source: 'credential' | 'environment';

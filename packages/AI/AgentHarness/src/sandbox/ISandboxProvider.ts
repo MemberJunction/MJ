@@ -26,6 +26,7 @@ export interface WorkspaceKey {
 export type SandboxWorkspaceMode = 'managed' | 'attach';
 
 /** Workspace attachment and boundary options for `SandboxConfig`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SandboxWorkspaceOptions {
     /**
      * `'managed'` creates an empty scope directory under the provider root; `'attach'` binds an
@@ -55,6 +56,7 @@ export interface SandboxWorkspaceOptions {
 }
 
 /** Runtime knobs a provider honours when provisioning. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SandboxConfig {
     /** Optional placement provider (`'local' | 'docker' | 'cloud'`). */
     provider?: HarnessSandboxProviderType;

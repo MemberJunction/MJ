@@ -126,6 +126,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Build HTTP headers for an API request, including auth headers.
      * Called before every HTTP request.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract BuildHeaders(
         auth: RESTAuthContext
     ): Record<string, string>;
@@ -134,6 +135,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Execute an HTTP request. The concrete connector owns the transport
      * layer (fetch, axios, got, etc.).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract MakeHTTPRequest(
         auth: RESTAuthContext,
         url: string,
@@ -187,6 +189,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * @param responseDataKey - The key to extract data from, or null for root-level arrays
      * @returns Array of raw record objects
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract NormalizeResponse(
         rawBody: unknown,
         responseDataKey: string | null
@@ -201,6 +204,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * @param pageSize - Page size used in the request
      * @returns Pagination state indicating whether more data is available
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract ExtractPaginationInfo(
         rawBody: unknown,
         paginationType: PaginationType,
@@ -213,6 +217,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Get the base URL for API requests (e.g., "https://api.example.com/v1").
      * Combined with the object's APIPath to form the full request URL.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract GetBaseURL(
         companyIntegration: MJCompanyIntegrationEntity,
         auth: RESTAuthContext
@@ -231,6 +236,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Default is identity (no transform). Override only when a concrete connector
      * needs vendor-specific shape changes.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected TransformRecord(
         raw: Record<string, unknown>,
         _obj: MJIntegrationObjectEntity,
@@ -245,6 +251,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * These are the only sanctioned drops — excluded from the {@link applyTransformPreservingKeys}
      * re-add. Default: none. Override per-object to declare intentional removals.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExcludedSourceKeys(_objectName: string): string[] {
         return [];
     }
@@ -507,6 +514,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      *  - 'literal' → connector should have overridden the operation; fall back to flat as safety net
      *  - null      → default to flat (most common shape)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildOperationBody(
         attributes: Record<string, unknown>,
         bodyShape: string | null,
@@ -527,6 +535,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * For IDLocation='body' or 'header' the ID is not substituted into the path
      * (caller must handle separately); we just return the raw path.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SubstituteIDInPath(
         path: string,
         externalID: string,
@@ -541,6 +550,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     }
 
     /** Best-effort error message extraction from a vendor response. Override for vendor-specific shapes. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExtractErrorMessage(response: RESTResponse): string | undefined {
         if (!response.Body || typeof response.Body !== 'object') return undefined;
         const b = response.Body as Record<string, unknown>;
@@ -553,6 +563,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     }
 
     /** Extract the new record's external ID from a create response per IDLocation. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExtractIDFromResponse(response: RESTResponse, idLocation: string | null): string | undefined {
         // Default: parse from response body — most APIs return the new object with its ID at root
         if (!idLocation || idLocation === 'body') {
@@ -713,6 +724,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * engine's op-timeout even at a slow initial adaptive rate; the AIMD bucket ramps up over batches.
      * Override in a concrete connector if a vendor tolerates larger per-call parent runs.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected TemplateVarParentBatchSize(): number {
         return 10;
     }
@@ -724,6 +736,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * no env override is present — the consumer decides the real value. A recursion cap MUST have some
      * bound, so a conservative default remains here; override the getter to change the fallback.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DiscoverySampleMaxDepth(): number {
         return 4;
     }
@@ -741,6 +754,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * then this getter. Bounded above by the per-table sample target, so lowering that lowers this
      * too and the two can never disagree in the direction that matters.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DiscoveryParentKeySampleRows(): number {
         return PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE;
     }
@@ -1327,6 +1341,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Defaults to `Configuration.parentExtraFilter` on the child `IntegrationObject` metadata when set;
      * concrete connectors may override for dynamic filters (e.g. rolling ISO date cutoffs).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected GetParentExtraFilter(
         _parentObj: MJIntegrationObjectEntity,
         childObj: MJIntegrationObjectEntity,
@@ -1346,6 +1361,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Enabled when `Configuration.useETag === true` or when `IncrementalWatermarkField` is `'ETag'`
      * (case-insensitive); connectors may also override.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected SupportsConditionalETag(obj: MJIntegrationObjectEntity): boolean {
         if (obj.SupportsPagination && obj.PaginationType !== 'None') {
             return false;
@@ -1605,6 +1621,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * @param effectivePageSize - When provided by FetchPaginatedLoop, caps the requested page
      *   size to the remaining batch capacity. Subclasses should honor this to prevent overshoot.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildPaginatedURL(
         basePath: string,
         obj: MJIntegrationObjectEntity,
@@ -1636,6 +1653,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Automatically skips params whose key (case-insensitive) already appears
      * in the URL to avoid duplicates with pagination params.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AppendDefaultQueryParams(url: string, obj: MJIntegrationObjectEntity): string {
         if (!obj.DefaultQueryParams) return url;
 
@@ -1704,6 +1722,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * Gets an IntegrationObject from the engine's cache by integration ID and object name.
      * Throws if not found.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetCachedObject(integrationID: string, objectName: string): MJIntegrationObjectEntity {
         const obj = IntegrationEngineBase.Instance.GetIntegrationObject(integrationID, objectName);
         if (!obj) {
@@ -1726,6 +1745,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * refresh. A fresh copy is returned per call, preserving the previous contract for callers that
      * sort or splice the result.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetCachedFields(objectID: string): MJIntegrationObjectFieldEntity[] {
         const allFields = IntegrationEngineBase.Instance.IntegrationObjectFields;
         if (this.__cachedFieldsSource !== allFields) {

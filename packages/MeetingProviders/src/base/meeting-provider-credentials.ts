@@ -17,6 +17,7 @@ import { MEETING_PROVIDER_ACCOUNT_ENTITY_NAME } from '../engine/meeting-provider
  * Non-logged server-only OAuth token payload decrypted from
  * `MJ: User Connected Account Tokens.EncryptedTokenJSON`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StoredUserOAuthTokenPayload {
     access_token?: string;
     accessToken?: string;

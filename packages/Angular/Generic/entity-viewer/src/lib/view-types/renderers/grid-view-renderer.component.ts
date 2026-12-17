@@ -46,6 +46,7 @@ import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid
  * field is absent (see {@link GridViewRendererComponent}). It is intentionally a plain,
  * fully-serializable shape — every field is optional so an empty `{}` is a valid config.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridViewConfig {
   /**
    * Persisted grid state (columns/widths/order/sort) from a User View. Mutated in place when

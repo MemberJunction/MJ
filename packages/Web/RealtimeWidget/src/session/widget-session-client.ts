@@ -11,6 +11,7 @@ import { CreateProofOfPossessionJwt, CreateProofOfPossessionKey, type ProofOfPos
 import type { WidgetModality, WidgetSession, WidgetSessionResponse } from '../types.js';
 
 /** Injectable fetch so the client is unit-testable without a network. Defaults to global fetch. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FetchLike = (input: string, init?: RequestInit) => Promise<{
     ok: boolean;
     status: number;
@@ -214,7 +215,7 @@ export class WidgetSessionClient {
      * previous offset: the server stamps `iat` on every token it signs, so this is never a guess about server time.
      */
     private learnServerOffset(token: string): void {
-        const iat = ReadTokenIssuedAtSeconds(token);
+        const iat = readTokenIssuedAtSeconds(token);
         if (iat !== null) {
             this.serverOffsetMs = iat * 1000 - Date.now();
         }
@@ -257,7 +258,7 @@ export class WidgetSessionClient {
  * The `iat` (epoch seconds) of a JWT, read WITHOUT verifying it: the widget only needs the server's clock reading,
  * and the server verifies the token itself. Null when the token is unreadable or carries no numeric `iat`.
  */
-function ReadTokenIssuedAtSeconds(token: string): number | null {
+function readTokenIssuedAtSeconds(token: string): number | null {
     const part = token.split('.')[1];
     if (!part) {
         return null;

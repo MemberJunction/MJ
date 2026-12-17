@@ -7,6 +7,7 @@ export type ListPermissionLevel = 'View' | 'Edit' | 'Owner';
 /**
  * Information about a list share
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListShareInfo {
   /**
    * The ResourcePermission record ID
@@ -62,6 +63,7 @@ export interface ListShareInfo {
 /**
  * Result of a share operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListShareResult {
   /**
    * Whether the operation succeeded
@@ -82,6 +84,7 @@ export interface ListShareResult {
 /**
  * Recipient for sharing (used in autocomplete)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ShareRecipient {
   /**
    * User or Role ID
@@ -107,6 +110,7 @@ export interface ShareRecipient {
 /**
  * Summary of sharing status for a list
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListSharingSummary {
   /**
    * List ID
@@ -142,6 +146,7 @@ export interface ListSharingSummary {
 /**
  * Permission capabilities based on role
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListPermissions {
   /**
    * Can view the list contents
@@ -182,6 +187,7 @@ export interface ListPermissions {
 /**
  * Configuration for the share dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListShareDialogConfig {
   /**
    * The list being shared
@@ -207,6 +213,7 @@ export interface ListShareDialogConfig {
 /**
  * Result from the share dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListShareDialogResult {
   /**
    * Action taken

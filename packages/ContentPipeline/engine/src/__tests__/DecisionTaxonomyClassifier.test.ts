@@ -60,7 +60,7 @@ class TestableDecisionTaxonomyClassifier extends DecisionTaxonomyClassifier {
         DecisionResult: { ResolvedModel: 'gemini-decision-1' } as never,
     } as unknown as AIDecisionRunResult;
 
-    protected override CreateDecisionRunner(): AIDecisionRunner {
+    protected override createDecisionRunner(): AIDecisionRunner {
         return {
             ExecuteDecision: async (params: AIDecisionParams) => {
                 this.CapturedParams.push(params);
@@ -476,8 +476,8 @@ describe('DecisionTaxonomyClassifier', () => {
             },
             promptRun: mockPromptRun as never,
         } as unknown as AIDecisionRunResult;
-        const origCreate = classifier['CreateDecisionRunner'].bind(classifier);
-        classifier['CreateDecisionRunner'] = () => ({
+        const origCreate = classifier['createDecisionRunner'].bind(classifier);
+        classifier['createDecisionRunner'] = () => ({
             ...origCreate(),
             WaitForPendingPromptRunSaves: async () => undefined,
         } as unknown as AIDecisionRunner);
@@ -830,8 +830,8 @@ describe('DecisionTaxonomyClassifier', () => {
             },
             promptRun: mockPromptRun as never,
         } as unknown as AIDecisionRunResult;
-        const origCreate = classifier['CreateDecisionRunner'].bind(classifier);
-        classifier['CreateDecisionRunner'] = () => ({
+        const origCreate = classifier['createDecisionRunner'].bind(classifier);
+        classifier['createDecisionRunner'] = () => ({
             ...origCreate(),
             WaitForPendingPromptRunSaves: async () => undefined,
             PreviewModelSelection: () => [

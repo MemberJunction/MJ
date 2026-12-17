@@ -23,6 +23,7 @@ export type AgentUserPolicySettingType = 'boolean' | 'enum' | 'number' | 'string
 export type AgentUserPolicySettingValue = boolean | number | string | null;
 
 /** Choice entry for an `'enum'` setting definition. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AgentUserPolicySettingOption {
     value: string;
     label: string;
@@ -30,6 +31,7 @@ export interface AgentUserPolicySettingOption {
 }
 
 /** Single agent-declared user policy setting definition. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AgentUserPolicySettingDefinition {
     key: string;
     label: string;
@@ -84,6 +86,7 @@ export interface AgentUserPolicyStandardDefaults {
 /**
  * Base-agent-declared schema stored at `AIAgent.Configuration.UserPolicySettingsSchema`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AgentUserPolicySettingsSchema {
     version?: number;
     settings: AgentUserPolicySettingDefinition[];

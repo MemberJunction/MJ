@@ -9,6 +9,7 @@ import {
  * Input for checking a typed domain action's entity access against the calling agent's
  * (and any ancestor parent agent's) active `MJ: AI Agent User Policies` row.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TypedActionEntityGuardInput {
     /** Canonical MJ entity name (for example `'MJ_BizApps_Tasks: Tasks'`). */
     entityName: string;

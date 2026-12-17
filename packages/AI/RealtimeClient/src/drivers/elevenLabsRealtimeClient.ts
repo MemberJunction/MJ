@@ -18,6 +18,7 @@ const ELEVENLABS_DEFAULT_CALL_DURATION_SECONDS = 600;
 // ── Wire-event shapes (snake_case, exactly as the Agents websocket emits) ──────
 
 /** A parsed inbound websocket frame. The Agents protocol multiplexes on `type`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ElevenLabsServerEvent {
     type?: string;
     conversation_initiation_metadata_event?: {
@@ -43,6 +44,7 @@ export interface ElevenLabsServerEvent {
  * lets unit tests inject a fully in-memory fake that captures outbound frames and drives the
  * handlers with ElevenLabs-shaped events — no websocket, no network.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IElevenLabsClientSocket {
     /** Invoked once the socket is open. */
     onopen: (() => void) | null;

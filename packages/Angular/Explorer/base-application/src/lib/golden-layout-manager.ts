@@ -100,6 +100,7 @@ interface GLComponentItemConfig {
 /**
  * State stored in each Golden Layout component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TabComponentState {
   tabId: string;
   appId: string;
@@ -120,6 +121,7 @@ export interface TabComponentState {
 /**
  * Event emitted when a tab is shown
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TabShownEvent {
   tabId: string;
   container: GLComponentContainer;
@@ -129,6 +131,7 @@ export interface TabShownEvent {
 /**
  * Event emitted when layout changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LayoutChangedEvent {
   layout: GLResolvedLayoutConfig;
 }

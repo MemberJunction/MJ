@@ -40,6 +40,7 @@ export type FilterEvalContextEntry =
 
 export type FilterEvalContext = Record<string, FilterEvalContextEntry>;
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface FilterEvalOptions {
     /**
      * Reference clock instant used to resolve {@link RelativeDateValue} rules.
@@ -586,7 +587,7 @@ export class CompositeFilter {
                 const prefix = item.quantifier === 'none' ? 'Has no' : 'Has any';
                 const label = this.relatedLabel(item, options);
                 const inner = this.buildHtml(item.where, depth + 1, options);
-                const head = `<span style="${HTML_STYLES.operator}">${prefix}</span> <span style="${HTML_STYLES.source}">${EscapeHtml(label)}</span>`;
+                const head = `<span style="${HTML_STYLES.operator}">${prefix}</span> <span style="${HTML_STYLES.source}">${escapeHtml(label)}</span>`;
                 parts.push(
                     inner
                         ? `${head} <span style="${HTML_STYLES.operator}">where</span> <span style="${HTML_STYLES.groupBracket}">(</span>\n${inner}\n${indent}<span style="${HTML_STYLES.groupBracket}">)</span>`
@@ -596,7 +597,7 @@ export class CompositeFilter {
                 const verb = item.quantifier === 'none' ? 'Is not in list' : 'Is in list';
                 const listLabel = options.ListLabels?.[item.list.listId] || item.list.listId;
                 parts.push(
-                    `<span style="${HTML_STYLES.operator}">${verb}</span> <span style="${HTML_STYLES.valueString}">"${EscapeHtml(listLabel)}"</span>`,
+                    `<span style="${HTML_STYLES.operator}">${verb}</span> <span style="${HTML_STYLES.valueString}">"${escapeHtml(listLabel)}"</span>`,
                 );
             } else if (IsSimpleFilter(item)) {
                 const rule = this.ruleHtml(item, options);
@@ -627,9 +628,9 @@ export class CompositeFilter {
         const fieldLabel = this.bareFieldLabel(rule.field, Name, options);
         const sourceLabel = Source ? this.sourceLabel(Source, options) : null;
         const fieldHtml = sourceLabel
-            ? `<span style="${HTML_STYLES.source}">${EscapeHtml(sourceLabel)}</span> <span style="${HTML_STYLES.fieldName}">${EscapeHtml(fieldLabel)}</span>`
-            : `<span style="${HTML_STYLES.fieldName}">${EscapeHtml(fieldLabel)}</span>`;
-        const operatorHtml = `<span style="${HTML_STYLES.operator}">${EscapeHtml(OPERATOR_LABELS[rule.operator] || rule.operator)}</span>`;
+            ? `<span style="${HTML_STYLES.source}">${escapeHtml(sourceLabel)}</span> <span style="${HTML_STYLES.fieldName}">${escapeHtml(fieldLabel)}</span>`
+            : `<span style="${HTML_STYLES.fieldName}">${escapeHtml(fieldLabel)}</span>`;
+        const operatorHtml = `<span style="${HTML_STYLES.operator}">${escapeHtml(OPERATOR_LABELS[rule.operator] || rule.operator)}</span>`;
         if (this.isNullOp(rule.operator)) return `${fieldHtml} ${operatorHtml}`;
         if (rule.operator === 'between' && Array.isArray(rule.value) && rule.value.length === 2) {
             return `${fieldHtml} ${operatorHtml} ${this.valueHtml(rule.value[0])} <span style="${HTML_STYLES.operator}">and</span> ${this.valueHtml(rule.value[1])}`;
@@ -673,7 +674,7 @@ export class CompositeFilter {
     private valueHtml(value: unknown): string {
         if (value == null) return '';
         if (IsRelativeDateValue(value)) {
-            return `<span style="${HTML_STYLES.valueDate}">${EscapeHtml(this.formatRelativeDateText(value))}</span>`;
+            return `<span style="${HTML_STYLES.valueDate}">${escapeHtml(this.formatRelativeDateText(value))}</span>`;
         }
         if (Array.isArray(value)) {
             return `(${value.map((v) => this.valueHtml(v)).join(', ')})`;
@@ -689,14 +690,14 @@ export class CompositeFilter {
             const d = new Date(value);
             if (!Number.isNaN(d.getTime())) {
                 const formatted = d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-                return `<span style="${HTML_STYLES.valueDate}">${EscapeHtml(formatted)}</span>`;
+                return `<span style="${HTML_STYLES.valueDate}">${escapeHtml(formatted)}</span>`;
             }
         }
-        return `<span style="${HTML_STYLES.valueString}">"${EscapeHtml(String(value))}"</span>`;
+        return `<span style="${HTML_STYLES.valueString}">"${escapeHtml(String(value))}"</span>`;
     }
 }
 
-function EscapeHtml(text: string): string {
+function escapeHtml(text: string): string {
     return text
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

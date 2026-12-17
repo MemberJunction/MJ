@@ -2157,7 +2157,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         : undefined;
       const group = this.groupOfReplacedSection(ReplacedSectionKeys(meta)[0])
         ?? this.groupOfReplacedSection(hostSection)
-        ?? DefaultContributionChromeGroup(meta.slot, ReadRegisteredInclusion(meta.inclusion) !== null);
+        ?? DefaultContributionChromeGroup(meta.slot, readRegisteredInclusion(meta.inclusion) !== null);
       if (group) map.set(key, group);
     }
     return map;
@@ -2178,7 +2178,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private contributionInclusionByKey(): Map<string, FormInclusion> {
     const map = new Map<string, FormInclusion>();
     for (const [key, reg] of this.resolvedContributions().RailItems) {
-      const inclusion = ReadRegisteredInclusion(reg.Metadata.inclusion);
+      const inclusion = readRegisteredInclusion(reg.Metadata.inclusion);
       if (inclusion) map.set(key, inclusion);
     }
     return map;
@@ -4834,7 +4834,7 @@ function unhostedSectionClaim(
     : { Claim: `stands in for ${claimed.join(', ')} in section "${placedIn}"`, Missing: 'has neither that section nor any of those fields' };
 }
 
-function ReadRegisteredInclusion(raw: FormInclusion | undefined): FormInclusion | null {
+function readRegisteredInclusion(raw: FormInclusion | undefined): FormInclusion | null {
   if (raw === 'Primary' || raw === 'More' || raw === 'None') {
     return raw;
   }

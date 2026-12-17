@@ -2,6 +2,7 @@
  * Client/transport failure text when `ExecuteAgentResult.agentRun` is missing
  * (fire-and-forget timeout, dropped WebSocket, invokeSubAgent used to return null).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentFailureSource = {
     errorMessage?: string | null;
     agentRun?: {
@@ -110,6 +111,7 @@ export function IsAgentRunAwaitingHuman(result: AgentFailureSource): boolean {
     return typeof status === 'string' && AGENT_RUN_AWAITING_HUMAN_STATUSES.includes(status);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentFailureDisposition =
     /** Transport died after the ACK; the server may still finish this run. */
     | { status: 'In-Progress'; message: string }

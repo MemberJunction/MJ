@@ -83,7 +83,7 @@ interface QueryUseRow {
 }
 
 /** Whether `provider` can read views and create entity objects, which is all extraction's writes need. */
-function IsExtractionProvider(provider: unknown): provider is ExtractionProvider {
+function isExtractionProvider(provider: unknown): provider is ExtractionProvider {
     if (provider === null || typeof provider !== 'object') return false;
     return typeof Reflect.get(provider, 'RunView') === 'function' && typeof Reflect.get(provider, 'GetEntityObject') === 'function';
 }
@@ -169,6 +169,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      * @param textChanged - false when the text is unchanged and only the stored vector's model is stale:
      *   a failed embed then keeps the existing vector, which still matches the text.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GenerateCompositeEmbedding(textChanged: boolean = true): Promise<void> {
         if (this.SkipEmbeddings) {
             return;
@@ -535,6 +536,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      *   collections, writes no declared rows, so nothing is declared.
      * @returns The keys of the child rows this save declares.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PrepareDeclaredChildrenAsync(options?: EntitySaveOptions): Promise<DeclaredQueryChildren> {
         if (options?.ReplayOnly || options?.SkipRelatedCollections) {
             return NO_DECLARED_QUERY_CHILDREN;
@@ -720,7 +722,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
     /** The provider as extraction reads and writes through it; `null` when it cannot read views and create entity objects. */
     private get extractionProvider(): ExtractionProvider | null {
         const provider: unknown = this.ProviderToUse;
-        return IsExtractionProvider(provider) ? provider : null;
+        return isExtractionProvider(provider) ? provider : null;
     }
 
     /**

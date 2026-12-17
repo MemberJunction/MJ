@@ -470,6 +470,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when the read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async WritingRunRefusal(runId: string, ctx: RegistryContext): Promise<string | null> {
     const r = await StoredRowReads.Run<Pick<MJScheduledJobRunEntity, 'ID' | 'Status' | 'ExecutedByUserID'>>(
       { EntityName: 'MJ: Scheduled Job Runs', ExtraFilter: `ID='${EscapeSQLString(runId)}'`, Fields: ['ID', 'Status', 'ExecutedByUserID'], MaxRows: 1, ResultType: 'simple' },
@@ -575,6 +576,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when storage cannot be read, a read fails or the save fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async BackFillFromStoredRun(model: MJMLModelEntity, ctx: PreGateMigrationContext): Promise<TransitionRefusal | null> {
     const notServable = (reason: string): TransitionRefusal => ({ kind: 'not-servable', reason: `ML Model ${model.ID}: ${reason}` });
     if (!model.TrainingRunID) return notServable('names no training run');
@@ -614,6 +616,7 @@ export class PreGateModelMigration {
    * One Published evidence-bearing model through `AdoptPublished` with the back-fill; a demotion is notified (D4-18),
    * and so is the rollback it caused.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async AdoptOne(modelId: string, result: ReverifyResult, ctx: PreGateMigrationContext): Promise<void> {
     const initiator = PreGateModelMigration.initiatorOf(ctx);
     const outcome: AdoptOutcome = await ctx.Seams.Gate.AdoptPublished(modelId, initiator, ctx, { BackFill: (m) => PreGateModelMigration.BackFillFromStoredRun(m, ctx) });
@@ -646,6 +649,7 @@ export class PreGateModelMigration {
    * One Draft evidence-bearing model: back-filled in its own transaction (an artifact that does not verify records its
    * `ArtifactStatus`, so the model is not visited again, and it stays Draft), then evaluated from its stored record.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async EvaluateOne(modelId: string, result: ReverifyResult, ctx: PreGateMigrationContext): Promise<void> {
     const refusal = await ProviderTransactions.Run(ctx, `the back-fill of ML Model ${modelId}`, async () => {
       const model = await PreGateModelMigration.ReadModel(modelId, ctx);
@@ -665,6 +669,7 @@ export class PreGateModelMigration {
    * (`missing`, `legacy-local` or `hash-mismatch`, re-derived by one more check), any other refusal as `missing`
    * with the refusal in `StatusReason`.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async RecordBackFillRefusal(modelId: string, refusal: TransitionRefusal, ctx: PreGateMigrationContext): Promise<void> {
     const model = await PreGateModelMigration.ReadModel(modelId, ctx);
     if (model === null) return;
@@ -679,6 +684,7 @@ export class PreGateModelMigration {
    * One retrain of a pipeline through the single-flight training and `AutomatedPublisher` as the job run; a publish
    * repoints and re-enables the pipeline's disabled processes ({@link ReEnableProcesses}).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async RetrainOne(
     pipelineId: string, disabledThisRun: readonly string[], ctx: PreGateMigrationContext, earlier?: readonly EarlierRunRecord[],
   ): Promise<ReEvaluationFinding> {
@@ -706,6 +712,7 @@ export class PreGateModelMigration {
    * @param earlier the earlier runs' records ({@link EarlierRunRecords}); read here when not given
    * @throws Error when a read or a save fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReEnableProcesses(
     pipelineId: string, modelId: string, disabledThisRun: readonly string[], ctx: PreGateMigrationContext, earlier?: readonly EarlierRunRecord[],
   ): Promise<string[]> {
@@ -738,6 +745,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when a read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async EarlierRunRecords(ctx: PreGateMigrationContext): Promise<EarlierRunRecord[]> {
     const current = await StoredRowReads.Run<Pick<MJScheduledJobRunEntity, 'ID' | 'ScheduledJobID'>>(
       { EntityName: 'MJ: Scheduled Job Runs', ExtraFilter: `ID='${EscapeSQLString(ctx.ScheduledJobRunID)}'`, Fields: ['ID', 'ScheduledJobID'], MaxRows: 1, ResultType: 'simple' },
@@ -780,6 +788,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when a read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async LastAttempt(pipelineId: string, ctx: RegistryContext): Promise<PipelineAttempt | null> {
     const runs = await StoredRowReads.Run<Pick<MJMLTrainingRunEntity, 'ID'>>(
       { EntityName: 'MJ: ML Training Runs', ExtraFilter: `PipelineID='${EscapeSQLString(pipelineId)}'`, Fields: ['ID'], ResultType: 'simple' },
@@ -812,6 +821,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when a read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ChangedSince(pipeline: ReEvaluatedPipeline, attempt: PipelineAttempt, ctx: RegistryContext): Promise<boolean> {
     const after = (d: Date | null): boolean => d !== null && d.getTime() > attempt.RecordedAt.getTime();
     if (after(pipeline.__mj_UpdatedAt ? new Date(pipeline.__mj_UpdatedAt) : null)) return true;
@@ -833,6 +843,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when the read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async CopiedColumns(entityId: string, ctx: RegistryContext): Promise<Set<string>> {
     const r = await StoredRowReads.Run<Pick<MJMLModelScoringBindingEntity, 'TargetColumn'>>(
       { EntityName: 'MJ: ML Model Scoring Bindings', ExtraFilter: `TargetEntityID='${EscapeSQLString(entityId)}' AND TargetColumn IS NOT NULL`, Fields: ['TargetColumn'], ResultType: 'simple' },
@@ -849,6 +860,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when a read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async InputRowChangedAfter(entityId: string, copiedColumns: ReadonlySet<string>, since: Date, ctx: RegistryContext): Promise<boolean> {
     let afterKey: CompositeKey | undefined;
     for (;;) {
@@ -887,6 +899,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when a read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async PipelinesToReEvaluate(ctx: RegistryContext): Promise<ReEvaluatedPipeline[]> {
     const unevaluated = await PreGateModelMigration.ReadModelColumns(`Status='Unevaluated'`, ctx);
     if (unevaluated.length === 0) return [];
@@ -911,6 +924,7 @@ export class PreGateModelMigration {
    *
    * @throws Error when the read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async AutoTrainedPipelines(ctx: RegistryContext): Promise<string[]> {
     const pipelines: string[] = [];
     for (const rp of await PreGateModelMigration.ReadScoringProcesses('', ctx)) {
@@ -924,6 +938,7 @@ export class PreGateModelMigration {
   // ================================================================================================ reads ==
 
   /** Step 2's models: Published or Draft, no `Delivery`, a stored training run, an `unverified` artifact; at most `batch`. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadEvidenceBearing(batch: number, ctx: RegistryContext): Promise<Pick<MJMLModelEntity, 'ID' | 'Status'>[]> {
     const r = await StoredRowReads.Run<Pick<MJMLModelEntity, 'ID' | 'Status'>>(
       {
@@ -940,6 +955,7 @@ export class PreGateModelMigration {
    * Step 3's models, as entity objects: no `Delivery`, an `unverified` artifact, and either no stored training run or a
    * status step 2 does not own (`Unevaluated`, `Archived`); at most `batch`, one ID once.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadUnverifiedLegacy(batch: number, ctx: RegistryContext): Promise<MJMLModelEntity[]> {
     const legacy = await PreGateModelMigration.ReadModels(PreGateModelMigration.LEGACY_WITHOUT_RUN, ctx, batch);
     const rest = legacy.length >= batch ? [] : await PreGateModelMigration.ReadModels(PreGateModelMigration.LEGACY_OTHER_STATUS, ctx, batch - legacy.length);
@@ -947,6 +963,7 @@ export class PreGateModelMigration {
   }
 
   /** How many model rows match `filter` (a `count_only` read: no row is fetched). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async CountModels(filter: string, ctx: RegistryContext): Promise<number> {
     const r = await StoredRowReads.Run<Pick<MJMLModelEntity, 'ID'>>({ EntityName: 'MJ: ML Models', ExtraFilter: filter, ResultType: 'count_only' }, ctx);
     if (!r.Success) throw new Error(`Counting ML Models (${filter}) failed: ${r.ErrorMessage || 'unknown error'}`);
@@ -954,6 +971,7 @@ export class PreGateModelMigration {
   }
 
   /** Model rows as entity objects (they are saved), oldest version first. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadModels(filter: string, ctx: RegistryContext, maxRows?: number): Promise<MJMLModelEntity[]> {
     const r = await StoredRowReads.Run<MJMLModelEntity>({ EntityName: 'MJ: ML Models', ExtraFilter: filter, OrderBy: 'Version ASC', MaxRows: maxRows, ResultType: 'entity_object' }, ctx);
     if (!r.Success) throw new Error(`Reading ML Models (${filter}) failed: ${r.ErrorMessage || 'unknown error'}`);
@@ -961,12 +979,14 @@ export class PreGateModelMigration {
   }
 
   /** One model row as an entity object, or null. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadModel(modelId: string, ctx: RegistryContext): Promise<MJMLModelEntity | null> {
     const rows = await PreGateModelMigration.ReadModels(`ID='${EscapeSQLString(modelId)}'`, ctx, 1);
     return rows.find((m) => UUIDsEqual(m.ID, modelId)) || null;
   }
 
   /** The model columns step 5 reads. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadModelColumns(filter: string, ctx: RegistryContext): Promise<Pick<MJMLModelEntity, 'ID' | 'PipelineID' | 'Status' | '__mj_UpdatedAt'>[]> {
     const r = await StoredRowReads.Run<Pick<MJMLModelEntity, 'ID' | 'PipelineID' | 'Status' | '__mj_UpdatedAt'>>(
       { EntityName: 'MJ: ML Models', ExtraFilter: filter, Fields: ['ID', 'PipelineID', 'Status', '__mj_UpdatedAt'], ResultType: 'simple' },
@@ -977,6 +997,7 @@ export class PreGateModelMigration {
   }
 
   /** The `'ML Model'` Record Processes matching `filter` (all of them for an empty one), as entity objects. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadScoringProcesses(filter: string, ctx: RegistryContext): Promise<MJRecordProcessEntity[]> {
     const where = filter.length > 0 ? `WorkType='ML Model' AND ${filter}` : `WorkType='ML Model'`;
     const r = await StoredRowReads.Run<MJRecordProcessEntity>({ EntityName: 'MJ: Record Processes', ExtraFilter: where, ResultType: 'entity_object' }, ctx);
@@ -985,6 +1006,7 @@ export class PreGateModelMigration {
   }
 
   /** The run columns the back-fill and the change detection read; null when no run has the ID. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadRunRow(trainingRunId: string, ctx: RegistryContext): Promise<Pick<MJMLTrainingRunEntity, 'ID' | 'TrainingSnapshotID' | 'EvaluationProtocolID' | 'CodeVersion'> | null> {
     const r = await StoredRowReads.Run<Pick<MJMLTrainingRunEntity, 'ID' | 'TrainingSnapshotID' | 'EvaluationProtocolID' | 'CodeVersion'>>(
       { EntityName: 'MJ: ML Training Runs', ExtraFilter: `ID='${EscapeSQLString(trainingRunId)}'`, Fields: ['ID', 'TrainingSnapshotID', 'EvaluationProtocolID', 'CodeVersion'], MaxRows: 1, ResultType: 'simple' },
@@ -995,6 +1017,7 @@ export class PreGateModelMigration {
   }
 
   /** The snapshot columns the back-fill copies; null when no snapshot has the ID. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadSnapshot(snapshotId: string, ctx: RegistryContext): Promise<Pick<MJMLTrainingSnapshotEntity, 'ID' | 'ContentHash' | 'FeatureSchemaHash' | 'PredictionUnitID'> | null> {
     const r = await StoredRowReads.Run<Pick<MJMLTrainingSnapshotEntity, 'ID' | 'ContentHash' | 'FeatureSchemaHash' | 'PredictionUnitID'>>(
       { EntityName: 'MJ: ML Training Snapshots', ExtraFilter: `ID='${EscapeSQLString(snapshotId)}'`, Fields: ['ID', 'ContentHash', 'FeatureSchemaHash', 'PredictionUnitID'], MaxRows: 1, ResultType: 'simple' },
@@ -1005,6 +1028,7 @@ export class PreGateModelMigration {
   }
 
   /** The newest `column` stamp of `entityName`'s rows matching `filter`; null for none. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async NewestStamp(entityName: string, column: '__mj_UpdatedAt' | '__mj_CreatedAt', filter: string, ctx: RegistryContext): Promise<Date | null> {
     const r = await StoredRowReads.Run<Readonly<Record<typeof column, Date | string | null>>>(
       { EntityName: entityName, ExtraFilter: filter, OrderBy: `${column} DESC`, Fields: [column], MaxRows: 1, ResultType: 'simple' },

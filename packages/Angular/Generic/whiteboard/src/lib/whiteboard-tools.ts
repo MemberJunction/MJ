@@ -56,6 +56,7 @@ export interface WhiteboardToolDefinition {
 }
 
 /** Result payload (serialized to JSON) returned from every whiteboard tool call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardToolResult {
   success: boolean;
   /** ID of the item the tool created / mutated (when applicable). */
@@ -88,12 +89,14 @@ export interface WhiteboardToolResult {
 }
 
 /** One registered widget action as it appears in a tool result (camelCase, like the rest of the payload). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardToolWidgetAction {
   name: string;
   description?: string;
 }
 
 /** One operate step's outcome as it appears in a tool result. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardToolWidgetStepResult {
   ok: boolean;
   errorCode?: WhiteboardWidgetErrorCode;

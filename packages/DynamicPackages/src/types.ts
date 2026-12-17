@@ -54,6 +54,7 @@ export interface DynamicPackageEntry {
 /**
  * The `dynamicPackages` section of mj.config.cjs as this loader reads it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DynamicPackagesConfig {
     server?: DynamicPackageEntry[];
     client?: DynamicPackageEntry[];
@@ -121,6 +122,7 @@ export interface FailedDynamicPackage extends DiscoveredDynamicPackage {
 }
 
 /** Logger seam so each host routes loader output through its own channel (stdout, stderr, spinner). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DynamicPackagesLogger {
     /** Normal progress ("Loaded …"). */
     info(message: string): void;
@@ -130,6 +132,7 @@ export interface DynamicPackagesLogger {
     verbose?(message: string): void;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadDynamicPackagesOptions {
     /**
      * Identity of the calling process, lowercase and colon-separated: `mjapi`, `cli:sync:push`,

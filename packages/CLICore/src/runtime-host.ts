@@ -5,6 +5,7 @@ import { SerializeResult } from './serialize';
 import { ShouldSuppressChrome } from './output-format';
 
 /** Construction-time state for {@link MJCLIRuntimeHost}. Injectable so tests need no real TTY. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeHostOptions {
   /** Whether this run may prompt — from `ResolveInteractivity`. Defaults to false (agent-first). */
   interactive?: boolean;

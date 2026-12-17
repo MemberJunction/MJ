@@ -111,6 +111,7 @@ const CONNECT_CAMERA_SOURCE_ID = 'connect-camera';
  * Gemini-shaped frames — no websocket, no network. (Mirrors the server driver's
  * `GeminiLiveSession` seam.)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GeminiLiveClientSession {
     /**
      * Streams realtime user input to the model — mic audio frames, inbound video frames,

@@ -96,6 +96,7 @@ export function buildInboundVoiceTwiML(streamWssUrl: string): string {
 }
 
 /** The resolved identity of an inbound Twilio call, mapped from the voice-webhook params. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedInboundCall {
     /** The inbound Call SID (Twilio `CallSid`). */
     callSid: string;

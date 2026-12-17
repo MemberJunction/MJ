@@ -613,6 +613,7 @@ export class PSProductionComponent extends BaseAngularComponent implements OnIni
    *
    * @throws Error with the read's message when the publish records cannot be read
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadAutoTrainOutcomes(modelIds: readonly string[]): Promise<UUIDMap<string>> {
     const pipelineOf = new UUIDMap<string>();
     for (const m of [...(this.Engine.Models || []), ...this.Engine.PublishedModels]) pipelineOf.Set(m.ID, m.PipelineID);

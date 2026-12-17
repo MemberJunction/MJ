@@ -11,6 +11,7 @@
  * OAuth 2.0 Authorization Server Metadata (RFC 8414)
  * Cached from {issuer}/.well-known/oauth-authorization-server
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthServerMetadata {
     /** Authorization server's issuer identifier URL */
     issuer: string;
@@ -41,6 +42,7 @@ export interface AuthServerMetadata {
 /**
  * Cached authorization server metadata with expiration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CachedAuthServerMetadata {
     /** The full metadata object */
     metadata: AuthServerMetadata;
@@ -53,6 +55,7 @@ export interface CachedAuthServerMetadata {
 /**
  * Dynamic Client Registration request (RFC 7591)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DCRRequest {
     /** Client name for display */
     client_name: string;
@@ -71,6 +74,7 @@ export interface DCRRequest {
 /**
  * Dynamic Client Registration response (RFC 7591)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DCRResponse {
     /** Assigned client ID */
     client_id: string;
@@ -97,6 +101,7 @@ export interface DCRResponse {
 /**
  * PKCE (Proof Key for Code Exchange) challenge data
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PKCEChallenge {
     /** Code verifier (random string 43-128 chars) */
     codeVerifier: string;
@@ -109,6 +114,7 @@ export interface PKCEChallenge {
 /**
  * OAuth 2.0 token response
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthTokenResponse {
     /** Access token */
     access_token: string;
@@ -125,6 +131,7 @@ export interface OAuthTokenResponse {
 /**
  * OAuth token set with expiration tracking
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthTokenSet {
     /** Access token */
     accessToken: string;
@@ -147,6 +154,7 @@ export interface OAuthTokenSet {
 /**
  * OAuth authorization state for tracking in-progress flows
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthAuthorizationState {
     /** Database record ID */
     id?: string;
@@ -193,6 +201,7 @@ export type OAuthClientRegistrationStatus = 'Active' | 'Expired' | 'Revoked';
 /**
  * Stored OAuth client registration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthClientRegistration {
     /** Database record ID */
     id?: string;
@@ -231,6 +240,7 @@ export interface OAuthClientRegistration {
 /**
  * OAuth error response from authorization server
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthErrorResponse {
     /** Error code */
     error: string;
@@ -243,6 +253,7 @@ export interface OAuthErrorResponse {
 /**
  * OAuth credential values stored in CredentialEngine
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuth2AuthCodeCredentialValues {
     /** OAuth access token */
     access_token: string;
@@ -265,6 +276,7 @@ export interface OAuth2AuthCodeCredentialValues {
 /**
  * Result from initiating OAuth authorization flow
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InitiateAuthorizationResult {
     /** Whether initialization succeeded */
     success: boolean;
@@ -283,6 +295,7 @@ export interface InitiateAuthorizationResult {
 /**
  * Result from completing OAuth authorization
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompleteAuthorizationResult {
     /** Whether completion succeeded */
     success: boolean;
@@ -299,6 +312,7 @@ export interface CompleteAuthorizationResult {
 /**
  * Result from token refresh operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TokenRefreshResult {
     /** Whether refresh succeeded */
     success: boolean;
@@ -313,6 +327,7 @@ export interface TokenRefreshResult {
 /**
  * OAuth connection status for UI display
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthConnectionStatus {
     /** Connection ID */
     connectionId: string;
@@ -349,6 +364,7 @@ export type OAuthEventType =
 /**
  * OAuth event data for MCPClientManager events
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthEventData {
     /** Event type */
     type: OAuthEventType;

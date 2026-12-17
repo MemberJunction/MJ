@@ -20,6 +20,7 @@ export const ALL_OPERATIONS: PayloadOperation[] = ['add', 'update', 'delete'];
 /**
  * Parsed path with operation restrictions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedPathWithOperations {
     /** The path pattern (e.g., "customer.*", "analysis.results") */
     path: string;

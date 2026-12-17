@@ -654,6 +654,7 @@ export abstract class BaseRealtimeClient {
      * MJAPI's realtime relay at the session's `RelayUrl` rather than to its provider. `false` here; a driver that speaks
      * its provider's protocol through the relay opts in by overriding it (the Gemini Enterprise client does).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get SupportsRelayTransport(): boolean {
         return false;
     }
@@ -667,6 +668,7 @@ export abstract class BaseRealtimeClient {
      * @param config The session the host asked this driver to open.
      * @throws When the session runs through the relay and this driver does not support it.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssertTransportSupported(config: ClientRealtimeSessionConfig): void {
         if (config.Transport === 'relay' && !this.SupportsRelayTransport) {
             throw new Error(
@@ -1155,11 +1157,13 @@ export abstract class BaseRealtimeClient {
      * Optional runtime ceiling override (e.g. Gemini's 120s ceiling when uncompressed video is active).
      * Narrowed against `DefaultCallDurationSeconds` and `configuredCallDurationSeconds` via `ClampSessionSecondsValue`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get RuntimeCallDurationSeconds(): number | undefined {
         return undefined;
     }
 
     /** Driver fallback connection ceiling in seconds when model metadata omits `connectionMaxSeconds`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get DefaultCallDurationSeconds(): number | undefined {
         return undefined;
     }
@@ -1187,6 +1191,7 @@ export abstract class BaseRealtimeClient {
         return this.configuredTrustNativeResumption ?? this.DefaultTrustsNativeResumption;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get DefaultTrustsNativeResumption(): boolean {
         return false;
     }
@@ -1195,11 +1200,13 @@ export abstract class BaseRealtimeClient {
      * Whether this driver's provider emits a fresh resumable handle shortly after each `turnComplete`
      * (Gemini / Vertex AI Live), so planned moves wait for that post-turn handle.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get RequiresPostTurnResumptionHandle(): boolean {
         return false;
     }
 
     /** Whether this driver requires a freshly minted single-use credential on each reconnect. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get RequiresFreshTokenPerReconnect(): boolean {
         return true;
     }
@@ -1209,6 +1216,7 @@ export abstract class BaseRealtimeClient {
      * `false` for a driver whose credential only opens one connection, which outlives it: each reconnect mints its own,
      * so one minted ahead is never used.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get RefreshesCredentialAhead(): boolean {
         return true;
     }
@@ -1218,6 +1226,7 @@ export abstract class BaseRealtimeClient {
      * counts uses on a credential overrides it, so the client re-mints before it would open a connection the
      * credential has no use left for, instead of spending a failed attempt finding out.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CredentialConnectionLimit(_credential: RefreshedRealtimeClientCredential): number | undefined {
         return undefined;
     }
@@ -1228,6 +1237,7 @@ export abstract class BaseRealtimeClient {
      * `client_secret` does. A driver returning `true` gets a planned move onto the refreshed credential before the old
      * one expires (see {@link connectionDeadlineAtMs}), instead of a drop at the expiry.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ConnectionClosesAtCredentialExpiry(_credential: RefreshedRealtimeClientCredential): boolean {
         return false;
     }
@@ -1257,6 +1267,7 @@ export abstract class BaseRealtimeClient {
     }
 
     /** Whether this concrete client subclass implements mid-call `Reconnect`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get SupportsMidCallReconnect(): boolean {
         return this.Reconnect !== BaseRealtimeClient.prototype.Reconnect;
     }
@@ -1267,6 +1278,7 @@ export abstract class BaseRealtimeClient {
     }
 
     /** True while a mid-call reconnect is actively in flight. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get IsReconnecting(): boolean {
         return this.reconnectController.IsReconnecting;
     }
@@ -1277,6 +1289,7 @@ export abstract class BaseRealtimeClient {
      * otherwise end the call on a loss of that connection checks this and hands the loss to the running cycle
      * (`TriggerReconnect('connection-lost')`) instead.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get IsReconnectCycleActive(): boolean {
         return this.reconnectController.IsReconnectCycleActive;
     }
@@ -1395,6 +1408,7 @@ export abstract class BaseRealtimeClient {
     }
 
     /** Cancels all reconnect and duration timers when the session is disconnected. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DisposeReconnectTimers(): void {
         this.endReconnectCycle();
         this.reconnectController.InvalidateHandle();
@@ -1652,6 +1666,7 @@ export abstract class BaseRealtimeClient {
      * `IsReconnecting` is already `false` when this runs, so sends go to the old connection. `false` here: a driver
      * opts in by overriding it. See `RealtimeReconnectControllerOptions.ReturnToOldConnection`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResumeOnOldConnection(): boolean {
         return false;
     }
@@ -1665,6 +1680,7 @@ export abstract class BaseRealtimeClient {
      * and one with no answer behind it would hold the next attempt until the last call. `'connected'` is never
      * reported: a host keeps showing the move for it.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get StateToRestoreOnOldConnection(): RealtimeClientState | null {
         if (this.lastEmittedState !== 'connecting') {
             return null;
@@ -1690,6 +1706,7 @@ export abstract class BaseRealtimeClient {
      * Re-establishes the underlying provider connection mid-call, either via native session
      * resumption or by re-seeding from `context.ConversationSeed`. Concrete drivers MUST override this method.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Reconnect(_context: RealtimeClientReconnectContext): Promise<void> {
         return Promise.reject(new Error(`${this.constructor.name} does not implement mid-call Reconnect()`));
     }

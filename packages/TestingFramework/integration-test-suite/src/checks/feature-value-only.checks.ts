@@ -109,6 +109,7 @@ class FeatureValueOnlyBundle {
     }
 
     /** The first three `MJ: Entities` rows by name: stable records the pipeline only reads. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async PickRecords(ctx: IntegrationCheckContext): Promise<Array<{ ID: string; Name: string }>> {
         const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; Name: string }>({
             EntityName: 'MJ: Entities', Fields: ['ID', 'Name'], ResultType: 'simple', OrderBy: 'Name', MaxRows: 3, BypassCache: true,

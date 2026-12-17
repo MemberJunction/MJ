@@ -51,6 +51,7 @@ export interface ConversationToolSummaryHost {
  * One conversation-tool invocation from the LLM. A single input shape with per-tool
  * validation (mirrors the artifact tools' generic `input` while staying typed).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationToolCall {
     tool: ConversationToolName;
     input: {
@@ -74,6 +75,7 @@ export interface ConversationToolCall {
 }
 
 /** A message as returned by the paging tools. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationToolMessage {
     sequence: number;
     role: string;
@@ -83,6 +85,7 @@ export interface ConversationToolMessage {
 }
 
 /** One search hit: enough to decide whether to page the full message in. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationSearchHit {
     sequence: number;
     role: string;
@@ -92,6 +95,7 @@ export interface ConversationSearchHit {
 }
 
 /** Execution record for one tool call (step OutputData + next-turn result message). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationToolExecutionResult {
     tool: ConversationToolName;
     input: ConversationToolCall['input'];

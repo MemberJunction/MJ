@@ -19,6 +19,7 @@ import {
  * Structured payload stored inside `MJAIAgentRequestEntity.Comments` (and reflected in `Request`)
  * for Chief-of-Staff-to-Chief-of-Staff or Chief-of-Staff-to-User follow-ups across workstreams.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InterAgentCoordinationEnvelope {
     protocolVersion: '1.0';
     interAgentCoordination: true;

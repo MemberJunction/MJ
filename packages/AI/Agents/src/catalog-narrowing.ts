@@ -321,6 +321,7 @@ const NOTE_NOUNS: Record<CatalogNarrowingKind, string> = { action: 'action', age
  * Optional configuration for {@link CatalogNarrowingNote} when rendering scale-aware
  * discovery hints for large skill catalogs.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogNarrowingNoteOptions {
     /** Whether the agent has `Find Candidate Skills` in its active actions. */
     hasFindCandidateSkills?: boolean;

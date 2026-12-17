@@ -46,6 +46,7 @@ export type ConversionStatus =
   | 'needs-hand-authoring';
 
 /** One statement the AST transpiler refused to emit — a reported gap. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UnhandledStatement {
   /** What the dialect saw (e.g. 'Command', 'Declare', 'sys-guard'). */
   kind: string;
@@ -54,6 +55,7 @@ export interface UnhandledStatement {
 }
 
 /** Result of transpiling kept T-SQL to PostgreSQL. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJTranspileResult {
   /** The emitted PostgreSQL statements, in order. */
   sql: string[];
@@ -72,6 +74,7 @@ export interface MJTranspileResult {
  * sqlglot dialect). Production implementation: `MJPostgresTranspiler` in
  * `@memberjunction/sqlglot-ts`. Tests inject a stub.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TSQLToPGTranspiler {
   transpile(tsql: string): Promise<MJTranspileResult>;
 }
@@ -81,6 +84,7 @@ export interface TSQLToPGTranspiler {
  * codegen objects and mj-sync metadata dropped, hand-procedural flagged. This is the
  * single source of truth for what survives the split; `convertMigration` consumes it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface KeptTSQL {
   fileName: string;
   status: ConversionStatus;
@@ -130,6 +134,7 @@ export interface ConversionReconciliation {
   suspiciousEmptyOutput: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MigrationConversionResult {
   fileName: string;
   status: ConversionStatus;
@@ -157,6 +162,7 @@ export interface MigrationConversionResult {
   warnings: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConvertMigrationOptions {
   /** Target schema substituted for `${flyway:defaultSchema}` in the output (default '__mj'). */
   schema?: string;
@@ -657,6 +663,7 @@ function convertSyncLogInline(
 }
 
 /** The catalog views found in kept T-SQL, and what is left for the AST transpiler. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogViewExtraction {
   /** The kept T-SQL without the catalog-view batches. */
   tsql: string;

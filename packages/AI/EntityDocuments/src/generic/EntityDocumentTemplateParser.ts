@@ -31,6 +31,7 @@ export class EntityDocumentTemplateParser extends EntityDocumentTemplateParserBa
    * @param entityDocumentName - Name of the child Entity Document to render over each related row
    * @returns Concatenated rendered output for all related rows, or raw JSON data if no document specified
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async Relationship(
     entityID: string,
     entityRecord: Record<string, unknown>,

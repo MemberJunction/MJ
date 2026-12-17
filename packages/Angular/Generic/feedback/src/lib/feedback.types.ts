@@ -16,6 +16,7 @@ export type FeedbackEnvironment = 'production' | 'staging' | 'development' | 'lo
 /**
  * Data submitted from the feedback form
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedbackSubmission {
   // Required fields
   title: string;
@@ -57,6 +58,7 @@ export interface FeedbackSubmission {
 /**
  * Response returned after feedback submission
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedbackResponse {
   success: boolean;
   issueNumber?: number;
@@ -68,6 +70,7 @@ export interface FeedbackResponse {
 /**
  * Category configuration for the form dropdown
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CategoryOption {
   value: string;
   label: string;
@@ -77,6 +80,7 @@ export interface CategoryOption {
 /**
  * Severity option for the form dropdown
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SeverityOption {
   value: FeedbackSeverity;
   label: string;
@@ -86,6 +90,7 @@ export interface SeverityOption {
 /**
  * Environment option for the form dropdown
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnvironmentOption {
   value: FeedbackEnvironment;
   label: string;

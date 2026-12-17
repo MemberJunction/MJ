@@ -40,6 +40,7 @@ import type { WhileOperation } from '../while-operation';
 import type { WorkflowBudgetCapsConfig } from '../workflow-budget';
 
 /** A conditional dependency edge. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphDependency = {
     /** The `tempId` this node waits for. */
     tempId: string;
@@ -172,6 +173,7 @@ export function BuildEnqueueCorrelationKey(
  * One question a `Decision` node asks: the LLM-facing shape agents already use for decisions, plus
  * the confidence below which its answer is not acted on.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphDecisionQuestion = AgentDecisionQuestion & {
     /**
      * Below this confidence (0..1) the answer is not used: every edge whose condition reads it is
@@ -194,6 +196,7 @@ export type TaskGraphDecisionQuestion = AgentDecisionQuestion & {
  * its position from 0 (the lowest level) in `value`. Both carry `confidence` and the full
  * distribution in `probabilities`, keyed by option value or level.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphDecisionAnswer = AgentDecisionAnswerSummary & {
     /** A Choice's or Score's whole distribution, so a condition can read more than the winner. */
     probabilities?: Record<string, number>;
@@ -223,6 +226,7 @@ export type ActionCompensationFailurePolicy = 'EscalateToHumanTask' | 'HaltSaga'
 /**
  * Saga compensation contract for an `Action` step.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionCompensationSpec {
     /** Overrides `Action.CompensationActionID` when specified on the workflow node (UUID). */
     readonly compensationActionId?: string;
@@ -267,6 +271,7 @@ export type TaskGraphFailurePolicy = 'Halt' | 'CompensateCompleted';
  * Note the deliberate asymmetry the operations carry: `ForEachOperation.maxIterations` defaults to
  * 1000, `WhileOperation.maxIterations` to 100. A conditional loop is the one that runs away.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphNodeConfigMap = {
     Agent: { agentName: string; message?: string; templateParameters?: Record<string, string>; presetName?: string };
     Action: { actionName: string; inputMapping?: string; outputMapping?: string; compensation?: ActionCompensationSpec };
@@ -397,6 +402,7 @@ export type TaskGraphNodeConfigMap = {
 };
 
 /** Per-node execution policy. All optional; absent means the engine's default. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NodeExecutionPolicy = {
     timeoutSeconds?: number;
     retryCount?: number;
@@ -419,9 +425,11 @@ export type NodeExecutionPolicy = {
  *
  * Every field is optional because most producers have no opinion about geometry at all.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NodeLayout = { x?: number; y?: number; width?: number; height?: number };
 
 /** One node in a submitted graph. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphSpecNode<K extends TaskGraphNodeKind = TaskGraphNodeKind> = {
     /**
      * Producer-assigned identifier, unique within the submission. Distinct from the persisted
@@ -464,6 +472,7 @@ export type TaskGraphSpecNode<K extends TaskGraphNodeKind = TaskGraphNodeKind> =
 };
 
 /** A complete, submittable task graph. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphSpec = {
     workflowName: string;
 

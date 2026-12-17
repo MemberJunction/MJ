@@ -7,6 +7,7 @@ import { FeedbackCategory } from '../feedback.types';
 /**
  * Options for opening the feedback dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedbackDialogOptions {
   /** Pre-select a category */
   prefilledCategory?: FeedbackCategory | string;

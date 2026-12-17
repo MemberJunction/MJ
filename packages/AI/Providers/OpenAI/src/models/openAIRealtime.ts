@@ -151,6 +151,7 @@ interface GARealtimeResponseUsage {
  * feature gates — so protocol/feature work lands here once and flows to every compatible provider,
  * while providers that have NOT confirmed a GA feature keep it gated off (a one-line flip later).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OpenAIRealtimeProfile {
     /** The {@link ClientRealtimeSessionConfig.Provider} key the browser uses to pick its client driver. */
     providerKey: string;
@@ -547,7 +548,7 @@ function applyGAFeatures(
  * @param turnDetection The already-built turn-detection block, if any.
  * @returns The audio block, or `undefined` to omit it.
  */
-function BuildAudioBlock(
+function buildAudioBlock(
     profile: OpenAIRealtimeProfile,
     features: ReturnType<typeof ExtractRealtimeFeatures>,
     turnDetection: RealtimeAudioInputTurnDetection | undefined,
@@ -666,7 +667,7 @@ function applyMeetingFloor(merged: Record<string, unknown>, base: Record<string,
  *
  * Neither argument is mutated.
  *
- * @param built The audio block from {@link BuildAudioBlock}, or `undefined` when nothing was built.
+ * @param built The audio block from {@link buildAudioBlock}, or `undefined` when nothing was built.
  * @param override The raw `audio` value from the open JSON Config bag; untrusted shape.
  * @param meetingMode Whether the session is a meeting (the model must not auto-respond).
  * @param defaultTurnDetectionType The provider's own default `turn_detection.type` ({@link OpenAIRealtimeProfile.defaultTurnDetectionType}), if known.
@@ -777,7 +778,7 @@ export function BuildSessionPayload(
     const turnDetection = profile.buildTurnDetection(suppressAutoResponse, features.turnDetection);
     const { audio: audioOverride, ...rest } = features.rest;
     const merged = MergeAudioOverride(
-        BuildAudioBlock(profile, features, turnDetection),
+        buildAudioBlock(profile, features, turnDetection),
         audioOverride,
         suppressAutoResponse,
         profile.defaultTurnDetectionType,
@@ -1589,7 +1590,7 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
             ...(this.profile.buildTurnDetection(disable, features.turnDetection) ?? { type: 'server_vad', interrupt_response: true }),
             create_response: !disable,
         };
-        const built = BuildAudioBlock(this.profile, features, turnDetection);
+        const built = buildAudioBlock(this.profile, features, turnDetection);
         const merged = MergeAudioOverride(built, features.rest.audio, disable);
         this.connection.send({
             type: 'session.update',

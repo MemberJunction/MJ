@@ -225,12 +225,12 @@ export function GetReachableDeclarations(model: JSONTypeModel): JSONDeclaration[
 export function StripNullish(node: ts.TypeNode): ts.TypeNode[] {
     const inner = ts.isParenthesizedTypeNode(node) ? node.type : node;
     if (ts.isUnionTypeNode(inner)) {
-        return inner.types.flatMap((t) => StripNullish(t)).filter((t) => !IsNullishKeyword(t));
+        return inner.types.flatMap((t) => StripNullish(t)).filter((t) => !isNullishKeyword(t));
     }
-    return IsNullishKeyword(inner) ? [] : [inner];
+    return isNullishKeyword(inner) ? [] : [inner];
 }
 
-function IsNullishKeyword(node: ts.TypeNode): boolean {
+function isNullishKeyword(node: ts.TypeNode): boolean {
     if (node.kind === ts.SyntaxKind.UndefinedKeyword || node.kind === ts.SyntaxKind.NullKeyword) {
         return true;
     }

@@ -159,7 +159,7 @@ interface NativeDomLocks {
     request(name: string, callback: () => Promise<void>): Promise<void>;
 }
 
-function WrapNativeBroadcastChannel(native: NativeDomBroadcastChannel): BroadcastChannelLike {
+function wrapNativeBroadcastChannel(native: NativeDomBroadcastChannel): BroadcastChannelLike {
     const listenerMap = new Map<(ev: MessageEventLike) => void, (ev: NativeDomMessageEvent) => void>();
     return {
         Name: native.name,
@@ -180,7 +180,7 @@ function WrapNativeBroadcastChannel(native: NativeDomBroadcastChannel): Broadcas
     };
 }
 
-function WrapNativeMessagePort(native: NativeDomMessagePort): MessagePortLike {
+function wrapNativeMessagePort(native: NativeDomMessagePort): MessagePortLike {
     const listenerMap = new Map<(ev: MessageEventLike) => void, (ev: NativeDomMessageEvent) => void>();
     return {
         PostMessage: (message: TabInvalidationMessage) => native.postMessage(message),
@@ -201,7 +201,7 @@ function WrapNativeMessagePort(native: NativeDomMessagePort): MessagePortLike {
     };
 }
 
-function SafePostMessage(
+function safePostMessage(
     target: BroadcastChannelLike | MessagePortLike | null | undefined,
     message: TabInvalidationMessage
 ): void {
@@ -210,7 +210,7 @@ function SafePostMessage(
     }
 }
 
-function SafeClose(
+function safeClose(
     target: BroadcastChannelLike | MessagePortLike | null | undefined
 ): void {
     if (target && typeof target.Close === 'function') {
@@ -218,7 +218,7 @@ function SafeClose(
     }
 }
 
-function SafeStart(
+function safeStart(
     target: MessagePortLike | null | undefined
 ): void {
     if (target && typeof target.Start === 'function') {
@@ -226,7 +226,7 @@ function SafeStart(
     }
 }
 
-function SafeAddMessageListener(
+function safeAddMessageListener(
     target: BroadcastChannelLike | MessagePortLike,
     listener: (ev: MessageEventLike) => void
 ): () => void {
@@ -243,7 +243,7 @@ function SafeAddMessageListener(
     return () => {};
 }
 
-function SafeRequestLock(
+function safeRequestLock(
     locks: WebLocksLike,
     name: string,
     callback: () => Promise<void>
@@ -392,14 +392,14 @@ export class ClientTabInvalidationMultiplexer {
             if (this._env?.CreateBroadcastChannel) {
                 this._channel = this._env.CreateBroadcastChannel(this._channelName);
             } else if (typeof BroadcastChannel !== 'undefined') {
-                this._channel = WrapNativeBroadcastChannel(
+                this._channel = wrapNativeBroadcastChannel(
                     new BroadcastChannel(this._channelName) as NativeDomBroadcastChannel
                 );
             }
         }
 
         if (this._channel) {
-            this._channelUnlisten = SafeAddMessageListener(this._channel, (ev) => {
+            this._channelUnlisten = safeAddMessageListener(this._channel, (ev) => {
                 this.handleIncomingMessage(ev.Data ?? null);
             });
         }
@@ -421,7 +421,7 @@ export class ClientTabInvalidationMultiplexer {
                         this._env.SharedWorkerScriptUrl,
                         this._channelName
                     );
-                    const port = WrapNativeMessagePort(worker.port);
+                    const port = wrapNativeMessagePort(worker.port);
                     this._sharedWorker = { Port: port };
                     this._sharedWorkerPort = port;
                 }
@@ -429,10 +429,10 @@ export class ClientTabInvalidationMultiplexer {
         }
 
         if (this._sharedWorkerPort) {
-            this._workerPortUnlisten = SafeAddMessageListener(this._sharedWorkerPort, (ev) => {
+            this._workerPortUnlisten = safeAddMessageListener(this._sharedWorkerPort, (ev) => {
                 this.handleIncomingMessage(ev.Data ?? null);
             });
-            SafeStart(this._sharedWorkerPort);
+            safeStart(this._sharedWorkerPort);
         }
 
         // Enter Web Locks queue for exclusive leadership
@@ -449,7 +449,7 @@ export class ClientTabInvalidationMultiplexer {
             return;
         }
 
-        this._lockPromise = SafeRequestLock(locks, this._lockName, async () => {
+        this._lockPromise = safeRequestLock(locks, this._lockName, async () => {
             if (this._isDisposed) {
                 return;
             }
@@ -517,7 +517,7 @@ export class ClientTabInvalidationMultiplexer {
             this._channelUnlisten = null;
         }
         if (this._channel) {
-            SafeClose(this._channel);
+            safeClose(this._channel);
             this._channel = null;
         }
 
@@ -526,7 +526,7 @@ export class ClientTabInvalidationMultiplexer {
             this._workerPortUnlisten = null;
         }
         if (this._sharedWorkerPort) {
-            SafeClose(this._sharedWorkerPort);
+            safeClose(this._sharedWorkerPort);
             this._sharedWorkerPort = null;
             this._sharedWorker = null;
         }
@@ -656,13 +656,13 @@ export class ClientTabInvalidationMultiplexer {
         this.recordSeenMessage(msgId);
 
         try {
-            SafePostMessage(this._channel, message);
+            safePostMessage(this._channel, message);
         } catch (err) {
             console.warn('[ClientTabInvalidationMultiplexer] BroadcastChannel postMessage failed:', err);
         }
 
         try {
-            SafePostMessage(this._sharedWorkerPort, message);
+            safePostMessage(this._sharedWorkerPort, message);
         } catch (err) {
             console.warn('[ClientTabInvalidationMultiplexer] SharedWorker port postMessage failed:', err);
         }

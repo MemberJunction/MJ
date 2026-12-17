@@ -19,9 +19,9 @@ export class MigrationFileWriter {
         migrationsDir: string,
         timestamp: Date
     ): string {
-        const ts = FormatTimestamp(timestamp);
-        const safeSrc = SanitizeForFileName(sourceType);
-        const safeAction = SanitizeForFileName(action);
+        const ts = formatTimestamp(timestamp);
+        const safeSrc = sanitizeForFileName(sourceType);
+        const safeAction = sanitizeForFileName(action);
         return `${migrationsDir}/V${ts}__v${mjVersion}.x_Integration_${safeSrc}_${safeAction}.sql`;
     }
 
@@ -69,7 +69,7 @@ export class MigrationFileWriter {
 // ─── Helpers ────────────────────────────────────────────────────────
 
 /** Format a Date as YYYYMMDDHHMM for Flyway versioning. */
-function FormatTimestamp(date: Date): string {
+function formatTimestamp(date: Date): string {
     const y = date.getUTCFullYear();
     const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
     const d = String(date.getUTCDate()).padStart(2, '0');
@@ -79,6 +79,6 @@ function FormatTimestamp(date: Date): string {
 }
 
 /** Remove characters unsafe for file names. */
-function SanitizeForFileName(input: string): string {
+function sanitizeForFileName(input: string): string {
     return input.replace(/[^A-Za-z0-9_]/g, '');
 }

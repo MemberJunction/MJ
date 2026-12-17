@@ -72,6 +72,7 @@ const STDERR_TAIL_BYTES = 64 * 1024;
 /**
  * Configuration options for worker pool
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkerPoolOptions {
     /** Number of worker processes to maintain (default: 2) */
     poolSize?: number;

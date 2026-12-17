@@ -4,7 +4,7 @@ import { SHOW_COMMENT, SHOW_ELEMENT, SHOW_TEXT } from '../constants';
 export type TreeIteratorFilter = (node: Node) => boolean;
 
 /** Every node passes. Hoisted so the default doesn't allocate per iterator. */
-const ACCEPT_ALL: TreeIteratorFilter = () => true;
+const aCCEPT_ALL: TreeIteratorFilter = () => true;
 
 /**
  * A hand-rolled DOM walker.
@@ -33,7 +33,7 @@ export class TreeIterator<T extends Node = Node> {
         this.Root = root;
         this.CurrentNode = root;
         this.NodeType = nodeType;
-        this.filter = filter ?? ACCEPT_ALL;
+        this.filter = filter ?? aCCEPT_ALL;
     }
 
     /** True when the node matches both the type mask and the caller's filter. */

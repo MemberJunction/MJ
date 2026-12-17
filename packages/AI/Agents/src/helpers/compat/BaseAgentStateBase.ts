@@ -112,6 +112,7 @@ import { AgentStuckDetector } from '../limits/AgentStuckDetector';
  */
 export abstract class BaseAgentStateBase {
     protected abstract logStatus(message: string, verboseOnly?: boolean, params?: ExecuteAgentParams): void;
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract GetHighestRunTaint(): ActiveRunTaint;
     protected abstract handleLateFastJudgeUsage(settlement: FastJudgeUsageSettlement): void;
 

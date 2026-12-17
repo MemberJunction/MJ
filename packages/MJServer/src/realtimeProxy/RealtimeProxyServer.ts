@@ -91,11 +91,13 @@ export class RealtimeProxyServer extends BaseSingleton<RealtimeProxyServer> impl
     }
 
     /** The relay's deadlines, ping interval and pre-open buffer ({@link REALTIME_RELAY_LIMITS}); a subclass may tune them. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get RelayLimits(): RealtimeRelayLimits {
         return REALTIME_RELAY_LIMITS;
     }
 
     /** The limits for a call whose upstream runs in this process ({@link REALTIME_IN_PROCESS_LIMITS}); a subclass may tune them. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get InProcessLimits(): RealtimeInProcessLimits {
         return REALTIME_IN_PROCESS_LIMITS;
     }

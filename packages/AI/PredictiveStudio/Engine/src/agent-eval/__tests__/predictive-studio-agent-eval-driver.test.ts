@@ -172,7 +172,7 @@ class HarnessDriver extends PredictiveStudioAgentEvalDriver {
   }
 
   /** The D5-64 session person: this harness's eval user (never the system user). */
-  protected override LookupUserByEmail(): UserInfo | undefined {
+  protected override lookupUserByEmail(): UserInfo | undefined {
     return MakeUser();
   }
 

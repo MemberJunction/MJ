@@ -319,6 +319,7 @@ export class FeaturePipelineGateFixtures {
      * Creates the stub prompt's template and its one content row, as a prompt save would; its parameter extraction runs
      * as on next. Returns the template's ID.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async CreateStubTemplate(ctx: IntegrationCheckContext, name: string, templateText: string): Promise<string> {
         const template = await ctx.Provider.GetEntityObject<MJTemplateEntity>('MJ: Templates', ctx.User);
         template.NewRecord();
@@ -445,6 +446,7 @@ export class FeaturePipelineGateFixtures {
      * Runs `deleteRows` (which returns the failures), then clears the shared stub table and refreshes the AI and
      * Knowledge Hub engine caches that the deleted rows were in. Never throws; warns under `label`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async TeardownWith(label: string, ctx: IntegrationCheckContext, deleteRows: () => Promise<string[]>): Promise<void> {
         try {
             const problems = await deleteRows();
@@ -473,6 +475,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** Runs {@link DeleteWhere} for each step, in order; returns every failure. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async DeleteSteps(ctx: IntegrationCheckContext, steps: DeleteStep[]): Promise<string[]> {
         const problems: string[] = [];
         for (const step of steps) {
@@ -482,6 +485,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** The `MJ: Tests` rows checks created (and their runs), recorded on the fixture slot. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async DeleteCreatedTests(ctx: IntegrationCheckContext): Promise<string[]> {
         const tests = ctx.FeaturePipelineGateFixture?.CreatedTestIDs || [];
         if (tests.length === 0) {
@@ -495,6 +499,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** The fixture people, their rows and organization, children first (none without bizapps-common); returns the failures. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async DeleteFixturePeople(ctx: IntegrationCheckContext): Promise<string[]> {
         if (!ctx.Provider.EntityByName('MJ_BizApps_Common: People')) {
             return [];
@@ -509,6 +514,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** The installed job-title pipeline; throws the prerequisite message when bizapps-common is not installed. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async LoadSourcePipeline(ctx: IntegrationCheckContext): Promise<MJRecordProcessEntity> {
         if (!ctx.Provider.EntityByName('MJ_BizApps_Common: People')) {
             throw new Error(PREREQ);
@@ -524,11 +530,13 @@ export class FeaturePipelineGateFixtures {
      * The stub pipeline's spec: the installed one without the activation gate (the checks drive activation) and without
      * `Context.RecordAsUserMessage`, which `ValidateSpec` refuses on a non-LLM pipeline type.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static StubSpec(spec: DataFeatureSpec): StubPipelineOptions['Spec'] {
         return { ...spec, Context: { ...spec.Context, RecordAsUserMessage: false }, Activation: undefined };
     }
 
     /** A pipeline's spec; throws when its Configuration is not a spec. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ParseSpec(rp: MJRecordProcessEntity): DataFeatureSpec {
         const spec = rp.Configuration ? SafeJSONParse<DataFeatureSpec>(rp.Configuration) : null;
         if (!spec) {
@@ -538,6 +546,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** The gate fixture as a clone of the installed job-title pipeline, scoped to the fixture people. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async CloneOptions(ctx: IntegrationCheckContext, source: MJRecordProcessEntity): Promise<StubPipelineOptions> {
         await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
         const sourcePrompt = AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, source.PromptID));
@@ -563,6 +572,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** A stub pipeline type row. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async CreateStubType(ctx: IntegrationCheckContext, typeName: string): Promise<MJFeaturePipelineTypeEntity> {
         const type = await ctx.Provider.GetEntityObject<MJFeaturePipelineTypeEntity>('MJ: Feature Pipeline Types', ctx.User);
         type.NewRecord();
@@ -575,6 +585,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** Builds the stub's answer table from the installed taxonomy rows. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async ConfigureStub(ctx: IntegrationCheckContext): Promise<void> {
         const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; Name: string }>({
             EntityName: 'MJ_BizApps_Common: Job Functions', Fields: ['ID', 'Name'], ResultType: 'simple', IgnoreMaxRows: true,
@@ -611,6 +622,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** Save options of the fixture's bizapps-common rows: no Entity Actions or AI Actions. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ScratchRowSaveOptions(): EntitySaveOptions {
         const options = new EntitySaveOptions();
         options.SkipEntityActions = true;
@@ -619,6 +631,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** Delete options of the fixture's bizapps-common rows: no Entity Actions or AI Actions. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ScratchRowDeleteOptions(): EntityDeleteOptions {
         const options = new EntityDeleteOptions();
         options.SkipEntityActions = true;
@@ -627,6 +640,7 @@ export class FeaturePipelineGateFixtures {
     }
 
     /** Saves a fixture row; throws with the save's CompleteMessage when it fails. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async SaveOrThrow(e: BaseEntity, what: string): Promise<void> {
         if (!(await e.Save())) {
             throw new Error(`Feature Pipeline gate fixture: saving the ${what} failed: ${e.LatestResult?.CompleteMessage || 'unknown error'}`);

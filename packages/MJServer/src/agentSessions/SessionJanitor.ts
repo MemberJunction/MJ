@@ -65,6 +65,7 @@ const RECOVERY_BACKOFF_MAX_MS = 6 * 60 * 60_000;
 const RECOVERY_SHUTDOWN_WAIT_MS = 10_000;
 
 /** Tuning knobs for the janitor. All durations in their named units. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SessionJanitorConfig {
     /** A non-`Closed` session whose `LastActiveAt` is older than this is force-closed by the global sweep. */
     closeThresholdMinutes: number;

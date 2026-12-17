@@ -705,6 +705,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
    *
    * @throws Error when a page fails to load
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadLatestValues(binding: LatestPredictionBinding): Promise<{ Rows: LatestPredictionRow[]; Capped: boolean }> {
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
     const user = this.ProviderToUse.CurrentUser || undefined;
@@ -770,6 +771,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
    *
    * @throws Error when a read fails (a failed binding read is never taken as "the model has no row")
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadModelWithBindings(modelId: string): Promise<PredictionGridModelRead> {
     const provider = this.ProviderToUse;
     const id = EscapeSQLString(modelId);

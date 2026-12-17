@@ -7,6 +7,7 @@ import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../consta
 /**
  * Interface for a Customer from Business Central
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCCustomer {
     id: string;
     number: string;
@@ -31,6 +32,7 @@ export interface BCCustomer {
     lastModifiedDateTime: Date;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCAddress {
     street?: string;
     city?: string;

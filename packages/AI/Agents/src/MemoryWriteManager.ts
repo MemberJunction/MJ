@@ -7,6 +7,7 @@ import type { AgentTaintedSource } from '@memberjunction/ai-core-plus';
  * A single in-flight memory write requested by the LLM via the
  * `memoryWrites` field on the loop response.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryWriteRequest {
   /** The fact to remember, e.g. "User prefers bar charts over pie charts." Atomic and declarative. */
   note: string;
@@ -45,12 +46,14 @@ interface NearDupCandidate {
 }
 
 /** Final scope a write landed with, after clamping. Never broader than Agent+User(+Company from context). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryWriteScope {
   agentId: string;
   userId: string | null;
   companyId: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryWriteResult {
   disposition: MemoryWriteDisposition;
   /** ID of the note written, superseded, or deduped against (when applicable) */
@@ -67,6 +70,7 @@ export interface MemoryWriteResult {
  * Run-scoped context for memory writes. Injected per call rather than read from
  * globals so the manager stays independently testable and multi-run safe.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface MemoryWriteContext {
   agentId: string;
   contextUser: UserInfo;
@@ -101,6 +105,7 @@ export interface MemoryWriteContext {
   untrustedExternalSender?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryWriteManagerConfig {
   /** Max writes persisted per run (supersedes/dedups/skips don't count). Default 5. */
   maxWritesPerRun?: number;

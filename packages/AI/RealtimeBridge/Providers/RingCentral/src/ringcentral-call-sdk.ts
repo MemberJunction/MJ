@@ -51,6 +51,7 @@ import { ITelephonyCallSdk } from '@memberjunction/ai-bridge-base';
  * The shapes are intentionally tiny and provider-neutral at the value level (strings / byte buffers) so
  * the RingCentral SDK's types do not leak into the bridge package.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IRingCentralClientBindings {
     /**
      * Places an outbound call via the RingCentral Voice / Call Control API (RingOut or

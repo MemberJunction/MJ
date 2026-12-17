@@ -24,7 +24,7 @@ export type AnthropicEffort = (typeof ANTHROPIC_EFFORTS)[number];
  * question with a different cutoff — see {@link RejectsSamplingParams}.
  */
 export function UsesAdaptiveThinking(model: string): boolean {
-    const version = ParseClaudeVersion(model);
+    const version = parseClaudeVersion(model);
     if (!version) return false;
     return version.major >= 5 || (version.major === 4 && version.minor >= 6);
 }
@@ -49,7 +49,7 @@ export function UsesAdaptiveThinking(model: string): boolean {
  */
 export function RejectsSamplingParams(model: string): boolean {
     if (model.toLowerCase().includes('mythos-preview')) return true;
-    const version = ParseClaudeVersion(model);
+    const version = parseClaudeVersion(model);
     if (!version) return false;
     return version.major >= 5 || (version.major === 4 && version.minor >= 7);
 }
@@ -60,7 +60,7 @@ export function RejectsSamplingParams(model: string): boolean {
  * The first numeric token is the major version and the second, when present, the minor; a trailing 8-digit date
  * is not a version. Returns `undefined` for a name with no version number.
  */
-function ParseClaudeVersion(model: string): { major: number; minor: number } | undefined {
+function parseClaudeVersion(model: string): { major: number; minor: number } | undefined {
     const tokens = model.toLowerCase().replace(/^claude-/, '').split('-').filter((t) => !/^\d{8}$/.test(t));
     const numeric = tokens.filter((t) => /^\d+$/.test(t)).map((t) => Number.parseInt(t, 10));
     if (numeric.length === 0) return undefined;
@@ -68,6 +68,7 @@ function ParseClaudeVersion(model: string): { major: number; minor: number } | u
 }
 
 /** The sampling parameters a caller asked for, in MJ's vocabulary. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SamplingInput {
     temperature?: number | null;
     topP?: number | null;
@@ -75,6 +76,7 @@ export interface SamplingInput {
 }
 
 /** The sampling fields that may be put on the Anthropic request. Absent means "do not send". */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SamplingRequestFields {
     temperature?: number;
     top_p?: number;
@@ -150,6 +152,7 @@ export function MapEffortLevelToAnthropicEffort(effortLevel: string): AnthropicE
     return 'high';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnthropicThinkingInput {
     /** Model id as sent to the API. */
     model: string;
@@ -163,6 +166,7 @@ export interface AnthropicThinkingInput {
     budgetTokens?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnthropicThinkingRequest {
     thinking?: ThinkingConfigParam;
     output_config?: OutputConfig;

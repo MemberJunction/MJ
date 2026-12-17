@@ -115,6 +115,7 @@ export class WriteBackProcessor implements IRecordProcessor {
      * Runs one successful result's write-back (`beforeWriteBack`, then {@link ApplyWriteBack}) and turns a write-back
      * error into the record's failure; the one path of {@link ProcessRecord} and {@link ProcessBatch}.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WriteBackOne(record: RecordRef, result: RecordResult, context: RecordProcessorContext): Promise<RecordResult> {
         try {
             if (WriteBackProcessor.hasBeforeWriteBack(this.inner)) {
@@ -132,6 +133,7 @@ export class WriteBackProcessor implements IRecordProcessor {
     }
 
     /** A record whose write-back is over or will not run: the inner processor's queued values for it are dropped. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected WithoutWriteBack(record: RecordRef, result: RecordResult): RecordResult {
         if (WriteBackProcessor.defersRecordWrites(this.inner)) {
             this.inner.DiscardDeferredRecordValues(record.RecordID);
@@ -140,6 +142,7 @@ export class WriteBackProcessor implements IRecordProcessor {
     }
 
     /** The provenance a result's write-back maps via `$run.*`: the result's own links, else the run's. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RunProvenanceFor(result: RecordResult, context: RecordProcessorContext): RunProvenance {
         return {
             ...this.run,
@@ -159,6 +162,7 @@ export class WriteBackProcessor implements IRecordProcessor {
      * `Upserted` when anything changed, else `Unchanged`. A dry run carries `DryRun: true` and no `Outcome`, and fails
      * when its preview found what the real write would fail on.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ApplyWriteBack(record: RecordRef, result: RecordResult, context: RecordProcessorContext, run: RunProvenance): Promise<RecordResult> {
         const dry = this.dryRun || context.DryRun === true;
         const guard = WriteBackProcessor.supportsHumanValueGuard(this.inner) ? this.inner.CreateHumanValueGuard(record, context) : undefined;
@@ -198,12 +202,14 @@ export class WriteBackProcessor implements IRecordProcessor {
     }
 
     /** The result without an `Outcome`: a dry run wrote nothing, so it claims neither Upserted nor Unchanged. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static WithoutOutcome(result: RecordResult): Omit<RecordResult, 'Outcome'> {
         const { Outcome: _written, ...rest } = result;
         return rest;
     }
 
     /** The record's outcome after write-back: see {@link ApplyWriteBack}; the inner outcome when neither wrote anything. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static OutcomeOf(changed: boolean, deferredValues: DeferredRecordWriteOutcome | null, result: RecordResult): RecordResult['Outcome'] {
         if (changed || (deferredValues !== null && deferredValues.Upserted > 0)) {
             return 'Upserted';

@@ -15,6 +15,7 @@ export type ResolutionMode = 'embed' | 'preserve-metadata';
 /**
  * Options for loading a component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadOptions {
   /**
    * User context for database operations and registry fetching
@@ -73,6 +74,7 @@ export interface LoadOptions {
 /**
  * Result of loading a single component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadResult {
   /**
    * Whether the load operation succeeded
@@ -112,6 +114,7 @@ export interface LoadResult {
 /**
  * Result of loading a component hierarchy
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HierarchyResult {
   /**
    * Whether the entire hierarchy loaded successfully
@@ -161,6 +164,7 @@ export interface HierarchyResult {
 /**
  * Configuration for ComponentManager
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentManagerConfig {
   /**
    * Enable debug logging
@@ -196,6 +200,7 @@ export interface ComponentManagerConfig {
 /**
  * Internal cache entry for fetched specs
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheEntry {
   spec: ComponentSpec;
   fetchedAt: Date;

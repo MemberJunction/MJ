@@ -8,6 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 /** One statement the MJ dialect refused to emit — a reported conversion gap. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJUnhandledStatement {
   /** What the dialect saw (e.g. 'Command', 'Declare'). */
   kind: string;
@@ -16,6 +17,7 @@ export interface MJUnhandledStatement {
 }
 
 /** Result of transpiling MemberJunction T-SQL to PostgreSQL via the MJ dialect. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJPostgresTranspileResult {
   /** The emitted PostgreSQL statements, in order. */
   sql: string[];
@@ -29,6 +31,7 @@ export interface MJPostgresTranspileResult {
   dropped?: MJUnhandledStatement[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJPostgresTranspilerOptions {
   /**
    * Python interpreter to run the dialect with. Resolution order:

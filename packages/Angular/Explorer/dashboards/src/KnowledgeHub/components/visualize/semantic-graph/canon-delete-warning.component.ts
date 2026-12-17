@@ -50,7 +50,7 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
     @Input() Mode: 'dialog' | 'banner' = 'dialog';
     @Input() Visible = false;
     /** Protected override hook for server D43 sole-source checks in unit tests (Finding 1156; non-public). */
-    protected CheckSoleSourceHandler:
+    protected checkSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 
@@ -176,7 +176,7 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
             EntityName: entityName,
             RecordID: recordId,
             Provider: this.ProviderToUse,
-            CheckHandler: this.CheckSoleSourceHandler,
+            CheckHandler: this.checkSoleSourceHandler,
         });
     }
 

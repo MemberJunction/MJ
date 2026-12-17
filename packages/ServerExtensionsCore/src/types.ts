@@ -329,6 +329,7 @@ export interface ServerExtensionServiceRegistry {
 /**
  * Context passed to `BaseServerExtension.Initialize()` and `OnAllExtensionsMounted()`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ServerExtensionInitContext {
     /** Express application instance to mount routes on. */
     app: Application;

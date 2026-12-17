@@ -45,6 +45,7 @@ export interface ActionSideEffectConfigObject
 }
 
 /** Minimal structural shape accepted by {@link ResolveActionSideEffectLevel}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ActionSideEffectCandidate {
     /** Raw JSON column on `MJActionEntity` (`Config_`). */
     readonly Config_?: string | null;

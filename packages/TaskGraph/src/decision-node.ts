@@ -30,6 +30,7 @@ import type { TaskCompensationStepMetadata } from './saga-compensation';
  * What a Decision step keeps in `Task.Configuration.decision`: its spec configuration, plus the name
  * conditions use for it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskDecisionStepConfiguration = TaskGraphNodeConfigMap['Decision'] & {
     /**
      * The node's `tempId` in the submitted spec — the `<step>` in `decisions.<step>.<question>`.
@@ -41,6 +42,7 @@ export type TaskDecisionStepConfiguration = TaskGraphNodeConfigMap['Decision'] &
 };
 
 /** Durable billing and run-reference record for one execution attempt of a task node. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskRuntimeAttemptBilling {
     /** Idempotent attempt identity (`${taskID}:${attemptIndex}`, disambiguated if a manual retry resets AttemptCount). */
     attemptId: string;
@@ -75,6 +77,7 @@ export interface TaskRuntimeAttemptBilling {
  * generated from a metadata JSONType. Everything else in the bag is read and written through the
  * generated type unchanged.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type TaskStepConfiguration = MJTaskEntity_ITaskStepConfiguration & {
     /** Pre-resolved ActionIDs by action name for multi-step loop bodies (`steps[]`), stamped at submit time. */
     stepActionIds?: Record<string, string>;

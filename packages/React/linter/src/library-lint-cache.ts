@@ -8,12 +8,14 @@ import { UserInfo } from '@memberjunction/core';
 import { BaseSingleton } from '@memberjunction/global';
 import * as t from '@babel/types';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompiledValidator {
   description: string;
   severity: 'critical' | 'high' | 'medium' | 'low';
   validateFn: (ast: t.File, path: any, t: typeof import('@babel/types'), context: any) => any;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompiledLibraryRules {
   library: MJComponentLibraryEntity;
   initialization?: any;

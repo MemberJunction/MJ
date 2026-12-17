@@ -300,15 +300,18 @@ export class DatasetLoader {
   }
 
   /** `<id>/seed-<seed>[/origin-<origin>]#<sha>`; a row source's sha is prefixed so it never equals a generated one. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static StampValue(id: string, seed: number, input: RowsInput, origin?: number): string {
     const originPart = origin === undefined ? '' : `/origin-${origin}`;
     return `${id}/${DatasetLoader.SeedTag(seed)}${originPart}#${input.FromSource ? 'source-' : ''}${input.Sha256}`;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static SeedTag(seed: number): string {
     return `seed-${seed}`;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ReadManifest(dir: string): DatasetManifest {
     const manifestPath = path.join(dir, 'manifest.json');
     const manifest = SafeJSONParse<DatasetManifest>(readFileSync(manifestPath, 'utf8'));
@@ -316,6 +319,7 @@ export class DatasetLoader {
     return manifest;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ExpectedRows(manifest: DatasetManifest, key: 'rowCount' | 'nPersons' | 'nRows', dir: string): number {
     const n = manifest[key];
     if (typeof n !== 'number') throw new Error(`manifest.json in ${dir} has no numeric '${key}'`);
@@ -326,6 +330,7 @@ export class DatasetLoader {
    * The first test period of the rolling-origin split, moved 12 periods per origin. Every series manifest records
    * `planted.rollingOrigin.firstTestPeriod` (make_scenario.ts), so a manifest without it throws.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static Cutoff(manifest: DatasetManifest, origin: number, dir: string): number {
     const firstTestPeriod = manifest.planted?.rollingOrigin?.firstTestPeriod;
     if (typeof firstTestPeriod !== 'number') {
@@ -335,6 +340,7 @@ export class DatasetLoader {
   }
 
   /** A generated `rows.csv` (refusing truth files) and the sha256 of its bytes. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ReadCsv(csvPath: string): RowsInput {
     TruthCsv.AssertNotTruthFile(csvPath);
     const bytes = readFileSync(csvPath);
@@ -342,6 +348,7 @@ export class DatasetLoader {
   }
 
   /** A row source's rows under the first row's columns, and the sha256 of their JSON. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadSource(source: DatasetRowSource): Promise<RowsInput> {
     const records: DatasetRow[] = [];
     for await (const row of source()) records.push(row);
@@ -353,6 +360,7 @@ export class DatasetLoader {
     };
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static Sha256(bytes: Buffer): string {
     return createHash('sha256').update(bytes).digest('hex');
   }

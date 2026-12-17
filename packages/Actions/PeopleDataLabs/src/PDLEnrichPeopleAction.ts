@@ -34,12 +34,12 @@ export class PDLEnrichPeopleAction extends BaseAction {
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const people = ParseObjectArrayParam(GetParamRaw(params, 'People'), 'People');
-        if (people.error) return Fail('VALIDATION_ERROR', people.error);
-        if (!people.value || people.value.length === 0) return Fail('VALIDATION_ERROR', 'People is required: a JSON array of { Email, LinkedInURL, FirstName, LastName, Company }.');
-        if (people.value.length > PDLPersonClient.MaxBatchSize) return Fail('VALIDATION_ERROR', `People holds ${people.value.length} entries; at most ${PDLPersonClient.MaxBatchSize} per call.`);
+        if (people.error) return fail('VALIDATION_ERROR', people.error);
+        if (!people.value || people.value.length === 0) return fail('VALIDATION_ERROR', 'People is required: a JSON array of { Email, LinkedInURL, FirstName, LastName, Company }.');
+        if (people.value.length > PDLPersonClient.MaxBatchSize) return fail('VALIDATION_ERROR', `People holds ${people.value.length} entries; at most ${PDLPersonClient.MaxBatchSize} per call.`);
         const likelihood = ParseOptionalIntegerParam(GetParamRaw(params, 'MinLikelihood'), 'MinLikelihood', { min: 1, max: 10 });
-        if (likelihood.error) return Fail('VALIDATION_ERROR', likelihood.error);
-        const inputs = people.value.map(ToInput);
+        if (likelihood.error) return fail('VALIDATION_ERROR', likelihood.error);
+        const inputs = people.value.map(toInput);
         const resolved = await this.resolveClient(params);
         if ('error' in resolved) return resolved.error;
         return this.enrich(params, resolved.client, resolved.key, inputs, likelihood.value ?? DefaultMinLikelihood);
@@ -51,9 +51,9 @@ export class PDLEnrichPeopleAction extends BaseAction {
             key = await ResolvePDLAPIKey(GetParam(params, 'CompanyID'), params.ContextUser);
         } catch (error) {
             // A credential that exists but is malformed: say so, never fall back to another company's key.
-            return { error: Fail('CONFIGURATION_ERROR', error instanceof Error ? error.message : String(error)) };
+            return { error: fail('CONFIGURATION_ERROR', error instanceof Error ? error.message : String(error)) };
         }
-        if (!key) return { error: Fail('CREDENTIALS_NOT_FOUND', NO_PDL_KEY_MESSAGE) };
+        if (!key) return { error: fail('CREDENTIALS_NOT_FOUND', NO_PDL_KEY_MESSAGE) };
         return { client: this.CreateClient(key.apiKey), key };
     }
 
@@ -77,20 +77,20 @@ export class PDLEnrichPeopleAction extends BaseAction {
     private failure(error: unknown): ActionResultSimple {
         const message = error instanceof Error ? error.message : String(error);
         LogError(`PDLEnrichPeople: ${message}`);
-        if (error instanceof PDLRateLimitError) return Fail('RATE_LIMITED', message);
-        if (error instanceof PDLCreditsExhaustedError) return Fail('CREDITS_EXHAUSTED', message);
-        if (error instanceof Error && error.name === 'PDLAuthError') return Fail('CREDENTIALS_NOT_FOUND', message);
-        if (error instanceof Error && !error.name.startsWith('PDL')) return Fail('VALIDATION_ERROR', message);
-        return Fail('ERROR', `Error enriching people through People Data Labs: ${message}`);
+        if (error instanceof PDLRateLimitError) return fail('RATE_LIMITED', message);
+        if (error instanceof PDLCreditsExhaustedError) return fail('CREDITS_EXHAUSTED', message);
+        if (error instanceof Error && error.name === 'PDLAuthError') return fail('CREDENTIALS_NOT_FOUND', message);
+        if (error instanceof Error && !error.name.startsWith('PDL')) return fail('VALIDATION_ERROR', message);
+        return fail('ERROR', `Error enriching people through People Data Labs: ${message}`);
     }
 }
 
-function Fail(code: PDLEnrichPeopleResultCode, message: string): ActionResultSimple {
+function fail(code: PDLEnrichPeopleResultCode, message: string): ActionResultSimple {
     return { Success: false, ResultCode: code, Message: message };
 }
 
 /** Accepts the documented field names in any casing; the Key defaults to the row's position. */
-function ToInput(row: Record<string, unknown>, index: number): PDLPersonInput {
+function toInput(row: Record<string, unknown>, index: number): PDLPersonInput {
     const input: PDLPersonInput = { Key: String(index) };
     for (const field of PERSON_FIELDS) {
         const entry = Object.entries(row).find(([name]) => name.toLowerCase() === field.toLowerCase());

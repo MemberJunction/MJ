@@ -1,6 +1,7 @@
 /**
  * State for an individual form section (panel)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormSectionState {
     /**
      * Whether the section is currently expanded. Optional: `undefined` means the user has
@@ -17,6 +18,7 @@ export interface FormSectionState {
 /**
  * Complete form state for an entity, persisted to User Settings
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormState {
     /** Per-section state, keyed by sectionKey */
     sections: Record<string, FormSectionState>;

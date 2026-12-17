@@ -11,6 +11,7 @@ export interface LearnWorldsBaseParams {
 /**
  * Standard representation of a LearnWorlds user across actions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsUser {
   id: string;
   email: string;
@@ -37,6 +38,7 @@ export interface LearnWorldsUser {
 /**
  * Standard representation of a LearnWorlds course
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsCourse {
   id: string;
   title: string;
@@ -91,6 +93,7 @@ export interface LearnWorldsCourse {
 /**
  * Standard representation of a LearnWorlds enrollment
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsEnrollment {
   id: string;
   userId: string;
@@ -113,6 +116,7 @@ export interface LearnWorldsEnrollment {
 /**
  * Standard representation of a LearnWorlds bundle
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsBundle {
   id: string;
   title: string;
@@ -131,6 +135,7 @@ export interface LearnWorldsBundle {
 /**
  * Standard representation of a LearnWorlds certificate
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsCertificate {
   id: string;
   userId: string;
@@ -147,6 +152,7 @@ export interface LearnWorldsCertificate {
 /**
  * Progress data from LearnWorlds API (snake_case)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsCourseProgress {
   percentage: number;
   completedUnits: number;
@@ -157,6 +163,7 @@ export interface LearnWorldsCourseProgress {
 /**
  * Paginated response structure from LearnWorlds API
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsPaginatedResponse<T> {
   data: T[];
   meta?: {
@@ -169,6 +176,7 @@ export interface LearnWorldsPaginatedResponse<T> {
 /**
  * Error shape returned by the LearnWorlds API
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsAPIError {
   error?: {
     message?: string;
@@ -181,6 +189,7 @@ export interface LearnWorldsAPIError {
 /**
  * Raw LearnWorlds API user shape (snake_case)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LWApiUser {
   id?: string;
   _id?: string;
@@ -215,6 +224,7 @@ export interface LWApiUser {
 /**
  * Raw LearnWorlds API enrollment status shape
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LWApiEnrollmentStatus {
   completed?: boolean;
   expired?: boolean;
@@ -225,6 +235,7 @@ export interface LWApiEnrollmentStatus {
 /**
  * Raw progress data shape from LearnWorlds API
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LWApiProgressData {
   percentage?: number;
   completed_units?: number;

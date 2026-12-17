@@ -119,7 +119,7 @@ function trimSlashes(value: string): string {
 }
 
 /** `trimSlashes`, preserving `undefined` the way the optional chaining it replaces did. */
-function SubpathOrUndefined(value: string | undefined): string | undefined {
+function subpathOrUndefined(value: string | undefined): string | undefined {
     return value === undefined ? undefined : trimSlashes(value);
 }
 
@@ -139,7 +139,7 @@ function SubpathOrUndefined(value: string | undefined): string | undefined {
  * @param repoUrl - GitHub URL, optionally with a trailing in-repo path
  * @returns Parsed owner, repo, and optional subpath, or null if invalid
  */
-function TrimLeadingSlashes(value: string): string {
+function trimLeadingSlashes(value: string): string {
     let start = 0;
     while (start < value.length && value.charCodeAt(start) === 47) {
         start++;
@@ -147,7 +147,7 @@ function TrimLeadingSlashes(value: string): string {
     return value.slice(start);
 }
 
-function TrimSlashes(value: string): string {
+function trimSlashesHelper(value: string): string {
     let start = 0;
     let end = value.length;
     while (start < end && value.charCodeAt(start) === 47) {
@@ -172,7 +172,7 @@ export function ParseGitHubUrl(repoUrl: string): { Owner: string; Repo: string; 
     if (qIdx >= 0 && qIdx < endIdx) endIdx = qIdx;
     const hIdx = afterHost.indexOf('#');
     if (hIdx >= 0 && hIdx < endIdx) endIdx = hIdx;
-    const pathPart = TrimSlashes(afterHost.slice(0, endIdx));
+    const pathPart = trimSlashesHelper(afterHost.slice(0, endIdx));
     const firstSlash = pathPart.indexOf('/');
     if (firstSlash <= 0) {
         return null;
@@ -188,7 +188,7 @@ export function ParseGitHubUrl(repoUrl: string): { Owner: string; Repo: string; 
     if (!repo) {
         return null;
     }
-    const rawSubpath = secondSlash >= 0 ? TrimSlashes(remainder.slice(secondSlash + 1)) : '';
+    const rawSubpath = secondSlash >= 0 ? trimSlashesHelper(remainder.slice(secondSlash + 1)) : '';
     const subpath = rawSubpath.length > 0 ? rawSubpath : undefined;
     return { Owner: owner, Repo: repo, Subpath: subpath };
 }
@@ -202,8 +202,8 @@ export function ParseGitHubUrl(repoUrl: string): { Owner: string; Repo: string; 
  * through as-is) use an entry keyed by the repository URL: a GitHub credential grants access to a
  * repository, not to a path inside it. An entry keyed by the exact subpath URL still wins.
  */
-function ResolveToken(repoUrl: string, options: GitHubClientOptions): string | undefined {
-    return ResolveCredential(repoUrl, options)?.Token;
+function resolveToken(repoUrl: string, options: GitHubClientOptions): string | undefined {
+    return resolveCredential(repoUrl, options)?.Token;
 }
 
 /** A resolved token plus a description of where it came from, for messages that name it. */
@@ -215,10 +215,10 @@ type ResolvedCredential = {
 };
 
 /**
- * {@link ResolveToken} with the token's origin: the `openApps.github.tokens` entry that matched, or
+ * {@link resolveToken} with the token's origin: the `openApps.github.tokens` entry that matched, or
  * {@link GitHubClientOptions.Token} described by {@link GitHubClientOptions.TokenSource}.
  */
-function ResolveCredential(repoUrl: string, options: GitHubClientOptions): ResolvedCredential | undefined {
+function resolveCredential(repoUrl: string, options: GitHubClientOptions): ResolvedCredential | undefined {
     if (options.TokenMap) {
         const entries = Object.entries(options.TokenMap);
         const normalized = normalizeRepoUrl(repoUrl);
@@ -260,8 +260,8 @@ function normalizeRepoUrl(url: string): string {
  * Creates an in-process Octokit client for a given repo URL, resolving the
  * appropriate token from the client options.
  */
-function CreateOctokit(repoUrl: string, options: GitHubClientOptions): Octokit {
-    const octokit = new Octokit({ auth: ResolveToken(repoUrl, options), userAgent: 'open-app-engine' });
+function createOctokit(repoUrl: string, options: GitHubClientOptions): Octokit {
+    const octokit = new Octokit({ auth: resolveToken(repoUrl, options), userAgent: 'open-app-engine' });
     // An install chain makes hundreds of GitHub calls (manifests, tags, every migration file of
     // every dependency). One dropped connection used to fail the whole chain mid-way with
     // `read ECONNRESET`, rolling back the app being installed. Retry the transient ones.
@@ -280,7 +280,7 @@ const TRANSIENT_NETWORK_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSE
  * answers (not found, forbidden, rate limited) and retrying cannot change them.
  */
 export function IsTransientGitHubError(error: unknown): boolean {
-    const status = OctokitStatus(error);
+    const status = octokitStatus(error);
     if (status === 502 || status === 503 || status === 504) return true;
     if (status !== undefined && status !== 500) return false;
     for (let e: unknown = error, depth = 0; e && typeof e === 'object' && depth < 4; depth++) {
@@ -318,7 +318,7 @@ export async function RequestWithRetry<T>(
 /**
  * Extracts the HTTP status from an Octokit error (RequestError), if present.
  */
-function OctokitStatus(error: unknown): number | undefined {
+function octokitStatus(error: unknown): number | undefined {
     if (error && typeof error === 'object' && 'status' in error) {
         const status = (error as { status?: unknown }).status;
         return typeof status === 'number' ? status : undefined;
@@ -345,8 +345,8 @@ export class GitHubAccessError extends Error {
  * access denied), so the condition is surfaced instead of being swallowed into an empty list (B36).
  * A no-op for every other error — the caller still decides what to do (e.g. return []).
  */
-function ThrowIfRateLimitedOrForbidden(error: unknown, context: string): void {
-    const status = OctokitStatus(error);
+function throwIfRateLimitedOrForbidden(error: unknown, context: string): void {
+    const status = octokitStatus(error);
     if (status === 403 || status === 429) {
         throw new GitHubAccessError(
             status,
@@ -380,17 +380,17 @@ type RepoVisibility =
  * Uses the SAME resolved credential as the call that failed — a probe made unauthenticated would
  * 404 on every private repo and report a missing credential to a caller who supplied one.
  */
-async function ProbeRepoVisibility(
+async function probeRepoVisibility(
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     options: GitHubClientOptions
 ): Promise<RepoVisibility> {
     try {
-        await CreateOctokit(repoUrl, options).repos.get({ owner: parsed.Owner, repo: parsed.Repo });
+        await createOctokit(repoUrl, options).repos.get({ owner: parsed.Owner, repo: parsed.Repo });
         return { State: 'Readable' };
     }
     catch (error: unknown) {
-        if (OctokitStatus(error) === 404) {
+        if (octokitStatus(error) === 404) {
             return { State: 'NotReadable' };
         }
         // Anything else (403/429 rate limit, network) leaves visibility genuinely unknown rather
@@ -429,13 +429,13 @@ const CONFIGURE_CREDENTIAL_REMEDY =
  * telling a caller who already supplied a token to supply a token sends them to check the one thing
  * they already did.
  */
-function UnreadableRepoMessage(
+function unreadableRepoMessage(
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     options: GitHubClientOptions
 ): string {
     const target = `${parsed.Owner}/${parsed.Repo}`;
-    const credential = ResolveCredential(repoUrl, options);
+    const credential = resolveCredential(repoUrl, options);
     if (!credential) {
         return `Cannot read ${target}. The repository is private or does not exist, and no GitHub credential was supplied — ${CONFIGURE_CREDENTIAL_REMEDY}, then retry.`;
     }
@@ -465,18 +465,18 @@ function UnreadableRepoMessage(
  * @param describeMissingTarget - the message to use when the repository IS readable, i.e. when the
  *                                addressed thing really is absent. Lazy, so it is built only then.
  */
-async function DescribeNotFound(
+async function describeNotFound(
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     options: GitHubClientOptions,
     describeMissingTarget: () => string
 ): Promise<string> {
-    const visibility = await ProbeRepoVisibility(repoUrl, parsed, options);
+    const visibility = await probeRepoVisibility(repoUrl, parsed, options);
     switch (visibility.State) {
         case 'Readable':
             return describeMissingTarget();
         case 'NotReadable':
-            return UnreadableRepoMessage(repoUrl, parsed, options);
+            return unreadableRepoMessage(repoUrl, parsed, options);
         case 'Undetermined':
             // Lead with the doubt, not the missing-target message: Undetermined is likeliest a
             // rate limit on an UNAUTHENTICATED call — i.e. exactly the caller whose repo probably
@@ -496,7 +496,7 @@ async function DescribeNotFound(
  * 1MB inline-content cap by falling back to the Git Blob API for larger files.
  * Throws on directories or a non-file response.
  */
-async function FetchFileContent(octokit: Octokit, owner: string, repo: string, path: string, ref: string): Promise<string> {
+async function fetchFileContent(octokit: Octokit, owner: string, repo: string, path: string, ref: string): Promise<string> {
     const { data } = await octokit.repos.getContent({ owner, repo, path, ref });
     if (Array.isArray(data) || data.type !== 'file') {
         throw new Error(`Expected a file at ${path}, but got a ${Array.isArray(data) ? 'directory' : data.type}`);
@@ -523,7 +523,7 @@ interface RepoContentEntry {
 /**
  * Lists the entries of a repo DIRECTORY via Octokit. Throws if the path is a file.
  */
-async function ListDirectory(octokit: Octokit, owner: string, repo: string, path: string, ref: string): Promise<RepoContentEntry[]> {
+async function listDirectory(octokit: Octokit, owner: string, repo: string, path: string, ref: string): Promise<RepoContentEntry[]> {
     const { data } = await octokit.repos.getContent({ owner, repo, path, ref });
     if (!Array.isArray(data)) {
         throw new Error(`Expected a directory at ${path}, but got a ${data.type}`);
@@ -536,8 +536,8 @@ async function ListDirectory(octokit: Octokit, owner: string, repo: string, path
  * flattened to hyphens (`CRM/HubSpot` → `CRM-HubSpot`), so each app in a monorepo has its
  * own independent tag line (`CRM-HubSpot@1.2.0`). undefined for single-app repos (repo-wide `vX.Y.Z`).
  */
-function ScopedTagPrefix(subpath: string | undefined): string | undefined {
-    const s = SubpathOrUndefined(subpath);
+function scopedTagPrefix(subpath: string | undefined): string | undefined {
+    const s = subpathOrUndefined(subpath);
     return s ? s.replace(/\//g, '-') : undefined;
 }
 
@@ -555,9 +555,9 @@ function ScopedTagPrefix(subpath: string | undefined): string | undefined {
  * pattern below accepts an optional `@scope/` in front of it. The folder form is kept as a
  * candidate so repos that genuinely tag that way are unaffected.
  */
-function ScopedTagCandidates(subpath: string | undefined, appName?: string): string[] {
+function scopedTagCandidates(subpath: string | undefined, appName?: string): string[] {
     const out: string[] = [];
-    const folder = ScopedTagPrefix(subpath);
+    const folder = scopedTagPrefix(subpath);
     if (folder) out.push(folder);
     const name = appName?.trim();
     if (name && name !== folder) out.push(name);
@@ -565,7 +565,7 @@ function ScopedTagCandidates(subpath: string | undefined, appName?: string): str
 }
 
 /** Escapes a literal for embedding in a RegExp. */
-function EscapeForRegExp(v: string): string {
+function escapeForRegExp(v: string): string {
     return v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -573,10 +573,10 @@ function EscapeForRegExp(v: string): string {
  * Resolves the git ref to fetch at. With no version → 'HEAD'. With a version:
  * a subpath app uses its scoped tag `<prefix>@<version>`; a single-app repo uses `v<version>`.
  */
-function ResolveRef(version: string | undefined, subpath?: string): string {
+function resolveRef(version: string | undefined, subpath?: string): string {
     if (!version) return 'HEAD';
     const v = version.replace(/^v/, '');
-    const prefix = ScopedTagPrefix(subpath);
+    const prefix = scopedTagPrefix(subpath);
     return prefix ? `${prefix}@${v}` : `v${v}`;
 }
 
@@ -584,8 +584,8 @@ function ResolveRef(version: string | undefined, subpath?: string): string {
  * Composes the effective in-repo path from an optional app subpath and a relative
  * path, trimming stray slashes.
  */
-function ComposeRepoPath(effectiveSubpath: string | undefined, relativePath: string): string {
-    return [effectiveSubpath, TrimSlashes(relativePath)].filter(Boolean).join('/');
+function composeRepoPath(effectiveSubpath: string | undefined, relativePath: string): string {
+    return [effectiveSubpath, trimSlashesHelper(relativePath)].filter(Boolean).join('/');
 }
 
 /**
@@ -610,14 +610,14 @@ export async function FetchManifestFromGitHub(
         return { Success: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
     }
 
-    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
+    const effectiveSubpath = subpathOrUndefined(subpath ?? parsed.Subpath);
     // Prefer the tag that EXISTS over one composed from the folder name; fall back to the composed
     // form so single-app repos and repos that really do tag by folder are untouched.
     const ref = version
         ? (await FindVersionTagName(repoUrl, options, version, effectiveSubpath, appName))
-            ?? ResolveRef(version, effectiveSubpath)
-        : ResolveRef(version, effectiveSubpath);
-    return FetchManifestAtResolvedRef(repoUrl, parsed, ref, options, effectiveSubpath);
+            ?? resolveRef(version, effectiveSubpath)
+        : resolveRef(version, effectiveSubpath);
+    return fetchManifestAtResolvedRef(repoUrl, parsed, ref, options, effectiveSubpath);
 }
 
 /**
@@ -646,31 +646,31 @@ export async function FetchManifestAtRef(
         return { Success: false, ErrorMessage: 'Git ref must not be empty' };
     }
 
-    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
-    return FetchManifestAtResolvedRef(repoUrl, parsed, trimmedRef, options, effectiveSubpath);
+    const effectiveSubpath = subpathOrUndefined(subpath ?? parsed.Subpath);
+    return fetchManifestAtResolvedRef(repoUrl, parsed, trimmedRef, options, effectiveSubpath);
 }
 
-async function FetchManifestAtResolvedRef(
+async function fetchManifestAtResolvedRef(
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     ref: string,
     options: GitHubClientOptions,
     effectiveSubpath: string | undefined
 ): Promise<ManifestFetchResult> {
-    const manifestPath = ComposeRepoPath(effectiveSubpath, 'mj-app.json');
+    const manifestPath = composeRepoPath(effectiveSubpath, 'mj-app.json');
 
     try {
-        const content = await FetchFileContent(CreateOctokit(repoUrl, options), parsed.Owner, parsed.Repo, manifestPath, ref);
+        const content = await fetchFileContent(createOctokit(repoUrl, options), parsed.Owner, parsed.Repo, manifestPath, ref);
         return { Success: true, ManifestJSON: content };
     }
     catch (error: unknown) {
-        if (OctokitStatus(error) === 404) {
+        if (octokitStatus(error) === 404) {
             // The manifest may be absent, or the whole repo may be invisible to this credential —
             // and with no --version this is the FIRST call an install makes, so it is where a
             // private-repo install without a token actually lands.
             return {
                 Success: false,
-                ErrorMessage: await DescribeNotFound(repoUrl, parsed, options, () =>
+                ErrorMessage: await describeNotFound(repoUrl, parsed, options, () =>
                     `${manifestPath} not found in ${parsed.Owner}/${parsed.Repo} at ref ${ref}`),
             };
         }
@@ -704,8 +704,8 @@ export async function ListGitHubReleases(
         // correctness — truncating at 100 hid the newest version entirely — but it made every call
         // cost one request per page, and both GetLatestVersion and ResolveVersionRange call this. A
         // page cap instead would reintroduce exactly the silent truncation the pagination removed.
-        return await MemoizedFetch(releaseListCache, FetchCacheKey(repoUrl, parsed, options), async () => {
-            const octokit = CreateOctokit(repoUrl, options);
+        return await memoizedFetch(releaseListCache, fetchCacheKey(repoUrl, parsed, options), async () => {
+            const octokit = createOctokit(repoUrl, options);
             const data = await octokit.paginate(octokit.repos.listReleases, { owner: parsed.Owner, repo: parsed.Repo, per_page: 100 });
             return data.map(r => ({
                 TagName: r.tag_name,
@@ -718,7 +718,7 @@ export async function ListGitHubReleases(
     catch (error: unknown) {
         // Surface a 403/429 (rate limit / access denied) instead of swallowing it into an empty
         // list, which would look identical to "no releases" and resolve the wrong version (B36).
-        ThrowIfRateLimitedOrForbidden(error, 'listing releases');
+        throwIfRateLimitedOrForbidden(error, 'listing releases');
         return [];
     }
 }
@@ -741,7 +741,7 @@ export async function ListGitHubReleases(
  * recursive glob applies locally, which is the whole point: what installs must be what runs.
  */
 async function listSqlFilesRecursive(
-    octokit: ReturnType<typeof CreateOctokit>,
+    octokit: ReturnType<typeof createOctokit>,
     owner: string,
     repo: string,
     root: string,
@@ -754,14 +754,14 @@ async function listSqlFilesRecursive(
             `Migration directory nesting exceeds ${MAX_MIGRATION_DIRECTORY_DEPTH} levels under '${root}' — `
             + `refusing to walk further. No real migration layout is this deep.`);
     }
-    const items = await ListDirectory(octokit, owner, repo, currentDir ?? root, ref);
+    const items = await listDirectory(octokit, owner, repo, currentDir ?? root, ref);
     const out: { path: string; relativePath: string }[] = [];
     for (const item of items) {
         if (item.type === 'file' && item.name.endsWith('.sql')) {
             // Relative to the ORIGINAL root, however deep — this is the on-disk path, so nested
             // structure survives and two same-named migrations in different subdirectories land in
             // different places instead of silently overwriting each other.
-            out.push({ path: item.path, relativePath: TrimLeadingSlashes(item.path.slice(root.length)) });
+            out.push({ path: item.path, relativePath: trimLeadingSlashes(item.path.slice(root.length)) });
         } else if (item.type === 'dir') {
             out.push(...await listSqlFilesRecursive(octokit, owner, repo, root, ref, item.path, depth + 1));
         }
@@ -772,7 +772,7 @@ async function listSqlFilesRecursive(
 /**
  * Checks whether a 512-byte tar block is all zeros (end-of-archive marker).
  */
-function IsZeroBlock(block: Buffer): boolean {
+function isZeroBlock(block: Buffer): boolean {
     for (let i = 0; i < block.length; i++) {
         if (block[i] !== 0) return false;
     }
@@ -782,7 +782,7 @@ function IsZeroBlock(block: Buffer): boolean {
 /**
  * Reads a null-terminated UTF-8 string from a fixed-size tar header field.
  */
-function ReadNullTerminatedString(buf: Buffer): string {
+function readNullTerminatedString(buf: Buffer): string {
     const nulIdx = buf.indexOf(0);
     return buf.subarray(0, nulIdx >= 0 ? nulIdx : buf.length).toString('utf-8');
 }
@@ -790,9 +790,9 @@ function ReadNullTerminatedString(buf: Buffer): string {
 /**
  * Reads the entry path from a standard POSIX ustar 512-byte tar header (`prefix` + `name`).
  */
-function ReadUstarPath(header: Buffer): string {
-    const name = ReadNullTerminatedString(header.subarray(0, 100));
-    const prefix = ReadNullTerminatedString(header.subarray(345, 500));
+function readUstarPath(header: Buffer): string {
+    const name = readNullTerminatedString(header.subarray(0, 100));
+    const prefix = readNullTerminatedString(header.subarray(345, 500));
     return prefix ? `${prefix}/${name}` : name;
 }
 
@@ -800,7 +800,7 @@ function ReadUstarPath(header: Buffer): string {
  * Parses the 12-byte size field from a tar header (supports both standard octal and
  * GNU/POSIX base-256 binary encoding for large files).
  */
-function ParseTarSize(sizeField: Buffer): number {
+function parseTarSize(sizeField: Buffer): number {
     if ((sizeField[0] & 0x80) !== 0) {
         let value = 0;
         for (let i = 1; i < sizeField.length; i++) {
@@ -811,7 +811,7 @@ function ParseTarSize(sizeField: Buffer): number {
         }
         return value;
     }
-    const octal = ReadNullTerminatedString(sizeField).trim();
+    const octal = readNullTerminatedString(sizeField).trim();
     if (!octal) return 0;
     if (!/^[0-7]+$/.test(octal)) {
         throw new Error(`Corrupt tar archive: invalid octal size '${octal}'`);
@@ -826,7 +826,7 @@ function ParseTarSize(sizeField: Buffer): number {
 /**
  * Parses a POSIX PAX extended header block (`<byte_length> <key>=<value>\n` records).
  */
-function ParsePaxHeader(paxBuf: Buffer): { Path?: string; Size?: number } {
+function parsePaxHeader(paxBuf: Buffer): { Path?: string; Size?: number } {
     const result: { Path?: string; Size?: number } = {};
     let pos = 0;
     while (pos < paxBuf.length) {
@@ -861,7 +861,7 @@ function ParsePaxHeader(paxBuf: Buffer): { Path?: string; Size?: number } {
 /**
  * Converts an Octokit `downloadTarballArchive` response payload into a Node.js `Buffer`.
  */
-function ToTarballBuffer(data: unknown): Buffer {
+function toTarballBuffer(data: unknown): Buffer {
     if (Buffer.isBuffer(data)) return data;
     if (data instanceof ArrayBuffer) return Buffer.from(data);
     if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
@@ -882,7 +882,7 @@ export function ExtractSqlFilesFromTarGz(
     localDir: string,
 ): string[] {
     const tarBuffer = gunzipSync(tarGzBuffer, { maxOutputLength: 512 * 1024 * 1024 });
-    const normalizedRoot = TrimSlashes(cleanPath);
+    const normalizedRoot = trimSlashesHelper(cleanPath);
     const rootPrefix = normalizedRoot ? `${normalizedRoot}/` : '';
     const extractedFiles: string[] = [];
 
@@ -895,13 +895,13 @@ export function ExtractSqlFilesFromTarGz(
         const header = tarBuffer.subarray(offset, offset + 512);
         offset += 512;
 
-        if (IsZeroBlock(header)) {
+        if (isZeroBlock(header)) {
             break;
         }
 
         const typeFlagByte = header[156];
         const typeFlag = typeFlagByte === 0 ? '0' : String.fromCharCode(typeFlagByte);
-        const entrySize = paxSizeOverride ?? ParseTarSize(header.subarray(124, 136));
+        const entrySize = paxSizeOverride ?? parseTarSize(header.subarray(124, 136));
         if (!Number.isSafeInteger(entrySize) || entrySize < 0) {
             throw new Error(`Corrupt tar archive: invalid entry size ${entrySize}`);
         }
@@ -915,7 +915,7 @@ export function ExtractSqlFilesFromTarGz(
 
         // PAX extended header for the next entry ('x')
         if (typeFlag === 'x') {
-            const parsedPax = ParsePaxHeader(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
+            const parsedPax = parsePaxHeader(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
             if (parsedPax.Path !== undefined) paxPathOverride = parsedPax.Path;
             if (parsedPax.Size !== undefined) paxSizeOverride = parsedPax.Size;
             continue;
@@ -923,7 +923,7 @@ export function ExtractSqlFilesFromTarGz(
 
         // GNU long path header for the next entry ('L')
         if (typeFlag === 'L') {
-            gnuLongPathOverride = ReadNullTerminatedString(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
+            gnuLongPathOverride = readNullTerminatedString(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
             continue;
         }
 
@@ -932,7 +932,7 @@ export function ExtractSqlFilesFromTarGz(
             continue;
         }
 
-        const rawEntryPath = paxPathOverride ?? gnuLongPathOverride ?? ReadUstarPath(header);
+        const rawEntryPath = paxPathOverride ?? gnuLongPathOverride ?? readUstarPath(header);
         paxPathOverride = undefined;
         paxSizeOverride = undefined;
         gnuLongPathOverride = undefined;
@@ -950,7 +950,7 @@ export function ExtractSqlFilesFromTarGz(
             continue;
         }
 
-        const relativePath = TrimLeadingSlashes(repoRelativePath.slice(rootPrefix.length));
+        const relativePath = trimLeadingSlashes(repoRelativePath.slice(rootPrefix.length));
         if (!relativePath) {
             continue;
         }
@@ -1006,14 +1006,14 @@ export async function DownloadMigrations(
         return { Success: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
     }
 
-    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
+    const effectiveSubpath = subpathOrUndefined(subpath ?? parsed.Subpath);
     // Prefer the tag that EXISTS over one composed from the folder name; fall back to the composed
     // form so single-app repos and repos that really do tag by folder are untouched.
     const ref = version
         ? (await FindVersionTagName(repoUrl, options, version, effectiveSubpath, appName))
-            ?? ResolveRef(version, effectiveSubpath)
-        : ResolveRef(version, effectiveSubpath);
-    return DownloadMigrationsAtResolvedRef(repoUrl, parsed, ref, migrationsPath, localDir, options, effectiveSubpath);
+            ?? resolveRef(version, effectiveSubpath)
+        : resolveRef(version, effectiveSubpath);
+    return downloadMigrationsAtResolvedRef(repoUrl, parsed, ref, migrationsPath, localDir, options, effectiveSubpath);
 }
 
 /**
@@ -1038,11 +1038,11 @@ export async function DownloadMigrationsAtRef(
         return { Success: false, ErrorMessage: 'Git ref must not be empty' };
     }
 
-    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
-    return DownloadMigrationsAtResolvedRef(repoUrl, parsed, trimmedRef, migrationsPath, localDir, options, effectiveSubpath);
+    const effectiveSubpath = subpathOrUndefined(subpath ?? parsed.Subpath);
+    return downloadMigrationsAtResolvedRef(repoUrl, parsed, trimmedRef, migrationsPath, localDir, options, effectiveSubpath);
 }
 
-async function DownloadMigrationsAtResolvedRef(
+async function downloadMigrationsAtResolvedRef(
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     ref: string,
@@ -1051,8 +1051,8 @@ async function DownloadMigrationsAtResolvedRef(
     options: GitHubClientOptions,
     effectiveSubpath: string | undefined
 ): Promise<MigrationDownloadResult> {
-    const cleanPath = ComposeRepoPath(effectiveSubpath, migrationsPath);
-    const octokit = CreateOctokit(repoUrl, options);
+    const cleanPath = composeRepoPath(effectiveSubpath, migrationsPath);
+    const octokit = createOctokit(repoUrl, options);
 
     try {
         let downloadedFiles: string[];
@@ -1062,14 +1062,14 @@ async function DownloadMigrationsAtResolvedRef(
             // Single-tarball download: fetches the entire repo@ref archive in ONE HTTP call and
             // extracts all `.sql` files under `cleanPath` locally. Avoids 60+ per-file Contents/Blob
             // API calls (which hit unauthenticated rate limits and fail on >30-95 MB seed SQL files).
-            const tarGzBuffer = await FetchRepoTarball(octokit, repoUrl, parsed, ref, options);
+            const tarGzBuffer = await fetchRepoTarball(octokit, repoUrl, parsed, ref, options);
             downloadedFiles = ExtractSqlFilesFromTarGz(tarGzBuffer, cleanPath, localDir);
         } else {
             // Fallback for test harnesses that stub only `octokit.repos.getContent`.
             const sqlFiles = await listSqlFilesRecursive(octokit, parsed.Owner, parsed.Repo, cleanPath, ref);
             downloadedFiles = [];
             for (const file of sqlFiles) {
-                const content = await FetchFileContent(octokit, parsed.Owner, parsed.Repo, file.path, ref);
+                const content = await fetchFileContent(octokit, parsed.Owner, parsed.Repo, file.path, ref);
                 const target = join(localDir, file.relativePath);
                 const targetDir = dirname(target);
                 if (!existsSync(targetDir)) {
@@ -1095,12 +1095,12 @@ async function DownloadMigrationsAtResolvedRef(
     }
     catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        if (OctokitStatus(error) === 404) {
+        if (octokitStatus(error) === 404) {
             // `repoUrl` is the manifest's declared repository, which may differ from the install
             // source that already proved readable — so a 404 here can still be an unreadable repo.
             return {
                 Success: false,
-                ErrorMessage: await DescribeNotFound(repoUrl, parsed, options, () =>
+                ErrorMessage: await describeNotFound(repoUrl, parsed, options, () =>
                     `Failed to download migrations: ${message} (${cleanPath} in ${parsed.Owner}/${parsed.Repo} at ref ${ref ?? 'default branch'})`),
             };
         }
@@ -1114,7 +1114,7 @@ async function DownloadMigrationsAtResolvedRef(
  *
  * The release and tag listings turn a 404 into an empty list, and GitHub answers 404 for a private
  * repository the caller cannot see — so "no versions" and "cannot read this repository" look the
- * same to GetLatestVersion. This tells them apart with the same probe {@link DescribeNotFound} uses.
+ * same to GetLatestVersion. This tells them apart with the same probe {@link describeNotFound} uses.
  *
  * @param repoUrl - GitHub repository URL (an in-repo subpath is allowed)
  * @param options - GitHub client options; the probe uses the same credential the listings used
@@ -1130,7 +1130,7 @@ export async function DescribeUnresolvedVersion(
         return `Invalid GitHub URL: ${repoUrl}`;
     }
     const where = subpath ? `${parsed.Owner}/${parsed.Repo} (${subpath})` : `${parsed.Owner}/${parsed.Repo}`;
-    return DescribeNotFound(repoUrl, parsed, options, () =>
+    return describeNotFound(repoUrl, parsed, options, () =>
         `Could not determine target version: no version tags or releases found in ${where}`);
 }
 
@@ -1151,7 +1151,7 @@ export async function GetLatestVersion(
 ): Promise<string | null> {
     // For a multi-app (subpath) app, versions live in per-connector scoped tags, not repo-wide
     // releases — go straight to the scoped tag line.
-    if (ScopedTagCandidates(subpath ?? ParseGitHubUrl(repoUrl)?.Subpath, appName).length === 0) {
+    if (scopedTagCandidates(subpath ?? ParseGitHubUrl(repoUrl)?.Subpath, appName).length === 0) {
         const releases = await ListGitHubReleases(repoUrl, options);
         // GitHub returns releases newest-CREATED first, which is not newest-VERSION first: a patch
         // backported to an older line after a major ships is the most recent release but the lower
@@ -1178,7 +1178,7 @@ export async function GetLatestVersion(
         // also makes the two paths below agree, which they previously did not.
         const versioned = releases
             .filter(r => !r.PreRelease && !r.Draft)
-            .map(r => SemverCore(r.TagName))
+            .map(r => semverCore(r.TagName))
             .filter((v): v is string => v !== null);
         const stable = versioned.filter(v => semver.prerelease(v) === null);
         const candidates = stable.length > 0 ? stable : versioned;
@@ -1239,14 +1239,14 @@ export async function FindVersionTagName(
 ): Promise<string | null> {
     const parsed = ParseGitHubUrl(repoUrl);
     if (!parsed) return null;
-    const candidates = ScopedTagCandidates(subpath ?? parsed.Subpath, appName);
+    const candidates = scopedTagCandidates(subpath ?? parsed.Subpath, appName);
     if (candidates.length === 0) return null;
     const want = version.replace(/^v/, '');
     const pattern = new RegExp(
-        `^(?:@[^/]+/)?(?:${candidates.map(EscapeForRegExp).join('|')})@(.+)$`
+        `^(?:@[^/]+/)?(?:${candidates.map(escapeForRegExp).join('|')})@(.+)$`
     );
     try {
-        for (const name of await FetchRepoTagNames(repoUrl, parsed, options)) {
+        for (const name of await fetchRepoTagNames(repoUrl, parsed, options)) {
             const m = name.match(pattern);
             if (m && m[1].replace(/^v/, '') === want) return name;
         }
@@ -1254,7 +1254,7 @@ export async function FindVersionTagName(
     }
     catch (error: unknown) {
         // Same rule as the tag listing: a rate limit must not read as "no such tag".
-        ThrowIfRateLimitedOrForbidden(error, 'resolving version tag');
+        throwIfRateLimitedOrForbidden(error, 'resolving version tag');
         return null;
     }
 }
@@ -1270,12 +1270,12 @@ export async function ListGitHubTags(
         return [];
     }
 
-    const candidates = ScopedTagCandidates(subpath ?? parsed.Subpath, appName);
+    const candidates = scopedTagCandidates(subpath ?? parsed.Subpath, appName);
     const prefix = candidates.length > 0 ? candidates[0] : undefined;
     // A multi-app repo is one whose app lives in a folder; only there does a repo-wide `v` tag belong
     // to nobody in particular. A single-app repo keeps its repo-wide `v<semver>` tags even when the
     // caller passes the app's name (which makes `prefix` truthy) — otherwise it resolves zero versions.
-    const isMultiAppRepo = ScopedTagPrefix(subpath ?? parsed.Subpath) !== undefined;
+    const isMultiAppRepo = scopedTagPrefix(subpath ?? parsed.Subpath) !== undefined;
     // Named to avoid shadowing the imported `semver` library below. Kept as a regex rather than
     // delegating to `semver.valid` because this also has to LOCATE the version inside a scoped tag
     // (`<prefix>@1.2.3`); `SemverCore` then normalizes whatever it captures.
@@ -1286,7 +1286,7 @@ export async function ListGitHubTags(
     // (`@memberjunction/connector-pheedloop@1.4.6`) without the caller having to know it — the
     // scope is a publishing detail, the app's own name is the identity.
     const scopedPattern = prefix
-        ? new RegExp(`^(?:@[^/]+/)?(?:${candidates.map(EscapeForRegExp).join('|')})@(${SEMVER_PATTERN})$`)
+        ? new RegExp(`^(?:@[^/]+/)?(?:${candidates.map(escapeForRegExp).join('|')})@(${SEMVER_PATTERN})$`)
         : null;
     const repoWidePattern = isMultiAppRepo ? null : new RegExp(`^(v?${SEMVER_PATTERN})$`);
     const matchVersion = (name: string): string | undefined =>
@@ -1298,10 +1298,10 @@ export async function ListGitHubTags(
         // normalized core, because `semver.rcompare` throws on anything it cannot parse. Tags whose
         // core will not parse are dropped rather than left to poison the sort, which is what the old
         // NaN-returning comparator did.
-        return (await FetchRepoTagNames(repoUrl, parsed, options))
+        return (await fetchRepoTagNames(repoUrl, parsed, options))
             .map(name => matchVersion(name))
             .filter((v): v is string => v != null)
-            .map(tag => ({ Tag: tag, Core: SemverCore(tag) }))
+            .map(tag => ({ Tag: tag, Core: semverCore(tag) }))
             .filter((t): t is { Tag: string; Core: string } => t.Core !== null)
             .sort((a, b) => semver.rcompare(a.Core, b.Core))
             .map(t => t.Tag);
@@ -1309,7 +1309,7 @@ export async function ListGitHubTags(
     catch (error: unknown) {
         // Surface a 403/429 (rate limit / access denied) instead of swallowing it into an empty
         // list, which would look identical to "no tags" and resolve the wrong version (B36).
-        ThrowIfRateLimitedOrForbidden(error, 'listing tags');
+        throwIfRateLimitedOrForbidden(error, 'listing tags');
         return [];
     }
 }
@@ -1382,14 +1382,14 @@ export function ClearGitHubTagCache(): void {
 /**
  * Downloads (or returns a recently cached) repository tarball `.tar.gz` buffer for `owner/repo` at `ref`.
  */
-async function FetchRepoTarball(
+async function fetchRepoTarball(
     octokit: Octokit,
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     ref: string,
     options: GitHubClientOptions,
 ): Promise<Buffer> {
-    const cacheKey = `${FetchCacheKey(repoUrl, parsed, options)}\u0000${ref}`;
+    const cacheKey = `${fetchCacheKey(repoUrl, parsed, options)}\u0000${ref}`;
     const now = Date.now();
 
     const cached = tarballCache.get(cacheKey);
@@ -1412,7 +1412,7 @@ async function FetchRepoTarball(
             repo: parsed.Repo,
             ref,
         });
-        return ToTarballBuffer(response.data);
+        return toTarballBuffer(response.data);
     })();
 
     tarballCache.set(cacheKey, { ExpiresAt: now + TAG_CACHE_TTL_MS, Value: inFlight });
@@ -1430,7 +1430,7 @@ async function FetchRepoTarball(
  * @returns A COPY of the resolved array — the cached promise is shared by every joiner, so handing
  *   back the same array would let one caller's in-place sort corrupt what the others see.
  */
-async function MemoizedFetch<T>(
+async function memoizedFetch<T>(
     cache: Map<string, FetchCacheEntry<T[]>>,
     cacheKey: string,
     fetcher: () => Promise<T[]>
@@ -1465,12 +1465,12 @@ async function MemoizedFetch<T>(
 }
 
 /** The full identity of a fetch: the repository plus the token it would be made with. */
-function FetchCacheKey(repoUrl: string, parsed: { Owner: string; Repo: string }, options: GitHubClientOptions): string {
+function fetchCacheKey(repoUrl: string, parsed: { Owner: string; Repo: string }, options: GitHubClientOptions): string {
     // NUL as the delimiter: it cannot appear in an owner, a repo name or a token, so the two halves
     // can never be confused for one another. Written as the ESCAPE rather than a literal byte — a raw
     // NUL in the source makes the whole file read as binary to grep, `file`, code search and diff
     // viewers, which hides it from exactly the tools a reviewer uses.
-    return `${parsed.Owner}/${parsed.Repo}\u0000${ResolveToken(repoUrl, options) ?? ''}`;
+    return `${parsed.Owner}/${parsed.Repo}\u0000${resolveToken(repoUrl, options) ?? ''}`;
 }
 
 /**
@@ -1485,15 +1485,15 @@ function FetchCacheKey(repoUrl: string, parsed: { Owner: string; Repo: string },
  * The key includes the RESOLVED token, not just the repository: a list fetched with a token that
  * can see a private repository must never be served to a caller who did not supply that token.
  * Only successful fetches are stored, so a rate-limited or forbidden call is never cached and
- * still surfaces through {@link ThrowIfRateLimitedOrForbidden} on the next attempt.
+ * still surfaces through {@link throwIfRateLimitedOrForbidden} on the next attempt.
  */
-async function FetchRepoTagNames(
+async function fetchRepoTagNames(
     repoUrl: string,
     parsed: { Owner: string; Repo: string },
     options: GitHubClientOptions
 ): Promise<string[]> {
-    return MemoizedFetch(tagListCache, FetchCacheKey(repoUrl, parsed, options), async () => {
-        const octokit = CreateOctokit(repoUrl, options);
+    return memoizedFetch(tagListCache, fetchCacheKey(repoUrl, parsed, options), async () => {
+        const octokit = createOctokit(repoUrl, options);
         const data = await octokit.paginate(octokit.repos.listTags, { owner: parsed.Owner, repo: parsed.Repo, per_page: 100 });
         return data.map(t => t.name);
     });
@@ -1521,18 +1521,18 @@ export async function ValidateGitHubTag(
 
     // Multi-app repo: scoped tag `<prefix>@<version>`; single-app repo: `v<version>`.
     const tag = (await FindVersionTagName(repoUrl, options, version, subpath ?? parsed.Subpath, appName))
-        ?? ResolveRef(version, subpath ?? parsed.Subpath);
+        ?? resolveRef(version, subpath ?? parsed.Subpath);
 
     try {
-        await CreateOctokit(repoUrl, options).git.getRef({ owner: parsed.Owner, repo: parsed.Repo, ref: `tags/${tag}` });
+        await createOctokit(repoUrl, options).git.getRef({ owner: parsed.Owner, repo: parsed.Repo, ref: `tags/${tag}` });
         return { Exists: true };
     }
     catch (error: unknown) {
-        if (OctokitStatus(error) === 404) {
+        if (octokitStatus(error) === 404) {
             // A 404 here may be the tag OR the whole repository — DescribeNotFound tells them apart.
             return {
                 Exists: false,
-                ErrorMessage: await DescribeNotFound(repoUrl, parsed, options, () =>
+                ErrorMessage: await describeNotFound(repoUrl, parsed, options, () =>
                     `Tag '${tag}' not found in ${parsed.Owner}/${parsed.Repo}. Available versions can be checked at https://github.com/${parsed.Owner}/${parsed.Repo}/tags`),
             };
         }
@@ -1570,7 +1570,7 @@ export async function ValidateGitHubRef(
         return { Exists: false, RepoReadable: false, ErrorMessage: `Invalid git ref: '${ref}'` };
     }
 
-    const octokit = CreateOctokit(repoUrl, options);
+    const octokit = createOctokit(repoUrl, options);
     const hasGetBranch = typeof octokit.repos.getBranch === 'function';
 
     // 1. Check branch first (most common case: `--ref next`, `--ref feat/foo`)
@@ -1583,17 +1583,17 @@ export async function ValidateGitHubRef(
         return { Exists: true, CommitSha: headRes.data?.object?.sha };
     }
     catch (error: unknown) {
-        ThrowIfRateLimitedOrForbidden(error, `validating ref '${trimmedRef}'`);
-        if (OctokitStatus(error) !== 404) {
+        throwIfRateLimitedOrForbidden(error, `validating ref '${trimmedRef}'`);
+        if (octokitStatus(error) !== 404) {
             const message = error instanceof Error ? error.message : String(error);
             return { Exists: false, RepoReadable: false, ErrorMessage: `Failed to validate ref '${trimmedRef}': ${message}` };
         }
     }
 
     // 2. Disambiguate 404: private/missing repo vs. ref absent in a readable repo
-    const visibility = await ProbeRepoVisibility(repoUrl, parsed, options);
+    const visibility = await probeRepoVisibility(repoUrl, parsed, options);
     if (visibility.State === 'NotReadable') {
-        return { Exists: false, RepoReadable: false, ErrorMessage: UnreadableRepoMessage(repoUrl, parsed, options) };
+        return { Exists: false, RepoReadable: false, ErrorMessage: unreadableRepoMessage(repoUrl, parsed, options) };
     }
     if (visibility.State === 'Undetermined') {
         return {
@@ -1611,8 +1611,8 @@ export async function ValidateGitHubRef(
         return { Exists: true, CommitSha: tagRes.data?.object?.sha };
     }
     catch (error: unknown) {
-        ThrowIfRateLimitedOrForbidden(error, `validating tag ref '${trimmedRef}'`);
-        if (OctokitStatus(error) !== 404) {
+        throwIfRateLimitedOrForbidden(error, `validating tag ref '${trimmedRef}'`);
+        if (octokitStatus(error) !== 404) {
             const message = error instanceof Error ? error.message : String(error);
             return { Exists: false, RepoReadable: true, ErrorMessage: `Failed to validate ref '${trimmedRef}': ${message}` };
         }
@@ -1627,8 +1627,8 @@ export async function ValidateGitHubRef(
             return { Exists: true, CommitSha: commitRes.data?.sha };
         }
         catch (error: unknown) {
-            ThrowIfRateLimitedOrForbidden(error, `validating commit ref '${trimmedRef}'`);
-            const status = OctokitStatus(error);
+            throwIfRateLimitedOrForbidden(error, `validating commit ref '${trimmedRef}'`);
+            const status = octokitStatus(error);
             if (status !== 404 && status !== 422) {
                 const message = error instanceof Error ? error.message : String(error);
                 return { Exists: false, RepoReadable: true, ErrorMessage: `Failed to validate commit ref '${trimmedRef}': ${message}` };
@@ -1662,7 +1662,7 @@ export async function ValidateGitHubRef(
  * `semver` is already a dependency of this package and already imported by
  * `install/install-orchestrator.ts`, which uses this same `valid()`-filter-then-compare shape.
  */
-function SemverCore(tagName: string): string | null {
+function semverCore(tagName: string): string | null {
     return semver.valid(tagName, { loose: false }) ?? semver.valid(tagName.replace(/^v/, ''));
 }
 
@@ -1670,10 +1670,10 @@ function SemverCore(tagName: string): string | null {
  * True when a version string carries a prerelease suffix (e.g. `1.2.0-beta.1`).
  *
  * Total by construction: an unparseable string has no prerelease, so it is not one. `semver.compare`
- * throws on invalid input, which is why every sort in this module filters through {@link SemverCore}
+ * throws on invalid input, which is why every sort in this module filters through {@link semverCore}
  * first rather than relying on the comparator to be forgiving.
  */
 export function IsPrereleaseVersion(version: string): boolean {
-    const core = SemverCore(version);
+    const core = semverCore(version);
     return core !== null && semver.prerelease(core) !== null;
 }

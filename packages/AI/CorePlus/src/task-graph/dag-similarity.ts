@@ -18,6 +18,7 @@ import {
 } from './task-graph-spec';
 
 /** Options controlling how node signatures and topological hashes are computed. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DAGFingerprintOptions {
     /**
      * Number of Weisfeiler-Lehman (WL) bidirectional message-passing iterations.
@@ -63,6 +64,7 @@ export interface DAGFingerprint {
 }
 
 /** Weights for combining component similarity metrics into an overall score in [0, 1]. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DAGSimilarityWeights {
     readonly operatorWeight?: number;
     readonly directEdgeWeight?: number;
@@ -162,6 +164,7 @@ export interface WorkflowClusterFinding {
 }
 
 /** Thresholds for clustering ad-hoc task graphs and identifying promotion candidates. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromotionDiscoveryOptions {
     /** Minimum pairwise similarity to group two executed graphs into the same cluster. Default 0.75. */
     readonly clusterSimilarityThreshold?: number;

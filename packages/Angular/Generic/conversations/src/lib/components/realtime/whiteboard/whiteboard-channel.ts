@@ -386,6 +386,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
    * session). Default `'full'`. A host app lowers it by subclassing the channel and registering the
    * subclass under `'RealtimeWhiteboardChannel'` (or via `HostChannels[].Create`).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get MaxWidgetAccess(): WhiteboardWidgetAccess {
     return 'full';
   }
@@ -395,6 +396,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
    * e.g. `'off'` while an assessment is open). Default: the lower of {@link MaxWidgetAccess} and
    * the session's `widgetAccess` config. A call it does not allow returns `access_denied`.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveWidgetAccess(): WhiteboardWidgetAccess {
     return MinWhiteboardWidgetAccess(this.MaxWidgetAccess, this.config.WidgetAccess);
   }
@@ -403,6 +405,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
    * Last-moment veto of one widget command that access already allows: return the refusal text the
    * model should see (the call returns `vetoed` with it) or `null` to let it through. Default allows all.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnBeforeWidgetCommand(_command: WhiteboardChannelWidgetCommand): string | null {
     return null;
   }
@@ -535,6 +538,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
    * widget holds state, a sibling `widgetStates` key. Old readers ignore the unknown key; LiveKit
    * sync and Save-to-artifact keep plain {@link WhiteboardState.ToJSON}.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildSavePayload(): string {
     const boardJson = this.State.ToJSON();
     if (!this.config.PersistWidgetState) {

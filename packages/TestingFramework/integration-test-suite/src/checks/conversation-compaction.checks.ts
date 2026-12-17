@@ -62,7 +62,7 @@ function requireFixture(ctx: IntegrationCheckContext): ConversationCompactionFix
  * Creates a conversation + N detail rows through the real entity save path (spCreate +
  * the Sequence trigger) and records them on the accumulator for teardown.
  */
-async function CreateConversationFixture(
+async function createConversationFixture(
     ctx: IntegrationCheckContext,
     messages: Array<{ role: 'User' | 'AI'; text: string; sessionId?: string }>
 ): Promise<{ Conversation: MJConversationEntity; Details: MJConversationDetailEntity[] }> {
@@ -96,7 +96,7 @@ async function CreateConversationFixture(
 }
 
 /** Creates a real (tagged) AI Agent Run row referencing an existing agent. */
-async function CreateAgentRunFixture(ctx: IntegrationCheckContext, conversationId?: string): Promise<MJAIAgentRunEntityExtended> {
+async function createAgentRunFixture(ctx: IntegrationCheckContext, conversationId?: string): Promise<MJAIAgentRunEntityExtended> {
     const fixture = requireFixture(ctx);
     const anyAgent = await new RunView().RunView<{ ID: string }>({
         EntityName: 'MJ: AI Agents', Fields: ['ID'], MaxRows: 1, ResultType: 'simple',
@@ -134,7 +134,7 @@ interface BaseAgentStepInternals {
  * A settled (AwaitingFeedback) run for `agentId` whose reply row is `replyDetailId`, with one
  * completed Tool step whose OutputData carries `marker`.
  */
-async function CreateSettledToolRun(
+async function createSettledToolRun(
     ctx: IntegrationCheckContext,
     conversationId: string,
     agentId: string,
@@ -142,7 +142,7 @@ async function CreateSettledToolRun(
     marker: string
 ): Promise<void> {
     const fixture = requireFixture(ctx);
-    const run = await CreateAgentRunFixture(ctx, conversationId);
+    const run = await createAgentRunFixture(ctx, conversationId);
     const step = await ctx.Provider.GetEntityObject<MJAIAgentRunStepEntityExtended>('MJ: AI Agent Run Steps', ctx.User);
     step.AgentRunID = run.ID;
     step.StepNumber = 1;
@@ -159,7 +159,7 @@ async function CreateSettledToolRun(
 }
 
 /** The carry-forward loader's DB fallback on one path: the cache is cleared first. */
-async function LoadPriorTurnFromDb(
+async function loadPriorTurnFromDb(
     internals: BaseAgentStepInternals,
     params: Record<string, unknown>,
     branches: ConversationBranchRow[]
@@ -170,11 +170,11 @@ async function LoadPriorTurnFromDb(
 }
 
 /** True when the loader returned exactly one step and it carries `marker`. */
-function HasOnlyMarker(steps: CarryForwardStepRecord[], marker: string): boolean {
+function hasOnlyMarker(steps: CarryForwardStepRecord[], marker: string): boolean {
     return steps.length === 1 && (steps[0].OutputData || '').includes(`"${marker}"`);
 }
 
-/** A conversation with a trunk and one sibling branch, from {@link CreateBranchedConversationFixture}. */
+/** A conversation with a trunk and one sibling branch, from {@link createBranchedConversationFixture}. */
 interface BranchedConversationFixture {
     ConversationID: string;
     BranchID: string;
@@ -190,12 +190,12 @@ interface BranchedConversationFixture {
  * Trunk rows `<label>-1` (User) and `<label>-2` (AI), and a branch that forks after
  * `<label>-1` and holds `<label>-3` (AI). Every row is recorded on the accumulator for teardown.
  */
-async function CreateBranchedConversationFixture(
+async function createBranchedConversationFixture(
     ctx: IntegrationCheckContext,
     label: string
 ): Promise<BranchedConversationFixture> {
     const fixture = requireFixture(ctx);
-    const entry = await CreateConversationFixture(ctx, [{ role: 'User', text: `${label}-1` }, { role: 'AI', text: `${label}-2` }]);
+    const entry = await createConversationFixture(ctx, [{ role: 'User', text: `${label}-1` }, { role: 'AI', text: `${label}-2` }]);
     const conversationId = entry.Conversation.ID;
 
     const branch = await ctx.Provider.GetEntityObject<MJConversationBranchEntity>('MJ: Conversation Branches', ctx.User);
@@ -231,35 +231,35 @@ async function CreateBranchedConversationFixture(
  * forks after sb-1 and holds sb-3. A run whose reply is sb-3 is not the trunk's prior run, and a
  * NEWER run whose reply is sb-2 (trunk, after the fork) is not B's prior run.
  */
-async function AssertSiblingBranchRunsNotCarried(
+async function assertSiblingBranchRunsNotCarried(
     ctx: IntegrationCheckContext,
     internals: BaseAgentStepInternals,
     agentId: string
 ): Promise<void> {
-    const conv = await CreateBranchedConversationFixture(ctx, 'sb');
+    const conv = await createBranchedConversationFixture(ctx, 'sb');
     const conversationId = conv.ConversationID;
 
     const branches = await ConversationEngine.LoadBranchesFresh(conversationId, ctx.User, ctx.Provider);
     const trunkParams = { conversationId, contextUser: ctx.User, agent: { ID: agentId } };
     const branchParams = { ...trunkParams, ConversationBranchID: conv.BranchID };
 
-    await CreateSettledToolRun(ctx, conversationId, agentId, conv.BranchOnly.ID, 'on-branch');
-    AssertEqual((await LoadPriorTurnFromDb(internals, trunkParams, [])).length, 0,
+    await createSettledToolRun(ctx, conversationId, agentId, conv.BranchOnly.ID, 'on-branch');
+    AssertEqual((await loadPriorTurnFromDb(internals, trunkParams, [])).length, 0,
         'a run whose reply is on a sibling branch is not the trunk prior run');
-    Assert(HasOnlyMarker(await LoadPriorTurnFromDb(internals, branchParams, branches), 'on-branch'),
+    Assert(hasOnlyMarker(await loadPriorTurnFromDb(internals, branchParams, branches), 'on-branch'),
         'the branch finds its own run (control)');
 
-    await CreateSettledToolRun(ctx, conversationId, agentId, conv.TrunkOnly.ID, 'on-trunk');
-    Assert(HasOnlyMarker(await LoadPriorTurnFromDb(internals, branchParams, branches), 'on-branch'),
+    await createSettledToolRun(ctx, conversationId, agentId, conv.TrunkOnly.ID, 'on-trunk');
+    Assert(hasOnlyMarker(await loadPriorTurnFromDb(internals, branchParams, branches), 'on-branch'),
         'a newer trunk run past the fork point is not the branch prior run');
-    Assert(HasOnlyMarker(await LoadPriorTurnFromDb(internals, trunkParams, []), 'on-trunk'),
+    Assert(hasOnlyMarker(await loadPriorTurnFromDb(internals, trunkParams, []), 'on-trunk'),
         'the trunk finds its own run (control)');
     internals._conversationBranches = [];
     PriorTurnToolResultCache.Instance.Clear();
 }
 
 /** First existing row's ID for a reference-only lookup, or fail loudly. */
-async function RequireAnyId(ctx: IntegrationCheckContext, entityName: string): Promise<string> {
+async function requireAnyId(ctx: IntegrationCheckContext, entityName: string): Promise<string> {
     const result = await new RunView().RunView<{ ID: string }>({
         EntityName: entityName, Fields: ['ID'], MaxRows: 1, ResultType: 'simple',
     }, ctx.User);
@@ -273,10 +273,10 @@ async function RequireAnyId(ctx: IntegrationCheckContext, entityName: string): P
  * The FK is enforced, so the session-expansion check cannot fake the stamp — which is the
  * point: the behaviour under test is the engine issuing a SECOND read keyed on that column.
  */
-async function CreateSessionFixture(ctx: IntegrationCheckContext, conversationId: string): Promise<string> {
+async function createSessionFixture(ctx: IntegrationCheckContext, conversationId: string): Promise<string> {
     const fixture = requireFixture(ctx);
     const session = await ctx.Provider.GetEntityObject<MJAIAgentSessionEntity>('MJ: AI Agent Sessions', ctx.User);
-    session.AgentID = await RequireAnyId(ctx, 'MJ: AI Agents');
+    session.AgentID = await requireAnyId(ctx, 'MJ: AI Agents');
     session.UserID = ctx.User.ID;
     session.Status = 'Closed';
     session.ConversationID = conversationId;
@@ -294,25 +294,25 @@ async function CreateSessionFixture(ctx: IntegrationCheckContext, conversationId
  * nothing short of the real chain exercises it — this is precisely the seam unit mocks cannot
  * reach.
  */
-async function AttachArtifactFixture(
+async function attachArtifactFixture(
     ctx: IntegrationCheckContext,
     detailId: string,
     direction: 'Input' | 'Output',
     name: string
 ): Promise<{ ArtifactID: string; VersionID: string }> {
-    const artifactId = await CreateArtifactFixture(ctx, name);
-    const versionId = await CreateArtifactVersionFixture(ctx, artifactId, 1, name);
-    await LinkArtifactVersionFixture(ctx, detailId, versionId, direction);
+    const artifactId = await createArtifactFixture(ctx, name);
+    const versionId = await createArtifactVersionFixture(ctx, artifactId, 1, name);
+    await linkArtifactVersionFixture(ctx, detailId, versionId, direction);
     return { ArtifactID: artifactId, VersionID: versionId };
 }
 
 /** A tagged `MJ: Artifacts` row with no versions; returns its ID. */
-async function CreateArtifactFixture(ctx: IntegrationCheckContext, name: string): Promise<string> {
+async function createArtifactFixture(ctx: IntegrationCheckContext, name: string): Promise<string> {
     const fixture = requireFixture(ctx);
     const artifact = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
     artifact.Name = `${name} ${FIXTURE_TAG}`;
-    artifact.EnvironmentID = await RequireAnyId(ctx, 'MJ: Environments');
-    artifact.TypeID = await RequireAnyId(ctx, 'MJ: Artifact Types');
+    artifact.EnvironmentID = await requireAnyId(ctx, 'MJ: Environments');
+    artifact.TypeID = await requireAnyId(ctx, 'MJ: Artifact Types');
     artifact.UserID = ctx.User.ID;
     artifact.Visibility = 'Always';
     Assert(await artifact.Save(), `artifact fixture save: ${artifact.LatestResult?.CompleteMessage}`);
@@ -321,7 +321,7 @@ async function CreateArtifactFixture(ctx: IntegrationCheckContext, name: string)
 }
 
 /** Version `versionNumber` of an artifact fixture; returns its ID. */
-async function CreateArtifactVersionFixture(
+async function createArtifactVersionFixture(
     ctx: IntegrationCheckContext,
     artifactId: string,
     versionNumber: number,
@@ -340,7 +340,7 @@ async function CreateArtifactVersionFixture(
 }
 
 /** Links a detail to an artifact version through `MJ: Conversation Detail Artifacts`. */
-async function LinkArtifactVersionFixture(
+async function linkArtifactVersionFixture(
     ctx: IntegrationCheckContext,
     detailId: string,
     versionId: string,
@@ -358,7 +358,7 @@ async function LinkArtifactVersionFixture(
 }
 
 /** Version numbers that `filter` returns from `MJ: Artifact Versions`, ascending. */
-async function ArtifactVersionNumbers(ctx: IntegrationCheckContext, filter: string): Promise<number[]> {
+async function artifactVersionNumbers(ctx: IntegrationCheckContext, filter: string): Promise<number[]> {
     const result = await new RunView().RunView<{ VersionNumber: number }>({
         EntityName: 'MJ: Artifact Versions',
         ExtraFilter: filter,
@@ -371,7 +371,7 @@ async function ArtifactVersionNumbers(ctx: IntegrationCheckContext, filter: stri
 }
 
 /** Messages of the pinned rows that `filter` returns from `MJ: Conversation Details`, by Sequence. */
-async function PinnedMessages(ctx: IntegrationCheckContext, filter: string): Promise<string[]> {
+async function pinnedMessages(ctx: IntegrationCheckContext, filter: string): Promise<string[]> {
     const result = await new RunView().RunView<{ Message: string }>({
         EntityName: 'MJ: Conversation Details',
         ExtraFilter: `${filter} AND IsPinned=1`,
@@ -384,7 +384,7 @@ async function PinnedMessages(ctx: IntegrationCheckContext, filter: string): Pro
 }
 
 /** The Message text of the rows a details filter reads, in Sequence order. */
-async function MessagesInScope(ctx: IntegrationCheckContext, filter: string): Promise<string[]> {
+async function messagesInScope(ctx: IntegrationCheckContext, filter: string): Promise<string[]> {
     const result = await new RunView().RunView<{ Message: string }>({
         EntityName: 'MJ: Conversation Details',
         ExtraFilter: filter,
@@ -397,7 +397,7 @@ async function MessagesInScope(ctx: IntegrationCheckContext, filter: string): Pr
 }
 
 /** Saves a fork of a conversation, started by the context user. Not recorded for teardown; the caller decides. */
-async function SaveForkFixture(
+async function saveForkFixture(
     ctx: IntegrationCheckContext,
     conversationId: string,
     parentBranchId: string | null,
@@ -415,7 +415,7 @@ async function SaveForkFixture(
 }
 
 /** Saves one visible row in a fork (null is Main), as the composer or an agent reply does. Not recorded for teardown. */
-async function SaveDetailFixture(
+async function saveDetailFixture(
     ctx: IntegrationCheckContext,
     conversationId: string,
     branchId: string | null,
@@ -439,7 +439,7 @@ async function SaveDetailFixture(
 }
 
 /** Sequential `mN` messages, for the paging checks. */
-function PlainMessages(count: number): Array<{ role: 'User' | 'AI'; text: string }> {
+function plainMessages(count: number): Array<{ role: 'User' | 'AI'; text: string }> {
     return Array.from({ length: count }, (_, i) => ({
         role: (i % 2 === 0 ? 'User' : 'AI') as 'User' | 'AI',
         text: `w${i + 1}`,
@@ -452,7 +452,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Id: 'conversation-compaction.CC1',
         Name: 'CC1: trigger assigns per-conversation monotonic Sequence via real spCreate',
         Fn: async (ctx): Promise<void> => {
-            const entry = await CreateConversationFixture(ctx, [
+            const entry = await createConversationFixture(ctx, [
                 { role: 'User', text: 'm1' },
                 { role: 'AI', text: 'm2' },
                 { role: 'User', text: 'm3' },
@@ -565,7 +565,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Id: 'conversation-compaction.CC8',
         Name: 'CC8: second conversation is independently sequenced and windowed',
         Fn: async (ctx): Promise<void> => {
-            const entry = await CreateConversationFixture(ctx, [
+            const entry = await createConversationFixture(ctx, [
                 { role: 'User', text: 'other-1' },
                 { role: 'AI', text: 'other-2' },
             ]);
@@ -579,7 +579,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Name: 'CC9: completed-at-creation step persists via a SINGLE INSERT (real spCreate, no UPDATE round trip)',
         Fn: async (ctx): Promise<void> => {
             const fixture = requireFixture(ctx);
-            const run = await CreateAgentRunFixture(ctx);
+            const run = await createAgentRunFixture(ctx);
             const agent = new BaseAgent();
             const internals = agent as unknown as BaseAgentStepInternals;
             internals._activeProvider = ctx.Provider;
@@ -616,8 +616,8 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Name: 'CC10: carry-forward loader — DB fallback on cache miss, cache precedence on hit, agent- and branch-scoped provenance',
         Fn: async (ctx): Promise<void> => {
             const fixture = requireFixture(ctx);
-            const entry = await CreateConversationFixture(ctx, [{ role: 'User', text: 'cf-1' }]);
-            const run = await CreateAgentRunFixture(ctx, entry.Conversation.ID);
+            const entry = await createConversationFixture(ctx, [{ role: 'User', text: 'cf-1' }]);
+            const run = await createAgentRunFixture(ctx, entry.Conversation.ID);
             const agentId = run.AgentID;
 
             // A real completed Tool step on the prior run (direct entity save — the DB-side shape).
@@ -676,14 +676,14 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             PriorTurnToolResultCache.Instance.Clear();
 
             // Branch provenance: a run on a sibling branch is never carried forward.
-            await AssertSiblingBranchRunsNotCarried(ctx, internals, agentId);
+            await assertSiblingBranchRunsNotCarried(ctx, internals, agentId);
         }
     },
     {
         Id: 'conversation-compaction.CC11',
         Name: 'CC11: AssembleContextWindow parity — fresh RunView rows AND the production loader fold identically to the engine window',
         Fn: async (ctx): Promise<void> => {
-            const entry = await CreateConversationFixture(ctx, [
+            const entry = await createConversationFixture(ctx, [
                 { role: 'User', text: 'p1' },
                 { role: 'AI', text: 'p2' },
                 { role: 'User', text: 'p3' },
@@ -749,7 +749,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             // conversation — the one case the sequential CC1 fixture never exercises. A regression
             // (lost lock hints, MAX moved outside the trigger) shows up here as duplicate or
             // gapped Sequence values.
-            const entry = await CreateConversationFixture(ctx, [{ role: 'User', text: 'seed' }]);
+            const entry = await createConversationFixture(ctx, [{ role: 'User', text: 'seed' }]);
             const saves = await Promise.all([1, 2, 3, 4].map(async n => {
                 const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
                 detail.ConversationID = entry.Conversation.ID;
@@ -773,7 +773,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Name: 'CC13: LoadDetailWindow — newest page, chronological, real trigger Sequence bounds',
         Fn: async (ctx): Promise<void> => {
             // Its own 12-row conversation: CC1's fixture is 3 rows and is mutated by CC4-CC7.
-            const entry = await CreateConversationFixture(ctx, PlainMessages(12));
+            const entry = await createConversationFixture(ctx, plainMessages(12));
             const window = await ConversationEngine.Instance.LoadDetailWindow(
                 { ConversationID: entry.Conversation.ID, PageSize: 4, RawOverread: 4 }, ctx.User
             );
@@ -814,7 +814,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             // The highest-consequence invariant in the windowing work, proven against a live
             // engine rather than a mock: GetAgentContextWindow reads _detailCache as COMPLETE
             // history, so a partial entry there starves the agent silently and with no error.
-            const entry = await CreateConversationFixture(ctx, PlainMessages(6));
+            const entry = await createConversationFixture(ctx, plainMessages(6));
             Assert(!ConversationEngine.Instance.HasCachedDetails(entry.Conversation.ID), 'cache cold before the window read');
 
             await ConversationEngine.Instance.LoadDetailWindow(
@@ -834,9 +834,9 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             // Rows 5-7 share one session. A newest-4 read lands on w7 as its oldest row, which
             // is session-stamped — the engine must issue a second, session-keyed read for w5-w6
             // or the card renders from a partial row set AND repeats on the next older page.
-            const conversationId = (await CreateConversationFixture(ctx, [{ role: 'User', text: 'seed' }]))
+            const conversationId = (await createConversationFixture(ctx, [{ role: 'User', text: 'seed' }]))
                 .Conversation.ID;
-            const sessionId = await CreateSessionFixture(ctx, conversationId);
+            const sessionId = await createSessionFixture(ctx, conversationId);
             const fixture = requireFixture(ctx);
             const entry = fixture.Conversations[fixture.Conversations.length - 1];
 
@@ -871,12 +871,12 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Id: 'conversation-compaction.CC17',
         Name: 'CC17: artifact rebuild joins junction → version → artifact for the window rows',
         Fn: async (ctx): Promise<void> => {
-            const entry = await CreateConversationFixture(ctx, [
+            const entry = await createConversationFixture(ctx, [
                 { role: 'User', text: 'ask' },
                 { role: 'AI', text: 'answer with artifact' },
             ]);
             const target = entry.Details[1];
-            const created = await AttachArtifactFixture(ctx, target.ID, 'Output', 'Window probe artifact');
+            const created = await attachArtifactFixture(ctx, target.ID, 'Output', 'Window probe artifact');
 
             const window = await ConversationEngine.Instance.LoadDetailWindow(
                 { ConversationID: entry.Conversation.ID }, ctx.User
@@ -899,10 +899,10 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             // Mirrors GetConversationComplete: inputs are what the user handed the agent and
             // are not rendered as result cards. Dropping the filter would double every card on
             // a detail that both consumed and produced an artifact.
-            const entry = await CreateConversationFixture(ctx, [{ role: 'AI', text: 'both directions' }]);
+            const entry = await createConversationFixture(ctx, [{ role: 'AI', text: 'both directions' }]);
             const target = entry.Details[0];
-            await AttachArtifactFixture(ctx, target.ID, 'Output', 'Kept output');
-            await AttachArtifactFixture(ctx, target.ID, 'Input', 'Excluded input');
+            await attachArtifactFixture(ctx, target.ID, 'Output', 'Kept output');
+            await attachArtifactFixture(ctx, target.ID, 'Input', 'Excluded input');
 
             const window = await ConversationEngine.Instance.LoadDetailWindow(
                 { ConversationID: entry.Conversation.ID }, ctx.User
@@ -920,23 +920,23 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             // v1 is linked (Output) from the trunk row after the fork, v2 (Input) from the
             // branch row, and v3 from no message. A version is visible on a path when a message
             // on that path links it, in either direction, or when no message links it.
-            const conv = await CreateBranchedConversationFixture(ctx, 'av');
-            const artifactId = await CreateArtifactFixture(ctx, 'Scoped history');
-            const onTrunk = await CreateArtifactVersionFixture(ctx, artifactId, 1, 'Scoped history');
-            const onBranch = await CreateArtifactVersionFixture(ctx, artifactId, 2, 'Scoped history');
-            await CreateArtifactVersionFixture(ctx, artifactId, 3, 'Scoped history');
-            await LinkArtifactVersionFixture(ctx, conv.TrunkOnly.ID, onTrunk, 'Output');
-            await LinkArtifactVersionFixture(ctx, conv.BranchOnly.ID, onBranch, 'Input');
+            const conv = await createBranchedConversationFixture(ctx, 'av');
+            const artifactId = await createArtifactFixture(ctx, 'Scoped history');
+            const onTrunk = await createArtifactVersionFixture(ctx, artifactId, 1, 'Scoped history');
+            const onBranch = await createArtifactVersionFixture(ctx, artifactId, 2, 'Scoped history');
+            await createArtifactVersionFixture(ctx, artifactId, 3, 'Scoped history');
+            await linkArtifactVersionFixture(ctx, conv.TrunkOnly.ID, onTrunk, 'Output');
+            await linkArtifactVersionFixture(ctx, conv.BranchOnly.ID, onBranch, 'Input');
 
             const trunkScope = ConversationEngine.TrunkScope(conv.ConversationID);
             const branchScope = await ConversationEngine.LoadScope(conv.ConversationID, conv.BranchID, ctx.User, ctx.Provider);
 
             // conversation-scope: artifact-wide control read, no conversation path applies
-            const all = await ArtifactVersionNumbers(ctx, `ArtifactID='${artifactId}'`);
+            const all = await artifactVersionNumbers(ctx, `ArtifactID='${artifactId}'`);
             AssertEqual(all.join(','), '1,2,3', 'control: the artifact has three versions');
-            AssertEqual((await ArtifactVersionNumbers(ctx, ConversationEngine.ArtifactVersionScopeFilter(trunkScope, artifactId))).join(','),
+            AssertEqual((await artifactVersionNumbers(ctx, ConversationEngine.ArtifactVersionScopeFilter(trunkScope, artifactId))).join(','),
                 '1,3', 'the trunk sees its Output-linked version and the unlinked one');
-            AssertEqual((await ArtifactVersionNumbers(ctx, ConversationEngine.ArtifactVersionScopeFilter(branchScope, artifactId))).join(','),
+            AssertEqual((await artifactVersionNumbers(ctx, ConversationEngine.ArtifactVersionScopeFilter(branchScope, artifactId))).join(','),
                 '2,3', 'the branch sees its Input-linked version and the unlinked one');
         }
     },
@@ -945,7 +945,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Name: 'CC20: ScopeFilter — a pinned-row read on each path returns only the pins on that path',
         Fn: async (ctx): Promise<void> => {
             // One pin per path, plus the row at the fork point, which is on both paths.
-            const conv = await CreateBranchedConversationFixture(ctx, 'pin');
+            const conv = await createBranchedConversationFixture(ctx, 'pin');
             for (const row of [conv.BeforeFork, conv.TrunkOnly, conv.BranchOnly]) {
                 row.IsPinned = true;
                 Assert(await row.Save(), `pin save: ${row.LatestResult?.CompleteMessage}`);
@@ -955,11 +955,11 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             const branchScope = await ConversationEngine.LoadScope(conv.ConversationID, conv.BranchID, ctx.User, ctx.Provider);
 
             // conversation-scope: whole-conversation control read across every path
-            const all = await PinnedMessages(ctx, `ConversationID='${conv.ConversationID}'`);
+            const all = await pinnedMessages(ctx, `ConversationID='${conv.ConversationID}'`);
             AssertEqual(all.join(','), 'pin-1,pin-2,pin-3', 'control: three pinned rows across both paths');
-            AssertEqual((await PinnedMessages(ctx, ConversationEngine.ScopeFilter(trunkScope))).join(','),
+            AssertEqual((await pinnedMessages(ctx, ConversationEngine.ScopeFilter(trunkScope))).join(','),
                 'pin-1,pin-2', 'the trunk reads its own pins and not the branch pin');
-            AssertEqual((await PinnedMessages(ctx, ConversationEngine.ScopeFilter(branchScope))).join(','),
+            AssertEqual((await pinnedMessages(ctx, ConversationEngine.ScopeFilter(branchScope))).join(','),
                 'pin-1,pin-3', 'the branch reads the fork-point pin and its own pin, not the trunk pin after the fork');
         }
     },
@@ -968,23 +968,23 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Name: "CC21: a user reply and an AI reply saved with the fork's BranchID are in the fork's scope and the summary; Main is unchanged; a branch of another conversation is refused",
         Fn: async (ctx): Promise<void> => {
             const fixture = requireFixture(ctx);
-            const entry = await CreateConversationFixture(ctx, [{ role: 'User', text: 'th-1' }, { role: 'AI', text: 'th-2' }]);
+            const entry = await createConversationFixture(ctx, [{ role: 'User', text: 'th-1' }, { role: 'AI', text: 'th-2' }]);
             const conversationId = entry.Conversation.ID;
             const mainFilter = ConversationEngine.ScopeFilter(ConversationEngine.TrunkScope(conversationId));
-            AssertEqual((await MessagesInScope(ctx, mainFilter)).join(','), 'th-1,th-2', 'Main holds its two rows');
+            AssertEqual((await messagesInScope(ctx, mainFilter)).join(','), 'th-1,th-2', 'Main holds its two rows');
 
-            const fork = await SaveForkFixture(ctx, conversationId, null, entry.Details[0].Sequence, 'Fork');
+            const fork = await saveForkFixture(ctx, conversationId, null, entry.Details[0].Sequence, 'Fork');
             fixture.WindowRoots.push(fork);   // after its details, before its conversation
             // Both rows are saved directly with the fork's BranchID; no agent runs here. That agent-written
             // rows take the turn's BranchID is covered by unit tests: packages/AI/Agents/src/__tests__/agent-runner-run-branch.test.ts,
             // packages/MJServer/src/__tests__/TaskGraphContinuationDeliverer.test.ts and
             // packages/MJServer/src/__tests__/RealtimeClientSessionResolver.test.ts.
-            entry.Details.push(await SaveDetailFixture(ctx, conversationId, fork.ID, 'User', 'th-3'));
-            entry.Details.push(await SaveDetailFixture(ctx, conversationId, fork.ID, 'AI', 'th-4'));
+            entry.Details.push(await saveDetailFixture(ctx, conversationId, fork.ID, 'User', 'th-3'));
+            entry.Details.push(await saveDetailFixture(ctx, conversationId, fork.ID, 'AI', 'th-4'));
 
-            AssertEqual((await MessagesInScope(ctx, mainFilter)).join(','), 'th-1,th-2', 'Main is unchanged by the two rows saved in the fork');
+            AssertEqual((await messagesInScope(ctx, mainFilter)).join(','), 'th-1,th-2', 'Main is unchanged by the two rows saved in the fork');
             const forkScope = await ConversationEngine.LoadScope(conversationId, fork.ID, ctx.User, ctx.Provider);
-            AssertEqual((await MessagesInScope(ctx, ConversationEngine.ScopeFilter(forkScope))).join(','), 'th-1,th-3,th-4',
+            AssertEqual((await messagesInScope(ctx, ConversationEngine.ScopeFilter(forkScope))).join(','), 'th-1,th-3,th-4',
                 'the fork reads its anchor and the user row and AI row saved in it');
 
             const summaries = await ConversationEngine.LoadForkSummaries(conversationId, ctx.User, ctx.Provider);
@@ -993,7 +993,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             AssertEqual(summaries[0].PlacementDetailID, entry.Details[0].ID, 'the chip sits under the anchor');
             AssertEqual(summaries[0].DisplayName, 'th-3', 'an unnamed fork is named by its first message');
 
-            const other = await CreateConversationFixture(ctx, [{ role: 'User', text: 'other-1' }]);
+            const other = await createConversationFixture(ctx, [{ role: 'User', text: 'other-1' }]);
             const stray = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
             stray.ConversationID = other.Conversation.ID;
             stray.BranchID = fork.ID;
@@ -1010,15 +1010,15 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Name: 'CC22: soft-deleting a conversation with nested forks keeps its forks and messages stored, hides the conversation from reads, and restores cleanly',
         Fn: async (ctx): Promise<void> => {
             const fixture = requireFixture(ctx);
-            const entry = await CreateConversationFixture(ctx, [{ role: 'User', text: 'nd-1' }, { role: 'AI', text: 'nd-2' }]);
+            const entry = await createConversationFixture(ctx, [{ role: 'User', text: 'nd-1' }, { role: 'AI', text: 'nd-2' }]);
             const conversationId = entry.Conversation.ID;
-            const outer = await SaveForkFixture(ctx, conversationId, null, entry.Details[0].Sequence, 'Fork');
+            const outer = await saveForkFixture(ctx, conversationId, null, entry.Details[0].Sequence, 'Fork');
             const outerRows = [
-                await SaveDetailFixture(ctx, conversationId, outer.ID, 'User', 'nd-3'),
-                await SaveDetailFixture(ctx, conversationId, outer.ID, 'AI', 'nd-4'),
+                await saveDetailFixture(ctx, conversationId, outer.ID, 'User', 'nd-3'),
+                await saveDetailFixture(ctx, conversationId, outer.ID, 'AI', 'nd-4'),
             ];
-            const nested = await SaveForkFixture(ctx, conversationId, outer.ID, outerRows[1].Sequence, 'Fork');
-            const nestedRows = [await SaveDetailFixture(ctx, conversationId, nested.ID, 'User', 'nd-5')];
+            const nested = await saveForkFixture(ctx, conversationId, outer.ID, outerRows[1].Sequence, 'Fork');
+            const nestedRows = [await saveDetailFixture(ctx, conversationId, nested.ID, 'User', 'nd-5')];
             entry.Details.push(...outerRows, ...nestedRows);
             fixture.WindowRoots.push(outer, nested); // reverse order on teardown deletes nested fork before outer fork
 
@@ -1087,7 +1087,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
         Id: 'conversation-compaction.CC23',
         Name: 'CC23: a replaced answer is kept and hidden, and is left out of the chat window and of every agent context window',
         Fn: async (ctx): Promise<void> => {
-            const entry = await CreateConversationFixture(ctx, [
+            const entry = await createConversationFixture(ctx, [
                 { role: 'User', text: 'rp-1' }, { role: 'AI', text: 'rp-2' }, { role: 'User', text: 'rp-3' }, { role: 'AI', text: 'rp-4' },
             ]);
             const conversationId = entry.Conversation.ID;
@@ -1096,7 +1096,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             replaced.HiddenToUser = true;
             replaced.ReplacedAt = new Date();
             Assert(await replaced.Save(), `replace save: ${replaced.LatestResult?.CompleteMessage}`);
-            entry.Details.push(await SaveDetailFixture(ctx, conversationId, null, 'AI', 'rp-5'));
+            entry.Details.push(await saveDetailFixture(ctx, conversationId, null, 'AI', 'rp-5'));
 
             const reloaded = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
             Assert(await reloaded.Load(replaced.ID), 'the replaced answer is kept');
@@ -1112,9 +1112,9 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             const page = await ConversationEngine.Instance.LoadDetailWindow({ ConversationID: conversationId }, ctx.User);
             AssertEqual(page.Details.map(d => d.Message).join(','), live, 'the chat window leaves it out');
             const trunk = ConversationEngine.ScopeFilter(ConversationEngine.TrunkScope(conversationId));
-            AssertEqual((await MessagesInScope(ctx, ConversationEngine.LiveRowsFilter(trunk))).join(','), live, 'a live-rows read leaves it out');
+            AssertEqual((await messagesInScope(ctx, ConversationEngine.LiveRowsFilter(trunk))).join(','), live, 'a live-rows read leaves it out');
             // conversation-scope: control read of every stored row on Main
-            AssertEqual((await MessagesInScope(ctx, trunk)).join(','), 'rp-1,rp-2,rp-3,rp-4,rp-5', 'control: the replaced row is still stored');
+            AssertEqual((await messagesInScope(ctx, trunk)).join(','), 'rp-1,rp-2,rp-3,rp-4,rp-5', 'control: the replaced row is still stored');
         }
     }
 ];

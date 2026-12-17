@@ -364,7 +364,7 @@ function numberOrNull(value: unknown): number | null {
 }
 
 /** Loads the prompt a reference names, by ID when it has one, otherwise by name. */
-async function LoadPrompt(provider: unknown, user: unknown, ref: RubricPromptRef): Promise<MJAIPromptEntity> {
+async function loadPrompt(provider: unknown, user: unknown, ref: RubricPromptRef): Promise<MJAIPromptEntity> {
     const filter = ref.ID ? `ID='${EscapeSQLString(ref.ID)}'` : `Name='${EscapeSQLString(ref.Name ?? '')}'`;
     if (!ref.ID && !ref.Name) throw new Error('A prompt ID or name is required.');
     const found = await RunView.FromMetadataProvider(provider as never).RunView<MJAIPromptEntity>({
@@ -394,7 +394,7 @@ async function LoadPrompt(provider: unknown, user: unknown, ref: RubricPromptRef
 export function ProviderPromptService(provider: unknown, user: unknown, executionScope?: AIPromptExecutionScope): RubricPromptService {
     return {
         async Run(input) {
-            const params = await EvaluatorPromptParams(provider, user, input, executionScope);
+            const params = await evaluatorPromptParams(provider, user, input, executionScope);
             params.templateMessageRole = 'system';
             params.conversationMessages = [{ role: 'user', content: input.Subject }];
             if (input.ModelID) params.override = { modelId: input.ModelID };
@@ -407,36 +407,36 @@ export function ProviderPromptService(provider: unknown, user: unknown, executio
         },
         async RenderCriteria(input) {
             if (input.Items.length === 0) return [];
-            const prompt = await LoadPrompt(provider, user, input.Prompt);
-            const children = input.Items.map((item, index) => new ChildPromptParam(TemplateParams(prompt, user, item), `criterion${index}`));
-            const rendered = (await new AIPromptRunner().RenderChildPromptTemplates(children, TemplateParams(prompt, user, {}))).renderedTemplates;
-            return input.Items.map((_item, index) => RenderedOrThrow(rendered, `criterion${index}`, prompt.Name));
+            const prompt = await loadPrompt(provider, user, input.Prompt);
+            const children = input.Items.map((item, index) => new ChildPromptParam(templateParams(prompt, user, item), `criterion${index}`));
+            const rendered = (await new AIPromptRunner().RenderChildPromptTemplates(children, templateParams(prompt, user, {}))).renderedTemplates;
+            return input.Items.map((_item, index) => renderedOrThrow(rendered, `criterion${index}`, prompt.Name));
         },
         async Preview(input) {
-            const parent = await EvaluatorPromptParams(provider, user, input);
+            const parent = await evaluatorPromptParams(provider, user, input);
             const root = new ChildPromptParam(parent, 'evaluator');
-            const rendered = (await new AIPromptRunner().RenderChildPromptTemplates([root], TemplateParams(parent.prompt, user, {}))).renderedTemplates;
-            return RenderedOrThrow(rendered, 'evaluator', parent.prompt.Name);
+            const rendered = (await new AIPromptRunner().RenderChildPromptTemplates([root], templateParams(parent.prompt, user, {}))).renderedTemplates;
+            return renderedOrThrow(rendered, 'evaluator', parent.prompt.Name);
         },
     };
 }
 
 /** The evaluator prompt, its data, and the judge as its one child prompt, ready to render or run. */
-async function EvaluatorPromptParams(provider: unknown, user: unknown, input: Pick<RubricPromptRequest, 'Prompt' | 'Judge' | 'Data'>, executionScope?: AIPromptExecutionScope): Promise<AIPromptParams> {
+async function evaluatorPromptParams(provider: unknown, user: unknown, input: Pick<RubricPromptRequest, 'Prompt' | 'Judge' | 'Data'>, executionScope?: AIPromptExecutionScope): Promise<AIPromptParams> {
     const [parent, judge] = await Promise.all([
-        LoadPrompt(provider, user, input.Prompt),
-        input.Judge ? LoadPrompt(provider, user, input.Judge) : Promise.resolve(null),
+        loadPrompt(provider, user, input.Prompt),
+        input.Judge ? loadPrompt(provider, user, input.Judge) : Promise.resolve(null),
     ]);
-    const params = TemplateParams(parent, user, input.Data);
+    const params = templateParams(parent, user, input.Data);
     // The evaluator runs the model; the judge child only contributes its rendered template.
     if (executionScope) Object.assign(params, PickPromptExecutionScope(executionScope));
     params.contextUser = user as AIPromptParams['contextUser'];
-    if (judge) params.childPrompts = [new ChildPromptParam(TemplateParams(judge, user, input.Data), RUBRIC_JUDGE_PLACEHOLDER)];
+    if (judge) params.childPrompts = [new ChildPromptParam(templateParams(judge, user, input.Data), RUBRIC_JUDGE_PLACEHOLDER)];
     return params;
 }
 
 /** Prompt params that only carry a prompt, its template data, and the user. */
-function TemplateParams(prompt: MJAIPromptEntity, user: unknown, data: RubricPromptData | RubricCriterionTemplateData | Record<string, never>): AIPromptParams {
+function templateParams(prompt: MJAIPromptEntity, user: unknown, data: RubricPromptData | RubricCriterionTemplateData | Record<string, never>): AIPromptParams {
     const params = new AIPromptParams();
     params.prompt = prompt as AIPromptParams['prompt'];
     params.data = { ...data };
@@ -444,7 +444,7 @@ function TemplateParams(prompt: MJAIPromptEntity, user: unknown, data: RubricPro
     return params;
 }
 
-function RenderedOrThrow(rendered: Record<string, string>, placeholder: string, promptName: string): string {
+function renderedOrThrow(rendered: Record<string, string>, placeholder: string, promptName: string): string {
     const text = rendered[placeholder];
     if (text === undefined) throw new Error(`The ${promptName} prompt rendered nothing for ${placeholder}.`);
     return text;
@@ -457,7 +457,7 @@ function RenderedOrThrow(rendered: Record<string, string>, placeholder: string, 
 export function ProviderDecisionService(provider: unknown, user: unknown, executionScope?: AIPromptExecutionScope): RubricDecisionService {
     return {
         async Decide(input) {
-            const prompt = await LoadPrompt(provider, user, input.Prompt);
+            const prompt = await loadPrompt(provider, user, input.Prompt);
             const params = new AIDecisionParams();
             if (executionScope) Object.assign(params, PickPromptExecutionScope(executionScope));
             params.prompt = prompt as AIDecisionParams['prompt'];

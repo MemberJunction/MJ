@@ -25,11 +25,13 @@ import type { ITwilioRestLike, TwilioCreateCallParams, TwilioUpdateCallParams } 
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** The created-call resource the SDK's `calls.create(...)` resolves to (we read only `sid`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioCallInstanceLike {
     sid: string;
 }
 
 /** A single call's context (`client.calls(sid)`) — supports `update(...)` for hangup/transfer/DTMF. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioCallContextLike {
     update(params: Record<string, unknown>): Promise<unknown>;
 }
@@ -38,12 +40,14 @@ export interface TwilioCallContextLike {
  * The `client.calls` surface: callable as `calls(sid)` to address one call AND carrying a
  * `create(...)` method for outbound dial — exactly the dual shape the real `twilio` SDK exposes.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioCallsResourceLike {
     (callSid: string): TwilioCallContextLike;
     create(params: Record<string, unknown>): Promise<TwilioCallInstanceLike>;
 }
 
 /** The subset of a constructed `twilio` REST client we drive. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioRestClientLike {
     calls: TwilioCallsResourceLike;
 }
@@ -52,6 +56,7 @@ export interface TwilioRestClientLike {
  * The `twilio` module's default export: a factory constructing a REST client. Supports both
  * auth forms — `twilio(accountSid, authToken)` and `twilio(apiKeySid, apiKeySecret, { accountSid })`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TwilioModuleFactory = (
     usernameOrAccountSid: string,
     password: string,

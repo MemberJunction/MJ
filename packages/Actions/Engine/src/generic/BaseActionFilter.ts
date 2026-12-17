@@ -21,5 +21,6 @@ export abstract class BaseActionFilter {
      * This method is implemented by the auto-generated sub-class for this filter. In the auto-generated sub-classes for each Action Filter,
      * the CodeGen tool will implement this method and insert into it the logic for the filter.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract InternalRun(params: RunActionParams, filter: MJActionFilterEntity): Promise<boolean>;
 }

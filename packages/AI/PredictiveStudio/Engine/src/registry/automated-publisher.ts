@@ -98,6 +98,7 @@ export class AutomatedPublisher {
    *
    * @throws Error when the run cannot be read
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async EvaluatedModelOf(trainingRunId: string, stopped: StoppedEvaluateOutcome, ctx: GateContext): Promise<EvaluatedModel | null> {
     if (stopped.Kind !== 'refused' || stopped.Refusal.kind !== 'illegal-transition') return null;
     const from = stopped.Refusal.from;
@@ -109,11 +110,13 @@ export class AutomatedPublisher {
    * The run's Evaluate through the gate, as the first step of a publish attempt (`AttemptPurpose: 'publish'`): the gate
    * writes the run-level record of a run with no model row, and the `refusal` record of a model-level refusal (D4-143).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async EvaluateRun(trainingRunId: string, initiator: Actor, ctx: GateContext): Promise<EvaluateOutcome> {
     return this.gate.Evaluate({ trainingRunId, AttemptPurpose: 'publish' }, initiator, ctx);
   }
 
   /** The evaluated model's publish through the gate: purpose `publish`, no sign-off and no reason. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async PublishEvaluated(modelId: string, initiator: Actor, ctx: GateContext): Promise<PublishOutcome> {
     return this.gate.Publish({ modelId, purpose: 'publish', initiator, signOffId: null, reason: null }, ctx);
   }
@@ -124,6 +127,7 @@ export class AutomatedPublisher {
    *
    * @param trainingRunId the evaluated run (a model-level refusal carries no model ID, so its subject is read from the run)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async NotifyStoppedAtEvaluate(trainingRunId: string, result: StoppedEvaluateOutcome, initiator: Actor, ctx: GateContext): Promise<void> {
     await this.notifications.NotifyStoppedAtEvaluate(trainingRunId, result.Refusal, initiator, ctx);
   }

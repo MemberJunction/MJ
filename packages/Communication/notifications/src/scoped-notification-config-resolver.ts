@@ -10,6 +10,7 @@ export type SecondaryScopeValue = string | number | boolean | string[];
  * The engine adds the recipient and the recipient's roles as primary-scope candidates itself, so a caller names only
  * what it knows, usually its application and the notice's origin.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationScope {
   primaryScopeEntityId?: string;
   primaryScopeRecordId?: string;
@@ -47,12 +48,14 @@ export interface ScopedNotificationConfigRow {
 }
 
 /** Who the notice is for, as the resolver needs it: the user and the roles they hold. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationRecipient {
   userId: string;
   roleIds: string[];
 }
 
 /** One channel's answer from the scoped level: a value, or nothing, and whether a locked Deny stands. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopedChannelDecision {
   /** The most specific non-null answer, Deny winning a tie; null when no in-scope row speaks to this channel. */
   value: ChannelAccess;
@@ -60,6 +63,7 @@ export interface ScopedChannelDecision {
   lockedOff: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopedChannelDecisions {
   inApp: ScopedChannelDecision;
   email: ScopedChannelDecision;
@@ -200,6 +204,7 @@ export function CreateScopedNotificationConfigResolver(): ScopedNotificationConf
 }
 
 /** One channel's inputs from every level, in the order the engine resolves them. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChannelLevels {
   /** The type's default for the channel. */
   typeDefault: boolean;

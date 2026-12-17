@@ -9,6 +9,7 @@ import { SecondaryScopeValue } from "@memberjunction/ai-core-plus";
  * The scope a prompt-component resolution runs in. Mirrors the polymorphic scope the agent
  * runtime already carries for memory (PrimaryScopeEntity/Record + SecondaryScopes).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptComponentScope {
     primaryScopeEntityId?: string;
     primaryScopeRecordId?: string;

@@ -202,7 +202,7 @@ class ScriptedAgentDriver extends PredictiveStudioAgentEvalDriver {
     this.SetProvider(db.BuildProvider());
   }
 
-  protected override LookupUserByEmail(email: string): UserInfo | undefined {
+  protected override lookupUserByEmail(email: string): UserInfo | undefined {
     return this.people.ByEmail.get(email);
   }
 
@@ -210,7 +210,7 @@ class ScriptedAgentDriver extends PredictiveStudioAgentEvalDriver {
     return this.people.SystemIDs.has(user.ID);
   }
 
-  protected override get ResumePollIntervalMs(): number {
+  protected override get resumePollIntervalMs(): number {
     return 2;
   }
 

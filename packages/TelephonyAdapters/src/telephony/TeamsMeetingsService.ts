@@ -19,6 +19,7 @@ const TEAMS_PROVIDER_DRIVER = 'TeamsBridge';
 const AGENT_IDENTITY_ENTITY = 'MJ: AI Bridge Agent Identities';
 
 /** Result of starting a Teams meeting bridge session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JoinMeetingResult {
     /** Whether a bridge session was started for the meeting. */
     accepted: boolean;
@@ -29,6 +30,7 @@ export interface JoinMeetingResult {
 }
 
 /** Injectable collaborators (production defaults wired in the constructor; fakes in tests). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TeamsMeetingsServiceDeps {
     engine?: Pick<AIBridgeEngine, 'ProviderByName' | 'ProviderByDriverClass' | 'StartBridgeSession' | 'Config'>;
     sessionFactory?: typeof CreateBridgeRealtimeSession;

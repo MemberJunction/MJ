@@ -93,6 +93,7 @@ export interface ICrossEntityPolicy {
  * Declarative cross-entity policy locking child creates/updates/deletes based on a parent record's status.
  * Configured in `EntityInfo.Settings` (`'CrossEntityPolicies'`) or `IEntityConfiguration.CrossEntityPolicies`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IDeclarativeParentStateLockPolicy {
     kind?: 'ParentStateLock';
     policyKey?: string;

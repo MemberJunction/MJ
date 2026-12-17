@@ -246,7 +246,7 @@ class TestOrchestrator extends PredictiveStudioModelDevAgent {
   protected override async CancelPromptRaisedRequests(): Promise<void> {
     /* no requests in the fake */
   }
-  protected override async CheckReadiness(): Promise<ReadinessResult> {
+  protected override async checkReadiness(): Promise<ReadinessResult> {
     return { Ready: true };
   }
   public Next(params: ExecuteAgentParams, previous: BaseAgentNextStep | null): Promise<BaseAgentNextStep> {

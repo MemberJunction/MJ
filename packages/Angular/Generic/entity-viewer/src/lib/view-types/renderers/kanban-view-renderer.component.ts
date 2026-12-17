@@ -180,7 +180,7 @@ interface KanbanCardPayload {
                         AriaLabel="Kanban settings"
                         [Toggleable]="true"
                         [(Selected)]="ShowSettings"
-                        (click)="Cdr.markForCheck()">
+                        (click)="cdr.markForCheck()">
                         <i class="fa-solid fa-sliders" aria-hidden="true"></i>
                         <span>Configure</span>
                     </button>
@@ -675,7 +675,7 @@ export class KanbanViewRendererComponent
     extends BaseAngularComponent
     implements IViewRenderer<KanbanViewConfig>, OnInit
 {
-    protected readonly Cdr = inject(ChangeDetectorRef);
+    protected readonly cdr = inject(ChangeDetectorRef);
 
     private _entity: EntityInfo | null = null;
     private _records: ViewingRecord[] = [];
@@ -926,13 +926,13 @@ export class KanbanViewRendererComponent
     /** Tracks selected card IDs emitted by `<mj-kanban-board>`. */
     public OnSelectedIDsChange(ids: string[]): void {
         this.SelectedCardIDs = ids;
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
     }
 
     /** Clears current multi-select selection. */
     public ClearSelection(): void {
         this.SelectedCardIDs = [];
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
     }
 
     /** Handles card selection click. */
@@ -954,13 +954,13 @@ export class KanbanViewRendererComponent
     /** Dismisses the error banner after a rolled-back drag. */
     public DismissError(): void {
         this.ErrorBanner = null;
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
     }
 
     /** Toggles the floating Kanban settings popover cleanly under OnPush. */
     public ToggleSettings(): void {
         this.ShowSettings = !this.ShowSettings;
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
     }
 
     /**
@@ -1152,7 +1152,7 @@ export class KanbanViewRendererComponent
             }
             this.activeMoveCount = Math.max(0, this.activeMoveCount - 1);
             this.IsSavingMove = this.activeMoveCount > 0;
-            this.Cdr.markForCheck();
+            this.cdr.markForCheck();
         }
     }
 
@@ -1242,7 +1242,7 @@ export class KanbanViewRendererComponent
 
         this.IsSavingMove = true;
         this.ErrorBanner = null;
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
 
         try {
             const newEntity = await provider.GetEntityObject<BaseEntity>(this._entity.Name, user);
@@ -1267,7 +1267,7 @@ export class KanbanViewRendererComponent
             this.showError(msg);
         } finally {
             this.IsSavingMove = false;
-            this.Cdr.markForCheck();
+            this.cdr.markForCheck();
         }
     }
 
@@ -1288,7 +1288,7 @@ export class KanbanViewRendererComponent
     private showError(message: string): void {
         this.ErrorBanner = message;
         MJNotificationService.Instance?.CreateSimpleNotification(message, 'warning', 4500);
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
     }
 
     private rebuildProjection(): void {
@@ -1305,7 +1305,7 @@ export class KanbanViewRendererComponent
             this.BoardColumns = [];
             this.BoardCards = [];
             this.BoardSwimlanes = [];
-            this.Cdr.markForCheck();
+            this.cdr.markForCheck();
             return;
         }
 
@@ -1368,7 +1368,7 @@ export class KanbanViewRendererComponent
         });
 
         this.BoardCards = this.buildBoardCards(this._entity);
-        this.Cdr.markForCheck();
+        this.cdr.markForCheck();
     }
 
     private resolveCardDisplay(entity: EntityInfo): CardDisplay {

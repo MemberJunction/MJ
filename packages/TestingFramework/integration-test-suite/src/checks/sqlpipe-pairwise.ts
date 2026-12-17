@@ -36,7 +36,7 @@ export interface DimensionValue {
 /** Whether a value pair of two different dimensions must be covered. */
 export type PairFilter = (a: DimensionValue, b: DimensionValue) => boolean;
 
-const EVERY_PAIR: PairFilter = () => true;
+const eVERY_PAIR: PairFilter = () => true;
 
 /** The generated assignments, and the value pairs no valid assignment can hold. */
 export interface PairwiseResult {
@@ -116,7 +116,7 @@ function markCovered(dims: readonly Dimension[], assignment: Assignment, uncover
  * listed in `InfeasiblePairs` with the pairs the predicate rejects outright. With `required`, only
  * the value pairs it accepts are required (and reported).
  */
-export function GeneratePairwise(dims: readonly Dimension[], valid: ValidityPredicate, required: PairFilter = EVERY_PAIR): PairwiseResult {
+export function GeneratePairwise(dims: readonly Dimension[], valid: ValidityPredicate, required: PairFilter = eVERY_PAIR): PairwiseResult {
     const { Pairs: uncovered, Infeasible: infeasible } = allPairs(dims, valid, required);
     const assignments: Assignment[] = [];
     for (const [key, seed] of [...uncovered.entries()]) {

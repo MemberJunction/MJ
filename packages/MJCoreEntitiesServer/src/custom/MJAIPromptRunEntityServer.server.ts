@@ -64,6 +64,7 @@ interface RunAudioPricing {
  * pure function below independent of how the catalog is persisted — and keeps them testable without
  * a loaded engine.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RecordedRunUsage = {
     tokensPrompt: number;
     tokensCacheRead: number;
@@ -79,6 +80,7 @@ export type RecordedRunUsage = {
 };
 
 /** Either the quantities to price, or the reason they cannot be priced. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NormalizeUsageResult =
     | { ok: true; usage: NormalizedUsage }
     | { ok: false; reason: string };
@@ -248,6 +250,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * Determines if we should calculate costs for this run
      * @returns true if costs should be calculated
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ShouldCalculateCost(): boolean {
         // Only calculate if we have a CompletedAt timestamp
         if (!this.CompletedAt) {
@@ -303,6 +306,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * columns already carry cache reads. The input audio line prices only the uncached audio, and only as many audio
      * tokens as actually left the bucket, so a line never bills more than the run recorded.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CalculateAndSetCost(): Promise<void> {
         try {
             // Ensure AI metadata is loaded
@@ -487,6 +491,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * or asynchronous bulk processing jobs) override or set this when batch pricing applies.
      * This is an extension seam (PR1 / #4396) rather than a schema column.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveProcessingType(): 'Realtime' | 'Batch' {
         return 'Realtime';
     }
@@ -505,6 +510,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * refuses to price units recorded against it. Collapsing the two would price seconds as tokens
      * and write a confident zero.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordedUsage(): RecordedRunUsage {
         const usageTypeName = this.UsageTypeID ? AIEngineBase.Instance.UsageTypeName(this.UsageTypeID) : 'Tokens';
         if (usageTypeName === null) {
@@ -532,6 +538,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * the measure BEFORE it can select a cost row, and `RecordedUsage` logs when a `UsageTypeID`
      * fails to resolve — calling it twice would report the same fault twice for one save.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildNormalizedUsage(
         priceCalculator: BasePriceUnitType,
         recorded: RecordedRunUsage = this.RecordedUsage()
@@ -547,6 +554,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
     /**
      * Triggers cost rollup calculation on the parent prompt run
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async TriggerParentCostRollup(): Promise<void> {
         try {
             // Load the parent prompt run using entity's provider
@@ -636,6 +644,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * to maintain consistency. Handles null values by treating them as zero.
      * @protected
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected UpdateTotalCost(): void {
         const descendantCost = this.DescendantCost || 0;
         const cost = this.Cost || 0;

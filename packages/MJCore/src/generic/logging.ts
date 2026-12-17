@@ -14,6 +14,7 @@ export type LogSeverity = 'debug' | 'info' | 'warning' | 'error' | 'critical';
  * Correlation and capture control context propagated across async boundaries
  * (via AsyncLocalStorage on Node.js or flight-recorder state in the browser).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticContext {
     sessionId?: string;
     SessionID?: string;
@@ -50,6 +51,7 @@ export interface IDiagnosticContextProvider {
 /**
  * Structured log entry delivered to registered diagnostic log sinks.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LogEntry {
     ts: number;
     timestamp: string;
@@ -226,6 +228,7 @@ export function LogDebug(...args: any[]): void {
 /**
  * Options for the enhanced LogErrorEx function
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LogErrorOptions {
     /** The error message */
     message: string;
@@ -382,6 +385,7 @@ export function LogError(message: any, logToFileName: string | null = null, ...a
 /**
  * Options for the enhanced LogStatusEx function
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LogStatusOptions {
     /** The message to log */
     message: string;
@@ -652,17 +656,17 @@ export function FormatConsoleMessage(message: string, serverity: SeverityType): 
         case 'Trace':
         case 'Debug':
         case 'Info':
-            return FormatConsoleMessageInternal(ConsoleColor.white, message);
+            return formatConsoleMessageInternal(ConsoleColor.white, message);
         case 'Warning':
-            return FormatConsoleMessageInternal(ConsoleColor.yellow, message);
+            return formatConsoleMessageInternal(ConsoleColor.yellow, message);
         case 'Critical':
-            return FormatConsoleMessageInternal(ConsoleColor.red, message);
+            return formatConsoleMessageInternal(ConsoleColor.red, message);
         default:
             return message;
     }
 }
 
-function FormatConsoleMessageInternal(color: ConsoleColor, message: string) {
+function formatConsoleMessageInternal(color: ConsoleColor, message: string) {
     return `\r\x1b[${GetAnsiColorCode(ConsoleColor.white)}m${message}\x1b[0m`;
 }
 

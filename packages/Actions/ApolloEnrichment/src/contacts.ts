@@ -121,15 +121,15 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
 
         const md = params.Provider ?? Metadata.Provider;
         const entity = md.EntityByName(actionParams.EntityName);
-        if (!entity) return Failure('VALIDATION_ERROR', `Entity '${actionParams.EntityName}' was not found`);
+        if (!entity) return failure('VALIDATION_ERROR', `Entity '${actionParams.EntityName}' was not found`);
 
         let client: ApolloPeopleClient;
         try {
             const resolved = await this.CreateClient(actionParams.CompanyID, params.ContextUser);
-            if (!resolved) return Failure('CONFIGURATION_ERROR', 'Apollo.io API key not found in configuration');
+            if (!resolved) return failure('CONFIGURATION_ERROR', 'Apollo.io API key not found in configuration');
             client = resolved;
         } catch (error) {
-            return Failure('CONFIGURATION_ERROR', MessageOf(error));
+            return failure('CONFIGURATION_ERROR', messageOf(error));
         }
 
         const ctx: ContactRunContext = { Client: client, Md: md, Entity: entity, User: params.ContextUser, Params: actionParams, History: historyMappings, StartedAt: new Date() };
@@ -139,8 +139,8 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         } catch (error) {
             return this.failureFor(error, tally);
         }
-        const summary = Summarize(tally);
-        if (tally.GroupFailures > 0 || tally.SaveFailures > 0) return Failure('FAILED', `ApolloContactsEnrichment finished with errors. ${summary}`);
+        const summary = summarize(tally);
+        if (tally.GroupFailures > 0 || tally.SaveFailures > 0) return failure('FAILED', `ApolloContactsEnrichment finished with errors. ${summary}`);
         return { Success: true, Message: `ApolloContactsEnrichment executed successfully. ${summary}`, ResultCode: 'SUCCESS' };
     }
 
@@ -154,14 +154,14 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
     }
 
     private failureFor(error: unknown, tally: ContactRunTally): ActionResultSimple {
-        const summary = Summarize(tally);
+        const summary = summarize(tally);
         if (error instanceof ApolloRateLimitError) {
             LogStatus(`ApolloContactsEnrichment stopped at Apollo's ${error.Window} rate limit. ${summary}`);
-            return Failure('RATE_LIMIT_EXCEEDED', `Apollo.io rate limit (${error.Window}) reached; run again later. ${summary}`);
+            return failure('RATE_LIMIT_EXCEEDED', `Apollo.io rate limit (${error.Window}) reached; run again later. ${summary}`);
         }
-        if (error instanceof ApolloAuthError) return Failure('CONFIGURATION_ERROR', `${error.message} ${summary}`);
+        if (error instanceof ApolloAuthError) return failure('CONFIGURATION_ERROR', `${error.message} ${summary}`);
         LogError('Unexpected error in ApolloContactsEnrichment', undefined, error);
-        return Failure('FAILED', `Unexpected error: ${MessageOf(error)}. ${summary}`);
+        return failure('FAILED', `Unexpected error: ${messageOf(error)}. ${summary}`);
     }
 
     /**
@@ -170,12 +170,12 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
      */
     private extractAndValidateParameters(params: RunActionParams): { success: true; data: { actionParams: ContactEnrichmentParams; historyMappings: HistoryMappings } } | { success: false; error: ActionResultSimple } {
         const required = ['EntityName', 'EmailField', 'FirstNameField', 'LastNameField', 'TitleField', 'EnrichedAtField', 'Filter'];
-        const values = new Map(required.map((name) => [name, StringOrNull(this.getParamValue(params, name))]));
+        const values = new Map(required.map((name) => [name, stringOrNull(this.getParamValue(params, name))]));
         const missing = required.filter((name) => !values.get(name));
         if (missing.length > 0) {
-            return { success: false, error: Failure('VALIDATION_ERROR', `Missing required parameters: ${missing.join(', ')}`) };
+            return { success: false, error: failure('VALIDATION_ERROR', `Missing required parameters: ${missing.join(', ')}`) };
         }
-        const optional = (name: string): string | undefined => StringOrNull(this.getParamValue(params, name)) ?? undefined;
+        const optional = (name: string): string | undefined => stringOrNull(this.getParamValue(params, name)) ?? undefined;
         const actionParams: ContactEnrichmentParams = {
             EntityName: values.get('EntityName') as string,
             EmailField: values.get('EmailField') as string,
@@ -244,9 +244,9 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         let afterKey: CompositeKey | null = null;
         for (;;) {
             const rows = await this.readPage(ctx, keyset, afterKey);
-            const fresh = rows.filter((row) => !seen.has(RowKey(ctx.Entity, row)));
+            const fresh = rows.filter((row) => !seen.has(rowKey(ctx.Entity, row)));
             if (fresh.length === 0) break;
-            fresh.forEach((row) => seen.add(RowKey(ctx.Entity, row)));
+            fresh.forEach((row) => seen.add(rowKey(ctx.Entity, row)));
             LogStatus(`Fetched ${fresh.length} records to enrich`);
             await this.processRecordGroups(ctx, fresh, tally);
             if (rows.length < PAGE_SIZE) break;
@@ -288,6 +288,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
      * identifies is stamped and skipped before the call. A rate-limit or auth error stops the run
      * (it is rethrown); any other Apollo error fails this group only.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ProcessPersonRecordGroup(ctx: ContactRunContext, rows: Record<string, unknown>[], tally: ContactRunTally): Promise<void> {
         const inputs: ApolloPersonMatchInput[] = [];
         const sendable: Record<string, unknown>[] = [];
@@ -329,7 +330,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         const contact = await ctx.Md.GetEntityObject<BaseEntity>(ctx.Params.EntityName, CompositeKey.FromEntityRecord(ctx.Entity, row), ctx.User);
         const matched = match?.Matched === true;
         if (match && matched) {
-            ApplyMatch(contact, match, ctx.Params);
+            applyMatch(contact, match, ctx.Params);
             tally.Matched++;
         } else if (match) {
             tally.Unmatched++;
@@ -351,6 +352,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
      * when `EducationHistoryFieldMappings` is, independently of each other. The history entities'
      * contact FK column references the contact's key, so that key must be a single column.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpsertContactHistory(ctx: ContactRunContext, contact: BaseEntity, match: ApolloPersonMatch, tally: ContactRunTally): Promise<void> {
         const { employment, education } = ctx.History;
         if (!employment && !education) return;
@@ -386,9 +388,9 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         if (!row) return false;
         row.Set(m.OrganizationFieldName, organization);
         row.Set(m.TitleFieldName, title);
-        SetIfMapped(row, m.StartDateFieldName, ToDate(entry.StartDate));
-        SetIfMapped(row, m.EndDateFieldName, ToDate(entry.EndDate));
-        SetIfMapped(row, m.IsCurrentFieldName, entry.IsCurrent);
+        setIfMapped(row, m.StartDateFieldName, ToDate(entry.StartDate));
+        setIfMapped(row, m.EndDateFieldName, ToDate(entry.EndDate));
+        setIfMapped(row, m.IsCurrentFieldName, entry.IsCurrent);
         return this.saveHistoryRow(row, 'employment');
     }
 
@@ -405,9 +407,9 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
         if (!row) return false;
         row.Set(m.InstitutionFieldName, institution);
         row.Set(m.DegreeFieldName, degree);
-        SetIfMapped(row, m.GradeLevelFieldName, entry.GradeLevel);
-        SetIfMapped(row, m.StartDateFieldName, ToDate(entry.StartDate));
-        SetIfMapped(row, m.EndDateFieldName, ToDate(entry.EndDate));
+        setIfMapped(row, m.GradeLevelFieldName, entry.GradeLevel);
+        setIfMapped(row, m.StartDateFieldName, ToDate(entry.StartDate));
+        setIfMapped(row, m.EndDateFieldName, ToDate(entry.EndDate));
         return this.saveHistoryRow(row, 'education');
     }
 
@@ -438,25 +440,25 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
 
 // ─── Pure helpers ────────────────────────────────────────────────────────────
 
-function Failure(code: string, message: string): ActionResultSimple {
+function failure(code: string, message: string): ActionResultSimple {
     return { Success: false, Message: message, ResultCode: code };
 }
 
-function MessageOf(error: unknown): string {
+function messageOf(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-function StringOrNull(value: unknown): string | null {
+function stringOrNull(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function Summarize(t: ContactRunTally): string {
+function summarize(t: ContactRunTally): string {
     return `Sent ${t.Sent} to Apollo (${t.Matched} matched, ${t.Unmatched} not matched, ${t.CreditsConsumed} credits); ` +
         `${t.Unidentifiable} stamped without a lookup (nothing to match on); ${t.SaveFailures} save failures; ${t.GroupFailures} failed groups.`;
 }
 
 /** A string key for a row, from its real primary key column(s). */
-function RowKey(entity: EntityInfo, row: Record<string, unknown>): string {
+function rowKey(entity: EntityInfo, row: Record<string, unknown>): string {
     return entity.PrimaryKeys.map((pk) => String(row[pk.Name])).join('|');
 }
 
@@ -465,7 +467,7 @@ function RowKey(entity: EntityInfo, row: Record<string, unknown>): string {
  * match on: an email, or a first and last name with a domain or an account name.
  */
 export function BuildMatchInput(p: ContactEnrichmentParams, row: Record<string, unknown>, key: string): ApolloPersonMatchInput | null {
-    const text = (field: string | undefined): string | undefined => (field ? StringOrNull(row[field]) ?? undefined : undefined);
+    const text = (field: string | undefined): string | undefined => (field ? stringOrNull(row[field]) ?? undefined : undefined);
     const input: ApolloPersonMatchInput = {
         Key: key,
         Email: text(p.EmailField),
@@ -479,18 +481,18 @@ export function BuildMatchInput(p: ContactEnrichmentParams, row: Record<string, 
 }
 
 /** Copies the matched values onto the mapped columns. Values are stored as Apollo sent them. */
-function ApplyMatch(contact: BaseEntity, match: ApolloPersonMatch, p: ContactEnrichmentParams): void {
-    SetIfMapped(contact, p.EmailField, match.Email);
-    SetIfMapped(contact, p.TitleField, match.Title);
-    SetIfMapped(contact, p.AccountNameField, match.Organization?.Name ?? null);
-    SetIfMapped(contact, p.ProfilePictureURLField, match.PhotoURL);
-    SetIfMapped(contact, p.LinkedInField, match.LinkedInURL);
-    SetIfMapped(contact, p.TwitterField, match.TwitterURL);
-    SetIfMapped(contact, p.FacebookField, match.FacebookURL);
+function applyMatch(contact: BaseEntity, match: ApolloPersonMatch, p: ContactEnrichmentParams): void {
+    setIfMapped(contact, p.EmailField, match.Email);
+    setIfMapped(contact, p.TitleField, match.Title);
+    setIfMapped(contact, p.AccountNameField, match.Organization?.Name ?? null);
+    setIfMapped(contact, p.ProfilePictureURLField, match.PhotoURL);
+    setIfMapped(contact, p.LinkedInField, match.LinkedInURL);
+    setIfMapped(contact, p.TwitterField, match.TwitterURL);
+    setIfMapped(contact, p.FacebookField, match.FacebookURL);
 }
 
 /** Sets a column only when it was mapped and the value is present. Never touches an unnamed column. */
-function SetIfMapped(entity: BaseEntity, fieldName: string | undefined, value: unknown): void {
+function setIfMapped(entity: BaseEntity, fieldName: string | undefined, value: unknown): void {
     if (fieldName && value !== null && value !== undefined && value !== '') entity.Set(fieldName, value);
 }
 
@@ -518,13 +520,13 @@ export function ContactKeyOf(contact: BaseEntity): ContactKey | null {
     return { Value: pk.Value, Predicate: (fieldName) => `[${fieldName}] = ${literal}` };
 }
 
-function MappedString(raw: Record<string, unknown>, key: string): string | undefined {
+function mappedString(raw: Record<string, unknown>, key: string): string | undefined {
     const entry = Object.entries(raw).find(([k]) => k.toLowerCase() === key.toLowerCase());
-    return entry ? StringOrNull(entry[1]) ?? undefined : undefined;
+    return entry ? stringOrNull(entry[1]) ?? undefined : undefined;
 }
 
 export function ParseEmploymentMapping(raw: Record<string, unknown>): EmploymentHistoryMapping | null {
-    const get = (key: string): string | undefined => MappedString(raw, key);
+    const get = (key: string): string | undefined => mappedString(raw, key);
     const entityName = get('EntityName');
     const contactID = get('ContactIDFieldName');
     const organization = get('OrganizationFieldName');
@@ -537,7 +539,7 @@ export function ParseEmploymentMapping(raw: Record<string, unknown>): Employment
 }
 
 export function ParseEducationMapping(raw: Record<string, unknown>): EducationHistoryMapping | null {
-    const get = (key: string): string | undefined => MappedString(raw, key);
+    const get = (key: string): string | undefined => mappedString(raw, key);
     const entityName = get('EntityName');
     const contactID = get('ContactIDFieldName');
     const institution = get('InstitutionFieldName');

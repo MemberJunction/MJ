@@ -11,6 +11,7 @@
  */
 
 /** Aggregate outcome of a {@link KeyedSerialTaskQueue.flush}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SerialTaskFlushResult {
     /** Tasks that rejected (threw) OR resolved a falsy "not ok" value, since the last flush. */
     failures: number;

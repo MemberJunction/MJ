@@ -956,6 +956,7 @@ export class PgVectorDatabase extends VectorDBBase {
 }
 
 /** The node-postgres `ssl` value: `false`, or the options for a TLS connection. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PgVectorSslConfig = false | { rejectUnauthorized: boolean; ca?: string; servername?: string };
 
 /**

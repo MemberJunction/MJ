@@ -8,6 +8,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 /**
  * Progress message with display mode
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProgressMessage {
     id: string;
     message: string;
@@ -24,6 +25,7 @@ export type ExecutionMonitorMode = 'live' | 'historical';
 /**
  * Execution statistics for display
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExecutionStats {
     totalSteps: number;
     completedSteps: number;

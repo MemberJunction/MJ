@@ -36,7 +36,7 @@ export function ParseJsonObject(json: string | null, subject: string): Record<st
 
 /** Field rules that need no transport driver; everything that does is `WorkQueueEngine.ValidateTopology`. */
 export function ValidateTransportFields(row: TransportRow): FieldIssue[] {
-    return JsonObjectIssue('Configuration', row.Configuration, `Transport ${row.Name} Configuration`);
+    return jsonObjectIssue('Configuration', row.Configuration, `Transport ${row.Name} Configuration`);
 }
 
 export function ValidateTopicFields(row: TopicRow): FieldIssue[] {
@@ -44,7 +44,7 @@ export function ValidateTopicFields(row: TopicRow): FieldIssue[] {
     if (!TOPIC_NAME_PATTERN.test(row.Name ?? '')) {
         issues.push({ Field: 'Name', Message: 'Topic names are dotted lowercase words, for example email.events', Value: row.Name });
     }
-    issues.push(...JsonObjectIssue('BindingConfig', row.BindingConfig, `Topic ${row.Name} BindingConfig`));
+    issues.push(...jsonObjectIssue('BindingConfig', row.BindingConfig, `Topic ${row.Name} BindingConfig`));
     return issues;
 }
 
@@ -66,11 +66,11 @@ export function ValidateSubscriptionFields(row: SubscriptionRow): FieldIssue[] {
     if (row.MaxProcessingSeconds !== null && row.MaxProcessingSeconds <= 0) {
         issues.push({ Field: 'MaxProcessingSeconds', Message: 'MaxProcessingSeconds must be positive when set', Value: row.MaxProcessingSeconds });
     }
-    issues.push(...JsonObjectIssue('BindingConfig', row.BindingConfig, `Subscription ${row.Name} BindingConfig`));
+    issues.push(...jsonObjectIssue('BindingConfig', row.BindingConfig, `Subscription ${row.Name} BindingConfig`));
     return issues;
 }
 
-function JsonObjectIssue(field: string, json: string | null, subject: string): FieldIssue[] {
+function jsonObjectIssue(field: string, json: string | null, subject: string): FieldIssue[] {
     try {
         ParseJsonObject(json, subject);
         return [];

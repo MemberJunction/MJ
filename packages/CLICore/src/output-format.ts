@@ -15,6 +15,7 @@ import type { OutputFormat } from './types';
 export const FORMAT_ENV = 'MJ_CLI_FORMAT';
 
 /** Inputs to {@link ResolveOutputFormat}. Every field is injectable for tests. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormatResolutionInput {
   /** Raw `--format` value, if the caller passed one. Accepts the aliases below. */
   formatFlag?: string;
@@ -27,6 +28,7 @@ export interface FormatResolutionInput {
 }
 
 /** The resolved format plus the rule that produced it (machine-stable, for tests and `--verbose`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormatResolution {
   format: OutputFormat;
   reason: 'format-flag' | 'json-flag' | 'env' | 'piped' | 'tty-default';

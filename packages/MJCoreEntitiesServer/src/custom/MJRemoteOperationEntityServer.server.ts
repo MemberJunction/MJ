@@ -83,6 +83,7 @@ export class MJRemoteOperationEntityServer extends MJRemoteOperationEntity {
     }
 
     /** AI regeneration runs only for `GenerationType='AI'` ops whose `Description` changed (or new/forced) and that aren't locked. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ShouldRegenerate(): boolean {
         return (
             this.GenerationType === 'AI' &&
@@ -134,6 +135,7 @@ export class MJRemoteOperationEntityServer extends MJRemoteOperationEntity {
     }
 
     /** Builds the template variables consumed by remote-operation-generation.template.md. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PreparePromptData(): Record<string, unknown> {
         return {
             name: this.Name,
@@ -149,6 +151,7 @@ export class MJRemoteOperationEntityServer extends MJRemoteOperationEntity {
     }
 
     /** The libraries an authored body may import from, with their documentation — reused verbatim from the Action pipeline. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GenerateLibrariesContext(): Array<{ Name: string; Description: string; Items: Array<{ Name: string; Content: string }> }> {
         return DocumentationEngine.Instance.Libraries.map((library: MJLibraryEntityExtended) => ({
             Name: library.Name,

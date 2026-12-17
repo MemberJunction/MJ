@@ -48,7 +48,7 @@ export default class AppCheckUpdates extends Command {
       // that the reassuring "All apps are up to date" only appears when every app produced an
       // answer. That decision is unit-tested; this loop only paints it.
       for (const line of FormatUpdateCheckReport(report)) {
-        this.log(RenderUpdateCheckLine(line));
+        this.log(renderUpdateCheckLine(line));
       }
     } catch (error) {
       spinner.fail('Failed to check for updates');
@@ -62,7 +62,7 @@ export default class AppCheckUpdates extends Command {
 }
 
 /** Applies colour and spacing to one formatted line. Presentation only — no decisions here. */
-function RenderUpdateCheckLine(line: UpdateCheckLine): string {
+function renderUpdateCheckLine(line: UpdateCheckLine): string {
   switch (line.Kind) {
     case 'up-to-date':
       return chalk.green(`\n${line.Text}`);
@@ -72,8 +72,8 @@ function RenderUpdateCheckLine(line: UpdateCheckLine): string {
       return chalk.bold(`\n${line.Text}\n`);
     case 'update': {
       // `<name>: <current> -> <latest>` — colour the two versions, not the arrow.
-      const [name, versions] = SplitOnce(line.Text, ': ');
-      const [current, latest] = SplitOnce(versions, ' -> ');
+      const [name, versions] = splitOnce(line.Text, ': ');
+      const [current, latest] = splitOnce(versions, ' -> ');
       return `  ${name}: ${chalk.yellow(current)} -> ${chalk.green(latest)}`;
     }
     case 'upgrade-hint':
@@ -82,7 +82,7 @@ function RenderUpdateCheckLine(line: UpdateCheckLine): string {
     case 'unresolved-header':
       return chalk.yellow(`\n${line.Text}\n`);
     case 'failure': {
-      const [name, message] = SplitOnce(line.Text, ': ');
+      const [name, message] = splitOnce(line.Text, ': ');
       return `  ${name}: ${chalk.red(message)}`;
     }
     case 'unresolved': {
@@ -101,7 +101,7 @@ function RenderUpdateCheckLine(line: UpdateCheckLine): string {
 }
 
 /** Splits on the FIRST occurrence only, so a separator inside the remainder survives intact. */
-function SplitOnce(text: string, separator: string): [string, string] {
+function splitOnce(text: string, separator: string): [string, string] {
   const at = text.indexOf(separator);
   return at === -1 ? [text, ''] : [text.slice(0, at), text.slice(at + separator.length)];
 }

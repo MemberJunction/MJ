@@ -13,6 +13,7 @@
  * Stored as JSON in AIAgent.RerankerConfiguration column.
  * When null or disabled, vector search results are used directly without reranking.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankerConfiguration {
     /**
      * Master switch for reranking. When false, reranking is disabled.

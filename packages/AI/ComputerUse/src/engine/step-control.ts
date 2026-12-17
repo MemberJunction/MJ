@@ -11,6 +11,7 @@ import type { BrowserAction } from '../types/browser.js';
 // ─── Settle Exit ───────────────────────────────────────
 
 /** The observable signals for one settle poll. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SettlePollSignals {
     /** Whether the profile declared a readiness beacon at all. */
     beaconDeclared: boolean;
@@ -67,6 +68,7 @@ export function resolveSettleExit(s: SettlePollSignals): SettleReason | null {
 // ─── Loop Detection ────────────────────────────────────
 
 /** A detected loop and the evidence for it (prompt/classifier-facing). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoopSignal {
     /** 'repeat-state' = same signature seen ≥ threshold times; 'cycle' = a repeating A→B→A→B sequence. */
     kind: 'repeat-state' | 'cycle';
@@ -231,6 +233,7 @@ export function detectLoop(
 // ─── Auth Detour ───────────────────────────────────────
 
 /** The outcome of evaluating the current URL against the watchdog config. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthDetourDecision {
     /** The current URL matched an identity-provider pattern. */
     isDetour: boolean;

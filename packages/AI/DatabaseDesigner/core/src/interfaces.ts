@@ -30,6 +30,7 @@ import type { TableDefinition } from '@memberjunction/schema-engine';
  * what entity is needed.  The caller provides `callerContext.tableSpecs` and the
  * orchestrator skips Requirements Analyst, routing directly to Schema Designer.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseDesignerPayload {
     /**
      * Operating mode set by whoever initiates the agent run.
@@ -86,6 +87,7 @@ export interface DatabaseDesignerPayload {
  * Context provided by the calling agent when Database Designer runs in subagent
  * mode (`payload.mode === 'subagent'`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseDesignerCallerContext {
     /** Display name of the calling agent — used in user-facing confirmation messages. */
     agentName: string;
@@ -111,6 +113,7 @@ export interface DatabaseDesignerCallerContext {
  * Schema Designer uses this as the starting point when `FunctionalRequirements`
  * is not available.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubagentTableSpec {
     /** Proposed entity display name — human-readable, title-cased with spaces (e.g. "Customer Orders"). */
     name: string;
@@ -157,6 +160,7 @@ export interface SubagentTableSpec {
  * Research findings written by Schema Designer after it queries the Database
  * Research Agent for existing entities that might match the user's intent.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExistingEntityResearch {
     /** Whether the research found any potentially matching entities. */
     found: boolean;

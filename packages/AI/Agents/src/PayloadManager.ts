@@ -118,6 +118,7 @@ interface NormalizedChangeRequest {
 /**
  * Summary of payload change operations for audit trail storage
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadChangeResultSummary {
     /** Operation counts */
     applied: {
@@ -179,6 +180,7 @@ export interface PayloadChangeResultSummary {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadManagerResult<P = any> {
     /** The resulting payload after changes */
     result: P;

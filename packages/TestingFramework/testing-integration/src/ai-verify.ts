@@ -132,6 +132,7 @@ export async function verifyActionLog(logID: string, user: UserInfo): Promise<Ro
     return VerifyActionLog(logID, user);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRunVerification {
     run: Row;
     stepCount: number;

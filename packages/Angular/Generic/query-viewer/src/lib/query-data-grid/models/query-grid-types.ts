@@ -31,6 +31,7 @@ export type QueryGridSelectionMode = 'none' | 'single' | 'multiple' | 'checkbox'
  * Configuration for a query grid column
  * Derived from QueryFieldInfo metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGridColumnConfig {
     /** Field name from query results */
     field: string;
@@ -128,6 +129,7 @@ export interface QueryGridColumnConfig {
 /**
  * Sort state for a column (client-side sorting)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGridSortState {
     /** Field name being sorted */
     field: string;
@@ -144,6 +146,7 @@ export interface QueryGridSortState {
 /**
  * Complete grid state for persistence to User Settings
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGridState {
     /** Column states */
     columns: Array<{
@@ -180,6 +183,7 @@ export type QueryGridHeaderStyle = 'flat' | 'elevated' | 'gradient' | 'bold';
 /**
  * Configuration for query grid visual appearance
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGridVisualConfig {
     /** Header style preset */
     headerStyle?: QueryGridHeaderStyle;
@@ -262,6 +266,7 @@ export const DEFAULT_QUERY_VISUAL_CONFIG: Required<QueryGridVisualConfig> = {
 /**
  * Export options for query results
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryExportOptions {
     /** Export only visible columns */
     visibleColumnsOnly?: boolean;
@@ -280,6 +285,7 @@ export interface QueryExportOptions {
 /**
  * Event fired when a row is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryRowClickEvent {
     /** The row data */
     rowData: Record<string, unknown>;
@@ -296,6 +302,7 @@ export interface QueryRowClickEvent {
 /**
  * Event fired when an entity link is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryEntityLinkClickEvent {
     /** Entity name */
     entityName: string;
@@ -310,6 +317,7 @@ export interface QueryEntityLinkClickEvent {
 /**
  * Event fired when grid state changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGridStateChangedEvent {
     /** The new grid state */
     state: QueryGridState;
@@ -320,6 +328,7 @@ export interface QueryGridStateChangedEvent {
 /**
  * Event fired when selection changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QuerySelectionChangedEvent {
     /** Selected row indices */
     selectedIndices: number[];
@@ -334,6 +343,7 @@ export interface QuerySelectionChangedEvent {
 /**
  * Result of resolving the target entity for navigation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TargetEntityInfo {
     targetEntityName?: string;
     targetEntityId?: string;

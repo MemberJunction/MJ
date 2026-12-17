@@ -3,6 +3,7 @@
  * Zero allocations on overflow eviction; tracks `DroppedCount` and `DroppedBytes`.
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BoundedRingBufferOptions {
     maxItems: number;
     maxBytes: number;
@@ -101,6 +102,7 @@ export class BoundedRingBuffer<T> {
     }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TraceCorrelationBufferOptions {
     maxTraces: number;
     maxItemsPerTrace: number;

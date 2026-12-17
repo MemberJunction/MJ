@@ -12,6 +12,7 @@ import { LogStatus, GetProductionStatus } from '@memberjunction/core';
 /**
  * Options for building component props
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PropBuilderOptions {
   /** Validate props before building */
   validate?: boolean;

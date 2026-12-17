@@ -72,6 +72,7 @@ const DISALLOWED_TAG_VERSIONS: ReadonlySet<string> = new Set([
 ]);
 
 /** Parsed exact semantic version components. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PinnedSemVer {
   raw: string;
   major: number;
@@ -82,6 +83,7 @@ export interface PinnedSemVer {
 }
 
 /** Parsed individual SRI token (`<algorithm>-<base64Digest>`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedSriDigest {
   algorithm: SriAlgorithm;
   digest: string;
@@ -89,6 +91,7 @@ export interface ParsedSriDigest {
 }
 
 /** Result returned by {@link VerifyLibraryAssetIntegrity}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryAssetIntegrityResult {
   verified: boolean;
   expectedIntegrity: string;
@@ -98,6 +101,7 @@ export interface LibraryAssetIntegrityResult {
 }
 
 /** Single asset entry (script, stylesheet, worker, or static asset) in a library manifest. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryAssetEntry {
   kind: LibraryAssetKind;
   relativePath: string;
@@ -108,6 +112,7 @@ export interface LibraryAssetEntry {
 }
 
 /** Template asset entry before host integrity hashes are bound. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryAssetDescriptor {
   kind: LibraryAssetKind;
   relativePath: string;
@@ -117,6 +122,7 @@ export interface LibraryAssetDescriptor {
 }
 
 /** Complete multi-asset manifest for a single pinned third-party library. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryAssetManifest {
   id: string;
   name: string;
@@ -133,6 +139,7 @@ export interface LibraryAssetManifest {
 }
 
 /** Template multi-asset descriptor covering JS, paired CSS, workers, and static assets. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MultiAssetLibrarySpec {
   id: string;
   name: string;
@@ -147,6 +154,7 @@ export interface MultiAssetLibrarySpec {
 }
 
 /** Resolved asset entry with a deterministic host URL and validated integrity string. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedLibraryAsset {
   kind: LibraryAssetKind;
   relativePath: string;
@@ -158,6 +166,7 @@ export interface ResolvedLibraryAsset {
 }
 
 /** Resolved multi-asset manifest ready for host runtime loading. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedLibraryManifest {
   id: string;
   name: string;
@@ -176,12 +185,14 @@ export interface ResolvedLibraryManifest {
 }
 
 /** Options controlling {@link ResolveLibraryAssetUrl}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveLibraryAssetUrlOptions {
   assetBaseUrl: string;
   allowPublicCdn?: boolean;
 }
 
 /** Options controlling {@link ResolveLibraryManifest}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveLibraryManifestOptions {
   assetBaseUrl: string;
   allowPublicCdn?: boolean;

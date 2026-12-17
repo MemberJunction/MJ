@@ -594,7 +594,7 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             ModelResolved: true,
             RejectedEntryCount: validated.Rejected.length,
             RejectionReasons: validated.Rejected.map((r) => `${r.Kind} '${r.Summary}': ${r.Reason}`),
-            ExtractionFailed: IsFailedExtraction(validated),
+            ExtractionFailed: isFailedExtraction(validated),
         };
     }
 
@@ -988,7 +988,7 @@ export function IsNoModelConfiguredError(message: string): boolean {
  * or it contained entries and every one was rejected. An honest empty response (`{"concepts":[],"edges":[]}`)
  * is a successful extraction of a section with no concepts.
  */
-function IsFailedExtraction(validated: ValidatedModelExtractionOutput): boolean {
+function isFailedExtraction(validated: ValidatedModelExtractionOutput): boolean {
     if (!validated.PayloadParsed) {
         return true;
     }

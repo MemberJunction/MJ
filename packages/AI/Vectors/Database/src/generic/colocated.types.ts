@@ -76,6 +76,7 @@ export type ColocatedFusion = 'rrf' | 'vector-only' | 'keyword-only';
  * together, with an optional metadata filter. Distinct from {@link QueryOptions} because it
  * carries the keyword + fusion controls and is answered in a single server-side statement.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColocatedQueryOptions {
     /** Index (table) name. */
     indexName: string;
@@ -99,6 +100,7 @@ export interface ColocatedQueryOptions {
 }
 
 /** A single match from a colocated query. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColocatedMatch {
     /** Vector record id, stored in `CompositeKey` URL format to mirror the external providers. */
     id: string;
@@ -111,6 +113,7 @@ export interface ColocatedMatch {
 }
 
 /** Result of a colocated query. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColocatedQueryResult {
     matches: ColocatedMatch[];
 }

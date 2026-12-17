@@ -50,15 +50,15 @@ export class WorkQueueOperatorService {
     constructor(private readonly engine: WorkQueueOperatorEngine, private readonly log: Pick<WorkLogger, 'Error'> = NULL_WORK_LOGGER) {}
 
     public async GetSubscriptionStats(input: WorkQueueGetSubscriptionStatsInput): Promise<WorkQueueGetSubscriptionStatsOutput> {
-        RequireInput(input);
-        const name = OptionalText(input.subscriptionName, 'subscriptionName', OPERATOR_MAX_NAME_LENGTH);
+        requireInput(input);
+        const name = optionalText(input.subscriptionName, 'subscriptionName', OPERATOR_MAX_NAME_LENGTH);
         if (name) {
-            return { subscriptions: [ToStatsRow(await this.stats(this.requireSubscription(name)))], failures: [] };
+            return { subscriptions: [toStatsRow(await this.stats(this.requireSubscription(name)))], failures: [] };
         }
         const output: WorkQueueGetSubscriptionStatsOutput = { subscriptions: [], failures: [] };
-        for (const subscription of [...this.engine.Subscriptions].sort(ByName)) {
+        for (const subscription of [...this.engine.Subscriptions].sort(byName)) {
             try {
-                output.subscriptions.push(ToStatsRow(await this.stats(subscription)));
+                output.subscriptions.push(toStatsRow(await this.stats(subscription)));
             } catch (error) {
                 // Raw driver text (SQL, ARNs, credential hints) stays in the server log; the caller gets a fixed message.
                 this.log.Error(`Reading stats for subscription '${subscription.Name}' failed`, error instanceof Error ? error : new Error(String(error)));
@@ -70,34 +70,34 @@ export class WorkQueueOperatorService {
 
     public async ListDeadLetters(input: WorkQueueListDeadLettersInput): Promise<WorkQueueListDeadLettersOutput> {
         const subscription = this.subscriptionOf(input);
-        const pageSize = RequirePageSize(input.pageSize);
-        const cursor = OptionalText(input.cursor, 'cursor', OPERATOR_MAX_CURSOR_LENGTH);
+        const pageSize = requirePageSize(input.pageSize);
+        const cursor = optionalText(input.cursor, 'cursor', OPERATOR_MAX_CURSOR_LENGTH);
         const operator = await this.engine.GetOperator(subscription);
         const page = await operator.ListDeadLetters(this.binding(subscription), cursor, pageSize);
         return page
-            ? { supported: true, items: page.Items.map(ToDeadLetterRow), nextCursor: page.NextCursor }
+            ? { supported: true, items: page.Items.map(toDeadLetterRow), nextCursor: page.NextCursor }
             : { supported: false, items: [], nextCursor: null };
     }
 
     public async ListPartitions(input: WorkQueueListPartitionsInput): Promise<WorkQueueListPartitionsOutput> {
         const subscription = this.subscriptionOf(input);
-        const condition = RequireCondition(input.condition);
-        const pageSize = RequirePageSize(input.pageSize);
-        const cursor = OptionalText(input.cursor, 'cursor', OPERATOR_MAX_CURSOR_LENGTH);
+        const condition = requireCondition(input.condition);
+        const pageSize = requirePageSize(input.pageSize);
+        const cursor = optionalText(input.cursor, 'cursor', OPERATOR_MAX_CURSOR_LENGTH);
         const operator = await this.engine.GetOperator(subscription);
         const page = await operator.ListPartitions(this.binding(subscription), condition, cursor, pageSize);
         return page
-            ? { supported: true, items: page.Items.map(ToPartitionRow), nextCursor: page.NextCursor }
+            ? { supported: true, items: page.Items.map(toPartitionRow), nextCursor: page.NextCursor }
             : { supported: false, items: [], nextCursor: null };
     }
 
     public async ReplayDeadLetter(input: WorkQueueReplayDeadLetterInput, user: UserInfo): Promise<WorkQueueReplayDeadLetterOutput> {
         const subscription = this.subscriptionOf(input);
-        const deliveryID = RequireUUID(input.deliveryID, 'deliveryID');
-        const note = OptionalText(input.note, 'note', OPERATOR_MAX_NOTE_LENGTH);
+        const deliveryID = requireUUID(input.deliveryID, 'deliveryID');
+        const note = optionalText(input.note, 'note', OPERATOR_MAX_NOTE_LENGTH);
         const operator = await this.engine.GetOperator(subscription);
         const result = await operator.Replay(this.binding(subscription), deliveryID, user.ID, note);
-        return { supported: result.Supported, replayed: Changed(result) };
+        return { supported: result.Supported, replayed: changed(result) };
     }
 
     /**
@@ -106,11 +106,11 @@ export class WorkQueueOperatorService {
      */
     public async DiscardDelivery(input: WorkQueueDiscardDeliveryInput, user: UserInfo): Promise<WorkQueueDiscardDeliveryOutput> {
         const subscription = this.subscriptionOf(input);
-        const deliveryID = RequireUUID(input.deliveryID, 'deliveryID');
-        const reason = RequireText(input.reason, 'reason', OPERATOR_MAX_NOTE_LENGTH);
+        const deliveryID = requireUUID(input.deliveryID, 'deliveryID');
+        const reason = requireText(input.reason, 'reason', OPERATOR_MAX_NOTE_LENGTH);
         const operator = await this.engine.GetOperator(subscription);
         const result = await operator.Discard(this.binding(subscription), deliveryID, reason, user.ID);
-        return { supported: result.Supported, discarded: Changed(result), cancelRequested: CancelRequested(result) };
+        return { supported: result.Supported, discarded: changed(result), cancelRequested: cancelRequested(result) };
     }
 
     /**
@@ -124,10 +124,10 @@ export class WorkQueueOperatorService {
     }
 
     public async ValidateBindings(input: WorkQueueValidateBindingsInput): Promise<WorkQueueValidateBindingsOutput> {
-        RequireInput(input);
-        const transportName = OptionalText(input.transportName, 'transportName', OPERATOR_MAX_NAME_LENGTH);
+        requireInput(input);
+        const transportName = optionalText(input.transportName, 'transportName', OPERATOR_MAX_NAME_LENGTH);
         if (!transportName) {
-            return { issues: (await this.engine.ValidateTopology()).map(ToIssueRow) };
+            return { issues: (await this.engine.ValidateTopology()).map(toIssueRow) };
         }
         const transport = this.engine.Transports.find(t => t.Name.trim().toLowerCase() === transportName.toLowerCase());
         if (!transport) {
@@ -135,11 +135,11 @@ export class WorkQueueOperatorService {
         }
         const driver = await this.engine.GetDriver(transport.ID);
         const issues: BindingValidationIssue[] = [];
-        for (const topic of this.engine.Topics.filter(t => UUIDsEqual(t.TransportID, transport.ID)).sort(ByName)) {
-            const subscriptions = this.engine.Subscriptions.filter(s => UUIDsEqual(s.TopicID, topic.ID)).sort(ByName).map(s => this.binding(s));
+        for (const topic of this.engine.Topics.filter(t => UUIDsEqual(t.TransportID, transport.ID)).sort(byName)) {
+            const subscriptions = this.engine.Subscriptions.filter(s => UUIDsEqual(s.TopicID, topic.ID)).sort(byName).map(s => this.binding(s));
             issues.push(...(await driver.ValidateBindings(this.engine.BuildTopicBinding(topic), subscriptions)));
         }
-        return { issues: issues.map(ToIssueRow) };
+        return { issues: issues.map(toIssueRow) };
     }
 
     private async stats(subscription: MJWorkQueueSubscriptionEntity): Promise<SubscriptionStats> {
@@ -153,8 +153,8 @@ export class WorkQueueOperatorService {
 
     /** Validates the input object and its subscriptionName, then resolves the subscription. */
     private subscriptionOf(input: { subscriptionName: string }): MJWorkQueueSubscriptionEntity {
-        RequireInput(input);
-        return this.requireSubscription(RequireText(input.subscriptionName, 'subscriptionName', OPERATOR_MAX_NAME_LENGTH));
+        requireInput(input);
+        return this.requireSubscription(requireText(input.subscriptionName, 'subscriptionName', OPERATOR_MAX_NAME_LENGTH));
     }
 
     private requireSubscription(name: string): MJWorkQueueSubscriptionEntity {
@@ -166,7 +166,7 @@ export class WorkQueueOperatorService {
     }
 }
 
-function ToStatsRow(stats: SubscriptionStats): WorkQueueSubscriptionStatsRow {
+function toStatsRow(stats: SubscriptionStats): WorkQueueSubscriptionStatsRow {
     return {
         SubscriptionName: stats.SubscriptionName, Pending: stats.Pending, InFlight: stats.InFlight, DeadLettered: stats.DeadLettered,
         BlockedKeys: stats.BlockedKeys, OldestPendingAgeSeconds: stats.OldestPendingAgeSeconds,
@@ -174,7 +174,7 @@ function ToStatsRow(stats: SubscriptionStats): WorkQueueSubscriptionStatsRow {
     };
 }
 
-function ToDeadLetterRow(record: DeadLetterRecord): WorkQueueDeadLetterRow {
+function toDeadLetterRow(record: DeadLetterRecord): WorkQueueDeadLetterRow {
     const message = record.Message;
     return {
         DeliveryID: record.DeliveryID, PartitionKey: record.PartitionKey, Attempts: record.Attempts, Reason: record.Reason,
@@ -189,34 +189,34 @@ function ToDeadLetterRow(record: DeadLetterRecord): WorkQueueDeadLetterRow {
     };
 }
 
-function ToPartitionRow(record: PartitionStateRecord): WorkQueuePartitionStateRow {
+function toPartitionRow(record: PartitionStateRecord): WorkQueuePartitionStateRow {
     return {
         PartitionKey: record.PartitionKey, Condition: record.Condition, HeadDeliveryID: record.HeadDeliveryID,
         WaitingItems: record.WaitingItems,
     };
 }
 
-function ToIssueRow(issue: BindingValidationIssue): WorkQueueBindingIssueRow {
+function toIssueRow(issue: BindingValidationIssue): WorkQueueBindingIssueRow {
     return { Severity: issue.Severity, Subject: issue.Subject, Message: issue.Message };
 }
 
-function Changed(result: OperatorResult): boolean {
+function changed(result: OperatorResult): boolean {
     return result.Supported ? result.Changed : false;
 }
 
 /** True when the operator asked a running handler to stop (CancelRequestedAt set) instead of settling the row (03 §7). */
-function CancelRequested(result: OperatorResult): boolean {
+function cancelRequested(result: OperatorResult): boolean {
     return result.Supported ? result.CancelRequested === true : false;
 }
 
 /** A null or non-object input is a validation error (03 §8), never a TypeError from a property read. */
-function RequireInput(input: unknown): void {
+function requireInput(input: unknown): void {
     if (typeof input !== 'object' || input === null || Array.isArray(input)) {
         throw new WorkQueueConfigurationError('input must be an object');
     }
 }
 
-function OptionalText(value: unknown, field: string, maxLength: number): string | null {
+function optionalText(value: unknown, field: string, maxLength: number): string | null {
     if (typeof value !== 'string' || value.trim() === '') {
         return null;
     }
@@ -227,22 +227,22 @@ function OptionalText(value: unknown, field: string, maxLength: number): string 
     return text;
 }
 
-function RequireText(value: unknown, field: string, maxLength: number): string {
-    const text = OptionalText(value, field, maxLength);
+function requireText(value: unknown, field: string, maxLength: number): string {
+    const text = optionalText(value, field, maxLength);
     if (text === null) {
         throw new WorkQueueConfigurationError(`${field} is required`);
     }
     return text;
 }
 
-function RequireUUID(value: unknown, field: string): string {
+function requireUUID(value: unknown, field: string): string {
     if (typeof value !== 'string' || !UUID_PATTERN.test(value.trim())) {
         throw new WorkQueueConfigurationError(`${field} must be a UUID`);
     }
     return value.trim();
 }
 
-function RequirePageSize(value: unknown): number {
+function requirePageSize(value: unknown): number {
     if (value === undefined || value === null) {
         return OPERATOR_DEFAULT_PAGE_SIZE;
     }
@@ -252,8 +252,8 @@ function RequirePageSize(value: unknown): number {
     return value;
 }
 
-function RequireCondition(value: unknown): PartitionCondition | null {
-    const text = OptionalText(value, 'condition', OPERATOR_MAX_NAME_LENGTH);
+function requireCondition(value: unknown): PartitionCondition | null {
+    const text = optionalText(value, 'condition', OPERATOR_MAX_NAME_LENGTH);
     if (text === null) {
         return null;
     }
@@ -264,6 +264,6 @@ function RequireCondition(value: unknown): PartitionCondition | null {
     return condition;
 }
 
-function ByName(a: { Name: string }, b: { Name: string }): number {
+function byName(a: { Name: string }, b: { Name: string }): number {
     return a.Name.localeCompare(b.Name);
 }

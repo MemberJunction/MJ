@@ -1,6 +1,7 @@
 import type { SqsReceivedMessage } from '../gateway/SqsGateway';
 
 /** The fields of an SQS record in a Lambda event that the adapter reads (no @types/aws-lambda dependency). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqsLambdaRecord {
     messageId: string;
     receiptHandle: string;
@@ -15,10 +16,12 @@ export interface SqsLambdaEvent {
 }
 
 /** Partial batch response. Requires FunctionResponseTypes = ["ReportBatchItemFailures"] on the event source mapping. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqsBatchResponse {
     batchItemFailures: { itemIdentifier: string }[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LambdaContextLike {
     getRemainingTimeInMillis(): number;
     awsRequestId?: string;

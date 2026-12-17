@@ -54,6 +54,7 @@ export type ProgressCallback = (message: string, data?: Record<string, any>) => 
  * API Configuration subset
  * Only includes the essential configuration options for programmatic use
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DBAutoDocAPIConfig {
   /** Database connection configuration */
   database: DatabaseConfig;
@@ -93,6 +94,7 @@ export interface DBAutoDocAPIConfig {
  * Analysis execution result
  * Contains the complete analysis state and metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisExecutionResult {
   /** Whether analysis succeeded */
   success: boolean;
@@ -114,6 +116,7 @@ export interface AnalysisExecutionResult {
  * Export result
  * Contains paths to generated files
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportResult {
   /** Whether export succeeded */
   success: boolean;
@@ -131,6 +134,7 @@ export interface ExportResult {
 /**
  * Status information for an analysis
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisStatus {
   /** Whether a state file exists */
   exists: boolean;

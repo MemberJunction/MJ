@@ -6,6 +6,7 @@ import { BaseSignatureProvider } from '../BaseSignatureProvider';
 import { SignatureProviderConfig, SignatureTokenRefreshCallback } from '../types';
 
 /** Options for initializing a signature driver from an account + provider pair. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccountSignatureDriverOptions {
     /** The signature account entity (carries CredentialID + Configuration). */
     accountEntity: MJSignatureAccountEntity;

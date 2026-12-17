@@ -51,8 +51,10 @@ import {
 @RegisterClass(DuplicateReasoningProvider, DECISION_THEN_PROMPT_REASONING_PROVIDER_KEY)
 export class DecisionThenPromptReasoningProvider extends DuplicateReasoningProvider {
     /** The filter stage. Its `UncertainAbove` is the survival threshold. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly DecisionStage: DecisionReasoningProvider;
     /** The reasoning stage, which sees only the survivors. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly PromptStage: DuplicateReasoningProvider;
 
     /**
@@ -95,6 +97,7 @@ export class DecisionThenPromptReasoningProvider extends DuplicateReasoningProvi
      * deltas. A field whose remaining values no longer differ is dropped too, since the deltas carry
      * differing fields only.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected NarrowToSurvivors(
         input: DuplicateReasoningInput,
         dropped: DuplicateCandidateProbability[]
@@ -117,6 +120,7 @@ export class DecisionThenPromptReasoningProvider extends DuplicateReasoningProvi
      * needs its probability API, so a registration that is not a `DecisionReasoningProvider` falls
      * back to the shipped one, at the same threshold.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveDecisionStage(): DecisionReasoningProvider {
         const threshold = DecisionReasoningProvider.PRE_FILTER_UNCERTAIN_ABOVE;
         const registered = this.resolveRegisteredProvider(DECISION_REASONING_PROVIDER_KEY, threshold);
@@ -124,6 +128,7 @@ export class DecisionThenPromptReasoningProvider extends DuplicateReasoningProvi
     }
 
     /** The reasoning stage: the provider registered for the 'Prompt' mode, else the shipped one. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolvePromptStage(): DuplicateReasoningProvider {
         return this.resolveRegisteredProvider(PROMPT_REASONING_PROVIDER_KEY) ?? new PromptReasoningProvider();
     }

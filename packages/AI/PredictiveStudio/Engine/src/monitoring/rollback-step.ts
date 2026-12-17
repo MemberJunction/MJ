@@ -75,6 +75,7 @@ export class RollbackStep {
    * Whether the predecessor may be restored: it still exists and its stored artifact loads verified. Returns its row,
    * or the `not-eligible` check naming why.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async Eligibility(predecessor: Predecessor, ctx: MonitoringContext): Promise<Extract<MonitoringRollbackCheck, { readonly kind: 'not-eligible' }> | { readonly kind: 'eligible'; readonly Model: MonitoredModel }> {
     if (predecessor.Model === null) return { kind: 'not-eligible', predecessorModelId: predecessor.ModelID, reason: 'the predecessor model has been deleted' };
     const artifact = await ctx.Seams.Store.ArtifactVerified(predecessor.Model, ctx);
@@ -89,6 +90,7 @@ export class RollbackStep {
    *
    * @throws RollbackComparisonError when the predecessor's shadow run does not complete, misses a row, or leaves no row
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ComparePeriod(current: MonitoredModel, predecessor: MonitoredModel, period: MonitoringPeriod, plan: RollbackPlan, ctx: MonitoringContext): Promise<PairedPeriod> {
     const joined = (await OutcomeJoin.Join(current, plan.Unit, period, ctx)).Rows.filter((r) => r.Outcome !== null);
     const day = UtcDay.UtcDayIso(period.Start);

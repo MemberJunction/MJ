@@ -6,6 +6,7 @@ import { RunView } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJActionEntity, MJActionCategoryEntity, MJActionParamEntity, MJActionResultCodeEntity } from '@memberjunction/core-entities';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionGalleryConfig {
   selectionMode?: boolean;
   multiSelect?: boolean;
@@ -17,6 +18,7 @@ export interface ActionGalleryConfig {
   theme?: 'light' | 'dark';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CategoryNode {
   id: string;
   name: string;
@@ -26,6 +28,7 @@ export interface CategoryNode {
   icon?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionWithDetails extends MJActionEntity {
   parameters?: MJActionParamEntity[];
   resultCodes?: MJActionResultCodeEntity[];

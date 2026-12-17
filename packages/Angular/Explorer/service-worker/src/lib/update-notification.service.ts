@@ -280,6 +280,7 @@ export class UpdateNotificationService implements OnDestroy {
      * Protected reload seam preserved for subclasses; delegates through
      * `inject(DOCUMENT).defaultView?.location.reload()`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PerformReload(): void {
         const reload = this.doc.defaultView?.location?.reload;
         if (typeof reload === 'function') {

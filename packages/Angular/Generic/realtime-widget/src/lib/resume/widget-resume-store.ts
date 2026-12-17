@@ -18,6 +18,7 @@
  * Storage is injected so the store is unit-testable without a DOM; production wires `sessionStorage`.
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -25,6 +26,7 @@ export interface StorageLike {
 }
 
 /** What is remembered. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResumeBundle {
   /** The session JWT, when one is held. */
   jwt: string | null;

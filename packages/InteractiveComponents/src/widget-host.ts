@@ -77,6 +77,7 @@ export const MAX_WIDGET_SETTINGS_PAYLOAD_BYTES = 65_536; // 64 KiB per-placement
 /**
  * Strongly typed host environment context supplied to a mounted widget.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetHostContext {
     /** Optional host application identifier. */
     applicationId?: string;
@@ -110,6 +111,7 @@ export type WidgetNotificationSeverity = 'none' | 'success' | 'error' | 'warning
 /**
  * Payload passed to {@link WidgetHostProps.onNotify}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetNotifyRequest {
     message: string;
     severity?: WidgetNotificationSeverity;
@@ -120,6 +122,7 @@ export interface WidgetNotifyRequest {
 /**
  * Single primary-key field/value pair for portable record-open requests.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetRecordKeyField {
     fieldName: string;
     value: string | number;
@@ -133,6 +136,7 @@ export type WidgetOpenRecordDisposition = 'default' | 'tab' | 'drawer' | 'modal'
 /**
  * Upward intent payload for opening an entity record in the host shell.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetOpenRecordRequest {
     /** Canonical MJ entity name (e.g., `'MJ: Tasks'`, `'Accounts'`). */
     entityName: string;
@@ -145,6 +149,7 @@ export interface WidgetOpenRecordRequest {
 /**
  * Upward intent payload for requesting execution of an MJ Action by the host shell.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetInvokeActionRequest {
     /** Canonical MJ Action name to invoke. */
     actionName: string;
@@ -157,6 +162,7 @@ export interface WidgetInvokeActionRequest {
 /**
  * Outcome returned by {@link WidgetHostProps.onInvokeAction}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetInvokeActionResult {
     success: boolean;
     resultCode?: string;
@@ -178,6 +184,7 @@ export type WidgetSettingsSchemaPropertyType =
 /**
  * Single property schema inside {@link WidgetSettingsSchema}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSettingsSchemaProperty {
     type: WidgetSettingsSchemaPropertyType;
     title?: string;
@@ -200,6 +207,7 @@ export interface WidgetSettingsSchemaProperty {
  * Typed JSON Schema descriptor defining configurable per-placement settings
  * for a widget-role component.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSettingsSchema {
     $schema?: string;
     type: 'object';
@@ -221,6 +229,7 @@ export interface WidgetSettingsSchema {
  *   serialized payload ceiling (recommended <= {@link MAX_WIDGET_SETTINGS_PAYLOAD_BYTES} bytes)
  *   before writing to `UserInfoEngine`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetHostProps<TSettings extends JsonObject = JsonObject> {
     /** Fixed role discriminator identifying the widget host contract. */
     componentRole: 'widget';
@@ -294,6 +303,7 @@ export interface WidgetNotificationRequestedArgs extends BaseEventArgs {
 /**
  * Event payload for {@link WidgetEventNames.UserSettingsSaveRequested}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetUserSettingsSaveRequestedArgs<TSettings extends JsonObject = JsonObject>
     extends CancelableEventArgs {
     settings: TSettings;

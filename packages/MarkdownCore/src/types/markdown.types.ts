@@ -8,6 +8,7 @@
  * so a single config object can drive all of them; each renderer reads the
  * subset it understands.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MarkdownConfig {
   /**
    * Enable syntax highlighting for code blocks.
@@ -167,6 +168,7 @@ export interface MarkdownConfig {
 /**
  * Config with every field resolved except the optional `autoExpandLevels`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ResolvedMarkdownConfig = Required<Omit<MarkdownConfig, 'autoExpandLevels'>> & { autoExpandLevels?: number[] };
 
 /**
@@ -198,6 +200,7 @@ export const DEFAULT_MARKDOWN_CONFIG: ResolvedMarkdownConfig = {
 /**
  * Event emitted when markdown rendering is complete
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MarkdownRenderEvent {
   /**
    * The rendered HTML string
@@ -228,6 +231,7 @@ export interface MarkdownRenderEvent {
 /**
  * Information about a heading in the document
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HeadingInfo {
   /**
    * The heading ID (for anchor links)
@@ -258,6 +262,7 @@ export type AlertType = 'note' | 'tip' | 'important' | 'warning' | 'caution';
 /**
  * Configuration for a custom alert variant
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AlertVariant {
   type: string;
   icon: string;

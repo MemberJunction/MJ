@@ -1520,7 +1520,7 @@ export class DuplicateRecordDetector extends VectorBase {
     /**
      * Query the vector DB for duplicates of each record, with concurrency control.
      *
-     * Creates one async task per record, then executes them via {@link RunWithConcurrency}
+     * Creates one async task per record, then executes them via {@link runWithConcurrency}
      * with the specified concurrency limit. Each task embeds and queries a single record
      * against the vector index.
      *
@@ -1579,7 +1579,7 @@ export class DuplicateRecordDetector extends VectorBase {
             return { SourceKey: compositeKey, TemplateText: templateText, Duplicates: dupeResult, RawMatchCount: rawMatchCount };
         });
 
-        return RunWithConcurrency(tasks, concurrency);
+        return runWithConcurrency(tasks, concurrency);
     }
 
     /**
@@ -2706,7 +2706,7 @@ function compareMostProbableFirst(a: DuplicateEntryCandidate, b: DuplicateEntryC
  * Run async tasks with a concurrency limit.
  * Executes up to `limit` tasks in parallel, queuing the rest.
  */
-async function RunWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[]> {
+async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[]> {
     const results: T[] = [];
     let index = 0;
 

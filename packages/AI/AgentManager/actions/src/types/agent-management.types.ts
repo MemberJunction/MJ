@@ -5,6 +5,7 @@ import { MJAIAgentTypeEntity } from "@memberjunction/core-entities";
 /**
  * Result type for parameter extraction operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParameterResult<T> {
     value?: T;
     error?: ActionResultSimple;
@@ -13,6 +14,7 @@ export interface ParameterResult<T> {
 /**
  * Result type for entity loading operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityLoadResult<T> {
     entity?: T;
     error?: ActionResultSimple;
@@ -21,6 +23,7 @@ export interface EntityLoadResult<T> {
 /**
  * Result type for agent loading operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentLoadResult extends EntityLoadResult<MJAIAgentEntityExtended> {
     agent?: MJAIAgentEntityExtended;
 }
@@ -35,6 +38,7 @@ export interface AgentTypeValidationResult extends EntityLoadResult<MJAIAgentTyp
 /**
  * Result type for prompt creation operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptCreationResult {
     success: boolean;
     promptId?: string;

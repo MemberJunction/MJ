@@ -64,6 +64,7 @@ const SATISFIES_DEPENDENT: ReadonlySet<TaskGraphNodeStatus> = new Set<TaskGraphN
 ]);
 
 /** The minimum a graph algorithm needs to know about a task. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphNode = {
     id: string;
     status: TaskGraphNodeStatus;
@@ -76,6 +77,7 @@ export type TaskGraphNode = {
  * Phase 1 — `Optional` and `Corequisite` are carried through so Phase 4's join semantics (OR-join
  * and co-scheduling) can be layered on without changing the edge shape.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphEdge = {
     taskId: string;
     dependsOnTaskId: string;
@@ -83,6 +85,7 @@ export type TaskGraphEdge = {
 };
 
 /** Result of a cycle check. `path` is the cycle in traversal order, repeating the entry node last. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type CycleDetectionResult =
     | { hasCycle: false }
     | { hasCycle: true; path: string[] };
@@ -279,6 +282,7 @@ export type TerminalTaskGraphStatus = typeof TERMINAL_TASK_GRAPH_STATUSES[number
  * full status union and the compiler would wave through a terminal status reaching the progress
  * write. A string discriminant narrows both ways under every setting.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ParentRollup =
     | { status: 'In Progress'; percentComplete: number; outcome: 'active' }
     | { status: TerminalTaskGraphStatus; percentComplete: number; outcome: 'settled' };
@@ -472,6 +476,7 @@ export function ComputeSkipCascade(
 export type EdgeConditionOutcome = 'satisfied' | 'unsatisfied' | 'unevaluable';
 
 /** An edge with everything `ResolveExclusiveGroups` needs to decide it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EvaluatedEdge = {
     /** Stable identifier for the edge (the persisted `TaskDependency.ID`). */
     id: string;
@@ -486,6 +491,7 @@ export type EvaluatedEdge = {
     conditionOutcome: EdgeConditionOutcome;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ExclusiveGroupResolution = {
     /** Edges that remain live — at most one per decided group. */
     keptEdgeIDs: string[];
@@ -678,6 +684,7 @@ export function ConfirmSkipSeeds(
 }
 
 /** An edge that may be cut at run time — it has a condition, or it is one path of an exclusive fork. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RoutedTaskGraphEdge = TaskGraphEdge & {
     /**
      * True when the edge can be cut at run time: a condition that comes out false drops it, and an

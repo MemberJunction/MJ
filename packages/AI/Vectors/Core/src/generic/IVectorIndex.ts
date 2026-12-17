@@ -3,6 +3,7 @@
  * @deprecated Use VectorDBBase from @memberjunction/ai-vectordb instead, which provides
  * a complete abstract class with proper typing (VectorRecord, BaseResponse, UpdateOptions).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IVectorIndex {
     createRecord(record: VectorIndexRecord, options?: VectorIndexOptions): Promise<VectorIndexResult>;
     createRecords(records: VectorIndexRecord[], options?: VectorIndexOptions): Promise<VectorIndexResult>;
@@ -14,6 +15,7 @@ export interface IVectorIndex {
     deleteRecords(recordIDs: string[], options?: VectorIndexOptions): Promise<VectorIndexResult>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexOptions {
     /** Namespace or partition for the records */
     namespace?: string;
@@ -21,6 +23,7 @@ export interface VectorIndexOptions {
     timeoutMs?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexRecord {
     /** Unique identifier for the vector record */
     id: string;
@@ -30,6 +33,7 @@ export interface VectorIndexRecord {
     metadata?: Record<string, string | boolean | number | string[]>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexResult {
     success: boolean;
     message: string;

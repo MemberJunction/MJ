@@ -8,6 +8,7 @@ const EXTERNAL_DATA_SOURCE_ENTITY = 'mj: external data sources';
 const EXTERNAL_DATA_SOURCE_TYPE_ENTITY = 'mj: external data source types';
 
 /** A fully-resolved external data source: its instance row, its type row, and a live driver. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedExternalDataSource {
   dataSource: MJExternalDataSourceEntity;
   dataSourceType: MJExternalDataSourceTypeEntity;

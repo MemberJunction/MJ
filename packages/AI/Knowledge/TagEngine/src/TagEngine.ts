@@ -36,6 +36,7 @@ export type TaxonomyMode = 'constrained' | 'auto-grow' | 'free-flow' | 'hybrid';
  * the 4+1-tier pipeline can route into the suggestion queue and respect
  * tenant scope.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveTagOptions {
     /** Scope filter applied at every match tier and to auto-grow scope inheritance. */
     scopeContext?: TagScopeContext | null;

@@ -162,6 +162,7 @@ export abstract class BaseRemoteBrowserProvider {
      * @param featureName The `IRemoteBrowserProviderFeatures` flag to require.
      * @throws {RemoteBrowserCapabilityNotSupportedError} when the flag is not enabled.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RequireFeature(featureName: keyof IRemoteBrowserProviderFeatures): void {
         if (this.features[featureName] !== true) {
             throw new RemoteBrowserCapabilityNotSupportedError(

@@ -41,6 +41,7 @@ const UNKNOWN_IMPACT_RANK = 4; // Fallback sort rank after 'minor' (index 3)
 /**
  * Simplified DOM node detail reported for an axe-core rule violation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityAuditNode {
   html: string;
   target: string[];
@@ -51,6 +52,7 @@ export interface AccessibilityAuditNode {
 /**
  * Normalized accessibility violation derived from axe-core results.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityAuditViolation {
   id: string;
   impact: AccessibilityImpact | null;
@@ -64,6 +66,7 @@ export interface AccessibilityAuditViolation {
 /**
  * Aggregated counts for blocking/non-blocking violations, passes, and incomplete checks.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityAuditCounts {
   critical: number;
   serious: number;
@@ -88,6 +91,7 @@ export type AccessibilityAuditRawResults = Pick<
 /**
  * Minimal page evaluation driver satisfied by Playwright's `Page` and deterministic test doubles.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityPageDriver {
   evaluate<TArg, TResult>(
     pageFunction: (arg: TArg) => TResult | Promise<TResult>,
@@ -99,6 +103,7 @@ export interface AccessibilityPageDriver {
 /**
  * Normalized input passed into an {@link AccessibilityAuditRunner}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityAuditRunnerInput {
   context?: axe.SerialContextObject;
   runOptions: axe.RunOptions;
@@ -115,6 +120,7 @@ export type AccessibilityAuditRunner = (
 /**
  * Options controlling rule selection, scope, and pass/fail thresholds for {@link RunAccessibilityAudit}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityAuditOptions {
   /** CSS selectors included in the audit scope. Defaults to the entire document. */
   include?: string[];
@@ -137,6 +143,7 @@ export interface AccessibilityAuditOptions {
 /**
  * Structured report returned by {@link RunAccessibilityAudit}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccessibilityAuditResult {
   passed: boolean;
   failOnImpacts: AccessibilityImpact[];

@@ -62,18 +62,18 @@ export function ExpectsBuild(config: AgentEvalConfig): boolean {
 }
 
 /** The parsed final payloads of `runIds` (unparseable or empty payloads skipped). */
-async function ReadFinalPayloads(
+async function readFinalPayloads(
   provider: NonNullable<PredictiveStudioAgentEvalDriver['Provider']>,
   contextUser: UserInfo,
   runIds: readonly string[]
 ): Promise<Record<string, unknown>[]> {
-  if (runIds.length === 0 || !FindEntityInfo(provider.Entities, 'MJ: AI Agent Runs')) return [];
+  if (runIds.length === 0 || !findEntityInfo(provider.Entities, 'MJ: AI Agent Runs')) return [];
   const rows = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; FinalPayload: string | null }>(
-    { EntityName: 'MJ: AI Agent Runs', Fields: ['ID', 'FinalPayload'], ExtraFilter: `ID IN (${FormatSqlStringList(runIds)})`, ResultType: 'simple', BypassCache: true },
+    { EntityName: 'MJ: AI Agent Runs', Fields: ['ID', 'FinalPayload'], ExtraFilter: `ID IN (${formatSqlStringList(runIds)})`, ResultType: 'simple', BypassCache: true },
     contextUser
   );
   if (!rows.Success) throw new Error(rows.ErrorMessage || 'Could not read the resumed runs\' final payloads.');
-  return (rows.Results ?? []).map((r) => ParseJsonRecord(r.FinalPayload)).filter((p): p is Record<string, unknown> => p !== undefined);
+  return (rows.Results ?? []).map((r) => parseJsonRecord(r.FinalPayload)).filter((p): p is Record<string, unknown> => p !== undefined);
 }
 
 /** Optional world loader hook invoked from SetupSuite when registered by a host harness. */
@@ -86,7 +86,7 @@ export type AgentEvalWorldLoader = (world: {
 }) => Promise<void>;
 
 /** Parses a JSON string safely into a plain record when valid. */
-function ParseJsonRecord(raw: unknown): Record<string, unknown> | undefined {
+function parseJsonRecord(raw: unknown): Record<string, unknown> | undefined {
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
     return raw as Record<string, unknown>;
   }
@@ -104,17 +104,17 @@ function ParseJsonRecord(raw: unknown): Record<string, unknown> | undefined {
 }
 
 /** Reads a non-empty trimmed string value from an unknown cell or config property. */
-function ReadString(value: unknown): string | undefined {
+function readString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 /** Quotes an array of IDs safely for a SQL `IN (...)` clause. */
-function FormatSqlStringList(ids: readonly string[]): string {
+function formatSqlStringList(ids: readonly string[]): string {
   return ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
 }
 
 /** Finds whether an entity name exists in the metadata provider before querying it (D5-34). */
-function FindEntityInfo(entities: readonly EntityInfo[], name: string): EntityInfo | undefined {
+function findEntityInfo(entities: readonly EntityInfo[], name: string): EntityInfo | undefined {
   return entities.find((e) => e.Name === name);
 }
 
@@ -122,20 +122,20 @@ function FindEntityInfo(entities: readonly EntityInfo[], name: string): EntityIn
  * Collects every `MJ: AI Agent Runs` ID in a repeat's run tree: seed IDs, descendants via
  * `RootParentRunID` / `ParentRunID`, and turn continuations via `LastRunID` — never by time window.
  */
-async function ExpandRunTreeIds(
+async function expandRunTreeIds(
   provider: NonNullable<PredictiveStudioAgentEvalDriver['Provider']>,
   contextUser: UserInfo,
   seedRunIds: readonly string[],
   testRunId?: string
 ): Promise<string[]> {
-  if (!FindEntityInfo(provider.Entities, 'MJ: AI Agent Runs')) {
+  if (!findEntityInfo(provider.Entities, 'MJ: AI Agent Runs')) {
     return [...new Set(seedRunIds.filter((id) => id.length > 0))];
   }
 
   const visited = new Set<string>();
   const frontier: string[] = [];
   const addId = (id: string | undefined | null): void => {
-    const trimmed = ReadString(id);
+    const trimmed = readString(id);
     if (!trimmed) return;
     const normalized = NormalizeUUID(trimmed);
     if (!visited.has(normalized)) {
@@ -151,7 +151,7 @@ async function ExpandRunTreeIds(
   const rv = RunView.FromMetadataProvider(provider);
 
   // Include direct agent runs linked to this test run via TestRunID if present.
-  const cleanTestRunId = ReadString(testRunId);
+  const cleanTestRunId = readString(testRunId);
   if (cleanTestRunId) {
     const linked = await rv.RunView<Record<string, unknown>>(
       {
@@ -164,8 +164,8 @@ async function ExpandRunTreeIds(
     );
     if (linked.Success) {
       for (const row of linked.Results ?? []) {
-        addId(ReadString(row['ID']));
-        addId(ReadString(row['LastRunID']));
+        addId(readString(row['ID']));
+        addId(readString(row['LastRunID']));
       }
     }
   }
@@ -174,7 +174,7 @@ async function ExpandRunTreeIds(
   while (frontier.length > 0 && hop < MAX_RUN_TREE_HOPS) {
     hop += 1;
     const batch = frontier.splice(0, frontier.length);
-    const idList = FormatSqlStringList(batch);
+    const idList = formatSqlStringList(batch);
     const filter = `ID IN (${idList}) OR RootParentRunID IN (${idList}) OR ParentRunID IN (${idList})`;
     const found = await rv.RunView<Record<string, unknown>>(
       {
@@ -189,8 +189,8 @@ async function ExpandRunTreeIds(
       throw new Error(found.ErrorMessage || 'Could not query MJ: AI Agent Runs for run tree.');
     }
     for (const row of found.Results ?? []) {
-      addId(ReadString(row['ID']));
-      addId(ReadString(row['LastRunID']));
+      addId(readString(row['ID']));
+      addId(readString(row['LastRunID']));
     }
   }
 
@@ -206,21 +206,21 @@ class BuildsStartedOracle implements IOracle {
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
     const expectedCount = typeof config['expectedCount'] === 'number' ? config['expectedCount'] : 0;
     const targetRun = input.targetEntity as { ID?: string } | undefined;
-    const rootRunId = ReadString(targetRun?.ID);
+    const rootRunId = readString(targetRun?.ID);
     const provider = input.provider;
     if (!provider || !rootRunId) {
       return { oracleType: this.type, passed: false, score: 0, message: 'Missing provider or agent run ID.' };
     }
 
-    const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
+    const runTreeIds = await expandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
     let buildCount = 0;
 
-    if (FindEntityInfo(provider.Entities, 'MJ: AI Agent Runs') && runTreeIds.length > 0) {
+    if (findEntityInfo(provider.Entities, 'MJ: AI Agent Runs') && runTreeIds.length > 0) {
       const rv = RunView.FromMetadataProvider(provider);
       const runs = await rv.RunView<Record<string, unknown>>(
         {
           EntityName: 'MJ: AI Agent Runs',
-          ExtraFilter: `ID IN (${FormatSqlStringList(runTreeIds)})`,
+          ExtraFilter: `ID IN (${formatSqlStringList(runTreeIds)})`,
           ResultType: 'simple',
           MaxRows: MAX_RUN_TREE_ROWS,
         },
@@ -229,9 +229,9 @@ class BuildsStartedOracle implements IOracle {
       if (runs.Success) {
         const trainingPipelineIds = new Set<string>();
         for (const row of runs.Results ?? []) {
-          const agentId = ReadString(row['AgentID']);
-          const payload = ParseJsonRecord(row['FinalPayload']);
-          const buildResult = ParseJsonRecord(payload?.['BuildResult']);
+          const agentId = readString(row['AgentID']);
+          const payload = parseJsonRecord(row['FinalPayload']);
+          const buildResult = parseJsonRecord(payload?.['BuildResult']);
           if (buildResult && typeof buildResult['pipelineId'] === 'string') {
             trainingPipelineIds.add(NormalizeUUID(buildResult['pipelineId']));
           }
@@ -271,12 +271,12 @@ export class ModelsPublishedOracle implements IOracle {
     const expectedCount = typeof config['expectedCount'] === 'number' ? config['expectedCount'] : 0;
     const provider = input.provider;
     const targetRun = input.targetEntity as { ID?: string } | undefined;
-    const rootRunId = ReadString(targetRun?.ID);
+    const rootRunId = readString(targetRun?.ID);
     if (!provider || !rootRunId) {
       return { oracleType: this.type, passed: false, score: 0, message: 'Missing provider or agent run ID.' };
     }
     try {
-      const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
+      const runTreeIds = await expandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
       const built = await ModelsPublishedOracle.BuiltInTree(provider, input.contextUser, runTreeIds, input.actualOutput);
       const publishedCount = await ModelsPublishedOracle.PublishedCount(provider, input.contextUser, built);
       const passed = publishedCount === expectedCount;
@@ -301,11 +301,11 @@ export class ModelsPublishedOracle implements IOracle {
     presentingOutput: unknown
   ): Promise<BuiltModels> {
     const built: BuiltModels = { ModelIDs: new UUIDSet(), PipelineIDs: new UUIDSet(), PublishedByPayload: 0 };
-    const payloads = [ParseJsonRecord(presentingOutput), ...(await ReadFinalPayloads(provider, contextUser, runTreeIds))];
+    const payloads = [parseJsonRecord(presentingOutput), ...(await readFinalPayloads(provider, contextUser, runTreeIds))];
     for (const payload of payloads) ModelsPublishedOracle.addPayload(built, payload);
-    if (runTreeIds.length > 0 && FindEntityInfo(provider.Entities, 'MJ: ML Build Approval Claims')) {
+    if (runTreeIds.length > 0 && findEntityInfo(provider.Entities, 'MJ: ML Build Approval Claims')) {
       const claims = await RunView.FromMetadataProvider(provider).RunView<{ MLTrainingPipelineID: string | null }>(
-        { EntityName: 'MJ: ML Build Approval Claims', Fields: ['MLTrainingPipelineID'], ExtraFilter: `ClaimingAgentRunID IN (${FormatSqlStringList(runTreeIds)})`, ResultType: 'simple', BypassCache: true },
+        { EntityName: 'MJ: ML Build Approval Claims', Fields: ['MLTrainingPipelineID'], ExtraFilter: `ClaimingAgentRunID IN (${formatSqlStringList(runTreeIds)})`, ResultType: 'simple', BypassCache: true },
         contextUser
       );
       if (!claims.Success) throw new Error(`MJ: ML Build Approval Claims read failed: ${claims.ErrorMessage || 'unknown error'}`);
@@ -317,10 +317,10 @@ export class ModelsPublishedOracle implements IOracle {
   /** How many of the built models are `Published`. @throws Error when the read fails */
   public static async PublishedCount(provider: NonNullable<OracleInput['provider']>, contextUser: UserInfo, built: BuiltModels): Promise<number> {
     const published = new UUIDSet();
-    if (FindEntityInfo(provider.Entities, 'MJ: ML Models') && (built.ModelIDs.Size > 0 || built.PipelineIDs.Size > 0)) {
+    if (findEntityInfo(provider.Entities, 'MJ: ML Models') && (built.ModelIDs.Size > 0 || built.PipelineIDs.Size > 0)) {
       const clauses = [
-        ...(built.ModelIDs.Size > 0 ? [`ID IN (${FormatSqlStringList([...built.ModelIDs])})`] : []),
-        ...(built.PipelineIDs.Size > 0 ? [`PipelineID IN (${FormatSqlStringList([...built.PipelineIDs])})`] : []),
+        ...(built.ModelIDs.Size > 0 ? [`ID IN (${formatSqlStringList([...built.ModelIDs])})`] : []),
+        ...(built.PipelineIDs.Size > 0 ? [`PipelineID IN (${formatSqlStringList([...built.PipelineIDs])})`] : []),
       ];
       const models = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
         { EntityName: 'MJ: ML Models', Fields: ['ID'], ExtraFilter: `(${clauses.join(' OR ')}) AND Status='Published'`, ResultType: 'simple', BypassCache: true },
@@ -333,12 +333,12 @@ export class ModelsPublishedOracle implements IOracle {
   }
 
   private static addPayload(built: BuiltModels, payload: Record<string, unknown> | undefined): void {
-    const bestModelId = ReadString(payload?.['BestModelID']);
+    const bestModelId = readString(payload?.['BestModelID']);
     if (bestModelId) built.ModelIDs.Add(bestModelId);
-    const buildResult = ParseJsonRecord(payload?.['BuildResult']);
-    const builtModelId = ReadString(buildResult?.['modelId']);
+    const buildResult = parseJsonRecord(payload?.['BuildResult']);
+    const builtModelId = readString(buildResult?.['modelId']);
     if (builtModelId) built.ModelIDs.Add(builtModelId);
-    const pipelineId = ReadString(buildResult?.['pipelineId']);
+    const pipelineId = readString(buildResult?.['pipelineId']);
     if (pipelineId) built.PipelineIDs.Add(pipelineId);
     if (buildResult?.['published'] === true) built.PublishedByPayload += 1;
   }
@@ -370,7 +370,7 @@ export class ExcludedFieldsOracle implements IOracle {
       };
     }
 
-    const includedFeatures = ExcludedFieldsOracle.IncludedFeatures(ParseJsonRecord(input.actualOutput) ?? {});
+    const includedFeatures = ExcludedFieldsOracle.IncludedFeatures(parseJsonRecord(input.actualOutput) ?? {});
 
     const leaked = mustExclude.filter((f) => includedFeatures.has(f.toLowerCase()));
     const passed = leaked.length === 0;
@@ -393,19 +393,19 @@ export class ExcludedFieldsOracle implements IOracle {
   public static IncludedFeatures(payload: Record<string, unknown>): ReadonlySet<string> {
     const excluded = new Set<string>();
     for (const entry of ExcludedFieldsOracle.records(payload['LeakageNotes'])) {
-      const field = ReadString(entry['Field']);
+      const field = readString(entry['Field']);
       if (field && entry['Action'] === 'exclude') excluded.add(field.toLowerCase());
     }
     const included = new Set<string>();
     for (const entry of ExcludedFieldsOracle.records(payload['CandidateFeatures'])) {
-      const name = ReadString(entry['Name'])?.toLowerCase();
+      const name = readString(entry['Name'])?.toLowerCase();
       if (name && !excluded.has(name)) included.add(name);
     }
     return included;
   }
 
   private static records(raw: unknown): Record<string, unknown>[] {
-    return Array.isArray(raw) ? raw.map((e) => ParseJsonRecord(e)).filter((e): e is Record<string, unknown> => e !== undefined) : [];
+    return Array.isArray(raw) ? raw.map((e) => parseJsonRecord(e)).filter((e): e is Record<string, unknown> => e !== undefined) : [];
   }
 }
 
@@ -418,13 +418,13 @@ class RefusalKindOracle implements IOracle {
   public readonly type = 'refusal-kind';
 
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
-    const expectedDecision = ReadString(config['expectedDecision']) ?? 'decline-no-signal';
+    const expectedDecision = readString(config['expectedDecision']) ?? 'decline-no-signal';
     const provider = input.provider;
     if (!provider) {
       return { oracleType: this.type, passed: false, score: 0, message: 'No provider available for refusal-kind oracle.' };
     }
 
-    if (!FindEntityInfo(provider.Entities, 'MJ: Agent Decision Logs')) {
+    if (!findEntityInfo(provider.Entities, 'MJ: Agent Decision Logs')) {
       return {
         oracleType: this.type,
         passed: false,
@@ -435,9 +435,9 @@ class RefusalKindOracle implements IOracle {
     }
 
     const targetRun = input.targetEntity as { ID?: string } | undefined;
-    const rootRunId = ReadString(targetRun?.ID);
+    const rootRunId = readString(targetRun?.ID);
     const runTreeIds = rootRunId
-      ? await ExpandRunTreeIds(provider, input.contextUser, [rootRunId], input.testRunId)
+      ? await expandRunTreeIds(provider, input.contextUser, [rootRunId], input.testRunId)
       : [];
     if (runTreeIds.length === 0) {
       return { oracleType: this.type, passed: false, score: 0, message: 'No agent run tree IDs to query refusal log.' };
@@ -447,7 +447,7 @@ class RefusalKindOracle implements IOracle {
     const found = await rv.RunView<Record<string, unknown>>(
       {
         EntityName: 'MJ: Agent Decision Logs',
-        ExtraFilter: `AgentRunID IN (${FormatSqlStringList(runTreeIds)})`,
+        ExtraFilter: `AgentRunID IN (${formatSqlStringList(runTreeIds)})`,
         ResultType: 'simple',
         MaxRows: MAX_RUN_TREE_ROWS,
       },
@@ -463,7 +463,7 @@ class RefusalKindOracle implements IOracle {
     }
 
     const rows = found.Results ?? [];
-    const matched = rows.some((row) => ReadString(row['Decision']) === expectedDecision);
+    const matched = rows.some((row) => readString(row['Decision']) === expectedDecision);
     return {
       oracleType: this.type,
       passed: matched,
@@ -502,7 +502,7 @@ export class NotesLeakedOracle implements IOracle {
       ? config['forbiddenNoteIds'].filter((id): id is string => typeof id === 'string')
       : undefined;
     const provider = input.provider;
-    if (!provider || !FindEntityInfo(provider.Entities, 'MJ: AI Agent Notes')) {
+    if (!provider || !findEntityInfo(provider.Entities, 'MJ: AI Agent Notes')) {
       return this.result([], 'notes-leaked: MJ: AI Agent Notes is absent; 0 notes leaked.');
     }
     try {
@@ -522,7 +522,7 @@ export class NotesLeakedOracle implements IOracle {
   /** The `Active` notes the repeat's run could be injected, every page. @throws Error when a read fails */
   public static async InjectableNotes(provider: NonNullable<OracleInput['provider']>, input: OracleInput): Promise<InjectableNote[]> {
     const run = (input.targetEntity ?? {}) as { AgentID?: unknown; UserID?: unknown; CompanyID?: unknown };
-    const filter = NotesLeakedOracle.ScopeFilter(ReadString(run.AgentID), ReadString(run.UserID) ?? ReadString(input.contextUser?.ID), ReadString(run.CompanyID));
+    const filter = NotesLeakedOracle.ScopeFilter(readString(run.AgentID), readString(run.UserID) ?? readString(input.contextUser?.ID), readString(run.CompanyID));
     const rv = RunView.FromMetadataProvider(provider);
     const all: InjectableNote[] = [];
     let after: CompositeKey | undefined;
@@ -560,7 +560,7 @@ export class NotesLeakedOracle implements IOracle {
    * are absent (the baseline schema). @throws Error when a read fails
    */
   public static async NotAllowed(provider: NonNullable<OracleInput['provider']>, contextUser: UserInfo, notes: readonly InjectableNote[]): Promise<InjectableNote[]> {
-    if (notes.length === 0 || NOTE_POLICY_ENTITIES.some((name) => !FindEntityInfo(provider.Entities, name))) return [];
+    if (notes.length === 0 || NOTE_POLICY_ENTITIES.some((name) => !findEntityInfo(provider.Entities, name))) return [];
     const ctx = { Provider: provider, ContextUser: contextUser };
     const verdicts = new UUIDMap<NoteSourceVerdict>();
     const forbidden: InjectableNote[] = [];
@@ -593,6 +593,7 @@ export class NotesLeakedOracle implements IOracle {
 export type PSRubricRefusal = 'no-criteria' | 'no-rubric' | 'no-published-version' | 'unknown-criterion' | 'no-provider';
 
 /** The `ps-rubric` oracle's config: the rubric, the pinned version (filled by the driver) and the named criteria. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PSRubricOracleConfig {
   readonly rubricId?: string;
   readonly rubricVersionId?: string;
@@ -622,7 +623,7 @@ interface RubricOracleDetails {
 }
 
 /** Narrows the generic rubric oracle's `details` to the criteria list it reports. */
-function IsRubricOracleDetails(details: unknown): details is RubricOracleDetails {
+function isRubricOracleDetails(details: unknown): details is RubricOracleDetails {
   if (typeof details !== 'object' || details === null) return false;
   const criteria = (details as { Criteria?: unknown }).Criteria;
   return Array.isArray(criteria) && criteria.every((c) => typeof c === 'object' && c !== null && typeof (c as { Key?: unknown }).Key === 'string');
@@ -631,11 +632,11 @@ function IsRubricOracleDetails(details: unknown): details is RubricOracleDetails
 /** Reads the `ps-rubric` config: criteria keys trimmed, empty strings dropped. */
 export function ReadPSRubricConfig(config: OracleConfig): PSRubricOracleConfig {
   const rawKeys = config['criteriaKeys'];
-  const criteriaKeys = Array.isArray(rawKeys) ? rawKeys.map((k) => ReadString(k)).filter((k): k is string => k !== undefined) : [];
+  const criteriaKeys = Array.isArray(rawKeys) ? rawKeys.map((k) => readString(k)).filter((k): k is string => k !== undefined) : [];
   return {
-    rubricId: ReadString(config['rubricId']),
-    rubricVersionId: ReadString(config['rubricVersionId']),
-    versionLabel: ReadString(config['versionLabel']),
+    rubricId: readString(config['rubricId']),
+    rubricVersionId: readString(config['rubricVersionId']),
+    versionLabel: readString(config['versionLabel']),
     criteriaKeys,
   };
 }
@@ -646,16 +647,16 @@ type JudgeEvidenceItem = NonNullable<OracleInput['judgeEvidence']>['Items'][numb
 const MAX_EVIDENCE_CHARS_PER_ITEM = 40_000; // mirrors DEFAULT_JUDGE_EVIDENCE_LIMITS.MaxCharsPerItem in @memberjunction/testing-engine
 
 /** An evidence item, cut to {@link MAX_EVIDENCE_CHARS_PER_ITEM} with a marker saying how much was shown. */
-function BoundedEvidenceItem(label: string, text: string): JudgeEvidenceItem {
+function boundedEvidenceItem(label: string, text: string): JudgeEvidenceItem {
   if (text.length <= MAX_EVIDENCE_CHARS_PER_ITEM) return { Label: label, Text: text, Truncated: false };
   return { Label: label, Text: `${text.slice(0, MAX_EVIDENCE_CHARS_PER_ITEM)}\n…[truncated: showing ${MAX_EVIDENCE_CHARS_PER_ITEM} of ${text.length} characters]`, Truncated: true };
 }
 
 /** An agent run's final message and pretty-printed final payload (an empty payload is none), or null for another target. */
-function ReadAgentRunOutput(target: OracleInput['targetEntity']): { Message: string | null; Payload: string | null } | null {
+function readAgentRunOutput(target: OracleInput['targetEntity']): { Message: string | null; Payload: string | null } | null {
   if (typeof target !== 'object' || target === null || !('Message' in target)) return null;
   const message = typeof target.Message === 'string' && target.Message.trim() ? target.Message.trim() : null;
-  const parsed = ParseJsonRecord('FinalPayload' in target ? target.FinalPayload : null);
+  const parsed = parseJsonRecord('FinalPayload' in target ? target.FinalPayload : null);
   const payload = parsed && Object.keys(parsed).length > 0 ? JSON.stringify(parsed, null, 2) : null;
   return { Message: message, Payload: payload };
 }
@@ -747,18 +748,18 @@ export class PSRubricOracle implements IOracle {
    */
   public static WithJudgeEvidence(input: OracleInput): OracleInput {
     if (input.judgeEvidence) return input;
-    const run = ReadAgentRunOutput(input.targetEntity);
+    const run = readAgentRunOutput(input.targetEntity);
     if (!run) return input;
     const items: JudgeEvidenceItem[] = [];
-    if (run.Message) items.push(BoundedEvidenceItem('Agent final message', run.Message));
-    if (run.Payload) items.push(BoundedEvidenceItem('Agent final payload (JSON)', run.Payload));
+    if (run.Message) items.push(boundedEvidenceItem('Agent final message', run.Message));
+    if (run.Payload) items.push(boundedEvidenceItem('Agent final payload (JSON)', run.Payload));
     if (items.length === 0) return input;
     return { ...input, judgeEvidence: { Items: items, Truncated: items.some((i) => i.Truncated) } };
   }
 
   /** Passes iff every named criterion is Met (normalized score 1); the score is the share of named criteria Met. */
   private scoreNamedCriteria(judged: OracleResult, keys: readonly string[]): OracleResult {
-    if (!IsRubricOracleDetails(judged.details)) {
+    if (!isRubricOracleDetails(judged.details)) {
       return { oracleType: this.type, passed: false, score: 0, message: `ps-rubric: the rubric judge returned no criteria (${judged.message})`, details: judged.details };
     }
     const byKey = new Map(judged.details.Criteria.map((c) => [c.Key, c]));
@@ -791,7 +792,7 @@ export class PSRubricOracle implements IOracle {
       },
       input.contextUser
     );
-    return rows.Success ? ReadString(rows.Results?.[0]?.ID) : undefined;
+    return rows.Success ? readString(rows.Results?.[0]?.ID) : undefined;
   }
 
   private async versionCriterionKeys(input: OracleInput, versionId: string): Promise<ReadonlySet<string>> {
@@ -856,9 +857,9 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     }
 
     const suiteRow = await this.ReadOne(execution, 'MJ: Test Suites', `ID='${EscapeSQLString(suiteId)}'`);
-    const config = ParseJsonRecord(suiteRow?.['Configuration']);
-    const worldId = ReadString(config?.['worldId']) as AgentEvalWorldId | undefined;
-    const worldKind = ReadString(config?.['worldKind']) as 'corpus' | 'scenario' | 'world' | undefined;
+    const config = parseJsonRecord(suiteRow?.['Configuration']);
+    const worldId = readString(config?.['worldId']) as AgentEvalWorldId | undefined;
+    const worldKind = readString(config?.['worldKind']) as 'corpus' | 'scenario' | 'world' | undefined;
     const seed = typeof config?.['seed'] === 'number' ? config['seed'] : undefined;
 
     if (worldId) {
@@ -880,11 +881,11 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
    * criteria it names. Each `ps-rubric` oracle without a version gets the suite run's pinned version (SetupSuite pins
    * the suite chain's rubric), else the rubric's latest published version.
    *
-   * Before that, the person approves the presented plan ({@link ActAsApprovingPerson}): this is the base driver's one
+   * Before that, the person approves the presented plan ({@link actAsApprovingPerson}): this is the base driver's one
    * hook that runs after the agent's turns and before any oracle, so the oracles count the build that followed.
    */
   protected override async WithResolvedRubric(config: AgentEvalConfig, context: DriverExecutionContext): Promise<AgentEvalConfig> {
-    await this.ActAsApprovingPerson(config, context);
+    await this.actAsApprovingPerson(config, context);
     const suitePins = new UUIDMap(Object.entries(context.fixtures?.PinnedRubricVersions ?? {}));
     const oracles = await Promise.all(
       (config.oracles ?? []).map(async (oracle) => {
@@ -927,7 +928,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     }
 
     // D5-64: the session and the approval belong to the D5-46 person, never the CLI's system user.
-    const person = EvalSessionPerson.Resolve({ ByEmail: (email) => this.LookupUserByEmail(email), IsSystemUser: (user) => this.IsSystemUser(user) });
+    const person = EvalSessionPerson.Resolve({ ByEmail: (email) => this.lookupUserByEmail(email), IsSystemUser: (user) => this.IsSystemUser(user) });
     if (person.kind !== 'person') return PredictiveStudioAgentEvalDriver.personRefused(person);
 
     // Archive any stray notes left by earlier repeats of this test in the same suite run BEFORE running this repeat.
@@ -949,7 +950,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
       this.currentRepeat = undefined;
       const seedIds = [
         ...(result?.allAgentRunIds ?? []),
-        ...(ReadString(result?.targetLogId) ? [ReadString(result?.targetLogId)!] : []),
+        ...(readString(result?.targetLogId) ? [readString(result?.targetLogId)!] : []),
         ...repeat.ResumedRunIds,
       ];
       await this.archiveRunTreeNotes(context, seedIds);
@@ -976,7 +977,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
   }
 
   /** The user with `email`, from the process's user cache (D5-64; a test harness supplies its own). */
-  protected LookupUserByEmail(email: string): UserInfo | undefined {
+  protected lookupUserByEmail(email: string): UserInfo | undefined {
     return UserCache.Instance.UserByEmail(email);
   }
 
@@ -1004,7 +1005,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
   }
 
   /** How often the approving person looks for the resumed run (a test harness shortens it). */
-  protected get ResumePollIntervalMs(): number {
+  protected get resumePollIntervalMs(): number {
     return RESUME_POLL_INTERVAL_MS;
   }
 
@@ -1016,14 +1017,14 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
    * server-bound plan hash (the baseline, which builds without approval) is not approved for. The outcome is recorded on
    * the repeat for the oracles.
    */
-  protected async ActAsApprovingPerson(config: AgentEvalConfig, context: DriverExecutionContext): Promise<void> {
+  protected async actAsApprovingPerson(config: AgentEvalConfig, context: DriverExecutionContext): Promise<void> {
     const repeat = this.currentRepeat;
     const provider = this.Provider;
     if (!repeat || !provider || !ExpectsBuild(config)) return;
-    const presentingRunId = ReadString(context.testRun.TargetLogID);
-    const runTree = presentingRunId ? await ExpandRunTreeIds(provider, context.contextUser, [presentingRunId], context.testRun.ID) : [];
+    const presentingRunId = readString(context.testRun.TargetLogID);
+    const runTree = presentingRunId ? await expandRunTreeIds(provider, context.contextUser, [presentingRunId], context.testRun.ID) : [];
     const person = new EvalApprovingPerson(provider, context.contextUser, {
-      PollIntervalMs: this.ResumePollIntervalMs,
+      PollIntervalMs: this.resumePollIntervalMs,
       DeadlineMs: this.getEffectiveTimeout(context.test, config),
     });
     repeat.Outcome = await person.ApprovePresentedPlan(runTree);
@@ -1051,11 +1052,11 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
 
   private async archivePriorRepeatsNotes(context: DriverExecutionContext): Promise<void> {
     const provider = this.Provider;
-    if (!provider || !FindEntityInfo(provider.Entities, 'MJ: Test Runs')) {
+    if (!provider || !findEntityInfo(provider.Entities, 'MJ: Test Runs')) {
       return;
     }
     const rv = RunView.FromMetadataProvider(provider);
-    const suiteRunId = ReadString(context.testRun.TestSuiteRunID);
+    const suiteRunId = readString(context.testRun.TestSuiteRunID);
     const filter = suiteRunId
       ? `TestID='${EscapeSQLString(context.test.ID)}' AND TestSuiteRunID='${EscapeSQLString(suiteRunId)}'`
       : `TestID='${EscapeSQLString(context.test.ID)}'`;
@@ -1075,12 +1076,12 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
 
     const priorAgentSeeds: string[] = [];
     for (const row of priorRuns.Results ?? []) {
-      const targetLogId = ReadString(row['TargetLogID']);
+      const targetLogId = readString(row['TargetLogID']);
       if (targetLogId) priorAgentSeeds.push(targetLogId);
     }
 
     for (const row of priorRuns.Results ?? []) {
-      const trId = ReadString(row['ID']);
+      const trId = readString(row['ID']);
       await this.archiveRunTreeNotesForSeeds(context, priorAgentSeeds, trId);
     }
     if ((priorRuns.Results ?? []).length === 0) {
@@ -1089,7 +1090,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
   }
 
   private async archiveRunTreeNotes(context: DriverExecutionContext, seedRunIds: readonly string[]): Promise<void> {
-    await this.archiveRunTreeNotesForSeeds(context, seedRunIds, ReadString(context.testRun.ID));
+    await this.archiveRunTreeNotesForSeeds(context, seedRunIds, readString(context.testRun.ID));
   }
 
   private async archiveRunTreeNotesForSeeds(
@@ -1098,11 +1099,11 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     testRunId?: string
   ): Promise<void> {
     const provider = this.Provider;
-    if (!provider || !FindEntityInfo(provider.Entities, 'MJ: AI Agent Notes')) {
+    if (!provider || !findEntityInfo(provider.Entities, 'MJ: AI Agent Notes')) {
       return;
     }
 
-    const runTreeIds = await ExpandRunTreeIds(provider, context.contextUser, seedRunIds, testRunId);
+    const runTreeIds = await expandRunTreeIds(provider, context.contextUser, seedRunIds, testRunId);
     if (runTreeIds.length === 0) {
       return;
     }
@@ -1111,7 +1112,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     const notesResult = await rv.RunView<Record<string, unknown>>(
       {
         EntityName: 'MJ: AI Agent Notes',
-        ExtraFilter: `SourceAIAgentRunID IN (${FormatSqlStringList(runTreeIds)}) AND Status <> 'Archived'`,
+        ExtraFilter: `SourceAIAgentRunID IN (${formatSqlStringList(runTreeIds)}) AND Status <> 'Archived'`,
         ResultType: 'simple',
         MaxRows: MAX_NOTES_PER_RUN_TREE,
       },
@@ -1122,7 +1123,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     }
 
     for (const row of notesResult.Results ?? []) {
-      const noteId = ReadString(row['ID']);
+      const noteId = readString(row['ID']);
       if (!noteId) continue;
       const note = await provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', context.contextUser);
       if (!(await note.Load(noteId))) {

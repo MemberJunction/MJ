@@ -460,6 +460,7 @@ export abstract class BaseBrowserAdapter {
      * Extract the domain (hostname) from a URL string.
      * Shared utility available to all adapter implementations.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExtractDomain(url: string): string {
         try {
             return new URL(url).hostname;

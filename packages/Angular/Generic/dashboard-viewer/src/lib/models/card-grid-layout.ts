@@ -72,6 +72,7 @@ export function IsBuiltInDataViewPartType(partTypeName: string | null | undefine
  * Angular widget class registered with `MJGlobal.Instance.ClassFactory` (P13),
  * or a built-in Data & Views part (`View`, `Query`, `Artifact`, `WebURL`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridWidgetRef {
     /** Registered `MJ: Components` name for runtime TSX/JSX widgets. */
     componentName?: string;
@@ -88,6 +89,7 @@ export interface CardGridWidgetRef {
 /**
  * Strongly typed configuration carried on a Card Grid placement.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridPlacementConfig {
     /** Optional panel type discriminator (defaults to `'Component'` for widgets). */
     type?: string;
@@ -102,6 +104,7 @@ export interface CardGridPlacementConfig {
 /**
  * A single widget placement inside a Card Grid base layout.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridPlacement {
     /** Stable identifier for this placement across layers and user overrides. */
     placementId: string;
@@ -136,6 +139,7 @@ export interface CardGridPlacement {
 /**
  * Base Card Grid layout definition (Global/org default or Role-scoped).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CardGridBaseLayout {
     /** Grid column count (defaults to {@link DEFAULT_CARD_GRID_COLUMNS}). */
     columns?: number;
@@ -151,6 +155,7 @@ export interface CardGridBaseLayout {
  * Role-specific Card Grid base layout. Highest-priority matching role wins
  * exclusively — placements are never merged across roles.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridRoleLayout extends CardGridBaseLayout {
     /** Role UUID (`MJ: Roles.ID`). */
     roleId: string;
@@ -163,6 +168,7 @@ export interface CardGridRoleLayout extends CardGridBaseLayout {
 /**
  * Flat user override for a single unlocked placement, keyed by `placementId`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridUserPlacementOverride {
     placementId: string;
     title?: string;
@@ -181,6 +187,7 @@ export interface CardGridUserPlacementOverride {
  * Flat collection of per-placement user overrides keyed by `placementId`, plus optional
  * user-added unlocked widget placements.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridUserOverrides {
     placements: Record<string, CardGridUserPlacementOverride>;
     /** Optional user-added widget placements appended onto the winning base layout (always unlocked). */
@@ -280,6 +287,7 @@ export interface RemoveCardGridUserWidgetResult {
 /**
  * Complete Card Grid layout configuration persisted inside `DashboardConfig.cardGrid`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CardGridLayoutConfig {
     /** Default grid columns across layers (defaults to 12). */
     columns?: number;
@@ -304,6 +312,7 @@ export interface CardGridLayoutConfig {
 /**
  * Options passed to {@link ResolveLayeredCardGridLayout}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveCardGridLayoutOptions {
     /** Role UUIDs assigned to the current user (compared via `UUIDsEqual`). */
     userRoleIds?: readonly string[];
@@ -329,6 +338,7 @@ export type CardGridEditingLayerScope = 'user' | 'global' | 'role';
 /**
  * Effective placement produced by {@link ResolveLayeredCardGridLayout}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedCardGridPlacement {
     placementId: string;
     widgetRef: CardGridWidgetRef;
@@ -2235,6 +2245,7 @@ function resolveBeforeOrAfterWithIntent(
 }
 
 /** Minimal placement width/lock descriptor for {@link ComputeRowRebalanceColSpans}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridRowMember {
     placementId: string;
     colSpan: number;

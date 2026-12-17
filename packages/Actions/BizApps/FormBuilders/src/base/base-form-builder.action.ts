@@ -8,6 +8,7 @@ import { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 /**
  * Common response structure for form submissions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormResponse {
     responseId: string;
     formId: string;
@@ -28,6 +29,7 @@ export interface FormResponse {
 /**
  * Structure for individual form answers
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormAnswer {
     fieldId: string;
     fieldType: string;
@@ -39,6 +41,7 @@ export interface FormAnswer {
 /**
  * Statistics structure for form responses
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormStatistics {
     totalResponses: number;
     completedResponses: number;

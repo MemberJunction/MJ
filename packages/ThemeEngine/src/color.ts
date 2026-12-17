@@ -6,6 +6,7 @@
  */
 
 /** A color in the OKLCH space. `l` 0..1, `c` >= 0 (chroma), `h` 0..360 degrees. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OKLCH {
   l: number;
   c: number;

@@ -14,6 +14,7 @@
  * Either `entityName` (e.g., "Companies") or `entityId` may be supplied — the
  * filter builder resolves the name to an EntityID via `Metadata.EntityByName`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TagScopeContextEntry {
     /** Human-readable entity name. Resolved to EntityID by the filter builder. */
     entityName?: string;
@@ -27,6 +28,7 @@ export interface TagScopeContextEntry {
  * Bundle of scopes plus an optional escape-hatch flag for callers that want
  * "global tags only" without having to construct an empty context.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TagScopeContext {
     /** The (entity, record) pairs that constitute the current scope. */
     scopes: TagScopeContextEntry[];

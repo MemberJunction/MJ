@@ -11,6 +11,7 @@ import type { ChatToolCall, ChatMessageContentBlock, ChatReasoningBlock } from '
 import type { AgentChatMessage, AgentChatMessageMetadata } from '@memberjunction/ai-core-plus';
 
 /** One tool call's outcome, ready to be shown to the model. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeToolResult {
     toolCallId: string;
     toolName: string;
@@ -20,6 +21,7 @@ export interface NativeToolResult {
 }
 
 /** The model's tool-call turn as the loop records it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeAssistantTurn {
     text: string;
     toolCalls: ChatToolCall[];

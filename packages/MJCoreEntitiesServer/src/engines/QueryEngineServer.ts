@@ -222,6 +222,7 @@ export class QueryEngineServer extends BaseSingleton<QueryEngineServer> {
     /**
      * Packages a query entity into the metadata shape stored in the vector service.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PackageQueryMetadata(query: MJQueryEntity): QueryEmbeddingMetadata {
         return {
             id: query.ID,

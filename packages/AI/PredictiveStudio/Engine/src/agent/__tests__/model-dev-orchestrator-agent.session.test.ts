@@ -63,7 +63,7 @@ class SessionOrchestrator extends PredictiveStudioModelDevAgent {
     return provider;
   }
   /** No entity row counts here (D6-T14b-20 is tested in model-dev-orchestrator-agent.test.ts). */
-  protected override async CountEntityRows(): Promise<number | null> {
+  protected override async countEntityRows(): Promise<number | null> {
     return null;
   }
   public Turn(params: ExecuteAgentParams): ReturnType<PredictiveStudioModelDevAgent['TakeSessionTurn']> {

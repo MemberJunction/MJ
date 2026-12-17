@@ -70,6 +70,7 @@ export const USER_IMPERSONATION_KEY_LABEL_V1_PREFIX = 'MJ-Impersonation:v1:';
 export type ImpersonationMode = 'ViewAs' | 'ActAs';
 
 /** Immutable server-stamped impersonation metadata attached to `UserPayload` and `UserInfo`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ImpersonationSessionInfo {
     readonly isImpersonating: true;
     readonly apiKeyId: string;
@@ -80,6 +81,7 @@ export interface ImpersonationSessionInfo {
     readonly expiresAtMs?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedImpersonationKeyLabel {
     readonly isImpersonation: true;
     readonly format: 'v1' | 'legacy';

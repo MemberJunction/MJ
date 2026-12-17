@@ -850,6 +850,7 @@ export type RecordChangeSource = 'Internal' | 'External' | 'Restore' | 'Clone' |
  * RecordChange columns in the future requires updating one method instead
  * of every provider's render path.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordChangePayload {
     /** EntityInfo.ID of the entity the change belongs to. */
     entityID: string;
@@ -1871,6 +1872,7 @@ export abstract class BaseEntity<T = unknown> {
      * Must be called AFTER a record is loaded (PK must be available).
      * Skipped for entities that are not parent types or have already been discovered.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async InitializeChildEntity(): Promise<void> {
         if (this._childEntityDiscoveryDone) return;
         this._childEntityDiscoveryDone = true;
@@ -3670,6 +3672,7 @@ export abstract class BaseEntity<T = unknown> {
      * @throws When a companion with the same name is already registered — a duplicate name would
      *         make the wire payload ambiguous and silently drop one of the two.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RegisterCompanion<TCompanion extends EntityCompanion>(companion: TCompanion): TCompanion {
         if (!this._companions) {
             this._companions = new Map<string, EntityCompanion>();
@@ -3718,6 +3721,7 @@ export abstract class BaseEntity<T = unknown> {
      * });
      * ```
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DeclareRelatedRecords<TChild extends BaseEntity = BaseEntity>(
         options: RelatedRecordCollectionOptions,
     ): RelatedRecordCollection<TChild> {
@@ -3753,6 +3757,7 @@ export abstract class BaseEntity<T = unknown> {
      * @param options - The declaration.
      * @returns The registered companion.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DeclareEmbeddedRecord<TEmbedded extends BaseEntity = BaseEntity>(
         options: EmbeddedRecordOptions,
     ): EmbeddedRecord<TEmbedded> {
@@ -4184,6 +4189,7 @@ export abstract class BaseEntity<T = unknown> {
      * @returns The plan. A `NodeCount` of 1 means there is no graph and the caller should take the
      *          ordinary single-record path.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildSavePlan(includeRoot = true, saveOptions?: EntitySaveOptions): EntitySavePlan {
         const plan = new EntitySavePlan(this);
         if (includeRoot) {
@@ -4204,6 +4210,7 @@ export abstract class BaseEntity<T = unknown> {
      *
      * @returns The plan.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildDeletePlan(): EntitySavePlan {
         const plan = new EntitySavePlan(this);
         for (const companion of this.Companions) {
@@ -4723,6 +4730,7 @@ export abstract class BaseEntity<T = unknown> {
     /**
      * Used for raising events within the BaseEntity and can be used by sub-classes to raise events that are specific to the entity.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RaiseEvent(
         type: BaseEntityEvent["type"],
         payload: any,
@@ -7297,6 +7305,7 @@ export abstract class BaseEntity<T = unknown> {
     /**
      * Internal helper method for the class and sub-classes - used to easily get the Active User which is either the ContextCurrentUser, if defined, or the Metadata.Provider.CurrentUser if not.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ActiveUser(): UserInfo {
         // Use the entity's bound provider (per-instance) before falling back to the global
         // default — multi-provider correctness for server requests with per-request users.
@@ -7448,6 +7457,7 @@ export abstract class BaseEntity<T = unknown> {
      * to the ambiguous "does not exist or you do not have access" wording when they cannot. See
      * {@link FieldSecurityWriteDenialMessage} for why that split discloses nothing.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CheckFieldLevelUpdatePermissions(): void {
         if (!this.IsSaved) {
             return; // INSERT — handled by ApplyFieldLevelCreateSuppression, which never rejects
@@ -7502,6 +7512,7 @@ export abstract class BaseEntity<T = unknown> {
      * Runs on every save (clearing prior marks first) because the answer depends on the acting
      * user, and one entity object can be saved by different users over its lifetime.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ApplyFieldLevelCreateSuppression(): void {
         for (const field of this.Fields) {
             field.SetCreateSuppressed(false);
@@ -7617,6 +7628,7 @@ export abstract class BaseEntity<T = unknown> {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ThrowPermissionError(u: UserInfo, type: EntityPermissionType, additionalInfoMessage: string) {
         throw new Error(`User: ${u.Name} (ID: ${u.ID}, Email: ${u.Email})
                          Does NOT have permission to ${EntityPermissionType[type]} ${this.EntityInfo.Name } records.
@@ -8027,6 +8039,7 @@ export abstract class BaseEntity<T = unknown> {
      * Maximum number of primary keys included in a single `WHERE PK IN (...)` batch query
      * during IS-A child discovery or hydration.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static get ISABatchChunkSize(): number {
         return BaseEntity.DEFAULT_ISA_BATCH_CHUNK_SIZE;
     }
@@ -9303,6 +9316,7 @@ export abstract class BaseEntity<T = unknown> {
      * @returns the live object/array, a bare primitive for a primitive JSON root, or `null`
      * @throws Error when the field holds text that is not valid JSON
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetJSONFieldObject<TObject>(fieldName: string): TObject | null {
         return this.getJSONFieldBinding(fieldName).GetValue() as TObject | null;
     }
@@ -9312,6 +9326,7 @@ export abstract class BaseEntity<T = unknown> {
      * A plain object/array is adopted, so later edits through the caller's own reference are still
      * picked up before validation and save (see {@link FlushJSONFieldObjects}).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SetJSONFieldObject<TObject>(fieldName: string, value: TObject | null | undefined): void {
         this.getJSONFieldBinding(fieldName).SetValue(value);
     }
@@ -9323,6 +9338,7 @@ export abstract class BaseEntity<T = unknown> {
      * `Validate()` and at the start of `Save()`; cheap because only fields whose object was actually
      * read are visited.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected FlushJSONFieldObjects(): void {
         if (!this._jsonFieldBindings) {
             return;
@@ -9362,6 +9378,7 @@ export abstract class BaseEntity<T = unknown> {
      * @param severity - severity the results are reported at
      * @param result - the result object to add errors to
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ValidateJSONField(
         fieldName: string,
         schema: z.ZodTypeAny,
@@ -9901,6 +9918,7 @@ export abstract class BaseEntity<T = unknown> {
      * while child type records referencing it still exist.
      * @returns Object with HasChildren flag and the name of the child entity found
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CheckForChildRecords(): Promise<{ HasChildren: boolean; ChildEntityName: string }> {
         const childEntities = this.EntityInfo.ChildEntities;
         if (childEntities.length === 0) {
@@ -9977,6 +9995,7 @@ export abstract class BaseEntity<T = unknown> {
      * Loads the child entity, then deletes it through the normal IS-A chain. The child's
      * delete will cascade further down if it also has children and CascadeDeletes.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CascadeDeleteChildRecord(
         childCheck: { HasChildren: boolean; ChildEntityName: string },
         parentOptions: EntityDeleteOptions
@@ -10118,6 +10137,7 @@ export abstract class BaseEntity<T = unknown> {
      * Only runs on Database providers — client-side (Network/GraphQL) skips this
      * because the server-side save will perform the check authoritatively.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async EnforceDisjointSubtype(): Promise<void> {
         // Skip on client-side providers — the server will enforce this during its save
         const md = this.ProviderToUse as unknown as IMetadataProvider;
@@ -10316,6 +10336,7 @@ export abstract class BaseEntity<T = unknown> {
      *   and, optionally, the binary companion of the vector field (see {@link GenerateEmbedding})
      * @returns Promise that resolves to true if all embeddings were generated successfully, false if any failed
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GenerateEmbeddingsByFieldName(fields: Array<{fieldName: string, vectorFieldName: string, modelFieldName: string, binaryVectorFieldName?: string}>): Promise<boolean> {
         const promises = [];
         for (const {fieldName, vectorFieldName, modelFieldName, binaryVectorFieldName} of fields) {
@@ -10336,6 +10357,7 @@ export abstract class BaseEntity<T = unknown> {
      * @returns Promise that resolves to true if embedding was generated successfully, false otherwise
      * @throws Error when a named field does not exist on the entity
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GenerateEmbeddingByFieldName(fieldName: string, vectorFieldName: string, modelFieldName: string, binaryVectorFieldName?: string): Promise<boolean> {
         const field = this.GetFieldByName(fieldName);
         const vectorField = this.GetFieldByName(vectorFieldName);
@@ -10363,6 +10385,7 @@ export abstract class BaseEntity<T = unknown> {
      *   (optionally) binary vector fields
      * @returns Promise that resolves to true if all embeddings were generated successfully, false if any failed
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GenerateEmbeddings(fields: Array<{field: EntityField, vectorField: EntityField, modelField: EntityField, binaryVectorField?: EntityField}>): Promise<boolean> {
         const promises = [];
         for (const {field, vectorField, modelField, binaryVectorField} of fields) {
@@ -10392,6 +10415,7 @@ export abstract class BaseEntity<T = unknown> {
      * @param binaryVectorField - Optional EntityField to store the same vector as base64-encoded float32 bytes
      * @returns Promise that resolves to true if embedding was generated successfully, false otherwise
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GenerateEmbedding(field: EntityField, vectorField: EntityField, modelField: EntityField, binaryVectorField?: EntityField): Promise<boolean> {
         const clearVector = () => {
             vectorField.Value = null;
@@ -10443,6 +10467,7 @@ export abstract class BaseEntity<T = unknown> {
      * override @see SupportsEmbedTextLocal and return true
      * @param textToEmbed 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async EmbedTextLocal(textToEmbed: string): Promise<SimpleEmbeddingResult>{
         throw new Error("EmbedTextLocal not implemented in BaseEntity, sub-classes must implement this functionality to use it");
     }
@@ -10456,6 +10481,7 @@ export abstract class BaseEntity<T = unknown> {
      * override it.
      * @param embeddingModelID - The ID of the AI model that produced the stored vector, or null
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async IsEmbeddingStale(embeddingModelID: string | null): Promise<boolean> {
         return false;
     }

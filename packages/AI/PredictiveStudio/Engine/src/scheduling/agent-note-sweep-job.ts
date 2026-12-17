@@ -39,6 +39,7 @@ export class PredictiveStudioAgentNoteSweepJobDriver extends BaseScheduledJob {
   }
 
   /** The sweep itself (overridden in unit tests). @throws Error when a read fails */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RunSweep(context: ScheduledJobExecutionContext): Promise<NoteSweepResult> {
     return PredictiveStudioAgentNotePolicy.Sweep(context.Provider, context.ContextUser);
   }

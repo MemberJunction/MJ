@@ -45,7 +45,7 @@ class TestOrchestrator extends PredictiveStudioModelDevAgent {
     super();
     this.Facts = facts;
   }
-  protected override async CheckReadiness(): Promise<ReadinessResult> {
+  protected override async checkReadiness(): Promise<ReadinessResult> {
     return this.Readiness;
   }
   protected override async LoadControlFacts(): Promise<AgentControlFacts> {
@@ -787,7 +787,7 @@ describe('Task 14b (D6-T14b-20): a unit draft on an entity too small for any mod
     constructor(private readonly rows: number | null) {
       super();
     }
-    protected override async CountEntityRows(entityName: string): Promise<number | null> {
+    protected override async countEntityRows(entityName: string): Promise<number | null> {
       this.Counted.push(entityName);
       return this.rows;
     }
@@ -821,7 +821,7 @@ describe('Task 14c: the draft facts carry a target one letter from the table the
     protected override get ProviderToUse(): IMetadataProvider {
       return new EntitiesOnlyProvider(ENTITIES, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C1301', Name: 't', Type: 'Owner' }));
     }
-    protected override async CountEntityRows(): Promise<number | null> {
+    protected override async countEntityRows(): Promise<number | null> {
       return 4517;
     }
     public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
@@ -863,7 +863,7 @@ describe('Task 14c: a column the request names that the database holds nowhere d
     protected override get ProviderToUse(): IMetadataProvider {
       return new EntitiesOnlyProvider(ENTITIES, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C4901', Name: 't', Type: 'Owner' }));
     }
-    protected override async CountEntityRows(): Promise<number | null> {
+    protected override async countEntityRows(): Promise<number | null> {
       return 4517;
     }
     public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
@@ -917,7 +917,7 @@ describe('Task 14c: the draft facts carry a label drafted on a column the person
     protected override get ProviderToUse(): IMetadataProvider {
       return new EntitiesOnlyProvider([C4], new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C4601', Name: 't', Type: 'Owner' }));
     }
-    protected override async CountEntityRows(): Promise<number | null> {
+    protected override async countEntityRows(): Promise<number | null> {
       return 12000;
     }
     public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {

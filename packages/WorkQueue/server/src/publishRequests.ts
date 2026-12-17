@@ -24,6 +24,7 @@ export interface WorkQueueServerSettings {
 
 export type ParsedPublishBody = { Success: true; Requests: PublishRequest[] } | { Success: false; Error: string };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkQueueErrorBody {
     error: string;
 }
@@ -69,8 +70,8 @@ export function ToPublishResponseBody(results: PublishResult[]): RestPublishResp
 
 /** The HTTP answer when the JSON body parser rejects a request. body-parser tags its errors with `type`. */
 export function BodyErrorResult(error: unknown, bodyLimit: string): WorkQueueHttpResult {
-    const status = IsRecord(error) ? error.status : undefined;
-    const type = IsRecord(error) ? error.type : undefined;
+    const status = isRecord(error) ? error.status : undefined;
+    const type = isRecord(error) ? error.type : undefined;
     if (status === 413 || type === 'entity.too.large') {
         return { Status: 413, Body: { error: `Request body exceeds ${bodyLimit}` } };
     }
@@ -80,6 +81,6 @@ export function BodyErrorResult(error: unknown, bodyLimit: string): WorkQueueHtt
     return { Status: 400, Body: { error: 'Request body could not be read' } };
 }
 
-function IsRecord(value: unknown): value is JsonRecord {
+function isRecord(value: unknown): value is JsonRecord {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -26,6 +26,7 @@ const CONVERSATION_ENTITY = 'MJ: Conversations';
  * Inputs for {@link SessionManager.CreateSession}. `conversationID`/`lastSessionID`/`config`
  * are optional — when no `conversationID` is supplied a fresh Conversation is created and linked.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateSessionInput {
     /** The agent the session will run. Authorized via `CanRun` before any row is written. */
     agentID: string;

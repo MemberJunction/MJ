@@ -205,6 +205,7 @@ export interface RoutineExecutionSummary {
  * {@link ScheduledJobExecutionContext}; a manual run ({@link UserRoutineDispatcherDriver.RunRoutineNow})
  * passes only these.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RoutineRunContext {
     /** The bookkeeping user: run rows and routine roll-up are saved as this user (the scheduler's system user). */
     ContextUser: UserInfo;

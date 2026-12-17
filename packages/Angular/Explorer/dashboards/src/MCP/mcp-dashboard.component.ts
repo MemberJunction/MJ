@@ -195,6 +195,7 @@ export interface MCPExecutionLogData {
 /**
  * Dashboard filter options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPDashboardFilters {
     searchTerm: string;
     serverStatus: string;
@@ -214,6 +215,7 @@ export interface MCPDashboardFilters {
 /**
  * Dashboard statistics
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPDashboardStats {
     totalServers: number;
     activeServers: number;

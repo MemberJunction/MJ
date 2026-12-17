@@ -650,18 +650,18 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
 
     describe('D43 Pre-Delete Warnings (CanonDeleteWarningComponent, ClassifySourcesTabComponent, TagsResourceComponent) & SemanticGraphExplorerComponent', () => {
         class TestCanonDeleteWarningComponent extends CanonDeleteWarningComponent {
-            public SetCheckSoleSourceHandler(handler: CanonDeleteWarningComponent['CheckSoleSourceHandler']): void {
-                this.CheckSoleSourceHandler = handler;
+            public SetCheckSoleSourceHandler(handler: CanonDeleteWarningComponent['checkSoleSourceHandler']): void {
+                this.checkSoleSourceHandler = handler;
             }
         }
         class TestClassifySourcesTabComponent extends ClassifySourcesTabComponent {
-            public SetCheckCanonSoleSourceHandler(handler: ClassifySourcesTabComponent['CheckCanonSoleSourceHandler']): void {
-                this.CheckCanonSoleSourceHandler = handler;
+            public SetCheckCanonSoleSourceHandler(handler: ClassifySourcesTabComponent['checkCanonSoleSourceHandler']): void {
+                this.checkCanonSoleSourceHandler = handler;
             }
         }
         class TestTagsResourceComponent extends TagsResourceComponent {
-            public SetCheckCanonSoleSourceHandler(handler: TagsResourceComponent['CheckCanonSoleSourceHandler']): void {
-                this.CheckCanonSoleSourceHandler = handler;
+            public SetCheckCanonSoleSourceHandler(handler: TagsResourceComponent['checkCanonSoleSourceHandler']): void {
+                this.checkCanonSoleSourceHandler = handler;
             }
         }
 

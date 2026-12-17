@@ -61,7 +61,7 @@ export function IsRetryableError(code: SyncErrorCode): boolean {
  * blip ended the object's fetch loop and the sync stopped early, reporting success on a partial
  * pull. Measured on a long-running production sync, this fired every 30-60 minutes.
  */
-function ErrorTextChain(error: unknown): string {
+function errorTextChain(error: unknown): string {
     const parts: string[] = [];
     let current: unknown = error;
     for (let depth = 0; current != null && depth < 5; depth++) {
@@ -141,7 +141,7 @@ export function ClassifyError(error: unknown): { Code: SyncErrorCode; Severity: 
         return constraint;
     }
     const message = error instanceof Error ? error.message : String(error);
-    const lower = ErrorTextChain(error).toLowerCase() || message.toLowerCase();
+    const lower = errorTextChain(error).toLowerCase() || message.toLowerCase();
 
     // Checked FIRST: a transport failure carries no verdict from the server, so it must never be
     // shadowed by a keyword that happens to appear in a nested cause chain.

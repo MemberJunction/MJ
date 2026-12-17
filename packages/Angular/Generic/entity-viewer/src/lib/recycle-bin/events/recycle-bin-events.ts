@@ -15,6 +15,7 @@ export type RecycleBinComponentRef = unknown;
 /**
  * Base shape for every Recycle Bin event.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecycleBinEventArgs {
   /** The Recycle Bin component instance that raised the event. */
   bin: RecycleBinComponentRef;
@@ -37,11 +38,13 @@ export interface CancelableRecycleBinEventArgs extends RecycleBinEventArgs {
 
 // ─── Open / Close ──────────────────────────────────────────────────
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeRecycleBinOpenEventArgs extends CancelableRecycleBinEventArgs {
   /** Reserved for future filter/scope params the consumer may want to validate. */
   readonly _kind: 'beforeRecycleBinOpen';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterRecycleBinOpenEventArgs extends RecycleBinEventArgs {
   /** Number of distinct deleted records discovered when the bin opened. */
   deletedRecordCount: number;
@@ -65,11 +68,13 @@ export interface RecycleBinEntry {
   SupportingFields: Array<{ Name: string; DisplayName: string; Value: string }>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeRecordRestoreEventArgs extends CancelableRecycleBinEventArgs {
   entry: RecycleBinEntry;
   readonly _kind: 'beforeRecordRestore';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterRecordRestoreEventArgs extends RecycleBinEventArgs {
   entry: RecycleBinEntry;
   /** True when the underlying insert succeeded. */
@@ -81,6 +86,7 @@ export interface AfterRecordRestoreEventArgs extends RecycleBinEventArgs {
 
 // ─── Restore commit (after the user confirms in the preview panel) ──
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeRestoreCommitEventArgs extends CancelableRecycleBinEventArgs {
   entry: RecycleBinEntry;
   /** Field values that will be applied to the new record. */
@@ -90,6 +96,7 @@ export interface BeforeRestoreCommitEventArgs extends CancelableRecycleBinEventA
   readonly _kind: 'beforeRestoreCommit';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterRestoreCommitEventArgs extends RecycleBinEventArgs {
   entry: RecycleBinEntry;
   success: boolean;

@@ -213,7 +213,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
             await page.waitForSelector(options.WaitSelector, { state: 'visible', timeout: Math.max(1, Math.min(timeout, deadline - Date.now())) });
         }
         if (options?.ScrollToBottom) {
-            await ScrollToBottom(page, deadline, request.Signal);
+            await scrollToBottom(page, deadline, request.Signal);
         }
     }
 
@@ -245,6 +245,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
      * Refuse an address the page may not load: anything but http(s) (data: and blob: are the page's own), and
      * any host that resolves to a private or reserved address.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async AssertAllowed(url: string): Promise<void> {
         await AssertPublicUrl(url);
     }
@@ -258,6 +259,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
      * - any other request has its redirects followed here, each hop checked, and the browser gets the last answer.
      * The session's headers go only to the session's own origins, hop by hop.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RouteRequest(route: Route, request: PageRenderRequest, state: HeadlessRenderState): Promise<void> {
         const sent = route.request();
         const target = sent.url();
@@ -354,8 +356,8 @@ export class HeadlessPageRenderer extends BasePageRenderer {
         }
         // Where the browser state's cookies were restored the context sends them; a Cookie header would replace them.
         const restored = state.RestoredCookieOrigins?.has(parsed.origin) ?? false;
-        const session = restored ? WithoutHeaders(sessionHeaders, ['cookie']) : sessionHeaders;
-        return { ...WithoutHeaders(headers, Object.keys(session).map((name) => name.toLowerCase())), ...session };
+        const session = restored ? withoutHeaders(sessionHeaders, ['cookie']) : sessionHeaders;
+        return { ...withoutHeaders(headers, Object.keys(session).map((name) => name.toLowerCase())), ...session };
     }
 
     /** The frame a request came from; a request with none (a service worker's) is never the page's. */
@@ -455,7 +457,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
  * Scroll a page to its bottom a screen at a time until it stops growing (or {@link MAX_SCROLL_STEPS}), for content
  * loaded on scroll. Stops at the render's deadline (the page is read as far as it got); an abort fails the render.
  */
-async function ScrollToBottom(page: Page, deadline: number, signal: AbortSignal): Promise<void> {
+async function scrollToBottom(page: Page, deadline: number, signal: AbortSignal): Promise<void> {
     let height = -1;
     for (let step = 0; step < MAX_SCROLL_STEPS && Date.now() < deadline; step++) {
         if (signal.aborted) {
@@ -478,7 +480,7 @@ async function ScrollToBottom(page: Page, deadline: number, signal: AbortSignal)
 
 /** The first request of a chain the route follows: the browser's `Cookie` and `Host` are for its address alone. */
 export function FirstHopRequest(url: string, method: string, body: Buffer | null, headers: Record<string, string>): RedirectHopRequest {
-    return { URL: url, Method: method, Body: body, Headers: WithoutHeaders(headers, ['cookie', 'host']) };
+    return { URL: url, Method: method, Body: body, Headers: withoutHeaders(headers, ['cookie', 'host']) };
 }
 
 /**
@@ -495,12 +497,12 @@ export function NextHopRequest(previous: RedirectHopRequest, status: number, nex
         URL: next,
         Method: toGet ? 'GET' : previous.Method,
         Body: toGet ? null : previous.Body,
-        Headers: WithoutHeaders(previous.Headers, dropped),
+        Headers: withoutHeaders(previous.Headers, dropped),
     };
 }
 
 /** `headers` without the named ones (lower-case names; matched without case). */
-function WithoutHeaders(headers: Record<string, string>, names: readonly string[]): Record<string, string> {
+function withoutHeaders(headers: Record<string, string>, names: readonly string[]): Record<string, string> {
     return Object.fromEntries(Object.entries(headers).filter(([name]) => !names.includes(name.toLowerCase())));
 }
 
@@ -511,11 +513,11 @@ function WithoutHeaders(headers: Record<string, string>, names: readonly string[
  * access host it covers. A host-only cookie of the same host, path and name wins over such a copy.
  */
 export function RestorableStorageState(state: SessionStorageState, accessOrigins: readonly string[]): SessionStorageState {
-    const origins = accessOrigins.map((o) => OriginOrNull(o)).filter((o): o is URL => o !== null);
+    const origins = accessOrigins.map((o) => originOrNull(o)).filter((o): o is URL => o !== null);
     const hosts = [...new Set(origins.map((o) => o.hostname))];
     const kept = new Map<string, SessionStorageCookie>();
     const keep = (cookie: SessionStorageCookie, host: string) => {
-        const restored = SchemeSafeCookie(cookie, host, origins);
+        const restored = schemeSafeCookie(cookie, host, origins);
         if (restored) {
             kept.set(`${host}|${cookie.Path}|${cookie.Name}`, restored);
         }
@@ -541,7 +543,7 @@ export function RestorableStorageState(state: SessionStorageState, accessOrigins
  * may not be: a `Secure` cookie needs an https origin; a cookie for a host the session reaches only over https is
  * restored `Secure`, so the browser never sends it over plain http to that host.
  */
-function SchemeSafeCookie(cookie: SessionStorageCookie, host: string, origins: readonly URL[]): SessionStorageCookie | null {
+function schemeSafeCookie(cookie: SessionStorageCookie, host: string, origins: readonly URL[]): SessionStorageCookie | null {
     const schemes = new Set(origins.filter((o) => o.hostname === host).map((o) => o.protocol));
     if (cookie.Secure && !schemes.has('https:')) {
         return null;
@@ -555,7 +557,7 @@ function SchemeSafeCookie(cookie: SessionStorageCookie, host: string, origins: r
  */
 export function RestoredCookieOrigins(storage: SessionStorageState | null, accessOrigins: readonly string[]): ReadonlySet<string> {
     const restored = new Set<string>();
-    for (const origin of accessOrigins.map((o) => OriginOrNull(o)).filter((o): o is URL => o !== null)) {
+    for (const origin of accessOrigins.map((o) => originOrNull(o)).filter((o): o is URL => o !== null)) {
         // Domains match without regard to case: an exported helper may be handed state no restore has normalized.
         if (storage?.Cookies.some((c) => c.Domain.toLowerCase() === origin.hostname && (!c.Secure || origin.protocol === 'https:'))) {
             restored.add(origin.origin);
@@ -580,7 +582,7 @@ export function NavigateOnPage(target: string, marker?: string): string {
     return `<!doctype html><html><head>${meta}<script>location.replace(${literal});</script></head><body></body></html>`;
 }
 
-function OriginOrNull(url: string): URL | null {
+function originOrNull(url: string): URL | null {
     try {
         return new URL(url);
     } catch {

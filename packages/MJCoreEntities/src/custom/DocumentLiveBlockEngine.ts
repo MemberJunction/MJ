@@ -77,6 +77,7 @@ export type SpreadsheetChartExtractorFn = (
     sheetRange: string | undefined
 ) => SpreadsheetChartExtractResult | null;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SpreadsheetChartExtractorAsyncFn = (
     content: string,
     configuration: string | null,

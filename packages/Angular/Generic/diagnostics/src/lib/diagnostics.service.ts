@@ -70,6 +70,7 @@ const SERVER_STATUS_WAIT_MS = 3_000;
 /** Shortest time between two uploads to one server watch session. */
 const TRIGGER_UPLOAD_INTERVAL_MS = 30_000;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActiveRecordingState {
     isRecording: boolean;
     sessionId: string | null;
@@ -80,6 +81,7 @@ export interface ActiveRecordingState {
     scrubberProfile: DiagnosticScrubberProfile;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClientBundleBuildOptions {
     scrubberProfile?: DiagnosticScrubberProfile;
     includeHar?: boolean;
@@ -92,6 +94,7 @@ export interface ClientBundleBuildOptions {
     mjVersion?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClientBundleBuildResult {
     bundleId: string;
     manifest: DiagnosticBundleManifest;
@@ -99,6 +102,7 @@ export interface ClientBundleBuildResult {
     zipBytes: Uint8Array;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubmitBundleToSupportOptions {
     scrubberProfile?: DiagnosticScrubberProfile;
     destination?: DiagnosticsSendBundleInput['Destination'];
@@ -107,6 +111,7 @@ export interface SubmitBundleToSupportOptions {
     ticketNumber?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubmitBundleToSupportResult {
     sessionId: string;
     bundleId: string;

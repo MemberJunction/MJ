@@ -12,6 +12,7 @@ const MAX_INHERITANCE_DEPTH = 5;
 /**
  * Effective permissions for a user on a specific AI agent
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EffectiveAgentPermissions {
     canView: boolean;
     canRun: boolean;

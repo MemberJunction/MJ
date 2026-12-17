@@ -47,7 +47,7 @@ export type PushRegistrationResult = {
  * Deliberately not `expo-application`'s installation id. That would be one more native dependency
  * for a value this app is free to choose, and the lifetimes are the same either way.
  */
-function DeviceInstallationId(): string {
+function deviceInstallationId(): string {
     const existing = PrefsStorage.getString(DEVICE_ID_PREF_KEY);
     if (existing) return existing;
     const generated = `${Platform.OS}-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
@@ -130,7 +130,7 @@ export async function GetExpoPushToken(): Promise<string | null> {
  * @returns `true` when the token was saved.
  */
 export async function RegisterDeviceToken(token: string, contextUser?: UserInfo): Promise<boolean> {
-    return SavePushToken(DeviceInstallationId(), token, Platform.OS, contextUser);
+    return SavePushToken(deviceInstallationId(), token, Platform.OS, contextUser);
 }
 
 /**
@@ -147,7 +147,7 @@ export async function UnregisterDeviceToken(contextUser?: UserInfo): Promise<boo
     } catch (e) {
         console.log('[notifications] unregisterForNotificationsAsync no-op:', errText(e));
     }
-    return RemovePushToken(DeviceInstallationId(), contextUser);
+    return RemovePushToken(deviceInstallationId(), contextUser);
 }
 
 /**

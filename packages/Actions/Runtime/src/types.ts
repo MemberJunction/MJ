@@ -6,6 +6,7 @@ import type { BridgeHandlerMap } from '@memberjunction/code-execution';
 /**
  * Parameters for a single Runtime action execution.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeActionExecutionParams {
     /** The MJActionEntity for the Runtime action to execute (must have Type='Runtime'). */
     action: MJActionEntity;
@@ -60,6 +61,7 @@ export interface RuntimeActionExecutionParams {
  * Result of a Runtime action execution — structurally compatible with
  * ActionResultSimple so ActionEngine can return it unchanged to callers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeActionExecutionResult {
     /** True if the sandbox ran cleanly and the user code did not signal failure. */
     success: boolean;

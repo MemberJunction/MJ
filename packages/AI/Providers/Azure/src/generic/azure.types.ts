@@ -3,6 +3,7 @@ import { ChatMessage } from "@memberjunction/ai";
 /**
  * Azure AI Chat Completion Request type
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureChatCompletionRequest {
   /**
    * The messages to send to the model
@@ -50,6 +51,7 @@ export interface AzureChatCompletionRequest {
 /**
  * Response from Azure AI chat completions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureChatCompletionResponse {
   /**
    * Unique identifier for this chat completion
@@ -85,6 +87,7 @@ export interface AzureChatCompletionResponse {
 /**
  * Azure Chat Completion Choice
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureChatCompletionChoice {
   /**
    * Index of the choice
@@ -115,6 +118,7 @@ export interface AzureChatCompletionChoice {
 /**
  * Azure Chat Completion streaming chunk
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureChatCompletionChunk {
   /**
    * Unique identifier for this chat completion
@@ -150,6 +154,7 @@ export interface AzureChatCompletionChunk {
 /**
  * Azure Chat Completion Chunk Choice
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureChatCompletionChunkChoice {
   /**
    * Index of the choice
@@ -180,6 +185,7 @@ export interface AzureChatCompletionChunkChoice {
 /**
  * Azure Token Usage information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureTokenUsage {
   /**
    * Number of tokens in the prompt

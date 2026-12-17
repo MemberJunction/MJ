@@ -89,6 +89,7 @@ export abstract class BaseAction {
     * Dispatches a host-granted workflow after verifying this action's effective
     * {@link SupportsAudienceContract.AllowsHostGrantedWorkflowSubmission} capability flag.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async SubmitHostGrantedWorkflow(
       params: RunActionParams,
       payload: HostGrantedWorkflowSubmissionPayload
@@ -101,6 +102,7 @@ export abstract class BaseAction {
     * Dispatches a named-person agent request after verifying this action's effective
     * {@link SupportsAudienceContract.AllowsNamedPersonAgentRequests} capability flag.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async CreateNamedPersonAgentRequest(
       params: RunActionParams,
       payload: NamedPersonAgentRequestPayload
@@ -135,5 +137,6 @@ export abstract class BaseAction {
     * @param params - The action execution parameters including typed context
     * @returns Promise resolving to the action result
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected abstract InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> 
 }

@@ -215,6 +215,7 @@ export interface IViewRenderer<TConfig = unknown> {
  * record set. Every field is optional; the host applies whatever is present. No field names a
  * specific view type — these are universal data-access concepts.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewDataRequest {
   /** Desired sort, applied to the host's RunView OrderBy. Empty/omitted clears sorting. */
   sort?: Array<{ field: string; direction: 'asc' | 'desc' }>;
@@ -263,6 +264,7 @@ export interface ViewDrilldownFilterRequest {
  * for {@link IViewRenderer.OpenRelatedRecordRequested}. Routing lives in the outer app, so this
  * is one of the few signals that legitimately bubbles up. The container forwards it untouched.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewRelatedRecordNavigation {
   /** The entity whose record should be opened. */
   entityName: string;

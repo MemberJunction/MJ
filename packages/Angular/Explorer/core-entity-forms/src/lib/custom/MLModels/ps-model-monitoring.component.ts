@@ -350,6 +350,7 @@ export class PSModelMonitoringComponent extends BaseAngularComponent implements 
    *
    * @throws Error naming the read that failed, with its message
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadPeriods(modelId: string): Promise<{ Rows: MJMLMonitoringResultEntity[]; Band: { Lower: number; Upper: number } | null; RegistryRuns: RegistryRunRow[] }> {
     const id = EscapeSQLString(modelId);
     const results = await RunView.FromMetadataProvider(this.ProviderToUse).RunViews([

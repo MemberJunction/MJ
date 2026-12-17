@@ -51,7 +51,7 @@ export type ResolvedHierarchy = {
 };
 
 /** Reads a component row's stored specification, or `null` when it is absent or unparseable. */
-function ParseSpecification(raw: string | null | undefined): ComponentSpec | null {
+function parseSpecification(raw: string | null | undefined): ComponentSpec | null {
     if (!raw?.trim()) return null;
     try {
         return JSON.parse(raw) as ComponentSpec;
@@ -141,7 +141,7 @@ export async function ResolveHierarchy(
                     undefined,
                     contextUser,
                 );
-                const childSpec = ParseSpecification(row?.Specification);
+                const childSpec = parseSpecification(row?.Specification);
                 if (!childSpec) {
                     out.Unresolved.push(name);
                     children.push(dep as ComponentSpec);

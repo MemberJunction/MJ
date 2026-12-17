@@ -1,3 +1,4 @@
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScaleShape {
     scaleType: string;
     minValue?: number | null;

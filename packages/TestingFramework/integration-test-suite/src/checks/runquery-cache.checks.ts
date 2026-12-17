@@ -28,7 +28,7 @@ import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 /** All fixture-mutated settings share this prefix so teardown can sweep leftovers. */
 export const RUNQUERY_SETTING_PREFIX = 'mj.integrationtest.rq';
 
-function Sleep(ms: number): Promise<void> {
+function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
@@ -261,14 +261,14 @@ async function createMarkerQuery(ctx: IntegrationCheckContext, label: string, sq
 async function editQuery(query: MJQueryEntity, edit: (q: MJQueryEntity) => void): Promise<void> {
     edit(query);
     Assert(await query.Save(FixtureQuerySaveOptions()), `query edit failed: ${query.LatestResult?.CompleteMessage}`);
-    await Sleep(ENGINE_SETTLE_MS);
+    await sleep(ENGINE_SETTLE_MS);
 }
 
 /** One `CacheLocal` run; fresh params object per call. */
 async function runCached(ctx: IntegrationCheckContext, identity: { QueryID?: string; QueryName?: string; CategoryPath?: string }, parameters?: Record<string, string>): Promise<RunQueryResult> {
     const result = await new RunQuery().RunQuery({ ...identity, CacheLocal: true, ...(parameters ? { Parameters: parameters } : {}) }, ctx.User);
     Assert(result.Success, `run failed: ${result.ErrorMessage}`);
-    await Sleep(50); // the slot write is fire-and-forget
+    await sleep(50); // the slot write is fire-and-forget
     return result;
 }
 
@@ -324,7 +324,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             ctx.Storage.ResetCounts();
             const miss = await rq.RunQuery({ QueryID: TtlQuery.ID, CacheLocal: true }, ctx.User);
             Assert(miss.Success, `miss failed: ${miss.ErrorMessage}`);
-            await Sleep(200); // slot write is fire-and-forget
+            await sleep(200); // slot write is fire-and-forget
             Assert(ctx.Storage.SetCount('RunQueryCache') > 0, 'miss must write a RunQueryCache slot');
 
             const setsBefore = ctx.Storage.SetCount('RunQueryCache');
@@ -348,12 +348,12 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             const params = { QueryName: TtlQuery.Name, CacheLocal: true, CacheLocalTTL: 1200, Parameters: { scope: 'q3' } };
             const first = await rq.RunQuery({ ...params }, ctx.User);
             Assert(first.Success, `first failed: ${first.ErrorMessage}`);
-            await Sleep(1700); // outlive the TTL
+            await sleep(1700); // outlive the TTL
             ctx.Storage.ResetCounts();
             const second = await rq.RunQuery({ ...params }, ctx.User);
             Assert(second.Success, `second failed: ${second.ErrorMessage}`);
             Assert(second.CacheHit !== true, 'expired slot must NOT be served as a cache hit');
-            await Sleep(200);
+            await sleep(200);
             Assert(ctx.Storage.SetCount('RunQueryCache') > 0, 'expired slot must be rewritten after re-execution');
         }
     },
@@ -393,7 +393,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                     'within the TTL the cached (stale) count is served — documented TTL semantics');
                 AssertEqual(during.CacheHit, true, 'within-TTL read must be a cache hit');
 
-                await Sleep(3000); // outlive TTL
+                await sleep(3000); // outlive TTL
                 const after = await rq.RunQuery({ ...params }, ctx.User);
                 Assert(after.CacheHit !== true, 'post-expiry read must NOT be a cache hit');
                 AssertEqual(Number(after.Results[0].SettingCount), baseline + 1,
@@ -471,7 +471,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 ctx.Storage.ResetCounts();
                 const result = await rq.RunQuery({ QueryID: broken.ID, CacheLocal: true }, ctx.User);
                 Assert(!result.Success, 'broken SQL must fail');
-                await Sleep(300);
+                await sleep(300);
                 AssertEqual(ctx.Storage.SetCount('RunQueryCache'), 0, 'failed executions must not write cache slots');
             } finally {
                 await broken.Delete();
@@ -668,7 +668,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let query: MJQueryEntity | undefined;
             try {
                 query = await createMarkerQuery(ctx, 'Q13', `SELECT 'v1' AS Marker`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 await warmAndProveHit(ctx, { QueryID: query.ID }, 'v1');
 
                 await editQuery(query, q => { q.SQL = `SELECT 'v2' AS Marker`; });
@@ -690,12 +690,12 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let query: MJQueryEntity | undefined;
             try {
                 query = await createMarkerQuery(ctx, 'Q14', `SELECT 'v1' AS Marker`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 await warmAndProveHit(ctx, { QueryID: query.ID }, 'v1');
 
                 await editQuery(query, q => { q.Description = `Reworded ${Date.now()}`; });
                 // Outlive the settle window, so a deletion wrongly triggered by the edit would have run.
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 const afterEdit = await runCached(ctx, { QueryID: query.ID });
                 AssertEqual(afterEdit.CacheHit, true, 'a description edit must not stop the slot from being served');
                 AssertEqual(markerOf(afterEdit), 'v1', 'the served rows must be the cached ones');
@@ -711,7 +711,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let query: MJQueryEntity | undefined;
             try {
                 query = await createMarkerQuery(ctx, 'Q15', `SELECT {{ Tag | sqlString }} AS Marker`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 const parameterRow = QueryEngine.Instance.GetQueryParameters(query.ID).find(p => p.Name === 'Tag');
                 Assert(!!parameterRow, 'precondition: extraction must have created the Tag parameter');
                 await warmAndProveHit(ctx, { QueryID: query.ID }, 'abc', { Tag: 'abc' });
@@ -721,7 +721,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 Assert(await parameter.Load(parameterRow!.ID), 'parameter load failed');
                 parameter.ValidationFilters = JSON.stringify([{ name: 'upper' }]);
                 Assert(await parameter.Save(), `parameter save failed: ${parameter.LatestResult?.CompleteMessage}`);
-                await Sleep(ENGINE_SETTLE_MS);
+                await sleep(ENGINE_SETTLE_MS);
 
                 const afterEdit = await runCached(ctx, { QueryID: query.ID }, { Tag: 'abc' });
                 Assert(afterEdit.CacheHit !== true, 'the slot from the old parameter definition must not be served');
@@ -739,11 +739,11 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let outer: MJQueryEntity | undefined;
             try {
                 inner = await createMarkerQuery(ctx, 'Q16 inner', `SELECT 'b1' AS Marker`, true);
-                await Sleep(ENGINE_SETTLE_MS);
+                await sleep(ENGINE_SETTLE_MS);
                 const innerPath = QueryEngine.Instance.FindQueryByID(inner.ID)?.CategoryPath;
                 Assert(!!innerPath, 'precondition: the inner query must resolve in the QueryEngine');
                 outer = await createMarkerQuery(ctx, 'Q16 outer', `SELECT b.Marker FROM {{query:"${innerPath}/${inner.Name}"}} b`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 const dependsOnInner = QueryEngine.Instance.Dependencies.some(d => UUIDsEqual(d.QueryID, outer!.ID) && UUIDsEqual(d.DependsOnQueryID, inner!.ID));
                 Assert(dependsOnInner, 'precondition: extraction must record the composition dependency');
                 await warmAndProveHit(ctx, { QueryID: outer.ID }, 'b1');
@@ -765,7 +765,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let query: MJQueryEntity | undefined;
             try {
                 query = await createMarkerQuery(ctx, 'Q17', `SELECT 'v1' AS Marker`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 const identities = [{ QueryID: query.ID }, { QueryName: query.Name }, { QueryID: query.ID, QueryName: query.Name }];
 
                 const first = await runCached(ctx, identities[0]);
@@ -793,7 +793,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let variant: MJQuerySQLEntity | undefined;
             try {
                 query = await createMarkerQuery(ctx, 'Q18', `SELECT 'base' AS Marker`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 await warmAndProveHit(ctx, { QueryID: query.ID }, 'base');
 
                 const platform = (ctx.Provider as unknown as DatabaseProviderBase).PlatformKey;
@@ -805,7 +805,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 variant.SQLDialectID = dialect!.ID;
                 variant.SQL = `SELECT 'dialect' AS Marker`;
                 Assert(await variant.Save(FixtureQuerySaveOptions()), `variant save failed: ${variant.LatestResult?.CompleteMessage}`);
-                await Sleep(ENGINE_SETTLE_MS);
+                await sleep(ENGINE_SETTLE_MS);
 
                 const afterEdit = await runCached(ctx, { QueryID: query.ID });
                 Assert(afterEdit.CacheHit !== true, 'the slot from the base SQL must not be served once a platform variant exists');
@@ -823,13 +823,13 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             let query: MJQueryEntity | undefined;
             try {
                 query = await createMarkerQuery(ctx, 'Q19', `SELECT 'v1' AS Marker`);
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 await runCached(ctx, { QueryID: query.ID }, { scope: 'a' });
                 await runCached(ctx, { QueryID: query.ID }, { scope: 'b' });
                 AssertEqual((await slotsOf(ctx, query.ID)).length, 2, 'precondition: two slots of the query must be stored');
 
                 await editQuery(query, q => { q.SQL = `SELECT 'v2' AS Marker`; });
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
 
                 AssertEqual((await slotsOf(ctx, query.ID)).length, 0, 'the edited query\'s slots must be deleted once the edit settles');
             } finally {
@@ -917,7 +917,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 await ctx.Provider.Refresh();
 
                 const scopesParams = { QueryID: scopesQuery.ID, CacheLocal: true, Parameters: { scope: 'q22-vw-api-key-scopes' } };
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
 
                 // Warm as ambient User 1 (no explicit contextUser — uses RLSSessionContext.RunWithUser).
                 const warm1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
@@ -994,7 +994,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
 
                 await QueryEngine.Instance.Config(true, ctx.User);
                 await ctx.Provider.Refresh();
-                await Sleep(DEFINITION_SETTLE_MS);
+                await sleep(DEFINITION_SETTLE_MS);
                 const engineQ = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, query!.ID));
                 Assert(!!engineQ, 'ambient perm query must resolve in the QueryEngine after refresh');
                 AssertEqual(engineQ!.UserCanRun(noGrant).canRun, false, 'precondition: the role-less user must be denied (entity CanRead)');
@@ -1053,7 +1053,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('runquery-cache', {
         //
         // Costs 3.5s once per bundle, against ~28s of per-check waiting it does not remove.
         // Worth it to stop a recurring flake, not a performance change.
-        await Sleep(DEFINITION_SETTLE_MS);
+        await sleep(DEFINITION_SETTLE_MS);
     },
     Teardown: async ctx => {
         if (ctx.Fixtures) {

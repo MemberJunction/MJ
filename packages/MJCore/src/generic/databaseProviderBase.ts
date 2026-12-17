@@ -31,6 +31,7 @@ import { DatabasePlatform } from "./platformSQL";
 /**
  * Represents a single field change in the DiffObjects comparison result
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FieldChange = {
     field: string;
     oldValue: unknown;
@@ -77,6 +78,7 @@ export interface GetRecordDependenciesOptions {
  * Result of save SQL generation. Subclasses populate this from their dialect-specific
  * SQL generators (stored procedure calls, function calls, etc.).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SaveSQLResult {
     /** The complete SQL to execute (may include record-change tracking, temp tables, etc.) */
     fullSQL: string;
@@ -96,6 +98,7 @@ export interface SaveSQLResult {
 /**
  * Result of delete SQL generation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeleteSQLResult {
     fullSQL: string;
     simpleSQL?: string;
@@ -4241,6 +4244,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 /**
  * Configuration options for SQL execution with logging support
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ExecuteSQLOptions {
   /** Optional description for this SQL operation, used by logging, if logging is supported by the underlying provider */
   description?: string;

@@ -181,6 +181,7 @@ export interface EffectiveAgentProperties {
  * Represents the effective limits for a specific modality (e.g., Image, Audio).
  * These limits are resolved using the precedence chain: Agent → Model → System → Defaults.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModalityLimits {
     /** Maximum size in bytes for this modality. Null means no limit. */
     maxSizeBytes: number | null;
@@ -199,6 +200,7 @@ export interface ModalityLimits {
 /**
  * Aggregated attachment limits for an agent, combining all relevant input modalities.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentAttachmentLimits {
     /** Whether attachments are enabled for this agent */
     enabled: boolean;

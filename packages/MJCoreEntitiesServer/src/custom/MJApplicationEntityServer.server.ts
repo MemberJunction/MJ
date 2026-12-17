@@ -191,6 +191,7 @@ export class MJApplicationEntityServer extends MJApplicationEntity {
     /**
      * Creates UserApplication records for all users in the system for this application
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateUserApplicationsForAllUsers(): Promise<void> {
         try {
             LogStatus(`Creating UserApplication records for all users for application: ${this.Name}`);

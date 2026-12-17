@@ -22,7 +22,8 @@
         "allowedNames": [
           "environment",
           "handler"
-        ]
+        ],
+        "enforceTypeMembers": true
       }
     },
     "polymorphic-fk": {

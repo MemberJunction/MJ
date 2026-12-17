@@ -31,6 +31,7 @@ import type { RoomAudioTelemetrySnapshot } from './room-telemetry';
 /**
  * Options configured for the media worker room client.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MediaWorkerClientOptions {
     /** Outbound capture sample rate (Hz). */
     sampleRate: number;
@@ -62,6 +63,7 @@ export interface MediaWorkerClientOptions {
 /**
  * Commands sent from the Main Thread to the Media Worker Thread.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MediaWorkerCommand =
     | { type: 'connect'; id: string; args: NativeConnectArgs; options: MediaWorkerClientOptions }
     | { type: 'publishAudio'; pcm: ArrayBuffer }
@@ -79,11 +81,13 @@ export type MediaWorkerCommand =
     | { type: 'getTelemetry'; id: string };
 
 /** Commands that carry a correlation id and expect a response. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MediaWorkerRequest = Extract<MediaWorkerCommand, { id: string }>;
 
 /**
  * Events sent from the Media Worker Thread to the Main Thread.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MediaWorkerEvent =
     | { type: 'ready' }
     | { type: 'connected'; id: string; result: NativeConnectResult }
@@ -112,6 +116,7 @@ export type MediaWorkerEvent =
  * Interface representing the media worker communication channel (e.g. `worker_threads.Worker`
  * or an injected test channel).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IMediaWorker {
     /** Sends a command to the worker, optionally transferring ownership of ArrayBuffers without copying. */
     postMessage(message: MediaWorkerCommand, transferList?: ReadonlyArray<ArrayBuffer>): void;

@@ -36,6 +36,7 @@ function readEnv(): string | undefined {
     return process.env[DYNAMIC_PACKAGES_MODE_ENV_VAR];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedDynamicPackagesMode {
     mode: DynamicPackagesMode;
     source: DynamicPackagesModeSource;

@@ -68,6 +68,7 @@ import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities'
  * the 'recordId' strategy), so it is known at metadata-build time — which lets a chunk vector carry
  * its own identity ({@link buildVectorMetadata}) even though the chunk row is written later.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmbeddingChunk {
     item: MJContentItemEntity;
     chunkIndex: number;
@@ -80,6 +81,7 @@ export interface EmbeddingChunk {
  * `chunkID` becomes the row PK; `vectorRecordID` is the id the vector was actually stored under
  * (equal to chunkID under 'recordId', a hash under 'hash').
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PersistedChunk {
     chunkIndex: number;
     text: string;
@@ -88,6 +90,7 @@ export interface PersistedChunk {
 }
 
 /** Running tally for a PurgeDeletedChunks pass. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChunkPurgeStats {
     /** Chunks whose vector was removed from the store and row flipped to 'Deleted'. */
     purged: number;
@@ -98,6 +101,7 @@ export interface ChunkPurgeStats {
 }
 
 /** Running tally for an EmbedPendingChunks pass. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChunkEmbedStats {
     /** Chunks whose text was embedded, upserted, and row flipped to EmbeddingStatus='Complete'. */
     embedded: number;
@@ -111,6 +115,7 @@ export interface ChunkEmbedStats {
  * Result of a vectorization operation, including counts and AIPromptRun IDs
  * for linking to ContentProcessRunDetail records.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorizeResult {
     /** Number of items successfully vectorized */
     vectorized: number;

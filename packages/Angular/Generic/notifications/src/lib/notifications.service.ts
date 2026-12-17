@@ -15,6 +15,7 @@ import { map, shareReplay } from 'rxjs/operators';
  * `service.Provider = component.ProviderToUse` before invoking any methods.
  */
 /** What a rich toast knows about the thing it announces — handed to {@link MJNotificationService.CompletionImageUrlResolver}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface MJNotificationContext {
   conversationId?: string | null;
   messageId?: string | null;
@@ -23,6 +24,7 @@ export interface MJNotificationContext {
 }
 
 /** A toast with an image (or icon), a bold title and a line of detail — see {@link MJNotificationService.CreateRichNotification}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJRichNotificationOptions {
   /** Bold first line, e.g. "Sage finished". */
   title: string;

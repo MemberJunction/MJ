@@ -8,6 +8,7 @@ import { ResourceTypeForEntity } from './recent-resource-type';
 /**
  * Represents a recently accessed resource
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecentAccessItem {
   id: string;
   entityId: string;

@@ -44,6 +44,7 @@
  * Oracle configuration within the test.
  * Each oracle specifies a type, optional config, and optional weight.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComputerUseOracleConfig {
     /** Oracle type identifier (e.g., "goal-completion", "url-match") */
     type: string;
@@ -82,6 +83,7 @@ import type { JudgeCriterionInput } from '@memberjunction/testing-engine';
  * so they stay strongly typed without this driver restating them. Do not add
  * copies here — two declarations of one field is how they drift.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ComputerUseTestConfig {
     /** Run browser in headless mode (default: true) */
     headless?: boolean;
@@ -323,6 +325,7 @@ export interface ComputerUseTestConfig {
  * Input definition for a Computer Use test.
  * Stored as JSON in TestEntity.InputDefinition.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComputerUseTestInput {
     /** Natural-language goal for the agent to accomplish (required) */
     goal: string;
@@ -360,6 +363,7 @@ export interface ComputerUseTestInput {
  * Expected outcomes for a Computer Use test.
  * Stored as JSON in TestEntity.ExpectedOutcomes.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComputerUseExpectedOutcomes {
     /** Whether the goal should be completed (default: true) */
     goalCompleted?: boolean;
@@ -394,6 +398,7 @@ export interface ComputerUseExpectedOutcomes {
 }
 
 /** JSON shape of one checkpoint tour section (mapped to `RunCheckpoint`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CheckpointDef {
     /** Stable label for the section, e.g. "agents-list". */
     name: string;
@@ -406,6 +411,7 @@ export interface CheckpointDef {
 }
 
 /** JSON shape of one deterministic checkpoint assertion (mapped to `GoalPostcondition`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CheckpointAssertionDef {
     /** `url` matches urlPattern; `visible`/`absent` = target present/absent. */
     kind: 'url' | 'visible' | 'absent';
@@ -425,6 +431,7 @@ export interface CheckpointAssertionDef {
  *
  * Mirrors fields extracted from ComputerUseResult.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComputerUseActualOutput {
     success: boolean;
     status: string;

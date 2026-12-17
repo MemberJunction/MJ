@@ -25,6 +25,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 /**
  * Event emitted when a row is clicked in the list detail grid
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListGridRowClickedEvent {
   entityId: string;
   entityName: string;

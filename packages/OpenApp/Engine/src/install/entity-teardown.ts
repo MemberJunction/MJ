@@ -25,6 +25,7 @@ import type { AppInstallCallbacks } from '../types/open-app-types.js';
  * `parentTable.parentRefCol`. `childNullable` is whether the child column allows NULL (which
  * decides SET NULL vs. DELETE during the walk).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FkEdge {
   parentTable: string;
   parentRefCol: string;
@@ -37,6 +38,7 @@ export interface FkEdge {
  * A single planned teardown operation: either DELETE the dependent rows, or SET NULL the
  * nullable FK column (unlinking the dependent so a shared row survives).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TeardownPlanItem {
   op: 'delete' | 'setnull';
   table: string;
@@ -48,6 +50,7 @@ export interface TeardownPlanItem {
  * The result of {@link buildEntityTeardownPlan}: the executable `statements` (in dependency
  * order), the structured `plan` (for a dry-run report), and any `warnings` (e.g. FK cycles).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TeardownPlan {
   statements: string[];
   plan: TeardownPlanItem[];

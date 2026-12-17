@@ -25,6 +25,7 @@ export const VALID_CHECK_MODES: readonly CheckMode[] = [
 
 export const VALID_TIME_WINDOWS: readonly TimeWindow[] = ['15m', '1h', '6h', '24h'] as const;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealthObservatoryAgentContextInput {
     activeTab: ObservatoryTab;
     checkMode: CheckMode;

@@ -11,6 +11,7 @@ import type {
 } from './evaluatorServices.js';
 import { GetAgreement, GetConsensus, GetDiagnostics, type AgreementResult, type ConsensusResult, type DiagnosticFlag } from './statistics.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricEvaluationRecord {
     id: string;
     status: 'Draft' | 'Submitted' | 'Failed';
@@ -21,6 +22,7 @@ export interface RubricEvaluationRecord {
  * Persistence the engine needs. Tests pass fakes. Production wraps the entity server.
  * submit must call the entity server's submit, which calls RubricScoring.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricEvaluationStore {
     createDraft(input: {
         versionId: string;
@@ -44,6 +46,7 @@ export interface RubricEvaluationStore {
 }
 
 /** Rows the engine reads, and the one write that creates a Draft version. Tests pass a fake. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricRecords {
     rows(entityName: string, filter: string, orderBy?: string): Promise<Record<string, unknown>[]>;
     createDraft(input: { rubricId?: string; rubricName?: string; nodes: RubricNodeSnapshot[] }): Promise<{ id: string; status: string }>;
@@ -54,6 +57,7 @@ export interface RubricRecords {
     conversationScope?(conversationId: string): Promise<ConversationScope>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluateParams {
     version: RubricVersionSnapshot;
     subject: { entityName: string; recordId: string; entityId: string };
@@ -73,6 +77,7 @@ export interface EvaluateParams {
     services?: RubricEvaluatorServices;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluateRecordInput {
     rubricId?: string;
     rubricName?: string;
@@ -103,6 +108,7 @@ export interface EvaluateRecordInput {
     content?: RubricSubjectContent;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EvaluateRecordResult {
     evaluationId: string;
     score: number | null;

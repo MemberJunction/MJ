@@ -12,6 +12,7 @@ const REFERENCE_SCAN_CHUNK_SIZE = 1000;
 /**
  * Represents a database record that references a record being deleted
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseReference {
     entityName: string;         // Entity containing the referencing record
     primaryKey: CompositeKey;   // Primary key of the referencing record

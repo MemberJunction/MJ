@@ -8,6 +8,7 @@ import type { AppSwitcherStyle } from './components/header/app-switcher.componen
  * switcher and record-opening behave. Instance Config supplies the platform-wide answer
  * (`Shell.SearchBar.Enabled` and friends); a host's {@link BaseShellChromePolicy} may narrow it.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ShellChromeFlags {
   searchBar: boolean;
   searchPreview: boolean;

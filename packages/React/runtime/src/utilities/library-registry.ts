@@ -10,6 +10,7 @@ import { MJComponentLibraryEntity, ComponentMetadataEngine } from "@memberjuncti
 /**
  * Library definition in the registry
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryDefinition {
   /** Library name (e.g., "Chart.js", "lodash") */
   name: string;

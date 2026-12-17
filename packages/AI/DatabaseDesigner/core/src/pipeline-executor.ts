@@ -73,6 +73,7 @@ export interface PipelineExecutionOptions {
  * One table to create or modify as part of a CreateEntitiesBatch call.
  * Includes the modification type and optional existing entity ID for alters.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BatchTableInput {
     tableDefinition: TableDefinition;
     modificationType: 'create' | 'alter';

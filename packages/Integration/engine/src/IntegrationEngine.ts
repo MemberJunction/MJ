@@ -311,7 +311,7 @@ const INTEGER_SQL_BOUNDS: Record<string, { min: number; max: number }> = {
  * enrolment seam, and per entity map before a group is created. Two copies of this rule drifting
  * apart is how a map ends up batching records that individually refuse to enrol.
  */
-function IsIdentityOnlyPrimaryKey(primaryKeys: ReadonlyArray<{ AutoIncrement?: boolean }> | undefined | null): boolean {
+function isIdentityOnlyPrimaryKey(primaryKeys: ReadonlyArray<{ AutoIncrement?: boolean }> | undefined | null): boolean {
     const pks = primaryKeys ?? [];
     return pks.length === 1 && pks[0]?.AutoIncrement === true;
 }
@@ -586,7 +586,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * shape whose value cannot be known until the insert has executed. See {@link enrolInWriteGroup}.
      */
     private hasIdentityOnlyPrimaryKey(entity: BaseEntity): boolean {
-        return IsIdentityOnlyPrimaryKey(entity.EntityInfo?.PrimaryKeys);
+        return isIdentityOnlyPrimaryKey(entity.EntityInfo?.PrimaryKeys);
     }
 
     /**
@@ -615,7 +615,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     private entityMapHasIdentityOnlyPK(entityMap: ICompanyIntegrationEntityMap): boolean {
         if (!entityMap?.Entity) return false;
         const info = this.ProviderToUse?.EntityByName(entityMap.Entity);
-        return IsIdentityOnlyPrimaryKey(info?.PrimaryKeys);
+        return isIdentityOnlyPrimaryKey(info?.PrimaryKeys);
     }
 
     /**

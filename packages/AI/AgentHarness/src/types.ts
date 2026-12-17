@@ -24,6 +24,7 @@ export type CloudExecutionState = 'completed' | 'running' | 'failed' | 'cancelle
 /**
  * Cloud-specific runtime options when `sandbox.provider === 'cloud'`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CloudSandboxOptions {
     endpointUrl?: string;
     region?: string;
@@ -292,6 +293,7 @@ export interface HarnessPermissionPolicy {
 /**
  * Runtime bounds and watchdog limits applied to a harness turn.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessTurnLimits {
     /** Hard wall-clock ceiling for a single turn, in seconds. */
     maxWallClockSeconds?: number;
@@ -346,6 +348,7 @@ export type HarnessAccountSelectionStrategy =
  * Enabled automatically whenever effective `authMode` resolves to `'cli-login'` and at least one
  * healthy pool or OS-default slot exists for the harness vendor.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountPoolExecutionOptions {
     /** Explicitly enable (`true`) or disable (`false`) account pooling for this run. */
     enabled?: boolean;
@@ -364,6 +367,7 @@ export interface HarnessAccountPoolExecutionOptions {
 /**
  * Per-run execution limits, liveness hooks, and multi-account pool controls for a harness turn.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessRunConfig {
     /** Wall-clock, idle watchdog, repeated tool-loop, and heartbeat cadence limits. */
     limits?: HarnessTurnLimits;

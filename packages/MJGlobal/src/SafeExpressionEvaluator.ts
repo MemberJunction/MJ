@@ -471,6 +471,7 @@ class ExpressionScreen {
 /**
  * Result of expression evaluation including success status and diagnostics
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExpressionEvaluationResult {
     success: boolean;
     value?: boolean;

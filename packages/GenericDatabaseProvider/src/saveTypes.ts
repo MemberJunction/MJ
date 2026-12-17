@@ -22,6 +22,7 @@ import type { EntitySaveReturnMode } from '@memberjunction/core';
  *   default to supply the UUID instead of trying to insert the literal
  *   string.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SaveCoercedValue =
     | { kind: 'use'; value: unknown }
     | { kind: 'skip' };
@@ -35,6 +36,7 @@ export type SaveCoercedValue =
  * Adding a new dialect (e.g. MySQL) adds a new variant here — touches this
  * file once, no provider-side changes elsewhere.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SaveCallBinding =
     /**
      * SQL Server: parameter values inlined as DECLARE/SET statements
@@ -89,6 +91,7 @@ export type SaveCallBinding =
  * For PostgreSQL, `parameters` carries the positional or JSON-arg values that
  * bind to the `$N` placeholders.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SaveSQLFragment {
     sql: string;
     parameters?: unknown[];
@@ -104,6 +107,7 @@ export interface SaveSQLFragment {
  * Centralizes the `SaveReturnMode` decision logic and quoted column-list construction in
  * `GenericDatabaseProvider` so dialect subclasses only supply dialect-specific SQL grammar.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SaveReturnContext {
     /** The return mode compiled into the entity's generated SP/function (`EntityInfo.SaveReturnMode`). */
     spReturnMode: EntitySaveReturnMode;

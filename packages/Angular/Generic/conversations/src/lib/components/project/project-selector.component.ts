@@ -14,6 +14,7 @@ import { DialogService } from '../../services/dialog.service';
 import { ProjectFormModalComponent } from './project-form-modal.component';
 import { UUIDsEqual } from '@memberjunction/global';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProjectWithStats extends MJProjectEntity {
   conversationCount?: number;
 }

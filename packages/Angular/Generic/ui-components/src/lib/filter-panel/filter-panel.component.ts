@@ -9,6 +9,7 @@ import { MJFilterFieldComponent } from '../filter-field/filter-field.component';
 export type FilterFieldType = 'text' | 'dropdown' | 'chips';
 
 /** Per-field config understood by <mj-filter-panel>. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterFieldConfig {
   /** State key in the Values record. */
   key: string;

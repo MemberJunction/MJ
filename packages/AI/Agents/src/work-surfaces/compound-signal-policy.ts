@@ -21,6 +21,7 @@ import type { UserPolicyCeilingSnapshot } from './proactive-delegation-policy';
 // =============================================================================
 
 /** Policy controlling Chief of Staff compound unread-signal synthesis and proactive owner SMS escalation. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveSmsEscalationPolicy {
     /** Strictly opt-in master switch (`false` by default). */
     enabled: boolean;
@@ -311,6 +312,7 @@ export type CompoundSignalSourceKind =
     | 'WorkActivity';
 
 /** Single observed signal item (typically an unread email or work activity summary). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CompoundSignalItem {
     id: string;
     sourceKind: CompoundSignalSourceKind;
@@ -331,6 +333,7 @@ export interface CompoundSignalItem {
 export type CompoundEscalationSeverity = 'High' | 'Critical';
 
 /** Structured assessment produced by {@link EvaluateCompoundUnreadSignals} for a correlated signal cluster. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CompoundEscalationAssessment {
     shouldEscalate: boolean;
     reason: string;
@@ -348,6 +351,7 @@ export interface CompoundEscalationAssessment {
 }
 
 /** Optional structured refinement returned by an LLM compound-signal synthesis hook. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CompoundSignalLlmSynthesisResult {
     shouldEscalate?: boolean;
     severity?: CompoundEscalationSeverity;
@@ -360,6 +364,7 @@ export interface CompoundSignalLlmSynthesisResult {
 }
 
 /** Optional LLM evaluator seam invoked on structurally eligible compound signal clusters. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type CompoundSignalLlmSynthesizer = (params: {
     clusterTheme: string;
     signals: readonly CompoundSignalItem[];
@@ -368,6 +373,7 @@ export type CompoundSignalLlmSynthesizer = (params: {
 }) => Promise<CompoundSignalLlmSynthesisResult | null> | CompoundSignalLlmSynthesisResult | null;
 
 /** Options accepted by {@link EvaluateCompoundUnreadSignals}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EvaluateCompoundUnreadSignalsOptions {
     /** Reference timestamp for the rolling `windowHours` filter (defaults to `new Date()`). */
     now?: Date;

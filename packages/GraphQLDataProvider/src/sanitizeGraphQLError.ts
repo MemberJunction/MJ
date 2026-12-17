@@ -43,6 +43,7 @@
 import { IsTransportError } from '@memberjunction/core';
 
 /** GraphQL error entry as returned in a response's `errors` array. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SanitizedGraphQLErrorDetail {
     message?: string;
     path?: readonly (string | number)[];
@@ -55,6 +56,7 @@ export interface SanitizedGraphQLErrorDetail {
  * Deliberately carries **no** `variables` and **no** verbatim upstream `message`
  * — the two places a request payload can hide.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SanitizedGraphQLError {
     /** Error class name, e.g. `ClientError`. */
     name: string;

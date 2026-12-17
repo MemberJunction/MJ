@@ -113,6 +113,7 @@ export interface PDLSchoolCleanResponseRaw {
 }
 
 /** Headers PDL sets on every response. Values are strings; the rate-limit ones hold JSON per window. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PDLResponseHeaders {
     creditsSpent: number | null;
     creditsType: string | null;

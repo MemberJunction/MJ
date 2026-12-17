@@ -170,7 +170,7 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
               data-testid="pivot-field-wells-btn"
               [Toggleable]="true"
               [(Selected)]="ShowSettings"
-              (click)="Cdr.markForCheck()">
+              (click)="cdr.markForCheck()">
               <i class="fa-solid fa-sliders" aria-hidden="true"></i>
               <span>Field Wells</span>
             </button>
@@ -248,7 +248,7 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
             }
           </thead>
           <tbody>
-            @let activeCell = ActiveCellTabId;
+            @let activeCell = activeCellTabId;
             @for (row of Projection.Rows; track row.Key) {
               <tr
                 class="pivot-data-row"
@@ -297,7 +297,7 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
                   }
                 }
                 @for (colKey of Projection.ColumnKeys; track colKey; let ci = $index) {
-                  @let selected = activeCell !== null && MatchesActiveCell(row.RowLabels, ci, activeCell);
+                  @let selected = activeCell !== null && matchesActiveCell(row.RowLabels, ci, activeCell);
                   @for (metric of Projection.MetricLabels; track $index; let mi = $index) {
                     <td
                       class="pivot-data-cell"
@@ -789,7 +789,7 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
 export class PivotViewRendererComponent
   extends BaseAngularComponent
   implements IViewRenderer<PivotViewConfig>, OnInit {
-  protected readonly Cdr = inject(ChangeDetectorRef);
+  protected readonly cdr = inject(ChangeDetectorRef);
 
   public readonly DefaultDrilldownSplitSize = DEFAULT_DRILLDOWN_SPLIT_SIZE;
   public readonly MinDrilldownSplitSize = MIN_DRILLDOWN_SPLIT_SIZE;
@@ -816,7 +816,7 @@ export class PivotViewRendererComponent
     if (changed && normalized && !this.hasExplicitDrilldownConfig) {
       this.clearDrilldownInMemory(false);
       this.applyDrilldownFromConfig(this._config);
-      this.Cdr.markForCheck();
+      this.cdr.markForCheck();
     }
   }
   get SavedViewID(): string | null {
@@ -1015,7 +1015,7 @@ export class PivotViewRendererComponent
     const { heatmapMode: _legacyHeatmapMode, ...rest } = this._config;
     this._config = { ...rest, cellVisualization: mode };
     this.configChanged.emit(this._config);
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   /** Expands or collapses a parent subtotal row in multi-level hierarchy mode. */
@@ -1059,7 +1059,7 @@ export class PivotViewRendererComponent
   public async ExportMatrix(): Promise<void> {
     if (this.Projection.Rows.length === 0 || this.IsExporting) return;
     this.IsExporting = true;
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
     try {
       const matrix = this.BuildExportMatrix();
       const objects = this.BuildExportRecords(matrix);
@@ -1080,7 +1080,7 @@ export class PivotViewRendererComponent
       this.triggerDownload(csv, `${baseName}.csv`, 'text/csv;charset=utf-8;');
     } finally {
       this.IsExporting = false;
-      this.Cdr.markForCheck();
+      this.cdr.markForCheck();
     }
   }
 
@@ -1219,21 +1219,21 @@ export class PivotViewRendererComponent
   }
 
   /** Resolve once per table check, including the first-tab fallback. */
-  protected get ActiveCellTabId(): string | null {
+  protected get activeCellTabId(): string | null {
     return this.activeHydratedTab?.Tab.id ?? null;
   }
 
   public IsCellSelected(rowKey: string, colKey: string): boolean {
-    const active = this.ActiveCellTabId;
+    const active = this.activeCellTabId;
     if (active === null) return false;
     const row = this.Projection.Rows.find((r) => r.Key === rowKey);
     const colIndex = this.Projection.ColumnKeys.indexOf(colKey);
-    return !!row && colIndex !== -1 && this.MatchesActiveCell(row.RowLabels, colIndex, active);
+    return !!row && colIndex !== -1 && this.matchesActiveCell(row.RowLabels, colIndex, active);
   }
 
   /** The template already has the row and column. Metrics share one cell identity.
    * Display labels do not participate in the canonical drilldown ID. */
-  protected MatchesActiveCell(rowLabels: readonly string[], colIndex: number, active: string): boolean {
+  protected matchesActiveCell(rowLabels: readonly string[], colIndex: number, active: string): boolean {
     const colLabels = this.Projection.ColumnHeaders[colIndex] ?? [];
     const predicates = this.buildPredicates(rowLabels, colLabels, false);
     return predicates.length > 0 && BuildDrilldownTabId(predicates) === active;
@@ -1269,7 +1269,7 @@ export class PivotViewRendererComponent
     if (tabId === this.ActiveDrilldownTabId || !this.drilldownTabs.some((t) => t.id === tabId)) return;
     this.ActiveDrilldownTabId = tabId;
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public OnDrilldownTabClosed(tabId: string): void {
@@ -1278,18 +1278,18 @@ export class PivotViewRendererComponent
     this.ActiveDrilldownTabId = result.ActiveTabId;
     this.rehydrateDrilldownTabs();
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public OnDrilldownSplitSizeChange(size: number): void {
     this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public OnDrilldownSplitResizeEnd(size: number): void {
     this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   /**
@@ -1335,7 +1335,7 @@ export class PivotViewRendererComponent
     if (persist) {
       this.commitDrilldownConfigChange();
     }
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public ResetDrilldownTabs(): void {
@@ -1352,12 +1352,12 @@ export class PivotViewRendererComponent
     if (hadTabs) {
       this.persistDefaultDrilldownState();
     }
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public ToggleSettings(): void {
     this.ShowSettings = !this.ShowSettings;
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public DescribeRecord(record: IViewRenderer['records'][number]): string {
@@ -1471,7 +1471,7 @@ export class PivotViewRendererComponent
     this.ActiveDrilldownTabId = result.ActiveTabId;
     this.rehydrateDrilldownTabs();
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   private commitDrilldownConfigChange(): void {
@@ -1715,7 +1715,7 @@ export class PivotViewRendererComponent
       this._entity,
       this.currentUser
     );
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   private resolveEffectiveRowFields(): string[] {

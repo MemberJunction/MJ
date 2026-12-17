@@ -37,6 +37,7 @@ export type UserNotificationPushSource = Pick<
  * `StatusUpdatesFilter` routes it to every open browser tab of the recipient user
  * (and across replicas via Redis fan-out) while strictly blocking all other users.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserNotificationPushPayload {
   type: 'notification';
   action: 'create';

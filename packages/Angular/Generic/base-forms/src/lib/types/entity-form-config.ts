@@ -152,6 +152,7 @@ export function ResolveFormToolbarConfig(
  * Note: these property names stay camelCase to match the structural
  * {@link FormContext} interface that panels actually receive at runtime.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SectionVisibilityRules {
   showRelatedEntities?: boolean;
   hiddenSectionKeys?: string[];

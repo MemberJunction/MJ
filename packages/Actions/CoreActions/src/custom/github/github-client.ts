@@ -113,6 +113,7 @@ export interface GitHubReadFileEntry {
     HtmlUrl: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GitHubTreeEntry {
     path: string;
     mode: string;
@@ -438,7 +439,7 @@ export class GitHubRestClient {
         }>('GET', `/repos/${encOwner}/${encRepo}/git/trees/${encodeURIComponent(effectiveRef)}?recursive=1`);
 
         const cleanPrefix = pathPrefix ? TrimSlashes(pathPrefix) : '';
-        const globRegex = globPattern ? GlobToRegExp(globPattern) : null;
+        const globRegex = globPattern ? globToRegExp(globPattern) : null;
 
         const matched = (treeResponse.tree ?? []).filter((entry) => {
             if (cleanPrefix && entry.path !== cleanPrefix && !entry.path.startsWith(`${cleanPrefix}/`)) {
@@ -724,7 +725,7 @@ export class GitHubRestClient {
         );
 
         if (existingPRs.length > 0) {
-            const pr = MapPullRequestSummary(existingPRs[0]);
+            const pr = mapPullRequestSummary(existingPRs[0]);
             return {
                 CommitResult: commitResult,
                 PullRequest: pr,
@@ -804,7 +805,7 @@ export class GitHubRestClient {
             }).catch(() => undefined);
         }
 
-        return MapPullRequestSummary(created);
+        return mapPullRequestSummary(created);
     }
 
     /**
@@ -825,7 +826,7 @@ export class GitHubRestClient {
             'GET',
             `/repos/${encOwner}/${encRepo}/pulls/${pullNumber}`
         );
-        const summary = MapPullRequestSummary(prData);
+        const summary = mapPullRequestSummary(prData);
 
         const fetchAllPrFiles = async (): Promise<Array<Record<string, unknown>>> => {
             const all: Array<Record<string, unknown>> = [];
@@ -1341,7 +1342,7 @@ export class GitHubRestClient {
                     const retryAfterMs = retryAfterHeader
                         ? Number(retryAfterHeader) * 1000
                         : this.baseRetryDelayMs * Math.pow(2, attempt);
-                    await Delay(Math.min(retryAfterMs, 5000));
+                    await delay(Math.min(retryAfterMs, 5000));
                     continue;
                 }
 
@@ -1390,7 +1391,7 @@ export class GitHubRestClient {
                 const isTransientNetwork =
                     /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed/i.test(message);
                 if (isTransientNetwork && attempt < this.maxRetries) {
-                    await Delay(this.baseRetryDelayMs * Math.pow(2, attempt));
+                    await delay(this.baseRetryDelayMs * Math.pow(2, attempt));
                     continue;
                 }
                 throw err;
@@ -1405,7 +1406,7 @@ export class GitHubRestClient {
 // Pure Mapping & Glob Helpers
 // ============================================================================
 
-function MapPullRequestSummary(raw: Record<string, unknown>): GitHubPullRequestSummary {
+function mapPullRequestSummary(raw: Record<string, unknown>): GitHubPullRequestSummary {
     const head = (raw.head ?? {}) as { ref?: string; sha?: string };
     const base = (raw.base ?? {}) as { ref?: string };
     const user = (raw.user ?? {}) as { login?: string };
@@ -1426,7 +1427,7 @@ function MapPullRequestSummary(raw: Record<string, unknown>): GitHubPullRequestS
     };
 }
 
-function GlobToRegExp(glob: string): RegExp {
+function globToRegExp(glob: string): RegExp {
     const escaped = glob
         .trim()
         .replace(/[.+^${}()|[\]\\]/g, '\\$&')
@@ -1437,6 +1438,6 @@ function GlobToRegExp(glob: string): RegExp {
     return new RegExp(`^${escaped}$`, 'i');
 }
 
-function Delay(ms: number): Promise<void> {
+function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }

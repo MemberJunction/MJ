@@ -15,6 +15,7 @@
  */
 
 /** One check against one parameter value. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ParamMatcher =
     /** Deep equality against a literal. For enums, ids, booleans, numbers. */
     | { kind: 'exact'; value: unknown }
@@ -35,6 +36,7 @@ export type ParamMatcher =
     | { kind: 'absent' };
 
 /** One matcher bound to the parameter it checks. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParamExpectation {
     param: string;
     matcher: ParamMatcher;
@@ -49,6 +51,7 @@ export interface ParamExpectation {
 }
 
 /** The outcome of one matcher, kept per-parameter so param fidelity aggregates without a re-run. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParamMatchResult {
     param: string;
     matcherKind: ParamMatcher['kind'];

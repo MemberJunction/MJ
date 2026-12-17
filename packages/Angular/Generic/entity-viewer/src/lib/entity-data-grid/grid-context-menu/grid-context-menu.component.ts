@@ -31,6 +31,7 @@ export type GridContextMenuAction =
   | 'hide-column';
 
 /** Event payload emitted on menu item activation. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridContextMenuActionEvent {
   action: GridContextMenuAction;
   fieldName: string;
@@ -57,7 +58,7 @@ export interface GridContextMenuActionEvent {
         [attr.aria-label]="Mode === 'header' ? 'Column actions' : 'Cell actions'"
         [style.left.px]="PositionX"
         [style.top.px]="PositionY"
-        (keydown)="OnMenuKeyDown($event)">
+        (keydown)="onMenuKeyDown($event)">
         @if (Mode === 'cell') {
           <button
             type="button"
@@ -344,7 +345,7 @@ export class GridContextMenuComponent {
     this.Closed.emit();
   }
 
-  protected OnMenuKeyDown(event: KeyboardEvent): void {
+  protected onMenuKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       event.preventDefault();
       this.Closed.emit();

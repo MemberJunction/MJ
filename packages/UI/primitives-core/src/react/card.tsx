@@ -9,6 +9,7 @@ import {
 import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `Card` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardProps extends CardInputProps {
   children?: ReactNode;
   className?: string;

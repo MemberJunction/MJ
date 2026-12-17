@@ -23,6 +23,7 @@ export interface IOpenAISipRestClient {
 /**
  * Options for verifying a Standard-Webhooks HMAC signature.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VerifyStandardWebhookOptions {
     rawPayload: string;
     headers: Record<string, string | string[] | undefined>;

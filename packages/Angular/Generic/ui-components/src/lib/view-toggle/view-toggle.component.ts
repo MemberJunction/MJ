@@ -1,6 +1,7 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 
 /** Per-option config understood by <mj-view-toggle>. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewToggleOption {
   /** Unique key — emitted via (KeyChange) when clicked. */
   key: string;

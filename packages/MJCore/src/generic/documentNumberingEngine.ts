@@ -40,6 +40,7 @@ import type { UserInfo } from './securityInfo';
 export type DocumentResetPeriod = 'Never' | 'CalendarYear' | 'CalendarMonth' | 'FiscalYear';
 export type ManualNumberPolicy = 'AllowNonColliding' | 'AllowAny' | 'Forbid';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IDocumentNumberPolicy {
     /** Target string field on the entity to populate (e.g. `'OrderNumber'`, `'EntryNumber'`, `'IssueNumber'`). */
     targetField: string;
@@ -76,6 +77,7 @@ export interface IDocumentNumberPolicy {
     gapFreeTransactional?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DocumentSequenceAllocationRequest {
     readonly sequenceKey: string;
     readonly scopeKey: string;
@@ -89,6 +91,7 @@ export interface IDocumentSequenceStore {
     AllocateNext(request: DocumentSequenceAllocationRequest): Promise<number>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DocumentScopeResolutionContext {
     readonly entity: BaseEntity;
     readonly policy: IDocumentNumberPolicy;
@@ -103,6 +106,7 @@ export type DocumentScopeResolver = (
 
 const SAFE_SQL_IDENTIFIER_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuiltSequenceSqlStatement {
     readonly sql: string;
     readonly parameters: ReadonlyArray<string | number>;

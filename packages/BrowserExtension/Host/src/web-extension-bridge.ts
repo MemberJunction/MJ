@@ -16,6 +16,7 @@ import type { BrowserTarget } from '@memberjunction/browser-extension-core';
  * Strongly-typed cross-browser WebExtensions runtime surface covering Chromium (`chrome`),
  * Firefox (`browser`), and Safari (`browser` / `chrome`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WebExtensionRuntimeApi {
     sidePanel?: {
         open?: (opts: { windowId?: number; tabId?: number }) => Promise<void>;

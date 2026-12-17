@@ -5,6 +5,7 @@
  */
 
 /** Base for all component event arguments */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BaseEventArgs {
     /** When the event was fired */
     timestamp: Date;

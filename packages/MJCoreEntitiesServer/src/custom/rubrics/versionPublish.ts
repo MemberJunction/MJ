@@ -10,11 +10,13 @@ export class RubricPublishError extends Error {
     }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PublishWarning {
     severity: 'warning';
     message: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PublishResult {
     appliedBump: VersionBump;
     computedBump: 'Major' | 'Minor' | 'Patch' | 'Initial';

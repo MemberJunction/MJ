@@ -23,6 +23,7 @@
 
 import type { DiagnosticBundleData, DiagnosticLogEntry, DiagnosticScrubberProfile } from './types.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScrubOptions {
     scrubberProfile?: DiagnosticScrubberProfile;
     customPatterns?: Array<string | RegExp>;

@@ -1,6 +1,7 @@
 /**
  * Root configuration stored in Workspace.Configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkspaceConfiguration {
   /** Schema version for future migrations */
   version: number;
@@ -32,6 +33,7 @@ export interface WorkspaceConfiguration {
 /**
  * Layout configuration (Golden Layout serialized state)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LayoutConfig {
   root: LayoutNode;
   dimensions?: {
@@ -43,6 +45,7 @@ export interface LayoutConfig {
 /**
  * Node in the layout tree
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LayoutNode {
   type: 'row' | 'column' | 'stack' | 'component';
   content?: LayoutNode[];
@@ -57,6 +60,7 @@ export interface LayoutNode {
 /**
  * User preferences for workspace behavior
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkspacePreferences {
   tabPosition: 'top' | 'bottom';
   showTabIcons: boolean;
@@ -66,6 +70,7 @@ export interface WorkspacePreferences {
 /**
  * Individual tab definition (replaces WorkspaceItem row)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkspaceTab {
   /** Unique ID for this tab */
   id: string;
@@ -101,6 +106,7 @@ export interface WorkspaceTab {
 /**
  * Tab-specific configuration (extensible)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TabConfiguration {
   /** Entity name for entity-based tabs */
   entity?: string;

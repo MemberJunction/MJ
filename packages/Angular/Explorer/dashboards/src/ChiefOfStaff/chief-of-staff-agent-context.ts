@@ -62,6 +62,7 @@ export type AgentWorkspaceSubTab = 'activity' | 'persona' | 'governance' | 'conn
 export type OverviewStripDensity = 'cards' | 'compact';
 export type OverviewCollapsiblePanel = 'approvals' | 'wakes' | 'channels';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MyAgentsDashboardPreferences {
     /** Whether the "My Agents" section in the left rail is expanded (default: true). */
     myAgentsExpanded: boolean;

@@ -113,7 +113,7 @@ export class CreateAgentPanelComponent<Mode extends PickerMode = 'entity_object'
     // Keep BaseAngularComponent.Provider as the source of truth. A different connection
     // starts a new form, including when the previous form is still loading.
     @Input('Provider')
-    protected set PanelProvider(provider: IMetadataProvider | null) {
+    protected set panelProvider(provider: IMetadataProvider | null) {
         if (this.Provider === provider) return;
         this.Provider = provider;
         if (this.Form) this.restartForProvider();

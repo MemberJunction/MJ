@@ -18,6 +18,7 @@ export type SQLDialect =
 
 export type ErrorLevel = 'IGNORE' | 'WARN' | 'RAISE' | 'IMMEDIATE';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TranspileOptions {
   /** Source SQL dialect */
   fromDialect: SQLDialect;
@@ -29,6 +30,7 @@ export interface TranspileOptions {
   errorLevel?: ErrorLevel;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TranspileResult {
   /** Whether transpilation succeeded without errors */
   success: boolean;
@@ -42,11 +44,13 @@ export interface TranspileResult {
   warnings: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParseOptions {
   /** SQL dialect to parse as */
   dialect: SQLDialect;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParseResult {
   /** Whether parsing succeeded */
   success: boolean;
@@ -56,6 +60,7 @@ export interface ParseResult {
   errors: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlGlotClientOptions {
   /** Path to Python executable (default: 'python3') */
   pythonPath?: string;
@@ -67,6 +72,7 @@ export interface SqlGlotClientOptions {
   requestTimeoutMs?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealthStatus {
   status: string;
   sqlglotVersion: string;

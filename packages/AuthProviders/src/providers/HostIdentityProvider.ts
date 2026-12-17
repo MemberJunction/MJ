@@ -15,6 +15,7 @@ export type HostAssertionError = 'missing' | 'bad_signature' | 'expired' | 'no_e
 const HOST_ASSERTION_MAX_AGE_SECONDS = 600; // 10 minutes
 
 /** Result of verifying a host-signed identity assertion. `userInfo` is present iff `ok` is true. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HostAssertionVerifyResult {
   ok: boolean;
   userInfo?: AuthUserInfo;

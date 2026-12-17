@@ -10,6 +10,7 @@ import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@member
 import { GovernedArtifactService } from '@memberjunction/ai-agents';
 import { BaseGovernedArtifactAction } from '../artifacts/base-governed-artifact.action';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RefreshArtifactPayloadOptions {
     artifactId: string;
     content: string;
@@ -23,6 +24,7 @@ export interface RefreshArtifactPayloadOptions {
     versionId?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RefreshArtifactPayloadResult {
     changed: boolean;
     updatedContent: string;

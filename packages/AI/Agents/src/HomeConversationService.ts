@@ -38,6 +38,7 @@ import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, UUIDsEqual } from
 const HOME_THREAD_LOCKS_GLOBAL_KEY = '___MJ_HOME_CONVERSATION_LOCKS___';
 
 /** Inputs for {@link ResolveOrCreateHomeConversation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolveHomeConversationInput {
     /** The owning user whose home conversation is resolved or created. */
     userId: string;
@@ -56,6 +57,7 @@ export interface ResolveHomeConversationInput {
 }
 
 /** Result returned by {@link ResolveOrCreateHomeConversation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolveHomeConversationResult {
     conversationId: string;
     conversation: MJConversationEntity;
@@ -64,6 +66,7 @@ export interface ResolveHomeConversationResult {
 }
 
 /** Inputs for {@link SetHomeConversation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SetHomeConversationInput {
     /** The owning user whose home conversation pointer is being changed. */
     userId: string;
@@ -78,6 +81,7 @@ export interface SetHomeConversationInput {
 }
 
 /** Result returned by {@link SetHomeConversation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SetHomeConversationResult {
     conversationId: string | null;
     policyId: string | null;
@@ -86,6 +90,7 @@ export interface SetHomeConversationResult {
 }
 
 /** Inputs for {@link GetHomeConversation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GetHomeConversationInput {
     userId: string;
     agentId: string;

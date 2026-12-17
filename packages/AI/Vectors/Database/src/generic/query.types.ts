@@ -1,6 +1,7 @@
 import { RecordMetadata, RecordValues, VectorRecord } from './record';
 import { VectorDBBase } from './VectorDBBase';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type QueryParamsBase = {
     /** The number of query results you would like returned. */
     topK: number;
@@ -31,6 +32,7 @@ export type QueryParamsBase = {
     providerConfig?: Record<string, unknown>;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type QueryByRecordId = QueryParamsBase & {
     /**
      * Specifies the ID of a record whose `values` you'd
@@ -43,6 +45,7 @@ export type QueryByRecordId = QueryParamsBase & {
  * Include vector values in your query configuration along with properties defined
  * in { @link QueryParamsBase }.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type QueryByVectorValues = QueryParamsBase & {
     /**
      * Vector values output from an embedding model.
@@ -59,6 +62,7 @@ export type QueryOptions = QueryByRecordId | QueryByVectorValues;
  * Options for hybrid search combining vector similarity with keyword (BM25) search.
  * Providers that support hybrid search implement VectorDBBase.HybridQuery().
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HybridQueryOptions extends QueryParamsBase {
     /** Vector values for the semantic similarity component */
     vector: RecordValues;
@@ -84,6 +88,7 @@ export interface ScoredRecord<T extends RecordMetadata = RecordMetadata> extends
 /**
  * Response from {@link VectorDBBase.queryIndex }
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type QueryResponse<T extends RecordMetadata = RecordMetadata> = {
     /** The query results sorted by similarity */
     matches: Array<ScoredRecord<T>>;
@@ -96,6 +101,7 @@ export type QueryResponse<T extends RecordMetadata = RecordMetadata> = {
 /**
  * Metadata detailing usage units for a specific operation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OperationUsage = {
     /**
      * The number of read units consumed by this operation.

@@ -69,6 +69,7 @@ export type GridColumnType =
 /**
  * Configuration for a single grid column
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridColumnConfig {
   /** Field name on the entity */
   field: string;
@@ -167,6 +168,7 @@ export interface GridColumnConfig {
 /**
  * Context provided to custom cell templates
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridCellTemplateContext {
   /** The row data (entity) */
   row: Record<string, unknown>;
@@ -183,6 +185,7 @@ export interface GridCellTemplateContext {
 /**
  * Context provided to custom header templates
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridHeaderTemplateContext {
   /** Column configuration */
   column: GridColumnConfig;
@@ -195,6 +198,7 @@ export interface GridHeaderTemplateContext {
 /**
  * Context provided to custom editor templates
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridEditorTemplateContext {
   /** The row data (entity) */
   row: Record<string, unknown>;
@@ -217,6 +221,7 @@ export interface GridEditorTemplateContext {
 /**
  * Configuration for the grid toolbar
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridToolbarConfig {
   /** Show search input */
   showSearch?: boolean;
@@ -264,6 +269,7 @@ export interface GridToolbarConfig {
 /**
  * Custom toolbar button configuration
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridToolbarButton {
   /** Unique button ID */
   id: string;
@@ -307,6 +313,7 @@ export interface GridToolbarButton {
  * Extended sort state with multi-sort index
  * Extends the base SortState from types.ts with an index for multi-sort ordering
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataGridSortState {
   /** Field name being sorted */
   field: string;
@@ -319,6 +326,7 @@ export interface DataGridSortState {
 /**
  * Filter state for a column
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterState {
   /** Field name being filtered */
   field: string;
@@ -331,6 +339,7 @@ export interface FilterState {
 /**
  * Pending change for batch editing
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PendingChange {
   /** Row key (usually ID) */
   rowKey: string;
@@ -350,6 +359,7 @@ export interface PendingChange {
  * Complete grid state for persistence (internal to EntityDataGrid)
  * Note: For UserView persistence, use ViewGridState from @memberjunction/core-entities
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridState {
   /** Column states */
   columns: Array<{
@@ -377,6 +387,7 @@ export interface GridState {
 /**
  * Export options for grid data
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportOptions {
   /** Export only visible columns */
   visibleColumnsOnly?: boolean;
@@ -399,6 +410,7 @@ export interface ExportOptions {
  * Event emitted when a foreign key link is clicked in the grid.
  * The parent component should handle navigation to the related record.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ForeignKeyClickEvent {
   /** The ID of the related entity (from EntityFieldInfo.RelatedEntityID) */
   relatedEntityId: string;
@@ -431,6 +443,7 @@ export interface GridColumnPinChangeEvent {
 /**
  * Internal representation of a rendered row
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridRowData {
   /** Row key (usually ID) */
   key: string;
@@ -451,6 +464,7 @@ export interface GridRowData {
 /**
  * Virtual scroll viewport info
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VirtualScrollState {
   /** First visible row index */
   startIndex: number;
@@ -469,6 +483,7 @@ export interface VirtualScrollState {
 /**
  * Column runtime state (internal)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnRuntimeState {
   /** Column configuration */
   config: GridColumnConfig;
@@ -489,6 +504,7 @@ export interface ColumnRuntimeState {
 /**
  * RunView parameters subset for data loading
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridRunViewParams {
   /** Entity name */
   entityName: string;
@@ -512,6 +528,7 @@ export interface GridRunViewParams {
  * Configuration for an entity action displayed in the grid toolbar.
  * This is a simplified representation of EntityAction for the UI layer.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityActionConfig {
   /** Unique action ID */
   id: string;
@@ -553,6 +570,7 @@ export type GridHeaderStyle = 'flat' | 'elevated' | 'gradient' | 'bold';
  * Configuration for grid visual appearance
  * All properties are optional - defaults provide an attractive "out of the box" experience
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GridVisualConfig {
   // Header Styling
   /** Header style preset: 'flat' | 'elevated' | 'gradient' | 'bold' */

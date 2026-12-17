@@ -104,6 +104,7 @@ export function resolveMLInferenceProcessor(
  * The injected runtime seams ({@link MLInferenceDeps}) are supplied at registration time (closed over by
  * the factory), NOT in this config, so the config stays declarative + storable on the Record Process row.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLScoringConfiguration {
   /**
    * The `MJ: ML Models` id this Record Process scores with. May be omitted only when

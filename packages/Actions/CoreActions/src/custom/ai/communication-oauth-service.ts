@@ -31,6 +31,7 @@ import { BaseUserScopedCommunicationAction } from './user-scoped-communication.a
 /**
  * Values stored in a per-user delegated OAuth 2.0 (`3LO`) credential.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserDelegatedOAuthStoredValues {
     [key: string]: string;
     ownerUserId: string;
@@ -47,6 +48,7 @@ export interface UserDelegatedOAuthStoredValues {
 /**
  * Options for storing a per-user delegated OAuth 2.0 (`3LO`) credential.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StoreUserDelegatedOAuthInput {
     providerName: string;
     ownerUserId: string;

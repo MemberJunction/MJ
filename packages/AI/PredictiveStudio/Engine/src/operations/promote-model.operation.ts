@@ -73,6 +73,7 @@ export class PredictiveStudioPromoteModelServerOperation extends PredictiveStudi
   }
 
   /** The lifecycle gate the transition runs through (production: {@link LifecycleGate}). Overridable so tests inject one. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateLifecycleGate(): LifecycleGate {
     return new LifecycleGate();
   }

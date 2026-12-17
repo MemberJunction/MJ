@@ -516,6 +516,7 @@ interface MCPExecutionLogForStats {
 /**
  * Execution statistics for a connection
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPExecutionStats {
     /** Total number of calls */
     totalCalls: number;
@@ -532,6 +533,7 @@ export interface MCPExecutionStats {
 /**
  * Statistics for a specific tool
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPToolStats {
     /** Number of calls */
     calls: number;

@@ -98,6 +98,7 @@ export function SqlTypeBaseName(sqlTypeName: string): string {
  * Single aggregate expression to compute alongside the main view query.
  * Aggregates run in parallel with the row data query and are NOT affected by pagination.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AggregateExpression {
     /**
      * SQL expression for the aggregate.

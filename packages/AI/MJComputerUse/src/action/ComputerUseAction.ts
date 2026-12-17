@@ -63,6 +63,7 @@ export class ComputerUseAction extends BaseAction {
      * Extract flat ActionParam[] into typed MJRunComputerUseParams.
      * All action params are string-typed; we coerce as needed.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildRunParams(params: RunActionParams): MJRunComputerUseParams {
         const runParams = new MJRunComputerUseParams();
 

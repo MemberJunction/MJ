@@ -142,6 +142,7 @@ async function inflateRaw(compressed: Uint8Array, maxUncompressedBytes: number):
     return concatChunks(chunks, total);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CustomZipEntryInput {
     name: string;
     data: Uint8Array | string;
@@ -249,6 +250,7 @@ export async function BuildCustomZipArchive(entries: CustomZipEntryInput[]): Pro
     return bytes;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuildMjdiagArchiveOptions {
     bundleId?: string;
     sessionId?: string;
@@ -439,6 +441,7 @@ export type ArchiveVerificationReasonCode =
     | 'UNLISTED_ENTRY'
     | 'CORRUPT_ZIP_STRUCTURE';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VerifyBundleArchiveOptions {
     maxCompressedBytes?: number;
     maxUncompressedBytes?: number;
@@ -446,6 +449,7 @@ export interface VerifyBundleArchiveOptions {
     maxEntries?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BundleArchiveVerificationResult {
     valid: boolean;
     reasonCode?: ArchiveVerificationReasonCode;

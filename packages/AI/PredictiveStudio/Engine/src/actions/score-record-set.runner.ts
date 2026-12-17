@@ -30,6 +30,7 @@ import type { JsonObject } from './base-predictive-studio.action';
 import type { IScoreRecordSetRunner, ScoredRecordSet, ScoreRecordSetRequest, ScoreRecordSetScope } from './score-record-set.action';
 
 /** Options for {@link ProductionScoreRecordSetRunner}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProductionScoreRecordSetRunnerOptions {
   /** Replacements for the scoring service's production collaborators (tests); each one left out is the default. */
   readonly seams?: Partial<ScoringServiceSeams>;

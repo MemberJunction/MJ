@@ -31,6 +31,7 @@ export abstract class BaseJudge {
      * Create a verdict with standard fields populated.
      * Utility for subclasses to avoid boilerplate.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateVerdict(
         done: boolean,
         confidence: number,

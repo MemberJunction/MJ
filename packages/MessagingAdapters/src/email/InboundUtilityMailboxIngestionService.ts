@@ -14,6 +14,7 @@ import {
  * Normalized inbound email message produced by a mail provider webhook or poller
  * (Microsoft Graph change notifications, Gmail push, or 1-minute scheduled poll fallback).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RawInboundMailboxMessage {
     messageID: string;
     toAddress: string;
@@ -56,6 +57,7 @@ export interface InboundMailboxFetcher {
 /**
  * Result of a single inbound mailbox ingestion sweep or webhook dispatch.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InboundMailboxIngestionResult {
     identitiesScanned: number;
     messagesSeen: number;

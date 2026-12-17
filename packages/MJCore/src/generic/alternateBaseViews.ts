@@ -43,6 +43,7 @@ export function IsValidAlternateBaseViewName(name: string | null | undefined): b
 /**
  * Options for resolving and authorizing an alternate base view on an entity.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveAlternateBaseViewOptions {
     /** The parent entity on which the alternate base view is registered. */
     entity: EntityInfo;
@@ -72,6 +73,7 @@ export interface ResolveAlternateBaseViewOptions {
 /**
  * Resolved alternate base view metadata ready for SQL generation or cache routing.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AlternateBaseViewResolution {
     /** The resolved alternate base view metadata object. */
     view: EntityAlternateBaseViewInfo;

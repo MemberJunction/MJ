@@ -27,10 +27,12 @@ export const FormPanelMethodNames = {
 } as const;
 export type FormPanelMethodName = typeof FormPanelMethodNames[keyof typeof FormPanelMethodNames];
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FormPanelSetEditModeArgs = { mode: 'view' | 'edit' };
 
 /**
  * Shape a registered `Validate` method returns. The host awaits the value before
  * reading it, so a panel that validates against the server may return a Promise.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormPanelValidateResult { isValid: boolean; errors: string[] }

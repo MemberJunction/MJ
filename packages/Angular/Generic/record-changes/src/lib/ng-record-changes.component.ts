@@ -75,6 +75,7 @@ export interface RestoreVersionEvent {
 }
 
 /** A single field change with type-aware rendering info (timeline display only). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FieldChangeInfo {
   field: string;
   displayName: string;
@@ -85,6 +86,7 @@ export interface FieldChangeInfo {
 }
 
 /** A group of changes that share the same date. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DateGroup {
   label: string;
   changes: MJRecordChangeEntity[];

@@ -97,6 +97,7 @@ interface ArtifactVersionRow {
 /**
  * Identifies an artifact (and the version) that a run created.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreatedArtifactInfo {
     artifactId: string;
     versionId: string;
@@ -145,6 +146,7 @@ export function HandoffBriefMessage(sourceName: string, brief: string, reason?: 
 /**
  * Metadata describing a single handoff hop passed to {@link FollowHandoffsHooks}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HandoffHopInfo {
     hopIndex: number;
     sourceAgent: MJAIAgentEntityExtended;
@@ -159,6 +161,7 @@ export interface HandoffHopInfo {
 /**
  * Information about the run that just handed off, passed to `OnHopStart`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HandoffPreviousRunInfo {
     agentResult: ExecuteAgentResult;
     conversationDetailId: string;
@@ -167,6 +170,7 @@ export interface HandoffPreviousRunInfo {
 /**
  * Callbacks returned by `OnHopStart` for a handoff hop's execution.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HandoffHopCallbacks {
     onProgress?: AgentExecutionProgressCallback;
     onStreaming?: AgentExecutionStreamingCallback;
@@ -175,6 +179,7 @@ export interface HandoffHopCallbacks {
 /**
  * Outcome recorded for a single handoff hop by {@link AgentRunner.FollowHandoffs}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HandoffHopOutcome {
     hopIndex: number;
     targetAgent: MJAIAgentEntityExtended;
@@ -200,6 +205,7 @@ export interface FollowHandoffsHooks {
 /**
  * Input options for {@link AgentRunner.FollowHandoffs}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FollowHandoffsInput<C = object> {
     params: ExecuteAgentParams<C>;
     sourceResult: ExecuteAgentResult;
@@ -1663,6 +1669,7 @@ export class AgentRunner {
      * @param contextUser - User context for the RunView query
      * @returns The existing version's ID if content is identical, or `null` if a new version should be created
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CheckForDuplicateVersion(
         artifactId: string,
         candidateContent: string,
@@ -1733,6 +1740,7 @@ export class AgentRunner {
      * @param provider - Metadata provider for entity creation
      * @returns The standard artifact result tuple
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LinkArtifactToConversationDetail(
         versionId: string,
         conversationDetailId: string,
@@ -2492,6 +2500,7 @@ export class AgentRunner {
      *   the same id cannot be re-admitted further down the ladder.
      * @returns The vetted plan with a trimmed id, or `null` to fall back.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async VetArtifactVersionTarget(
         plan: Extract<ArtifactTargetPlan, { kind: 'version' }>,
         contextUser: UserInfo,
@@ -2765,6 +2774,7 @@ export class AgentRunner {
      * @param contextUser - User the run executes as.
      * @returns The MIME type to store, or `null`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ResolvePayloadVersionMimeType(artifactTypeId: string | null, contextUser: UserInfo): Promise<string | null> {
         if (!artifactTypeId) {
             return null;
@@ -2787,6 +2797,7 @@ export class AgentRunner {
      * @param provider - Optional provider for the lookup.
      * @returns The type id, or `null` when the artifact cannot be read.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetArtifactTypeIDForArtifact(artifactId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<string | null> {
         try {
             const rv = RunView.FromMetadataProvider(provider || this._provider);
@@ -4187,6 +4198,7 @@ export class AgentRunner {
      * @param contextUser - User context for storage driver authentication
      * @returns Buffer of file content, or null if download fails
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DownloadArtifactFileContent(fileId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<Buffer | null> {
         if (!IsValidUUID(fileId)) {
             LogError(`[AgentRunner] Refusing to read artifact file content: '${fileId}' is not a file ID`);

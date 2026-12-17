@@ -6,6 +6,7 @@ import { FormattedQuizResult } from './quiz.types';
  * Payload for bulk data consumers that need to sync LearnWorlds data
  * into MemberJunction or external systems.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsSyncPayload {
   users?: LearnWorldsUser[];
   courses?: LearnWorldsCourse[];
@@ -23,6 +24,7 @@ export interface LearnWorldsSyncPayload {
 /**
  * Error encountered during a sync operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SyncError {
   entity: 'user' | 'course' | 'bundle' | 'enrollment' | 'progress' | 'certificate' | 'quizResult';
   entityId: string;

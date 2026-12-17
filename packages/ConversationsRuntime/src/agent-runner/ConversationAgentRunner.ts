@@ -49,6 +49,7 @@ import { DefaultAgentResolver } from '../default-agent/DefaultAgentResolver';
  * service's positional parameter list with a typed struct so call sites don't
  * silently break when fields are added or reordered.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProcessMessageInput {
     /** The conversation this message belongs to. */
     conversationId: string;

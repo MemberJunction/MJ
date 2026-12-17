@@ -120,6 +120,7 @@ export interface IExperimentTrainer {
 /**
  * Input handed to {@link IExperimentTrainer.train} for a single iteration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrainExperimentInput {
   /** The proposed experiment being trained (algorithm × feature set × hyperparameters). */
   experiment: ProposedExperiment;
@@ -145,6 +146,7 @@ export interface TrainExperimentInput {
  * leaf (linked to the iteration), the normalized leaderboard score, and the
  * compute/token cost attributed to the attempt (for budget enforcement, §8.4).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrainExperimentResult {
   /** The immutable `MJ: ML Models` row produced (Draft); null when the run's gate decision shipped no artifact. */
   model: MJMLModelEntity | null;
@@ -190,6 +192,7 @@ export interface IWaveStrategist {
  * Context handed to {@link IWaveStrategist.proposeNextWave} — everything a
  * strategist (deterministic or LLM-backed) needs to decide the next wave.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WaveStrategistContext {
   /** The plan being executed. */
   plan: ModelingPlanSpec;
@@ -207,6 +210,7 @@ export interface WaveStrategistContext {
  * Tunables for an orchestration run. All optional with sensible deterministic
  * defaults; tests vary them to drive wave/prune/budget behavior precisely.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExperimentRunOptions {
   /**
    * Max iterations executed concurrently within a wave (bounded concurrency,
@@ -270,6 +274,7 @@ export interface ExperimentRunOptions {
  * orchestrator stateless across calls and lets a caller vary implementations
  * per call.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExperimentDeps {
   /** Entity-creation seam (Experiment / Session / Iteration rows). */
   entityFactory: IExperimentEntityFactory;
@@ -300,6 +305,7 @@ export type SessionStopReason =
  * Experiment, the executed Session, the iterations created, the final
  * leaderboard, the best model surfaced, and how/why the session stopped.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExperimentSessionResult {
   /** The durable `MJ: Experiments` definition. */
   experiment: MJExperimentEntity;

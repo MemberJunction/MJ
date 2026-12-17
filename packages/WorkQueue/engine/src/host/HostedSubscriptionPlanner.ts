@@ -65,7 +65,7 @@ export function ExpandSubscriptionRequests(requests: HostSubscriptionRequest[], 
     const wildcard = requests.find(r => r.Name.trim() === '*');
     if (wildcard) {
         for (const subscription of engine.Subscriptions.filter(s => s.HostType === 'MJWorker')) {
-            byName.set(Key(subscription.Name), { Name: subscription.Name, Concurrency: wildcard.Concurrency, Subscription: subscription });
+            byName.set(key(subscription.Name), { Name: subscription.Name, Concurrency: wildcard.Concurrency, Subscription: subscription });
         }
     }
     for (const request of requests) {
@@ -73,8 +73,8 @@ export function ExpandSubscriptionRequests(requests: HostSubscriptionRequest[], 
         if (name === '*') {
             continue;
         }
-        const subscription = engine.Subscriptions.find(s => Key(s.Name) === Key(name)) ?? null;
-        byName.set(Key(name), { Name: subscription?.Name ?? name, Concurrency: request.Concurrency, Subscription: subscription });
+        const subscription = engine.Subscriptions.find(s => key(s.Name) === key(name)) ?? null;
+        byName.set(key(name), { Name: subscription?.Name ?? name, Concurrency: request.Concurrency, Subscription: subscription });
     }
     return [...byName.values()].sort((a, b) => a.Name.localeCompare(b.Name));
 }
@@ -91,39 +91,39 @@ export async function PlanHostedSubscriptions(
 ): Promise<HostedSubscriptionPlan[]> {
     const plans: HostedSubscriptionPlan[] = [];
     for (const request of ExpandSubscriptionRequests(requests, engine)) {
-        plans.push(await PlanOne(request, engine, handlerRegistered));
+        plans.push(await planOne(request, engine, handlerRegistered));
     }
     return plans;
 }
 
-async function PlanOne(
+async function planOne(
     request: ExpandedSubscriptionRequest,
     engine: WorkQueueHostEngine,
     handlerRegistered: WorkHandlerProbe,
 ): Promise<HostedSubscriptionPlan> {
     const subscription = request.Subscription;
     if (!subscription) {
-        return Blocked(request.Name, 'Error', `Subscription '${request.Name}' not found`);
+        return blocked(request.Name, 'Error', `Subscription '${request.Name}' not found`);
     }
     if (subscription.HostType !== 'MJWorker') {
-        return Blocked(subscription.Name, 'Unsupported', `HostType '${subscription.HostType}' subscriptions run outside MJ`);
+        return blocked(subscription.Name, 'Unsupported', `HostType '${subscription.HostType}' subscriptions run outside MJ`);
     }
     const topic = engine.Topics.find(t => UUIDsEqual(t.ID, subscription.TopicID));
     if (!topic) {
-        return Blocked(subscription.Name, 'Error', `Topic ${subscription.TopicID} for subscription '${subscription.Name}' not found`);
+        return blocked(subscription.Name, 'Error', `Topic ${subscription.TopicID} for subscription '${subscription.Name}' not found`);
     }
     const transport = engine.Transports.find(t => UUIDsEqual(t.ID, topic.TransportID));
     if (!transport) {
-        return Blocked(subscription.Name, 'Error', `Transport ${topic.TransportID} for topic '${topic.Name}' not found`);
+        return blocked(subscription.Name, 'Error', `Transport ${topic.TransportID} for topic '${topic.Name}' not found`);
     }
-    const paused = PausedBecause(subscription, topic, transport);
+    const paused = pausedBecause(subscription, topic, transport);
     if (paused) {
-        return Blocked(subscription.Name, 'Paused', paused);
+        return blocked(subscription.Name, 'Paused', paused);
     }
-    return PlanActive(request, subscription, topic, transport, engine, handlerRegistered);
+    return planActive(request, subscription, topic, transport, engine, handlerRegistered);
 }
 
-async function PlanActive(
+async function planActive(
     request: ExpandedSubscriptionRequest,
     subscription: MJWorkQueueSubscriptionEntity,
     topic: MJWorkQueueTopicEntity,
@@ -135,16 +135,16 @@ async function PlanActive(
     try {
         driver = await engine.GetDriver(transport.ID);
     } catch (error) {
-        return Blocked(subscription.Name, 'Error', `Transport driver unavailable: ${Describe(error)}`);
+        return blocked(subscription.Name, 'Error', `Transport driver unavailable: ${describe(error)}`);
     }
     const binding = engine.BuildSubscriptionBinding(subscription);
     const unsupported = SubscriptionUnsupportedReason(binding, driver.Capabilities);
     if (unsupported) {
-        return Blocked(subscription.Name, 'Unsupported', unsupported);
+        return blocked(subscription.Name, 'Unsupported', unsupported);
     }
     const handlerKey = subscription.HandlerKey?.trim() ?? '';
     if (handlerKey === '' || !handlerRegistered(handlerKey)) {
-        return Blocked(subscription.Name, 'HandlerNotRegistered', `No BaseWorkHandler is registered for HandlerKey '${handlerKey || '(none)'}'`);
+        return blocked(subscription.Name, 'HandlerNotRegistered', `No BaseWorkHandler is registered for HandlerKey '${handlerKey || '(none)'}'`);
     }
     return {
         Kind: 'Runnable', Name: subscription.Name, Concurrency: request.Concurrency, Subscription: subscription, Topic: topic,
@@ -153,7 +153,7 @@ async function PlanActive(
     };
 }
 
-function PausedBecause(subscription: MJWorkQueueSubscriptionEntity, topic: MJWorkQueueTopicEntity, transport: MJWorkQueueTransportEntity): string | null {
+function pausedBecause(subscription: MJWorkQueueSubscriptionEntity, topic: MJWorkQueueTopicEntity, transport: MJWorkQueueTransportEntity): string | null {
     if (subscription.Status !== 'Active') {
         return `Subscription status is ${subscription.Status}`;
     }
@@ -166,14 +166,14 @@ function PausedBecause(subscription: MJWorkQueueSubscriptionEntity, topic: MJWor
     return null;
 }
 
-function Blocked(name: string, state: BlockedSubscriptionPlan['State'], reason: string): BlockedSubscriptionPlan {
+function blocked(name: string, state: BlockedSubscriptionPlan['State'], reason: string): BlockedSubscriptionPlan {
     return { Kind: 'Blocked', Name: name, State: state, Reason: reason };
 }
 
-function Key(value: string): string {
+function key(value: string): string {
     return value.trim().toLowerCase();
 }
 
-function Describe(error: unknown): string {
+function describe(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }

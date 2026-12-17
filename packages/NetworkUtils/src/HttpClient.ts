@@ -318,7 +318,7 @@ export function BuildQueryString(query: Record<string, HttpQueryValue>): string 
 }
 
 /** Resolves the final absolute URL from `BaseURL`, `Url`, and `Query`. */
-function ResolveUrl(config: HttpRequestConfig): string {
+function resolveUrl(config: HttpRequestConfig): string {
     let url = config.Url;
     if (config.BaseURL && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
         const base = config.BaseURL.endsWith("/") ? config.BaseURL.slice(0, -1) : config.BaseURL;
@@ -335,7 +335,7 @@ function ResolveUrl(config: HttpRequestConfig): string {
 }
 
 /** Body types `fetch` understands natively — passed through without JSON encoding. */
-function IsNativeBody(body: unknown): boolean {
+function isNativeBody(body: unknown): boolean {
     return (
         typeof body === "string" ||
         body instanceof URLSearchParams ||
@@ -348,7 +348,7 @@ function IsNativeBody(body: unknown): boolean {
 }
 
 /** Flattens a `Headers` object into a plain lower-cased-key record. */
-function HeadersToRecord(headers: Headers): Record<string, string> {
+function headersToRecord(headers: Headers): Record<string, string> {
     const result: Record<string, string> = {};
     headers.forEach((value, key) => {
         result[key.toLowerCase()] = value;
@@ -383,7 +383,7 @@ export async function DrainResponseBody(response: Response): Promise<void> {
     }
 }
 
-/** Thrown inside {@link ReadBodyCapped} when a body passes its cap; turned into an {@link HttpError} by the caller. */
+/** Thrown inside {@link readBodyCapped} when a body passes its cap; turned into an {@link HttpError} by the caller. */
 class ResponseTooLargeError extends Error {
     constructor(public readonly MaxBytes: number) {
         super(`Response body exceeded ${MaxBytes} bytes`);
@@ -396,7 +396,7 @@ class ResponseTooLargeError extends Error {
  * `arrayBuffer()` is no cap: `Content-Length` is optional and, under compression, describes the compressed
  * size, so a small gzip inflates to gigabytes before any check runs.
  */
-async function ReadBodyCapped(response: Response, maxBytes: number): Promise<ArrayBuffer> {
+async function readBodyCapped(response: Response, maxBytes: number): Promise<ArrayBuffer> {
     const declared = Number(response.headers.get("content-length") ?? 0);
     if (declared > maxBytes) {
         await DrainResponseBody(response);
@@ -431,9 +431,9 @@ async function ReadBodyCapped(response: Response, maxBytes: number): Promise<Arr
 }
 
 /** Reads and interprets a response body per the requested {@link HttpResponseType}, refusing more than `maxBytes` when set. */
-async function ReadBody(response: Response, responseType: HttpResponseType, maxBytes?: number): Promise<unknown> {
+async function readBody(response: Response, responseType: HttpResponseType, maxBytes?: number): Promise<unknown> {
     if (maxBytes !== undefined && maxBytes >= 0 && responseType !== "none" && responseType !== "stream") {
-        const bytes = await ReadBodyCapped(response, maxBytes);
+        const bytes = await readBodyCapped(response, maxBytes);
         switch (responseType) {
             case "arraybuffer":
                 return bytes;
@@ -443,7 +443,7 @@ async function ReadBody(response: Response, responseType: HttpResponseType, maxB
                 return new TextDecoder(CharsetOfContentType(response.headers.get("content-type")) ?? "utf-8").decode(bytes);
             case "json":
             default:
-                return ParseJsonText(new TextDecoder("utf-8").decode(bytes));
+                return parseJsonText(new TextDecoder("utf-8").decode(bytes));
         }
     }
     switch (responseType) {
@@ -460,18 +460,18 @@ async function ReadBody(response: Response, responseType: HttpResponseType, maxB
             return await response.text();
         case "json":
         default:
-            return ParseJsonText(await response.text());
+            return parseJsonText(await response.text());
     }
 }
 
 /**
- * The response's body per {@link ReadBody}. An ERROR answer (not 2xx) past `maxBytes` gives no body (null) instead of
+ * The response's body per {@link readBody}. An ERROR answer (not 2xx) past `maxBytes` gives no body (null) instead of
  * failing as too large: its status is what the caller acts on, and a large error page from a 503 or a 429 must stay a
  * 503 or a 429 (worth retrying), not become a too-large refusal. Only a successful answer past the cap is refused.
  */
-async function ReadResponseData(response: Response, responseType: HttpResponseType, maxBytes?: number): Promise<unknown> {
+async function readResponseData(response: Response, responseType: HttpResponseType, maxBytes?: number): Promise<unknown> {
     try {
-        return await ReadBody(response, responseType, maxBytes);
+        return await readBody(response, responseType, maxBytes);
     } catch (error) {
         if (error instanceof ResponseTooLargeError && !response.ok) {
             return null;
@@ -481,7 +481,7 @@ async function ReadResponseData(response: Response, responseType: HttpResponseTy
 }
 
 /** A JSON body's value; an empty body is null, and text that is not JSON is handed back as it is. */
-function ParseJsonText(text: string): unknown {
+function parseJsonText(text: string): unknown {
     if (text.length === 0) {
         return null;
     }
@@ -532,7 +532,7 @@ export async function HttpRequest<T = unknown>(config: HttpRequestConfig): Promi
     const throwOnError = config.ThrowOnError ?? true;
     const timeout = config.Timeout ?? 30000;
     const maxRedirects = config.MaxRedirects ?? 5;
-    const url = ResolveUrl(config);
+    const url = resolveUrl(config);
 
     const headers: Record<string, string> = { ...config.Headers };
     if (config.UserAgent && !Object.keys(headers).some((k) => k.toLowerCase() === "user-agent")) {
@@ -549,7 +549,7 @@ export async function HttpRequest<T = unknown>(config: HttpRequestConfig): Promi
 
     let body: BodyInit | undefined;
     if (config.Body !== undefined && config.Body !== null && method !== "GET" && method !== "HEAD") {
-        if (IsNativeBody(config.Body)) {
+        if (isNativeBody(config.Body)) {
             body = config.Body as BodyInit;
         } else {
             body = JSON.stringify(config.Body);
@@ -594,9 +594,9 @@ export async function HttpRequest<T = unknown>(config: HttpRequestConfig): Promi
             });
         }
 
-        const responseHeaders = HeadersToRecord(response.headers);
+        const responseHeaders = headersToRecord(response.headers);
         // HEAD responses have no body, and a caller asking for JSON should not get a parse attempt.
-        const data = method === "HEAD" ? null : await ReadResponseData(response, responseType, config.MaxResponseBytes);
+        const data = method === "HEAD" ? null : await readResponseData(response, responseType, config.MaxResponseBytes);
 
         const result: HttpResponse<T> = {
             Data: data as T,

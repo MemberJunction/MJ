@@ -305,6 +305,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
     }
 
     /** Maximum `/entries` pages fetched before failing closed to avoid persisting a truncated transcript. */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected get MaxEntryPages(): number {
         return GOOGLE_MAX_ENTRY_PAGES;
     }

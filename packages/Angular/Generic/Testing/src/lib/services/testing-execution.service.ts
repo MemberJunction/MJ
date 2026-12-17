@@ -3,6 +3,7 @@ import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { GraphQLTestingClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { IMetadataProvider, Metadata } from '@memberjunction/core';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestExecutionOptions {
   testId?: string;
   suiteId?: string;
@@ -14,12 +15,14 @@ export interface TestExecutionOptions {
   variables?: Record<string, unknown>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestExecutionProgress {
   currentStep: string;
   percentage: number;
   message: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestExecutionResult {
   success: boolean;
   result?: {
@@ -31,6 +34,7 @@ export interface TestExecutionResult {
   errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunLogEntry {
   timestamp: Date;
   message: string;

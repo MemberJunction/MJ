@@ -20,6 +20,7 @@
 export type PackagePlatform = 'node' | 'browser' | 'both';
 
 /** The two fields of a manifest package entry that decide tier routing. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlatformRoutable {
     role?: string;
     platform?: PackagePlatform;

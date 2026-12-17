@@ -4,6 +4,7 @@
  */
 export type FilterOperator = 'eq' | 'neq' | 'startswith' | 'isnull' | 'isnotnull';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterRule {
     field: string;
     operator: FilterOperator;
@@ -11,6 +12,7 @@ export interface FilterRule {
     value?: string | number | boolean | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterGroup {
     logic: 'and' | 'or';
     filters: (FilterRule | FilterGroup)[];

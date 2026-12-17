@@ -17,6 +17,7 @@ import { SkillMarkdownConverter, type SkillMarkdownFrontmatter } from './SkillMa
 /**
  * Options for {@link SkillImportExportService.ImportSkill}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ImportSkillOptions {
     /**
      * When provided, updates this existing skill (and resyncs its Action/sub-agent bundling)
@@ -29,6 +30,7 @@ export interface ImportSkillOptions {
 /**
  * Result of {@link SkillImportExportService.ImportSkill}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ImportSkillResult {
     skill: MJAISkillEntity;
     /** Action/sub-agent names from the SKILL.md that couldn't be resolved — the skill is still
@@ -40,6 +42,7 @@ export interface ImportSkillResult {
 /**
  * Result of {@link SkillImportExportService.ExportSkill}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportSkillResult {
     markdown: string;
     /** The skill's Name — returned alongside the markdown so callers don't need a second load. */

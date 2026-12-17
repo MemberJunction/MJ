@@ -7,6 +7,7 @@ import type { ExecutionStatus, CancellationReason, ModelInfo, AIModelSelectionIn
  * Base result of an AI model execution across all modalities.
  * Contains common execution status, tracking, token usage, cost, and model metadata.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIModelRunResult {
   /**
    * Whether the execution was successful

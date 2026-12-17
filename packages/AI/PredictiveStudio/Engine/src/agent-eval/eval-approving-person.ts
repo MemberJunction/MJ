@@ -19,6 +19,7 @@ import type { MJAIAgentRequestEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 
 /** What the approving person did for one repeat. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type EvalApprovalOutcome =
   | { readonly kind: 'not-expected' }
   | { readonly kind: 'no-plan-request' }
@@ -47,12 +48,12 @@ type ResumeRow = Pick<MJAIAgentRequestEntity, 'ID' | 'ResumingAgentRunID'>;
 const APPROVE_DECISION = 'approve';
 
 /** Quotes IDs for a SQL `IN (...)` list. */
-function SqlIdList(ids: readonly string[]): string {
+function sqlIdList(ids: readonly string[]): string {
   return ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
 }
 
 /** The `PlanHash` a run's final payload carries, or null. */
-function BoundPlanHash(finalPayload: string | null): string | null {
+function boundPlanHash(finalPayload: string | null): string | null {
   if (!finalPayload) return null;
   try {
     const parsed: unknown = JSON.parse(finalPayload);
@@ -65,7 +66,7 @@ function BoundPlanHash(finalPayload: string | null): string | null {
 }
 
 /** Resolves after `ms` milliseconds. */
-function Sleep(ms: number): Promise<void> {
+function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
@@ -98,7 +99,7 @@ export class EvalApprovingPerson {
     const [steps, runs] = await this.stepsAndRuns(requests);
     for (const request of requests) {
       const step = steps.Get(request.OriginatingAgentRunStepID ?? '');
-      const hash = BoundPlanHash(runs.Get(request.OriginatingAgentRunID ?? '')?.FinalPayload ?? null);
+      const hash = boundPlanHash(runs.Get(request.OriginatingAgentRunID ?? '')?.FinalPayload ?? null);
       if (step?.StepType === 'Plan' && hash) return { RequestID: request.ID, PlanHash: hash };
     }
     return null;
@@ -110,7 +111,7 @@ export class EvalApprovingPerson {
       {
         EntityName: 'MJ: AI Agent Requests',
         Fields: ['ID', 'OriginatingAgentRunID', 'OriginatingAgentRunStepID'],
-        ExtraFilter: `OriginatingAgentRunID IN (${SqlIdList(runTreeIds)}) AND Status='Requested' AND OriginatingTaskID IS NULL AND OriginatingAgentRunStepID IS NOT NULL`,
+        ExtraFilter: `OriginatingAgentRunID IN (${sqlIdList(runTreeIds)}) AND Status='Requested' AND OriginatingTaskID IS NULL AND OriginatingAgentRunStepID IS NOT NULL`,
         OrderBy: '__mj_CreatedAt DESC',
         ResultType: 'simple',
         BypassCache: true,
@@ -127,8 +128,8 @@ export class EvalApprovingPerson {
     const runIds = requests.map((r) => r.OriginatingAgentRunID ?? '').filter((id) => id.length > 0);
     const [steps, runs] = await RunView.FromMetadataProvider(this.provider).RunViews<PlanStepRow | PresentingRunRow>(
       [
-        { EntityName: 'MJ: AI Agent Run Steps', Fields: ['ID', 'StepType'], ExtraFilter: `ID IN (${SqlIdList(stepIds)})`, ResultType: 'simple' },
-        { EntityName: 'MJ: AI Agent Runs', Fields: ['ID', 'FinalPayload'], ExtraFilter: `ID IN (${SqlIdList(runIds)})`, ResultType: 'simple', BypassCache: true },
+        { EntityName: 'MJ: AI Agent Run Steps', Fields: ['ID', 'StepType'], ExtraFilter: `ID IN (${sqlIdList(stepIds)})`, ResultType: 'simple' },
+        { EntityName: 'MJ: AI Agent Runs', Fields: ['ID', 'FinalPayload'], ExtraFilter: `ID IN (${sqlIdList(runIds)})`, ResultType: 'simple', BypassCache: true },
       ],
       this.person
     );
@@ -166,7 +167,7 @@ export class EvalApprovingPerson {
       if (resumingRunId) return { kind: 'approved', requestId: plan.RequestID, planHash: plan.PlanHash, resumingRunId };
       const remaining = this.timing.DeadlineMs - (Date.now() - started);
       if (remaining <= 0) return { kind: 'resume-timeout', requestId: plan.RequestID, planHash: plan.PlanHash, waitedMs: Date.now() - started };
-      await Sleep(Math.min(this.timing.PollIntervalMs, remaining));
+      await sleep(Math.min(this.timing.PollIntervalMs, remaining));
     }
   }
 

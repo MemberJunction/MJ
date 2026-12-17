@@ -17,6 +17,7 @@ export const MEET_APPLICATION_ID = '4FBD1C76-BE86-448D-815F-42100DCEC010';
 /**
  * Represents a user's application configuration including visibility and order
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserAppConfig {
   app: BaseApplication;
   userAppId: string;
@@ -837,6 +838,7 @@ export class ApplicationManager {
 /**
  * Result of checking a user's access to an application
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AppAccessResult {
   /** Status of the access check */
   status: 'accessible' | 'not_found' | 'inactive' | 'not_installed' | 'disabled' | 'not_authorized';

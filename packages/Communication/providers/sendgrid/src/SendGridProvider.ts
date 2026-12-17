@@ -58,6 +58,7 @@ import { DrainResponseBody } from "@memberjunction/network-utils";
  * });
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SendGridCredentials extends ProviderCredentialsBase {
     /**
      * SendGrid API key. Typically starts with 'SG.'

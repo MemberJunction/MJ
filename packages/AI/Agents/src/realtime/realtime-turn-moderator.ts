@@ -205,6 +205,7 @@ export class RealtimeTurnModerator {
      * The runner the moderator's decisions run on, or undefined for a new `AIDecisionRunner`. An
      * override point for tests and for hosts that route decisions elsewhere.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateDecisionRunner(): ShadowDecisionRunner | undefined {
         return undefined;
     }

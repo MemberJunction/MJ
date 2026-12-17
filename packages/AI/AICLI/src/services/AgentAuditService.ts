@@ -8,6 +8,7 @@ import { InitializeMJProvider } from '../lib/mj-provider';
 import { AuditAnalyzer, type TruncationRules } from '../lib/audit-analyzer';
 import { AuditFormatter, AuditOutputFormat } from '../lib/audit-formatter';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListRunsOptions {
   agentName?: string;
   status: 'success' | 'failed' | 'running' | 'all';
@@ -15,16 +16,19 @@ export interface ListRunsOptions {
   limit: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StepDetailOptions {
   detailLevel: 'minimal' | 'standard' | 'detailed' | 'full';
   maxTokens: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunSummaryOptions {
   includeStepList: boolean;
   maxTokens: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunSummary {
   // Run metadata
   runId: string;
@@ -67,6 +71,7 @@ export interface RunSummary {
   };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StepDetail {
   stepNumber: number;
   stepId: string;
@@ -114,6 +119,7 @@ export interface StepDetail {
   };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ErrorAnalysis {
   runId: string;
   agentName: string;

@@ -44,7 +44,7 @@ export class PlanAnswerAuthorshipGuard {
   public static Register(): void {
     if (registered) return;
     registered = true;
-    const hook: PreSaveHook = (entity, contextUser) => PlanAnswerAuthorshipGuard.Check(entity, contextUser);
+    const hook: PreSaveHook = (entity, contextUser) => PlanAnswerAuthorshipGuard.check(entity, contextUser);
     PreSaveHookRegistration.RegisterOnce(PlanAnswerAuthorshipGuard.HookMark, hook, [PlanAnswerAuthorshipGuard.EntityName]);
   }
 
@@ -58,7 +58,7 @@ export class PlanAnswerAuthorshipGuard {
    * The guard's body: `true` synchronously unless the save writes an approve answer into a `Role='User'` detail; then
    * `true` for the person's own save or an answer to no open request, else the refusal.
    */
-  protected static Check(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
+  protected static check(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
     if (entity.EntityInfo?.Name !== PlanAnswerAuthorshipGuard.EntityName || !(entity instanceof MJConversationDetailEntity)) return true;
     if (entity.Role !== 'User' || (entity.IsSaved && !PlanAnswerAuthorshipGuard.WatchedFields.some((f) => entity.GetFieldByName(f)?.Dirty))) return true;
     const answer = PlanApprovalAnswer.FromMessage(entity.Message);

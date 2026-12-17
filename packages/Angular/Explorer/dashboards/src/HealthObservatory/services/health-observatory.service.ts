@@ -6,6 +6,7 @@ import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunctio
 // Strongly-Typed Models
 // ============================================================================
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealthRemediationPlaybookModel {
     agentInstructions: string;
     allowedAutonomousActions: string[];
@@ -15,6 +16,7 @@ export interface HealthRemediationPlaybookModel {
     humanOperatorRunbook?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealthSignalEvaluationModel {
     code: string;
     title: string;
@@ -31,12 +33,14 @@ export interface HealthSignalEvaluationModel {
     diagnosticError?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealthSummaryCountsModel {
     green: number;
     yellow: number;
     red: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InstanceHealthReportModel {
     overallStatus: 'GREEN' | 'YELLOW' | 'RED';
     mjVersion: string;
@@ -48,6 +52,7 @@ export interface InstanceHealthReportModel {
     signals: HealthSignalEvaluationModel[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelemetryCountBucketModel {
     bucketStartIso: string;
     category: string;
@@ -57,6 +62,7 @@ export interface TelemetryCountBucketModel {
     totalOutputTokens: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealthStatusBucketModel {
     bucketStartIso: string;
     green: number;
@@ -64,6 +70,7 @@ export interface HealthStatusBucketModel {
     red: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProbeSignalBucketModel {
     bucketStartIso: string;
     signalCode: string;
@@ -75,6 +82,7 @@ export interface ProbeSignalBucketModel {
     sampleCount: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeatureUsageBucketModel {
     bucketStartIso: string;
     applicationName: string;
@@ -82,6 +90,7 @@ export interface FeatureUsageBucketModel {
     count: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ObservatoryMinuteSeriesModel {
     countBuckets: TelemetryCountBucketModel[];
     healthBuckets: HealthStatusBucketModel[];
@@ -89,6 +98,7 @@ export interface ObservatoryMinuteSeriesModel {
     featureUsageBuckets: FeatureUsageBucketModel[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelemetryCategoryAggregateModel {
     category: string;
     eventCount: number;
@@ -103,6 +113,7 @@ export interface TelemetryCategoryAggregateModel {
     totalOutputTokens: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RingBufferEventSummaryModel {
     id: string;
     category: string;
@@ -118,6 +129,7 @@ export interface RingBufferEventSummaryModel {
     outputTokens?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OtelStatusModel {
     enabled: boolean;
     isInitialized: boolean;
@@ -132,6 +144,7 @@ export interface OtelStatusModel {
     signalGaugesJson: string;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ShareLayerPreviewModel {
     consentTier: string;
     generatedAtIso: string;

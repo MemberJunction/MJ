@@ -39,6 +39,7 @@ export class BakeApplyError extends Error {
 }
 
 /** Native PG CodeGen captured for one entity (the return of `generateSingleEntitySQLToSeparateFiles`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CapturedEntitySQL {
   /** Indexes, FK-root helper fns, base view, CRUD sprocs and trigger — with GRANTs inline. */
   sql: string;
@@ -51,6 +52,7 @@ export interface CapturedEntitySQL {
  * `@memberjunction/codegen-lib` + a `pg` pool). The working DB must be seeded to the state
  * just BEFORE the migration being baked, and is left CURRENT after each `bakeMigration`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BakerWorkingDB {
   /** Execute a transpiled hand-DDL + metadata-DML script against the working DB. */
   apply(sql: string): Promise<void>;
@@ -160,6 +162,7 @@ export function SelectBakeableEntities(
     .map((e) => e.Name);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IncrementalBakerOptions {
   transpiler: TSQLToPGTranspiler;
   db: BakerWorkingDB;
@@ -176,6 +179,7 @@ export interface IncrementalBakerOptions {
   coreSchema?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BakedMigrationResult {
   fileName: string;
   /** Conversion status from `convertMigration` (e.g. needs-hand-authoring surfaces here). */
@@ -211,6 +215,7 @@ export interface BakeMigrationOptions {
 }
 
 /** The two regions of a baked `.pg.sql`: everything above the CodeGen section, and the section. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BakedFileRegions {
   /** Header, hand-written DDL and metadata DML — the part a person may have finished by hand. */
   handRegion: string;

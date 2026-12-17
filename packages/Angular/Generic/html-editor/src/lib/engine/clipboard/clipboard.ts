@@ -32,6 +32,7 @@ export interface ClipboardHost extends EditingHost {
  * The slice of `DataTransfer` the handlers use. Typed separately so tests can supply a
  * fake in environments (jsdom) that do not implement `DataTransfer`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClipboardDataLike {
     readonly types: readonly string[];
     readonly files?: ArrayLike<File>;
@@ -40,6 +41,7 @@ export interface ClipboardDataLike {
 }
 
 /** A clipboard or drag event, as the handlers see it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClipboardEventLike extends Event {
     readonly clipboardData?: ClipboardDataLike | null;
     readonly dataTransfer?: ClipboardDataLike | null;

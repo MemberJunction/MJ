@@ -25,6 +25,7 @@ export type AuthProviderType = typeof AUTH_PROVIDER_TYPES[keyof typeof AUTH_PROV
  * Base configuration for authentication providers
  * Used by both backend (JWT validation) and frontend (OAuth flows)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthProviderConfig {
   /**
    * Unique name identifier for this provider instance
@@ -115,6 +116,7 @@ export type PublicAuthProviderClientConfig = Record<string, string | number | bo
  *
  * @see AuthProviderConfig for the richer SERVER-side config used to validate tokens.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PublicAuthProviderInfo {
   /**
    * Unique provider name — matches the name the server registered with
@@ -169,6 +171,7 @@ export interface PublicAuthProviderInfo {
 /**
  * Response body of the unauthenticated `GET /auth/providers` catalog endpoint.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PublicAuthProviderCatalog {
   /** Active, client-visible providers, already sorted by `sequence` then `displayName`. */
   providers: PublicAuthProviderInfo[];
@@ -177,6 +180,7 @@ export interface PublicAuthProviderCatalog {
 /**
  * User information extracted from authentication tokens or user profiles
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthUserInfo {
   /**
    * User's email address
@@ -222,6 +226,7 @@ export interface AuthUserInfo {
 /**
  * Token information structure
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthTokenInfo {
   /**
    * OAuth access token for API calls
@@ -252,6 +257,7 @@ export interface AuthTokenInfo {
 /**
  * JWT payload structure based on standard OIDC claims
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthJwtPayload {
   /**
    * Subject - unique identifier for the user

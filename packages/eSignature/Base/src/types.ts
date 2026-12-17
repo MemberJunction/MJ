@@ -47,6 +47,7 @@ export type SignatureTokenRefreshCallback = (newRefreshToken: string, newAccessT
  * of (provider defaults + account overrides + decrypted credential values), assembled by the
  * engine. Providers read whatever keys they need; unknown keys are ignored.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SignatureProviderConfig {
     /** The MJ: Signature Accounts.ID this provider instance is bound to, if any. */
     accountId?: string;
@@ -95,6 +96,7 @@ export type SignatureAnchorUnits = 'pixels' | 'mms' | 'cms' | 'inches';
  * produces no forced placement at all (the provider decides) — which is the correct behavior when
  * the caller hasn't said where signing should happen.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SignatureFieldPlacement {
     /** What to place. Defaults to `'signature'` when omitted. */
     type?: SignatureFieldType;
@@ -138,6 +140,7 @@ export interface SignatureFieldPlacement {
 }
 
 /** A signer to be added to an envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SignatureRecipientInput {
     email: string;
     name?: string;
@@ -155,6 +158,7 @@ export interface SignatureRecipientInput {
 }
 
 /** A document to include in an envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SignatureDocumentInput {
     bytes: Buffer;
     filename: string;
@@ -165,6 +169,7 @@ export interface SignatureDocumentInput {
 }
 
 /** Request to create (and optionally send) a signature envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateEnvelopeRequest {
     /** Email subject / envelope title. */
     title: string;
@@ -178,6 +183,7 @@ export interface CreateEnvelopeRequest {
 }
 
 /** Per-recipient status snapshot returned by {@link BaseSignatureProvider.GetEnvelopeStatus}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecipientStatus {
     email: string;
     name?: string;
@@ -189,6 +195,7 @@ export interface RecipientStatus {
 }
 
 /** Result of creating an envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnvelopeResult {
     Success: boolean;
     externalEnvelopeId?: string;
@@ -199,6 +206,7 @@ export interface EnvelopeResult {
 }
 
 /** Result of querying envelope status. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnvelopeStatusResult {
     Success: boolean;
     status: EnvelopeStatus;
@@ -207,6 +215,7 @@ export interface EnvelopeStatusResult {
 }
 
 /** Result of downloading the executed/signed document. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SignedDocumentResult {
     Success: boolean;
     document?: { bytes: Buffer; filename: string; contentType: string };
@@ -220,6 +229,7 @@ export interface OperationResult {
 }
 
 /** Request to create an embedded (in-app) signing URL for a recipient. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmbeddedSigningRequest {
     externalEnvelopeId: string;
     recipientEmail: string;
@@ -229,6 +239,7 @@ export interface EmbeddedSigningRequest {
 }
 
 /** Result of creating an embedded signing URL. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SigningUrlResult {
     Success: boolean;
     signingUrl?: string;
@@ -236,6 +247,7 @@ export interface SigningUrlResult {
 }
 
 /** Request to create an envelope from a provider-hosted template. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TemplateEnvelopeRequest {
     /** Provider template identifier. */
     templateId: string;
@@ -263,6 +275,7 @@ export type WebhookVerificationResult = 'Verified' | 'Failed' | 'NotConfigured';
  * verified the payload signature/HMAC and mapped it onto our vocabulary. Drivers return `null`
  * from {@link BaseSignatureProvider.ParseWebhookEvent} for payloads they don't handle.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NormalizedSignatureEvent {
     externalEnvelopeId: string;
     status: EnvelopeStatus;

@@ -7,6 +7,7 @@ import { SimpleViewingUtilities } from "./viewing-types";
  * Parameters passed to {@link ComponentCallbacks.OpenUserView} when a component requests
  * the host application to open a saved or entity view.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OpenUserViewOptions {
     /** Optional `MJ: User Views.ID` to open. */
     viewId?: string;
@@ -64,6 +65,7 @@ export interface ComponentCallbacks {
  * each sub-component and in turn sub-components do the same recursively down to all levels. Allows sub-components to inherit styles but
  * also make adjustments as required by the design documentation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentStyles {
     colors: {
         // Primary palette
@@ -240,6 +242,7 @@ export type ComponentRefreshFunction = () => void;
 /**
  * The component will create this object and it will include the members defined in this interface and return upon its main function being called.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentObject {
     /**
      * The React component function that receives props including data, userState, callbacks, utilities, and styles.
@@ -318,6 +321,7 @@ export interface ComponentObject {
  * This interface defines the utilities that are available to the component at runtime. These utilities are used to interact with the host MJ system to 
  * retrieve metadata, run views, and run queries. The utilities are passed into the ComponentInitFunction by the container.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ComponentUtilities {
     md: SimpleMetadata,
     rv: SimpleRunView,

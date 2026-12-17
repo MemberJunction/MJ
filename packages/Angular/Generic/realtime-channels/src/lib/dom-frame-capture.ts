@@ -29,6 +29,7 @@ import { ChannelFrameCapture, type ElementFrameCapturer } from './channel-frame-
 export type DomRasterizer = (element: HTMLElement, options: DomRasterizerOptions) => Promise<string>;
 
 /** The options this module passes to a {@link DomRasterizer} (a subset of `html-to-image`'s own). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DomRasterizerOptions {
     /** JPEG quality, 0 to 1. */
     quality: number;

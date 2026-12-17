@@ -32,7 +32,7 @@ import {
 const CLIENT_CLOSE_REASONS: readonly SessionCloseReason[] = ['Explicit', 'Error', 'TimeLimit'];
 
 /** Reads the mutation's optional `closeReason`: absent means `Explicit`; a server-only or unknown value is refused. */
-function ParseClientCloseReason(closeReason: string | null | undefined): SessionCloseReason {
+function parseClientCloseReason(closeReason: string | null | undefined): SessionCloseReason {
     if (closeReason == null || closeReason === '') {
         return 'Explicit';
     }
@@ -112,7 +112,7 @@ export class AgentSessionResolver extends ResolverBase {
         @Ctx() { userPayload, providers }: AppContext,
         @Arg('closeReason', () => String, { nullable: true }) closeReason?: string | null,
     ): Promise<boolean> {
-        const reason = ParseClientCloseReason(closeReason);
+        const reason = parseClientCloseReason(closeReason);
         const { contextUser, provider } = this.requireUserAndProvider(userPayload, providers);
         const session = await this.loadOwnedSession(agentSessionId, contextUser, provider);
         // The row's own ID, not the client's spelling of it: overlapping closes of one session share one close by ID.

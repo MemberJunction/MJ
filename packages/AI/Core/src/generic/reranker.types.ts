@@ -14,6 +14,7 @@ import type { AIErrorInfo } from './errorTypes.js';
 /**
  * A document to be reranked.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankDocument {
     /**
      * Unique identifier for the document (e.g., AIAgentNote.ID)
@@ -40,6 +41,7 @@ export interface RerankDocument {
 /**
  * A single result from the reranking operation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankResult {
     /**
      * Document ID (matches RerankDocument.id)
@@ -65,6 +67,7 @@ export interface RerankResult {
 /**
  * Parameters for a rerank operation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankParams {
     /**
      * The query text to rank documents against
@@ -107,6 +110,7 @@ export interface RerankParams {
 /**
  * Response from a rerank operation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankResponse {
     /**
      * Whether the rerank operation succeeded

@@ -32,6 +32,7 @@ import { SCORE_RECORD_SET_DRIVER_CLASS } from './driver-classes';
  * The records a Score Record Set call names, in the operation's wire shapes (records / view / list / filter / single).
  * Exactly one shape is populated; the runner resolves it into the scoring scope.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScoreRecordSetScope {
   /** Explicit record keys (a bare value or a `Field|value` segment) or primary-key objects to score. */
   records?: Array<string | JsonObject>;
@@ -46,6 +47,7 @@ export interface ScoreRecordSetScope {
 }
 
 /** What the runner is asked to score. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScoreRecordSetRequest {
   /** The model; with a `bindingId` it must be the model the binding scores with (its pipeline's serving model). */
   modelId: string;

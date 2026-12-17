@@ -7,6 +7,7 @@
  */
 
 /** Advisory, non-authorizing context for a turn. Never widens what content the answer can reach. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BettyRequestContext = {
     /** URL of the page the question was asked from. */
     pageUrl?: string;
@@ -16,6 +17,7 @@ export type BettyRequestContext = {
 };
 
 /** Request body for `POST /messages`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BettyChatRequest = {
     /** The end user's message. Required, non-empty. */
     message: string;
@@ -31,6 +33,7 @@ export type BettyChatRequest = {
 };
 
 /** A citation returned alongside an answer. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BettyReference = {
     /** Display title of the source. */
     title: string;
@@ -43,6 +46,7 @@ export type BettyReference = {
 };
 
 /** Response body from `POST /messages`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BettyChatResponse = {
     /** Conversation this turn belongs to. */
     conversationId: string;

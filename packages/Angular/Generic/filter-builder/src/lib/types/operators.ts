@@ -8,6 +8,7 @@ import { FilterFieldType } from './filter.types';
 /**
  * Operator metadata for display in the UI
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OperatorInfo {
   /** The operator value */
   value: FilterOperator;

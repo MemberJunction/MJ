@@ -96,6 +96,7 @@ export interface ResolvedMediaLoaderLimitsResult {
 }
 
 /** DNS lookup result shape matching `node:dns/promises` `lookup(host, { all: true })`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RemoteDnsAddress { readonly address: string; readonly family: number; }
 
 /** Pinned IP transport request passed to Node `http.request`/`https.request` or the test-only seam (Finding 152). */

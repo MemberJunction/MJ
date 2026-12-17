@@ -29,7 +29,7 @@ export const CUTOFF_FRACTION_OF_TARGET_RATE = 0.425;
 const FILTER_TAPS = 65;
 
 /** Builds a unity-DC-gain Hamming-windowed sinc low-pass of {@link FILTER_TAPS} taps. */
-function BuildLowPassTaps(cutoffHz: number, sampleRate: number): Float64Array {
+function buildLowPassTaps(cutoffHz: number, sampleRate: number): Float64Array {
     const taps = new Float64Array(FILTER_TAPS);
     const fc = cutoffHz / sampleRate; // normalized cutoff, cycles per sample
     const mid = (FILTER_TAPS - 1) / 2;
@@ -48,7 +48,7 @@ function BuildLowPassTaps(cutoffHz: number, sampleRate: number): Float64Array {
 }
 
 /** Clamps a float sample to the signed 16-bit range and rounds it. */
-function ToInt16(value: number): number {
+function toInt16(value: number): number {
     const rounded = Math.round(value);
     return rounded > 32767 ? 32767 : rounded < -32768 ? -32768 : rounded;
 }
@@ -88,7 +88,7 @@ export class StreamingResampler {
         assertPositiveRate(ToRate, 'ToRate');
         this.passthrough = FromRate === ToRate;
         this.step = FromRate / ToRate;
-        this.taps = ToRate < FromRate ? BuildLowPassTaps(CUTOFF_FRACTION_OF_TARGET_RATE * ToRate, FromRate) : null;
+        this.taps = ToRate < FromRate ? buildLowPassTaps(CUTOFF_FRACTION_OF_TARGET_RATE * ToRate, FromRate) : null;
         this.history = new Float64Array(FILTER_TAPS - 1);
         this.extendedScratch = new Float64Array(FILTER_TAPS - 1 + 1024);
     }
@@ -183,10 +183,10 @@ export class StreamingResampler {
             const frac = this.phase - i;
             const lower = i < 0 ? this.carry : filterAt(i);
             if (frac === 0) {
-                out[outIdx++] = ToInt16(lower);
+                out[outIdx++] = toInt16(lower);
             } else {
                 const upper = filterAt(i + 1);
-                out[outIdx++] = ToInt16(lower + (upper - lower) * frac);
+                out[outIdx++] = toInt16(lower + (upper - lower) * frac);
             }
             this.phase += this.step;
         }
@@ -209,7 +209,7 @@ export class StreamingResampler {
             const i = Math.floor(this.phase);
             const lower = i < 0 ? this.carry : signal[i];
             const upper = signal[i + 1];
-            out[outIdx++] = ToInt16(lower + (upper - lower) * (this.phase - i));
+            out[outIdx++] = toInt16(lower + (upper - lower) * (this.phase - i));
             this.phase += this.step;
         }
         this.phase -= n;

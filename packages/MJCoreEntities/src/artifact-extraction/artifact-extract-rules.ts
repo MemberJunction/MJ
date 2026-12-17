@@ -37,6 +37,7 @@ export type ArtifactStandardProperty = 'name' | 'description' | 'displayMarkdown
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactExtractRule {
     /**
      * Unique name for this extraction rule within the artifact type hierarchy.
@@ -110,6 +111,7 @@ export interface ArtifactExtractRule {
  * Result of extracting attributes from artifact content using extract rules.
  * This is the runtime representation of extracted values.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExtractedArtifactAttribute {
     /** Name of the extracted attribute (from rule.name) */
     name: string;
@@ -128,6 +130,7 @@ export interface ExtractedArtifactAttribute {
  * Configuration for running artifact extraction.
  * Provides context and options for the extraction process.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactExtractionConfig {
     /**
      * The artifact content to extract from.
@@ -163,6 +166,7 @@ export interface ArtifactExtractionConfig {
 /**
  * Result of running artifact extraction on content.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactExtractionResult {
     /** Whether the extraction completed successfully */
     success: boolean;

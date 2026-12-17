@@ -2,6 +2,7 @@ import type { FormHostProps } from './form-host-props';
 import type { FormContributionPresentation, FormContributionSlot } from './form-contribution-spec';
 
 /** Identity + configuration of the contribution this panel instance renders. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormPanelContributionContext {
     key: string;
     slot: FormContributionSlot;
@@ -11,6 +12,7 @@ export interface FormPanelContributionContext {
 }
 
 /** Present only when the panel claims a related-entity grid. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormPanelRelatedContext {
     entityName: string;
     joinField?: string;
@@ -25,6 +27,7 @@ export interface FormPanelRelatedContext {
  * component. Extends the whole-form props: the panel sees the same record snapshot,
  * metadata, mode and permissions, plus its own registration context.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormPanelHostProps extends FormHostProps {
     contribution: FormPanelContributionContext;
     related?: FormPanelRelatedContext;

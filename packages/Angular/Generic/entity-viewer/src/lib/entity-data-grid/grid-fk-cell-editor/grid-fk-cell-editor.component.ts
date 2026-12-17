@@ -33,6 +33,7 @@ export const MAX_FK_LOOKUP_ROWS = 20;
 export const FK_LOOKUP_DEBOUNCE_MS = 200;
 
 /** Lookup option rendered in the inline foreign-key picker dropdown. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridFkLookupOption {
   value: string;
   label: string;
@@ -40,6 +41,7 @@ export interface GridFkLookupOption {
 }
 
 /** Parameters accepted by {@link MjGridFkCellEditorComponent.agInit} when mounted by AG Grid. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridFkCellEditorAgParams extends ICellEditorParams {
   relatedEntityName?: string;
   provider?: IMetadataProvider | null;
@@ -64,7 +66,7 @@ export interface GridFkCellEditorAgParams extends ICellEditorParams {
       aria-expanded="true"
       aria-haspopup="listbox"
       [attr.aria-label]="'Select ' + RelatedEntityName"
-      (keydown)="OnKeyDown($event)">
+      (keydown)="onKeyDown($event)">
       <div class="fk-editor-search">
         <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <input
@@ -368,7 +370,7 @@ export class MjGridFkCellEditorComponent
     this.cdr.markForCheck();
   }
 
-  protected OnKeyDown(event: KeyboardEvent): void {
+  protected onKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

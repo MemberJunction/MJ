@@ -19,6 +19,7 @@ import { CheckDependencyVersionCompatibility } from './version-checker.js';
  * Dependency value: either a plain semver range string or an object with version,
  * repository, and (for a dependency that lives in a multi-app repo) an optional in-repo subpath.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type DependencyValue = string | { version: string; repository: string; subpath?: string };
 
 /**
@@ -92,7 +93,7 @@ export function ResolveDependencies(
     const inStack = new Set<string>();
     const order: ResolvedDependency[] = [];
 
-    const cycleError = VisitNode(rootNode.AppName, rootNode.Dependencies, visited, inStack, order, installedApps);
+    const cycleError = visitNode(rootNode.AppName, rootNode.Dependencies, visited, inStack, order, installedApps);
 
     if (cycleError) {
         return { Success: false, ErrorMessage: cycleError };
@@ -104,7 +105,7 @@ export function ResolveDependencies(
 /**
  * Extracts version range and optional repository from a dependency value.
  */
-function ParseDependencyValue(value: DependencyValue): { versionRange: string; repository?: string } {
+function parseDependencyValue(value: DependencyValue): { versionRange: string; repository?: string } {
     if (typeof value === 'string') {
         return { versionRange: value };
     }
@@ -116,7 +117,7 @@ function ParseDependencyValue(value: DependencyValue): { versionRange: string; r
  *
  * @returns Error message string if a cycle is detected, undefined otherwise
  */
-function VisitNode(
+function visitNode(
     appName: string,
     dependencies: Record<string, DependencyValue>,
     visited: Set<string>,
@@ -136,7 +137,7 @@ function VisitNode(
     inStack.add(appName);
 
     for (const [depName, depValue] of Object.entries(dependencies)) {
-        const depError = VisitDependency(depName, depValue, visited, inStack, order, installedApps);
+        const depError = visitDependency(depName, depValue, visited, inStack, order, installedApps);
         if (depError) {
             return depError;
         }
@@ -154,7 +155,7 @@ function VisitNode(
  *
  * @returns Error message string if a cycle is detected, undefined otherwise
  */
-function VisitDependency(
+function visitDependency(
     depName: string,
     depValue: DependencyValue,
     visited: Set<string>,
@@ -162,7 +163,7 @@ function VisitDependency(
     order: ResolvedDependency[],
     installedApps: InstalledAppMap
 ): string | undefined {
-    const { versionRange, repository: manifestRepo } = ParseDependencyValue(depValue);
+    const { versionRange, repository: manifestRepo } = parseDependencyValue(depValue);
     const installed = installedApps[depName];
     const alreadyInstalled = installed !== undefined;
 
@@ -184,7 +185,7 @@ function VisitDependency(
 
     // Even if installed, still visit for cycle detection with empty deps
     // (we don't have the full dependency tree for already-installed apps)
-    const depError = VisitNode(depName, {}, visited, inStack, order, installedApps);
+    const depError = visitNode(depName, {}, visited, inStack, order, installedApps);
     if (depError) {
         return depError;
     }

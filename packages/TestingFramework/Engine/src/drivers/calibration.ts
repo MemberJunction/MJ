@@ -67,6 +67,7 @@ export function CalibrationPairs(input: {
     return pairs;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CalibrationPair {
     subjectId: string;
     criterionId: string;
@@ -80,6 +81,7 @@ export interface CalibrationPair {
     major: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CalibrationThresholds {
     minWeightedKappa?: number;
     maxMeanAbsoluteError?: number;
@@ -88,10 +90,12 @@ export interface CalibrationThresholds {
     minSampleSize?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CalibrationExpectation extends CalibrationThresholds {
     perCriterion?: Record<string, CalibrationThresholds>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CriterionAgreement {
     criterionId: string;
     sampleSize: number;

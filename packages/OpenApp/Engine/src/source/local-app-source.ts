@@ -39,12 +39,12 @@ export function IsLocalAppLocator(locator: string): boolean {
  * @param repoRoot - Absolute path of the repository root
  */
 export function NormalizeAppSource(source: string, repoRoot: string): NormalizedAppSource {
-    if (!IsLocalPath(source, repoRoot)) {
+    if (!isLocalPath(source, repoRoot)) {
         return { Success: true, Source: source };
     }
-    const folder = resolve(repoRoot, StripLocatorPrefix(source));
-    const realFromRoot = relative(RealPath(repoRoot), RealPath(folder));
-    if (IsOutside(realFromRoot)) {
+    const folder = resolve(repoRoot, stripLocatorPrefix(source));
+    const realFromRoot = relative(realPath(repoRoot), realPath(folder));
+    if (isOutside(realFromRoot)) {
         return {
             Success: false,
             ErrorMessage: `The app folder '${source}' is outside the repository root '${repoRoot}', or is reached through a link to a folder outside it. `
@@ -53,8 +53,8 @@ export function NormalizeAppSource(source: string, repoRoot: string): Normalized
     }
     // The path as given when it is inside the root, else the real path: `/tmp/repo/x` is `/private/tmp/repo/x` on macOS.
     const givenFromRoot = relative(repoRoot, folder);
-    const fromRoot = IsOutside(givenFromRoot) ? realFromRoot : givenFromRoot;
-    return { Success: true, Source: `${LOCAL_LOCATOR_PREFIX}${ToPosixPath(fromRoot) || '.'}` };
+    const fromRoot = isOutside(givenFromRoot) ? realFromRoot : givenFromRoot;
+    return { Success: true, Source: `${LOCAL_LOCATOR_PREFIX}${toPosixPath(fromRoot) || '.'}` };
 }
 
 /**
@@ -76,9 +76,9 @@ export class LocalAppSource implements OpenAppSource {
      */
     public constructor(locator: string, repoRoot: string) {
         this.Locator = locator;
-        this.folderName = StripLocatorPrefix(locator);
+        this.folderName = stripLocatorPrefix(locator);
         this.folder = resolve(repoRoot, this.folderName);
-        this.locatorError = IsOutside(relative(repoRoot, this.folder)) || IsOutsideRealPath(repoRoot, this.folder)
+        this.locatorError = isOutside(relative(repoRoot, this.folder)) || isOutsideRealPath(repoRoot, this.folder)
             ? `The app folder '${this.folderName}' is outside the repository root '${repoRoot}', or is reached through a link to a folder outside it.`
             : undefined;
     }
@@ -88,7 +88,7 @@ export class LocalAppSource implements OpenAppSource {
         if ('ErrorMessage' in manifest) {
             return { Success: false, ErrorMessage: manifest.ErrorMessage };
         }
-        if (version && NormalizeVersion(version) !== manifest.Version) {
+        if (version && normalizeVersion(version) !== manifest.Version) {
             return { Success: false, ErrorMessage: this.describeOtherVersion(version, manifest.Version) };
         }
         return { Success: true, ManifestJSON: manifest.Json };
@@ -99,7 +99,7 @@ export class LocalAppSource implements OpenAppSource {
         if ('ErrorMessage' in manifest) {
             return { Exists: false, ErrorMessage: manifest.ErrorMessage };
         }
-        return NormalizeVersion(version) === manifest.Version
+        return normalizeVersion(version) === manifest.Version
             ? { Exists: true }
             : { Exists: false, ErrorMessage: this.describeOtherVersion(version, manifest.Version) };
     }
@@ -128,11 +128,11 @@ export class LocalAppSource implements OpenAppSource {
         if ('ErrorMessage' in manifest) {
             return { Success: false, ErrorMessage: manifest.ErrorMessage };
         }
-        if (version !== undefined && NormalizeVersion(version) !== manifest.Version) {
+        if (version !== undefined && normalizeVersion(version) !== manifest.Version) {
             return {
                 Success: false,
-                ErrorMessage: `Cannot read '${directory}' for version ${NormalizeVersion(version)}. ${this.describeOtherVersion(version, manifest.Version)} `
-                    + `Put the folder back to version ${NormalizeVersion(version)}, or upgrade the app first.`,
+                ErrorMessage: `Cannot read '${directory}' for version ${normalizeVersion(version)}. ${this.describeOtherVersion(version, manifest.Version)} `
+                    + `Put the folder back to version ${normalizeVersion(version)}, or upgrade the app first.`,
             };
         }
         const listed = this.listSqlDirectory(directory);
@@ -161,23 +161,23 @@ export class LocalAppSource implements OpenAppSource {
         if (!existsSync(manifestPath)) {
             return { ErrorMessage: `${MANIFEST_FILE} not found in the app folder '${this.folderName}' (${this.folder}).` };
         }
-        if (IsOutsideRealPath(this.folder, manifestPath)) {
+        if (isOutsideRealPath(this.folder, manifestPath)) {
             return { ErrorMessage: `${MANIFEST_FILE} in the app folder '${this.folderName}' is a link to a file outside the app folder.` };
         }
         const json = readFileSync(manifestPath, 'utf-8');
-        return { Json: json, Version: ReadManifestVersion(json) };
+        return { Json: json, Version: readManifestVersion(json) };
     }
 
     /** Lists the `.sql` files of an app directory, refusing a directory outside the app folder, also through a link. */
     private listSqlDirectory(directory: string): SqlFileList {
         const sourceDir = resolve(this.folder, directory);
-        if (IsOutside(relative(this.folder, sourceDir)) || IsOutsideRealPath(this.folder, sourceDir)) {
+        if (isOutside(relative(this.folder, sourceDir)) || isOutsideRealPath(this.folder, sourceDir)) {
             return { ErrorMessage: `The directory '${directory}' is outside the app folder '${this.folderName}', or is reached through a link to a folder outside it.` };
         }
         if (!existsSync(sourceDir) || !lstatSync(sourceDir).isDirectory()) {
             return { ErrorMessage: `The directory '${directory}' was not found in the app folder '${this.folderName}'.` };
         }
-        const listed = ListSqlFiles(sourceDir);
+        const listed = listSqlFiles(sourceDir);
         if ('Files' in listed && listed.Files.length === 0) {
             return {
                 ErrorMessage: `No .sql files found under '${directory}' in the app folder '${this.folderName}'. `
@@ -188,7 +188,7 @@ export class LocalAppSource implements OpenAppSource {
     }
 
     private describeOtherVersion(requested: string, current: string | undefined): string {
-        return `The app folder '${this.folderName}' is at version ${current ?? '(none)'}, not ${NormalizeVersion(requested)}. `
+        return `The app folder '${this.folderName}' is at version ${current ?? '(none)'}, not ${normalizeVersion(requested)}. `
             + `A local app is available only at the version in its ${MANIFEST_FILE}.`;
     }
 }
@@ -197,7 +197,7 @@ export class LocalAppSource implements OpenAppSource {
  * Every regular `.sql` file under `root`, as sorted `/`-separated relative paths. Links under
  * `root` are skipped, as the GitHub download skips them. The caller checks the path to `root`.
  */
-function ListSqlFiles(root: string): SqlFileList {
+function listSqlFiles(root: string): SqlFileList {
     const files: string[] = [];
     const pending: string[][] = [[]];
     while (pending.length > 0) {
@@ -217,50 +217,50 @@ function ListSqlFiles(root: string): SqlFileList {
 }
 
 /** Reads `version` from manifest text, without a leading `v`; undefined when absent or unreadable. */
-function ReadManifestVersion(json: string): string | undefined {
+function readManifestVersion(json: string): string | undefined {
     try {
         const parsed: { version?: string } = JSON.parse(json);
-        return typeof parsed.version === 'string' ? NormalizeVersion(parsed.version) : undefined;
+        return typeof parsed.version === 'string' ? normalizeVersion(parsed.version) : undefined;
     } catch {
         return undefined;
     }
 }
 
-function NormalizeVersion(version: string): string {
+function normalizeVersion(version: string): string {
     return version.replace(/^v/, '');
 }
 
 /** Returns true for a path that starts with `./`, `../` or is absolute, a `file:` locator, or a folder with `mj-app.json`. */
-function IsLocalPath(source: string, repoRoot: string): boolean {
+function isLocalPath(source: string, repoRoot: string): boolean {
     if (IsLocalAppLocator(source) || isAbsolute(source) || /^\.{1,2}([\\/]|$)/.test(source)) {
         return true;
     }
     return existsSync(join(resolve(repoRoot, source), MANIFEST_FILE));
 }
 
-function StripLocatorPrefix(source: string): string {
+function stripLocatorPrefix(source: string): string {
     return IsLocalAppLocator(source) ? source.slice(LOCAL_LOCATOR_PREFIX.length) : source;
 }
 
 /** Returns true when a path relative to a folder leaves that folder. */
-function IsOutside(relativePath: string): boolean {
+function isOutside(relativePath: string): boolean {
     return relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath);
 }
 
 /** Returns true when `path` leaves `root` once the links in both are resolved. */
-function IsOutsideRealPath(root: string, path: string): boolean {
-    return IsOutside(relative(RealPath(root), RealPath(path)));
+function isOutsideRealPath(root: string, path: string): boolean {
+    return isOutside(relative(realPath(root), realPath(path)));
 }
 
 /** The path with links resolved. A trailing part that does not exist is kept as written. */
-function RealPath(path: string): string {
+function realPath(path: string): string {
     if (existsSync(path)) {
         return realpathSync(path);
     }
     const parent = dirname(path);
-    return parent === path ? path : join(RealPath(parent), basename(path));
+    return parent === path ? path : join(realPath(parent), basename(path));
 }
 
-function ToPosixPath(path: string): string {
+function toPosixPath(path: string): string {
     return path.split(sep).join('/');
 }

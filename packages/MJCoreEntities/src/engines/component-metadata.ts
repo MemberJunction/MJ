@@ -18,6 +18,7 @@ export type ComponentApprovalFilter = MJComponentEntity['ApprovalStatus'] | 'Any
 /**
  * Strongly-typed lookup options for {@link ComponentMetadataEngine.FindComponent}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FindComponentOptions {
     /** Optional component namespace filter. */
     namespace?: string;

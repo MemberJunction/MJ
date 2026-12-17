@@ -49,6 +49,7 @@ export const DEPRECATED_AXIOS_LIBRARY_CONFIG: Readonly<ExternalLibraryConfig> = 
 };
 
 /** Options for {@link GetCoreRuntimeLibrariesForHost}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CoreLibraryHostOptions {
   /** React major version to configure (`'19'` default, or `'18'` for legacy hosts). */
   reactVersion?: CoreReactVersion;

@@ -94,6 +94,7 @@ export class PredictiveStudioScoreHistoryService {
   }
 
   /** The RunView the history reads through. Tests override this to serve fixture rows. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateRunView(provider: IMetadataProvider): Pick<RunView, 'RunView' | 'RunViews'> {
     return RunView.FromMetadataProvider(provider);
   }
@@ -102,6 +103,7 @@ export class PredictiveStudioScoreHistoryService {
    * The detail filter: the record (and entity, when known) and, when a model is given, only the runs of Record Processes
    * whose configuration names that model. Schema and view names come from the provider's metadata.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildHistoryFilter(params: LoadScoreHistoryParams): string {
     let filter = `RecordID = '${EscapeSQLString(params.recordId)}'`;
     if (params.entityId) {
@@ -114,6 +116,7 @@ export class PredictiveStudioScoreHistoryService {
   }
 
   /** `ProcessRunID IN (…)` over the runs of the Record Processes configured for `modelId`. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildModelRunsPredicate(provider: IMetadataProvider, modelId: string): string {
     const runs = provider.EntityByName('MJ: Process Runs');
     const processes = provider.EntityByName('MJ: Record Processes');
@@ -128,6 +131,7 @@ export class PredictiveStudioScoreHistoryService {
   }
 
   /** Turn the oldest-to-newest detail rows into trendline points, skipping rows without a usable score. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ToHistoryPoints(rows: ScoreHistoryDetailRow[], params: LoadScoreHistoryParams): ModelScoreHistoryPoint[] {
     const points: ModelScoreHistoryPoint[] = [];
     let previousScore: number | null = null;

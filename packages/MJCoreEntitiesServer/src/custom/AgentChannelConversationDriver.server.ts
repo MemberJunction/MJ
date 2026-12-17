@@ -31,6 +31,7 @@ export const AGENT_CHANNEL_HUMAN_POST_WAKE_HANDLER_KEY = '__MJ_AGENT_CHANNEL_HUM
  * {@link AgentChannelConversationDriver.HandleHumanMessagePosted} so peer wake routines
  * carry the posted message ID, author, and preview text.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentChannelHumanPostContext {
     conversationDetailID?: string | null;
     senderUserID?: string | null;
@@ -42,6 +43,7 @@ export interface AgentChannelHumanPostContext {
  * Event payload dispatched to the registered {@link AgentChannelHumanPostWakeHandler}
  * whenever a direct human message is saved in an active `AGENT_CHANNEL` conversation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentChannelHumanPostWakeEvent {
     provider: IMetadataProvider;
     channelID: string;
@@ -101,6 +103,7 @@ function extractAgentChannelFromEntity(entity: BaseEntity): MJAgentChannelEntity
 /**
  * Outcome returned by {@link AgentChannelConversationDriver.HandleHumanMessagePosted}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentChannelHumanMessageResult {
     isAgentChannel: boolean;
     updated: boolean;

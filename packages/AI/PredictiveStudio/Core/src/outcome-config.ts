@@ -203,6 +203,7 @@ export const DEFAULT_MONETARY_BANDS: OutcomeBand[] = [
 ];
 
 /** The model shape {@link ResolveOutcomeConfig} reads. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutcomeConfigSource {
   Lineage?: string | null;
   TargetVariable?: string | null;

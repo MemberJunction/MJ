@@ -28,6 +28,7 @@ import {
  * Event emitted when an entity is selected in the ERD.
  * Set `cancel = true` in your handler to prevent default behavior.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntitySelectedEvent {
   /** The selected EntityInfo */
   entity: EntityInfo;
@@ -44,6 +45,7 @@ export interface EntitySelectedEvent {
  * Event emitted when requesting to open an entity record.
  * Set `cancel = true` in your handler to prevent default behavior.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenEntityRecordEvent {
   /** Entity name for the record */
   EntityName: string;

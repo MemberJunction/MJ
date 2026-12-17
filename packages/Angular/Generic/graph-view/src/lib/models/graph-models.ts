@@ -122,6 +122,7 @@ export type GraphLayoutMode =
 /**
  * Represents a single node entity in the network graph.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphNode<TData = Record<string, unknown>> {
     /** Unique identifier for the node */
     ID: string;
@@ -200,6 +201,7 @@ export interface GraphNode<TData = Record<string, unknown>> {
 /**
  * Represents a relationship edge between two nodes.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphEdge<TData = Record<string, unknown>> {
     /** Unique identifier for the relationship edge */
     ID: string;

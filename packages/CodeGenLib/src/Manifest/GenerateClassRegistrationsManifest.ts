@@ -28,6 +28,7 @@ import { ordinalCompare } from '@memberjunction/global';
 /**
  * Information about a class decorated with @RegisterClass
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegisteredClassInfo {
     /** The class name */
     className: string;
@@ -48,6 +49,7 @@ export interface RegisteredClassInfo {
 /**
  * Options for the manifest generator
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GenerateManifestOptions {
     /**
      * Output path for the generated manifest file.
@@ -162,6 +164,7 @@ export interface GenerateManifestOptions {
 /**
  * Result of the manifest generation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GenerateManifestResult {
     /** Whether generation was successful */
     success: boolean;
@@ -195,6 +198,7 @@ export interface GenerateManifestResult {
  * A single @RegisterClass entry within a lazy chunk, pairing the base class name with the key.
  * Used to generate compound lookup keys in the format 'BaseClassName::Key'.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LazyChunkEntry {
     /** The @RegisterClass key (second decorator argument, e.g., 'HomeDashboard') */
     key: string;
@@ -202,6 +206,7 @@ export interface LazyChunkEntry {
     baseClassName: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LazyChunk {
     /** The npm package name */
     packageName: string;
@@ -1815,6 +1820,7 @@ function collectReachableClasses(entryDtsPath: string): Map<string, string> {
 /**
  * Detailed subpath resolution result that includes .d.ts file paths for disambiguation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubpathExportInfo {
     /** Class names reachable from this subpath */
     classNames: Set<string>;

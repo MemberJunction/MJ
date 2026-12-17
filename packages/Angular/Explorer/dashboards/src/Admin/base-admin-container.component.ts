@@ -22,6 +22,7 @@ export interface AdminRailPreferences {
 }
 
 /** A single sub-section inside an admin container's left-nav. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AdminSection {
     /** Stable identifier — used in the URL `?section=` deep-link. */
     id: string;
@@ -44,6 +45,7 @@ export interface AdminSection {
  *   BaseDashboard registry with a synthetic `{ dashboard }` config (mirrors the shell's flow for
  *   `ResourceType: "Dashboards"` nav items).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AdminSectionSource =
     | { kind: 'resource'; driverClass: string }
     | { kind: 'dashboard'; dashboardName: string };

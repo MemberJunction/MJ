@@ -39,6 +39,7 @@ import {
  * the container has zero knowledge of any specific view type — it mounts the descriptor's
  * `RendererComponent` and feeds it the generic contract.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewModeOption {
   /**
    * Stable key for this option — the descriptor's `Name` (== `MJ: View Types.DriverClass`),

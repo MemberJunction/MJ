@@ -1,6 +1,7 @@
 /**
  * Metadata about a query for embedding purposes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryEmbeddingMetadata {
     id: string;
     name: string;
@@ -15,6 +16,7 @@ export interface QueryEmbeddingMetadata {
 /**
  * Result from query similarity matching
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryMatchResult {
     /**
      * The query's unique ID

@@ -153,6 +153,7 @@ function describeInworldUnapplied(requested: RealtimeTurnDetectionSettings, unap
  * to the documented protocol shape and centralized in {@link InworldRealtimeSession.classifyServerEvent};
  * verify the exact discriminators against a live Inworld endpoint.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InworldServerEvent {
     /** The event discriminator (e.g. `session.updated`, `output_audio.delta`, `response.done`). */
     type?: string;
@@ -184,6 +185,7 @@ export interface InworldServerEvent {
 }
 
 /** The minimal outbound surface of the realtime WebSocket the session depends on. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InworldRealtimeSocket {
     /** Sends one JSON-serialized client frame. */
     send(data: string): void;

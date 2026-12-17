@@ -4,6 +4,7 @@ import { MJGlobal } from '@memberjunction/global';
  * Represents an API key configuration for AI services.
  * Used to provide API keys at runtime for specific AI driver classes.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIAPIKey {
     /**
      * The driver class name (e.g., 'OpenAILLM', 'AnthropicLLM', 'GroqLLM')
@@ -26,11 +27,13 @@ export class AIAPIKeys {
 
     // cache the result to not go back to the env package as much
     protected static _cachedAPIKeys: { [key: string]: string } = {};
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetCachedAPIKey(AIDriverName: string): string {
         const normalizedKey = AIDriverName.toUpperCase();
         return AIAPIKeys._cachedAPIKeys[normalizedKey];
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SetCachedAPIKey(AIDriverName: string, value: string) {
         const normalizedKey = AIDriverName.toUpperCase();
         AIAPIKeys._cachedAPIKeys[normalizedKey] = value;

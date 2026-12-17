@@ -32,6 +32,7 @@ export type AgentUserAutoApplyChangeTypeRule = MJAIAgentUserPolicyEntity_IAgentU
 /**
  * Input parameters for {@link EvaluateFieldSuggestionAutoApplyPolicy}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EvaluateFieldSuggestionAutoApplyPolicyInput {
     policy: MJAIAgentUserPolicyEntity | null | undefined;
     /** Must be `true` (target record is owned by/assigned to the user whose policy is evaluated). */
@@ -58,6 +59,7 @@ export interface EvaluateFieldSuggestionAutoApplyPolicyInput {
 /**
  * Result of evaluating whether a field suggestion may be auto-applied under a user's policy.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface FieldSuggestionAutoApplyEvaluationResult {
     readonly allowed: boolean;
     readonly reason: string;

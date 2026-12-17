@@ -49,6 +49,7 @@ export interface NativeFileInput {
  * Represents a media item generated during prompt execution.
  * This is stored in AIPromptRunMedia for complete audit trail.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptRunMediaReference {
     /** ID of the AIPromptRunMedia record */
     id: string;
@@ -93,6 +94,7 @@ export type CancellationReason = 'user_requested' | 'timeout' | 'error' | 'resou
 /**
  * Model information type for consistent usage across results
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModelInfo {
   modelId: string;
   modelName: string;
@@ -105,6 +107,7 @@ export interface ModelInfo {
 /**
  * Judge metadata type for consistent usage
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JudgeMetadata {
   judgePromptId: string;
   judgeExecutionTimeMS: number;
@@ -116,6 +119,7 @@ export interface JudgeMetadata {
 /**
  * Extended validation result with detailed information about validation attempts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationAttempt {
   /** Attempt number (1-based) */
   attemptNumber: number;
@@ -149,6 +153,7 @@ export interface StrippedMediaAttachment {
 /**
  * Result of an AI prompt execution with generic type for the result
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
 
   /**
@@ -940,6 +945,7 @@ export function ResolvePromptRunUserID(input?: ResolvePromptRunUserIDInput | nul
 /**
  * Callback function type for execution progress updates
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ExecutionProgressCallback = (progress: {
   /** Current step in the execution process */
   step: 'template_rendering' | 'model_selection' | 'execution' | 'validation' | 'parallel_coordination' | 'result_selection';
@@ -954,6 +960,7 @@ export type ExecutionProgressCallback = (progress: {
 /**
  * Callback function type for streaming content updates during execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ExecutionStreamingCallback = (chunk: {
   /** The content chunk received */
   content: string;

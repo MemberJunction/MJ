@@ -202,6 +202,7 @@ export interface ClusterMetadata {
 /**
  * Result of clustering operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClusterResult<TMetadata = Record<string, unknown>> {
   /** Map of cluster ID to array of vector keys in that cluster */
   clusters: Map<number, string[]>;
@@ -227,6 +228,7 @@ export type VectorValues = number[] | Float32Array | Float64Array;
 /**
  * A vector to load into the service: like {@link VectorEntry}, but the values may be a typed array.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorInputEntry<TMetadata = Record<string, unknown>> {
   /** User-defined unique identifier for the vector */
   key: string;
@@ -236,6 +238,7 @@ export interface VectorInputEntry<TMetadata = Record<string, unknown>> {
   metadata?: TMetadata;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorEntry<TMetadata = Record<string, unknown>> {
   /** User-defined unique identifier for the vector */
   key: string;
@@ -248,6 +251,7 @@ export interface VectorEntry<TMetadata = Record<string, unknown>> {
 /**
  * Search result returned from vector similarity operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorSearchResult<TMetadata = Record<string, unknown>> {
   /** The unique key of the matched vector */
   key: string;
@@ -819,6 +823,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @protected
    * @method
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CosineSimilarity(a: number[], b: number[]): number {
     // Vectors must have the same number of dimensions to be compared
     // For embeddings, this means both texts were processed by the same model
@@ -869,6 +874,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @protected
    * @method
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EuclideanDistance(a: number[], b: number[]): number {
     if (a.length !== b.length) {
       throw new Error(`Vectors must have same dimensions. Got ${a.length} and ${b.length}`);
@@ -919,6 +925,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @protected
    * @method
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ManhattanDistance(a: number[], b: number[]): number {
     if (a.length !== b.length) {
       throw new Error(`Vectors must have same dimensions. Got ${a.length} and ${b.length}`);
@@ -967,6 +974,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @protected
    * @method
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected DotProduct(a: number[], b: number[]): number {
     if (a.length !== b.length) {
       throw new Error(`Vectors must have same dimensions. Got ${a.length} and ${b.length}`);
@@ -1020,6 +1028,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @protected
    * @method
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected JaccardSimilarity(a: number[], b: number[]): number {
     if (a.length !== b.length) {
       throw new Error(`Vectors must have same dimensions. Got ${a.length} and ${b.length}`);
@@ -1073,6 +1082,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @protected
    * @method
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected HammingDistance(a: number[], b: number[]): number {
     if (a.length !== b.length) {
       throw new Error(`Vectors must have same dimensions. Got ${a.length} and ${b.length}`);

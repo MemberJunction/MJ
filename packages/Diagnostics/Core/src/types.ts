@@ -11,6 +11,7 @@ export type DiagnosticMode = 'flight-recorder' | 'active-recording' | 'server-se
 
 export type DiagnosticFidelity = 'Standard' | 'Elevated' | 'Verbose';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticEnvironmentInfo {
     mjVersion: string;
     gitCommit?: string;
@@ -29,6 +30,7 @@ export interface DiagnosticEnvironmentInfo {
     featureFlags?: Record<string, boolean | string | number>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticBreadcrumb {
     timestamp: string;
     type?: 'click' | 'route' | 'mutation' | 'error' | 'focus' | string;
@@ -38,6 +40,7 @@ export interface DiagnosticBreadcrumb {
     detail?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticReproInfo {
     url?: string;
     route?: string;
@@ -47,6 +50,7 @@ export interface DiagnosticReproInfo {
     breadcrumbs: DiagnosticBreadcrumb[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticLogEntry {
     timestamp: string;
     severity: 'debug' | 'info' | 'warn' | 'error';
@@ -60,6 +64,7 @@ export interface DiagnosticLogEntry {
     data?: Record<string, unknown>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticNetworkEntry {
     traceId: string;
     spanId: string;
@@ -80,6 +85,7 @@ export interface DiagnosticNetworkEntry {
 
 export type DiagnosticWaterfallEntry = DiagnosticNetworkEntry;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticTelemetryEntry {
     id: string;
     category: string;
@@ -93,6 +99,7 @@ export interface DiagnosticTelemetryEntry {
     tags?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticServerSpanEntry {
     traceId: string;
     spanId: string;
@@ -108,12 +115,14 @@ export interface DiagnosticServerSpanEntry {
 
 export type DiagnosticServerSpan = DiagnosticServerSpanEntry;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticSqlParameterDescriptor {
     name: string;
     sqlType: string;
     byteLength: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticSqlEntry {
     timestamp: string;
     traceId?: string;
@@ -126,6 +135,7 @@ export interface DiagnosticSqlEntry {
     executionPlanXml?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticServerHealthSnapshot {
     timestamp: string;
     uptimeSeconds: number;
@@ -173,6 +183,7 @@ export type DiagnosticFindingCategory =
     | 'event_loop_stall'
     | 'websocket_reconnect_storm';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticFinding {
     id: string;
     severity: DiagnosticFindingSeverity;
@@ -184,18 +195,21 @@ export interface DiagnosticFinding {
     relatedTraceIds?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticRedactionSummary {
     credentialsScrubbedCount: number;
     sqlLiteralsNormalizedCount: number;
     customPatternsAppliedCount: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticManifestFileEntry {
     sha256: string;
     sizeBytes: number;
     entryCount?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticBundleManifest {
     schemaVersion: '1.0';
     bundleId: string;
@@ -207,6 +221,7 @@ export interface DiagnosticBundleManifest {
     files: Record<string, DiagnosticManifestFileEntry>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticBundleData {
     environment: DiagnosticEnvironmentInfo;
     repro: DiagnosticReproInfo;

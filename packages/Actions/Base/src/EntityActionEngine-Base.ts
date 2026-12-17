@@ -215,6 +215,7 @@ export class EntityActionEngineBase extends BaseEngine<EntityActionEngineBase> {
      * `Sequence` defaults to 0, so unsequenced bindings keep their pre-existing name-ordered behaviour
      * relative to each other and run before anything deliberately pushed later.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SortBySequence(entityActions: MJEntityActionEntityExtended[]): MJEntityActionEntityExtended[] {
         return [...entityActions].sort((a, b) => {
             const bySequence = (a.Sequence ?? 0) - (b.Sequence ?? 0);

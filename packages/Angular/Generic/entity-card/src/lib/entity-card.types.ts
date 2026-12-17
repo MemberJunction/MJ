@@ -120,7 +120,7 @@ const METRIC_KEYWORDS = ['amount', 'total', 'count', 'value', 'price', 'cost', '
  */
 export function GenerateCardTemplate(entity: EntityInfo, maxDisplayFields: number = 4): CardTemplate {
     const fields = entity.Fields;
-    const titleFields = FindTitleFields(entity, fields);
+    const titleFields = findTitleFields(entity, fields);
     const titleFieldNames = new Set(titleFields.map(f => f.Name));
 
     // Build field labels map
@@ -131,11 +131,11 @@ export function GenerateCardTemplate(entity: EntityInfo, maxDisplayFields: numbe
 
     return {
         TitleFields: titleFields.map(f => f.Name),
-        SubtitleField: FindFieldByKeywords(fields, SUBTITLE_KEYWORDS, titleFieldNames),
-        DescriptionField: FindFieldByKeywords(fields, DESCRIPTION_KEYWORDS, titleFieldNames),
-        DisplayFields: FindDisplayFields(fields, titleFieldNames, maxDisplayFields),
-        ThumbnailFields: FindThumbnailFields(fields),
-        BadgeField: FindFieldByKeywords(fields, BADGE_KEYWORDS, titleFieldNames),
+        SubtitleField: findFieldByKeywords(fields, SUBTITLE_KEYWORDS, titleFieldNames),
+        DescriptionField: findFieldByKeywords(fields, DESCRIPTION_KEYWORDS, titleFieldNames),
+        DisplayFields: findDisplayFields(fields, titleFieldNames, maxDisplayFields),
+        ThumbnailFields: findThumbnailFields(fields),
+        BadgeField: findFieldByKeywords(fields, BADGE_KEYWORDS, titleFieldNames),
         FieldLabels: fieldLabels,
     };
 }
@@ -182,14 +182,14 @@ export function GenerateCardTemplateFromMetadata(
     }
 
     // Fallback: no entity metadata, use key heuristics
-    return GenerateFallbackTemplate(metadataKeys, maxDisplayFields);
+    return generateFallbackTemplate(metadataKeys, maxDisplayFields);
 }
 
 // ================================================================
 // Internal Helpers
 // ================================================================
 
-function FindTitleFields(entity: EntityInfo, fields: EntityFieldInfo[]): EntityFieldInfo[] {
+function findTitleFields(entity: EntityInfo, fields: EntityFieldInfo[]): EntityFieldInfo[] {
     // 1. All IsNameField fields, sorted by Sequence
     const nameFields = fields
         .filter(f => f.IsNameField)
@@ -222,7 +222,7 @@ function FindTitleFields(entity: EntityInfo, fields: EntityFieldInfo[]): EntityF
     return [];
 }
 
-function FindDisplayFields(
+function findDisplayFields(
     fields: EntityFieldInfo[],
     excludeNames: Set<string>,
     maxFields: number
@@ -240,7 +240,7 @@ function FindDisplayFields(
 
     for (const f of defaultInView) {
         if (result.length >= maxFields) break;
-        result.push(BuildCardField(f));
+        result.push(buildCardField(f));
     }
 
     if (result.length >= 2) return result;
@@ -251,7 +251,7 @@ function FindDisplayFields(
         if (result.length >= maxFields) break;
         if (existing.has(f.Name) || isExcluded(f)) continue;
         if (METRIC_KEYWORDS.some(kw => f.Name.toLowerCase().includes(kw))) {
-            result.push(BuildCardField(f));
+            result.push(buildCardField(f));
             existing.add(f.Name);
         }
     }
@@ -262,14 +262,14 @@ function FindDisplayFields(
     for (const f of fields.sort((a, b) => (a.Sequence ?? 9999) - (b.Sequence ?? 9999))) {
         if (result.length >= maxFields) break;
         if (existing.has(f.Name) || isExcluded(f)) continue;
-        result.push(BuildCardField(f));
+        result.push(buildCardField(f));
         existing.add(f.Name);
     }
 
     return result;
 }
 
-function FindFieldByKeywords(
+function findFieldByKeywords(
     fields: EntityFieldInfo[],
     keywords: string[],
     excludeNames: Set<string>
@@ -286,7 +286,7 @@ function FindFieldByKeywords(
     return null;
 }
 
-function FindThumbnailFields(fields: EntityFieldInfo[]): string[] {
+function findThumbnailFields(fields: EntityFieldInfo[]): string[] {
     const result: string[] = [];
     for (const keyword of THUMBNAIL_KEYWORDS) {
         for (const f of fields) {
@@ -298,17 +298,17 @@ function FindThumbnailFields(fields: EntityFieldInfo[]): string[] {
     return result;
 }
 
-function BuildCardField(field: EntityFieldInfo): CardDisplayField {
+function buildCardField(field: EntityFieldInfo): CardDisplayField {
     return {
         Name: field.Name,
         Label: field.DisplayNameOrName,
-        Type: DetectFieldType(field),
+        Type: detectFieldType(field),
         IsDefaultInView: field.DefaultInView ?? false,
         Sequence: field.Sequence ?? 9999,
     };
 }
 
-function DetectFieldType(field: EntityFieldInfo): CardFieldType {
+function detectFieldType(field: EntityFieldInfo): CardFieldType {
     if (field.TSType === 'boolean' || field.Type?.toLowerCase() === 'bit') return 'boolean';
     if (field.TSType === 'number') return 'number';
     if (field.TSType === 'Date' || field.Type?.toLowerCase().includes('date')) return 'date';
@@ -319,7 +319,7 @@ function DetectFieldType(field: EntityFieldInfo): CardFieldType {
  * Fallback template generation when entity metadata is not available.
  * Uses field name heuristics on the raw metadata keys.
  */
-function GenerateFallbackTemplate(keys: string[], maxFields: number): CardTemplate {
+function generateFallbackTemplate(keys: string[], maxFields: number): CardTemplate {
     const internal = new Set([
         'Entity', 'EntityIcon', 'RecordID', 'TemplateID',
         '__mj_UpdatedAt', '__mj_CreatedAt', 'ID',

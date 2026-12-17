@@ -164,6 +164,7 @@ export class SyncRolesAndUsersResolver {
      * Throws on any Save/Delete failure so the outer transaction rolls back. A returned
      * `{ Success: true }` means every operation succeeded.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DoSyncRoles(roles: RoleInputType[], user: UserInfo, userPayload: UserPayload, provider?: IMetadataProvider): Promise<SyncRolesAndUsersResultType> {
         const rv = new RunView();
         const result = await rv.RunView<MJRoleEntity>({
@@ -182,6 +183,7 @@ export class SyncRolesAndUsersResolver {
         return { Success: true };
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpdateExistingRoles(currentRoles: MJRoleEntity[], futureRoles: RoleInputType[], userPayload: UserPayload): Promise<void> {
         // go through the future roles and update any that are in the current roles
         for (const update of futureRoles) {
@@ -195,6 +197,7 @@ export class SyncRolesAndUsersResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async AddNewRoles(currentRoles: MJRoleEntity[], futureRoles: RoleInputType[], user: UserInfo, userPayload: UserPayload, provider?: IMetadataProvider): Promise<void> {
         // go through the future roles and add any that are not in the current roles
         const md = provider ?? new Metadata();
@@ -212,6 +215,7 @@ export class SyncRolesAndUsersResolver {
     }
 
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DeleteRemovedRoles(currentRoles: MJRoleEntity[], futureRoles: RoleInputType[], user: UserInfo, userPayload: UserPayload): Promise<void> {
         const rv = new RunView();
 
@@ -232,6 +236,7 @@ export class SyncRolesAndUsersResolver {
         return this.StandardRoles.find(r => r.toLowerCase() === roleName.toLowerCase()) !== undefined;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DeleteSingleRole(role: MJRoleEntity, rv: RunView, user: UserInfo, userPayload: UserPayload): Promise<void> {
         // first, remove all the UserRole records that match this role
         const r2 = await rv.RunView<MJUserRoleEntity>({
@@ -290,6 +295,7 @@ export class SyncRolesAndUsersResolver {
      * Transaction-free core of SyncUsers — expected to be invoked inside an outer transaction.
      * Throws on any Save/Delete failure so the outer transaction rolls back.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DoSyncUsers(users: UserInputType[], user: UserInfo, userPayload: UserPayload, provider?: IMetadataProvider): Promise<SyncRolesAndUsersResultType> {
         const rv = new RunView();
         const result = await rv.RunView<MJUserEntity>({
@@ -309,6 +315,7 @@ export class SyncRolesAndUsersResolver {
         return { Success: true };
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpdateExistingUsers(currentUsers: MJUserEntity[], futureUsers: UserInputType[], userPayload: UserPayload): Promise<void> {
         // go through the future users and update any that are in the current users
         for (const update of futureUsers) {
@@ -326,6 +333,7 @@ export class SyncRolesAndUsersResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async AddNewUsers(currentUsers: MJUserEntity[], futureUsers: UserInputType[], userPayload: UserPayload, provider?: IMetadataProvider): Promise<void> {
         // add users that are not in the current users
         const md = provider ?? new Metadata();
@@ -356,6 +364,7 @@ export class SyncRolesAndUsersResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DeleteRemovedUsers(currentUsers: MJUserEntity[], futureUsers: UserInputType[], u: UserInfo, userPayload: UserPayload): Promise<void> {
         // remove users that are not in the future users
         const rv = new RunView();
@@ -368,6 +377,7 @@ export class SyncRolesAndUsersResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DeleteSingleUser(user: MJUserEntity, rv: RunView, u: UserInfo, userPayload: UserPayload): Promise<void> {
         // first, remove all the UserRole records that match this user
         const r2 = await rv.RunView<MJUserRoleEntity>({
@@ -402,6 +412,7 @@ export class SyncRolesAndUsersResolver {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SyncUserRoles(users: UserInputType[], u: UserInfo, userPayload: UserPayload, provider?: IMetadataProvider): Promise<void> {
         // for each user in the users array, make sure there is a User Role that matches. First, get a list of all DATABASE user and roels so we have that for fast lookup in memory
         const rv = new RunView();

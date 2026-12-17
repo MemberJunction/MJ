@@ -21,6 +21,7 @@ import type { UserInfo } from './securityInfo';
 /**
  * Strongly-typed, zero-dependency contract token shared between capability providers and consumers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CapabilityContract<TInput, TOutput> {
     readonly Key: string;
     readonly Version: number;
@@ -66,6 +67,7 @@ export interface IAppCapabilityProvider<TInput, TOutput> {
 
 export type AppCapabilityConstructor<TInput, TOutput> = new () => IAppCapabilityProvider<TInput, TOutput>;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegisterAppCapabilityOptions {
     /** Higher priority wins when multiple providers register for the same capability key. Default `0`. */
     readonly priority?: number;

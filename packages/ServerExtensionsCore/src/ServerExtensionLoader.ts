@@ -56,6 +56,7 @@ export class DefaultServerExtensionServiceRegistry implements ServerExtensionSer
 /**
  * Options passed to `ServerExtensionLoader.LoadExtensions()`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadExtensionsOptions {
     /**
      * Optional filter for lifecycle phase.

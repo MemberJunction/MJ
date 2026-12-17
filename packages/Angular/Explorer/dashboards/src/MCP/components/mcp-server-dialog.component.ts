@@ -36,6 +36,7 @@ export const AUTH_TYPES = [
 /**
  * Dialog result interface
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ServerDialogResult {
     saved: boolean;
     server?: MCPServerData;

@@ -4,6 +4,7 @@ import { MJNotetakerSessionEntity } from '@memberjunction/core-entities';
 import { NotetakerPolicyError } from './notetaker-types';
 
 /** Per-invocation lease stored inside `ConfigurationJSON._lease` so MJCore three-way concurrency checks reject racing writers (`ADV-5`). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface NotetakerExecutionLease {
     token: string;
     phase: 'Transcribing' | 'Enhancing';

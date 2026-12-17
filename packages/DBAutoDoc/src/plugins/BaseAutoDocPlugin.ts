@@ -54,11 +54,13 @@ export abstract class BaseAutoDocPlugin {
   }
 
   /** Reads this plugin's persisted data from the state file, if any. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetData<T extends object>(context: AutoDocPluginContext, pluginName: string): T | undefined {
     return context.State.plugins?.[pluginName]?.Data as T | undefined;
   }
 
   /** Writes this plugin's data into its own section of the state file. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected SetData<T extends object>(context: AutoDocPluginContext, pluginName: string, data: T): void {
     const section = BaseAutoDocPlugin.EnsureSection(context, pluginName);
     section.Data = data;

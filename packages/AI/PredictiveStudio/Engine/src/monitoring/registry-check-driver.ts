@@ -353,6 +353,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * carries. It runs before (a)–(c), which skip `Delivery IS NULL` rows. A pass that throws is one `retry` finding.
    * `heartbeat` (the scheduler's lease renewal) is called through the pass, which can retrain.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async MigratePreChangeModels(config: RegistryCheckConfiguration, scheduledJobRunId: string, ctx: GateContext, heartbeat?: () => Promise<void>): Promise<PreChangeStepOutcome> {
     try {
       const migrationCtx = PreGateMigrationContexts.ForJobRun({ ContextUser: ctx.ContextUser, Provider: ctx.Provider }, scheduledJobRunId, this.resolved.Migration, heartbeat);
@@ -367,6 +368,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * when `auditComparison` is false); of a pipeline's surplus Published models the one with the newest publish record
    * stays and the rest are archived; then the rollback rule.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ArchiveOutsideGatePublishes(initiator: Actor, ctx: GateContext, auditComparison = true): Promise<RegistryFinding[]> {
     const out: RegistryFinding[] = [];
     const touched = new UUIDSet();
@@ -393,6 +395,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * (Validated or KeepBaseline) is restored by the gate (R1's restore, no second publish record); when the gate refuses
    * it, it is archived with the refusal as the reason and the rollback rule runs.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RestoreOutsideGateDemotions(initiator: Actor, ctx: GateContext): Promise<RegistryFinding[]> {
     const out: RegistryFinding[] = [];
     for (const row of await this.recordsWithoutStatusChange(ctx)) {
@@ -419,6 +422,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * (c) A Published model whose stored artifact loads `missing` or `hash-mismatch` is archived, the rollback rule runs,
    * and one training run starts through the automated publisher when the pipeline has a bound protocol (D4-144).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RemediateArtifactHealth(initiator: Actor, ctx: GateContext): Promise<RegistryFinding[]> {
     const out: RegistryFinding[] = [];
     const registry = ArtifactRegistry.ForContext(ctx, this.resolved.ArtifactLoader);
@@ -436,6 +440,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
   }
 
   /** (d) A Published model without an active per-model scoring Action gets it re-synced. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResyncScoringActions(ctx: GateContext): Promise<RegistryFinding[]> {
     const out: RegistryFinding[] = [];
     for (const model of await this.entitiesOf(`Status='Published' AND Delivery IS NOT NULL`, ctx)) {
@@ -447,6 +452,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
   }
 
   /** (e) A scoring run `running` since before the threshold is failed with the reason. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async FailStaleScoringRuns(config: RegistryCheckConfiguration, ctx: GateContext): Promise<RegistryFinding[]> {
     const now = this.resolved.Clock.Now();
     const before = new Date(now.getTime() - config.StaleScoringRunHours * PredictiveStudioRegistryCheckJobDriver.MS_PER_HOUR);
@@ -479,6 +485,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * opens its own transaction and takes no work to join it, so the record is written right after it commits; a record
    * write that fails then is a `retry` finding naming the archived model (its `StatusReason` already names the rule).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CloseSignOffWaits(initiator: Actor, ctx: GateContext): Promise<RegistryFinding[]> {
     const out: RegistryFinding[] = [];
     const now = this.resolved.Clock.Now();
@@ -513,6 +520,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
   }
 
   /** (h) A publish record with no matching status change (its model gone, Draft or Unevaluated) is recorded only. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RecordOrphanPublishRecords(ctx: GateContext): Promise<RegistryFinding[]> {
     const out: RegistryFinding[] = [];
     for (const row of await this.recordsWithoutStatusChange(ctx)) {
@@ -531,6 +539,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * One that carries a different read filter is never overwritten (an admin may have set it on purpose, and replacing it
    * could widen access): it is a `recorded` finding naming both filters.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ReattachViewGate(ctx: GateContext): Promise<RegistryFinding[]> {
     const filters = await StoredRowReads.Run<Pick<MJRowLevelSecurityFilterEntity, 'ID'>>({ EntityName: 'MJ: Row Level Security Filters', ExtraFilter: `Name='${EscapeSQLString(PredictiveStudioRegistryCheckJobDriver.ViewGateFilterName)}'`, Fields: ['ID'], ResultType: 'simple', MaxRows: 1 }, ctx);
     if (!filters.Success) throw new Error(`reading the view gate filter failed: ${filters.ErrorMessage}`);
@@ -565,6 +574,7 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
    * ({@link RollbackCandidates.Find}: the newest `Archived` model with a `Delivery`, a `publish` or `adopt` record for
    * its training run and an artifact that verifies now) is published back through the gate (`purpose: 'rollback'`).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RollBackPipeline(pipelineId: string, finding: RegistryFinding['Finding'], initiator: Actor, ctx: GateContext): Promise<RegistryFinding[]> {
     if ((await this.modelsOf(pipelineId, 'Published', ctx)).length > 0) return [];
     const candidate = await RollbackCandidates.Find(pipelineId, this.resolved.ArtifactLoader, ctx);

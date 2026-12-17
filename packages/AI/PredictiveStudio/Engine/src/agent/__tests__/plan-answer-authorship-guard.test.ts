@@ -29,7 +29,7 @@ let hiddenFrom: string | null;
 /** Exposes the guard's protected body. */
 class TestGuard extends PlanAnswerAuthorshipGuard {
   public static Run(entity: BaseEntity, user: UserInfo | undefined): boolean | string | Promise<boolean | string> {
-    return PlanAnswerAuthorshipGuard.Check(entity, user);
+    return PlanAnswerAuthorshipGuard.check(entity, user);
   }
 }
 

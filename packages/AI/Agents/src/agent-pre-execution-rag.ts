@@ -59,6 +59,7 @@ const FAILURE_REASON_MAX_LENGTH = 500;
 /**
  * Parameters for executing pre-execution RAG for an agent.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentPreExecutionRAGParams {
     /** The agent currently being executed. */
     agent: MJAIAgentEntity;
@@ -111,6 +112,7 @@ export interface AgentPreExecutionRAGParams {
 }
 
 /** Structured result of a single scope's search, used for formatting + artifact persistence. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopeSearchResult {
     scopeID: string;
     scopeName: string;
@@ -122,6 +124,7 @@ export interface ScopeSearchResult {
 }
 
 /** Final aggregate result of `AgentPreExecutionRAG.Execute()`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentPreExecutionRAGResult {
     /** Formatted `<retrieved_context>` system-message content ready for `unshift()`. */
     formattedSystemMessage: string;

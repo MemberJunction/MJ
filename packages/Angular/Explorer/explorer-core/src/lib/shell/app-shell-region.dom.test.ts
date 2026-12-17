@@ -15,7 +15,7 @@ let lastReceivedShell: AppShellContext | null = null;
   template: `<header class="test-region-banner">{{ Shell?.UserName }}</header>`,
 })
 class TestAppShellRegionComponent extends BaseAppShellRegion {
-  protected override OnShellContextChanged(): void {
+  protected override onShellContextChanged(): void {
     contextChangedCount++;
     lastReceivedShell = this.Shell;
   }

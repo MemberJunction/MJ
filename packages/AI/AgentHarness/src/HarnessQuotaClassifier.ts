@@ -19,6 +19,7 @@ export const DEFAULT_MIN_HARNESS_QUOTA_COOLDOWN_MS = 30 * 1000;
 export const DEFAULT_MAX_HARNESS_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 /** Result of classifying a harness error message or exception for subscription/rate-limit exhaustion. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessQuotaClassification {
     /** True when the error indicates rate-limit, quota, capacity, or subscription exhaustion. */
     isQuotaError: boolean;
@@ -35,6 +36,7 @@ export interface HarnessQuotaClassification {
 }
 
 /** Optional overrides controlling cooldown defaults and clock injection for deterministic tests. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClassifyHarnessQuotaErrorOptions {
     /** Default cooldown duration in ms when no reset timestamp can be parsed. Defaults to 15 minutes. */
     defaultCooldownMs?: number;

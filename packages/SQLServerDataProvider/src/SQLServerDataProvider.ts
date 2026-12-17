@@ -2271,6 +2271,7 @@ export class SQLServerDataProvider
     return sSQL;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetRecordDependencyLinkSQL(dep: EntityDependency, entity: EntityInfo, relatedEntity: EntityInfo, CompositeKey: CompositeKey): string {
     const f = relatedEntity.Fields.find((f) => f.Name.trim().toLowerCase() === dep.FieldName?.trim().toLowerCase());
     if (!f) {
@@ -2296,6 +2297,7 @@ export class SQLServerDataProvider
    * matching key/value pair (by field name, falling back to position) and quoted per that column's
    * type. Single-column keys render exactly `ID='v'` — the same shape the pre-composite code emitted.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildFullPrimaryKeyPredicate(entity: EntityInfo, compositeKey: CompositeKey): string {
     return entity.PrimaryKeys
       .map((pk, index) => {
@@ -2313,6 +2315,7 @@ export class SQLServerDataProvider
    * escaped with {@link EscapeSQLString}; unquoted (numeric) values are validated to be a
    * plain number, since anything else spliced in bare would execute as SQL text.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static RenderKeyValueLiteral(value: unknown, needsQuotes: boolean, fieldName: string, entityName: string): string {
     if (needsQuotes) {
       return `'${EscapeSQLString(String(value))}'`;
@@ -3096,6 +3099,7 @@ export class SQLServerDataProvider
    * high-precision decimal isn't rounded through a JS number. Throws for anything else: this text
    * goes into the save statement as written, and a value that isn't a number must not reach it.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static RenderNumberLiteral(value: unknown, fieldName: string): string {
     const raw = String(value).trim();
     if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)) {
@@ -3250,6 +3254,7 @@ export class SQLServerDataProvider
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected FormatBinaryLiteral(field: EntityFieldInfo, value: unknown): string {
     return `0x${this.decodeBinaryFieldBytes(field, value).toString('hex').toUpperCase()}`;
   }
@@ -3285,6 +3290,7 @@ export class SQLServerDataProvider
     return unicodePrefix + quoteString + pVal + quoteString;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetLogRecordChangeSQL(
     newData: any,
     oldData: any,
@@ -3370,6 +3376,7 @@ export class SQLServerDataProvider
    * @returns The full SQL statement for deletion
    * @internal
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetDeleteSQL(entity: BaseEntity, user: UserInfo): string {
     const result = this.getDeleteSQLWithDetails(entity, user);
     return result.fullSQL;

@@ -160,6 +160,7 @@ export class SystemIntegrityBase {
      * Scope follows the run's schema configuration: `excludeSchemas` is skipped, and when
      * `includeSchemas` is set only those schemas are checked.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async CheckEntityFieldSequencesInternal(pool: CodeGenConnection, filter: string): Promise<IntegrityCheckResult> {
         try {
             const schema = MjCoreSchema();
@@ -222,6 +223,7 @@ export class SystemIntegrityBase {
      * True when the schema is checked: not in `excludeSchemas`, and in `includeSchemas` when that
      * list is set. Compared case-insensitively.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static IsSchemaInScope(schemaName: string | null | undefined): boolean {
         const target = String(schemaName ?? '').trim().toLowerCase();
         const excluded = (configInfo.excludeSchemas ?? []).map(s => s.trim().toLowerCase());
@@ -240,6 +242,7 @@ export class SystemIntegrityBase {
      * INFORMATION_SCHEMA.COLUMNS, which both SQL Server and PostgreSQL provide.
      * @returns `schema.object` (lower case) → column names in ordinal order
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static async LoadCatalogColumns(pool: CodeGenConnection, schemas: string[]): Promise<Map<string, string[]>> {
         const columns = new Map<string, string[]>();
         if (schemas.length === 0) {
@@ -269,6 +272,7 @@ export class SystemIntegrityBase {
      * view leaves out on purpose, so those fields are skipped in the column comparison. Entries are
      * `Entity.Field` or a bare `Field` (any entity). Empty unless exclusions are permitted.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ExcludedBaseViewFields(): { qualified: Set<string>; bare: Set<string> } {
         const qualified = new Set<string>();
         const bare = new Set<string>();
@@ -291,6 +295,7 @@ export class SystemIntegrityBase {
      * Checks one entity's fields (already ordered by Sequence).
      * @returns an empty string when the entity passes, otherwise the failure text
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CheckSingleEntity(
         fields: EntityFieldSequenceRow[],
         catalog: Map<string, string[]>,
@@ -339,6 +344,7 @@ export class SystemIntegrityBase {
     }
 
     /** An entity's fields that are expected in its base view: all of them but the configured exclusions. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ComparableFields(
         fields: EntityFieldSequenceRow[],
         excludedViewFields: { qualified: Set<string>; bare: Set<string> }
@@ -364,6 +370,7 @@ export class SystemIntegrityBase {
      * after that.
      * @returns an empty string when the widths match, otherwise the warning text
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CheckBaseViewWidth(
         fields: EntityFieldSequenceRow[],
         catalog: Map<string, string[]>,
@@ -391,6 +398,7 @@ export class SystemIntegrityBase {
      * fields (`AutoUpdateIsNameField = 0`) need a person to unpin one.
      * @returns an empty string when the entity has zero or one name field, otherwise the warning text
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CheckSingleNameField(fields: EntityFieldSequenceRow[]): string {
         const flagged = fields.filter(f => f.IsNameField === true || f.IsNameField === 1);
         if (flagged.length <= 1) {

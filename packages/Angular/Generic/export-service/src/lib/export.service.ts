@@ -13,6 +13,7 @@ import {
 /**
  * Configuration for the export dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportDialogConfig {
   /** Data to export */
   data: ExportData;
@@ -37,6 +38,7 @@ export interface ExportDialogConfig {
 /**
  * Result from export dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportDialogResult {
   /** Whether the user proceeded with export */
   exported: boolean;

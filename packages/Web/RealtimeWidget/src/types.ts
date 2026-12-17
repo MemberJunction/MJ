@@ -10,6 +10,7 @@ export type WidgetModality = 'Text' | 'Voice' | 'Both';
  * The successful response shape from `POST /widget/session` (see
  * `WidgetSessionService.MintGuestSession` in MJServer). Mirrors `MintGuestSessionResult`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSessionResponse {
     success: boolean;
     token?: string;
@@ -57,6 +58,7 @@ export interface WidgetSessionResponse {
 }
 
 /** Resolved, validated session a widget instance holds in memory after minting. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSession {
     token: string;
     expiresAtMs: number;
@@ -86,6 +88,7 @@ export interface WidgetSession {
 }
 
 /** Options the host page supplies (via data-attributes or the programmatic API). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetMountOptions {
     /** The public widget key (pk_live_…). */
     widgetKey: string;
@@ -100,6 +103,7 @@ export interface WidgetMountOptions {
 }
 
 /** A single chat message rendered in the widget transcript. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetChatMessage {
     role: 'user' | 'agent' | 'system';
     text: string;

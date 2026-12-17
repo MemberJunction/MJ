@@ -4,6 +4,7 @@ import { Component, Input } from '@angular/core';
  * Gradient configuration for the logo.
  * When provided, creates a linear gradient fill instead of solid color.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LogoGradient {
   /** Starting color of the gradient */
   startColor: string;

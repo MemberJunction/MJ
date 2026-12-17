@@ -69,6 +69,7 @@ export enum DiffChangeType {
 /**
  * Represents a single change detected during diff operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiffChange {
     /** The path to the changed value (e.g., "user.profile.name" or "items[2].id") */
     path: string;
@@ -85,6 +86,7 @@ export interface DiffChange {
 /**
  * Complete result of a deep diff operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeepDiffResult {
     /** Array of all detected changes */
     changes: DiffChange[];
@@ -108,6 +110,7 @@ export interface DeepDiffResult {
 /**
  * Configuration options for deep diff generation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeepDiffConfig {
     /** 
      * Whether to include unchanged paths in the diff results.

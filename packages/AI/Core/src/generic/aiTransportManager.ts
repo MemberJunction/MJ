@@ -32,6 +32,7 @@ export const DEFAULT_LONG_RUNNING_KEEP_ALIVE_MAX_TIMEOUT_MS = 600_000;
 /**
  * Configuration options for {@link AITransportManager.Configure} and {@link CreateLongRunningFetchDispatcher}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LongRunningFetchDispatcherOptions {
     /**
      * Maximum time (ms) to wait for HTTP response headers before failing.
@@ -73,6 +74,7 @@ export interface LongRunningFetchDispatcherOptions {
 /**
  * Normalized undici `Agent` constructor options emitted by {@link ResolveLongRunningFetchDispatcherOptions}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedUndiciAgentOptions {
     headersTimeout: number;
     bodyTimeout: number;
@@ -84,6 +86,7 @@ export interface ResolvedUndiciAgentOptions {
 /**
  * Minimal structural contract satisfied by an `undici` `Dispatcher` / `Agent` instance.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FetchDispatcherLike {
     close?: () => Promise<void>;
     destroy?: (err?: Error | null) => Promise<void>;
@@ -92,6 +95,7 @@ export interface FetchDispatcherLike {
 /**
  * Minimal structural contract satisfied by the `undici` package (`Agent`, `setGlobalDispatcher`, `getGlobalDispatcher`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UndiciModuleLike {
     Agent: new (options: ResolvedUndiciAgentOptions) => FetchDispatcherLike;
     setGlobalDispatcher?: (dispatcher: FetchDispatcherLike) => void;
@@ -101,6 +105,7 @@ export interface UndiciModuleLike {
 /**
  * `RequestInit` extended with Node `undici`'s `dispatcher` property (supported by Node's built-in `fetch`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DispatcherAwareRequestInit extends RequestInit {
     dispatcher?: FetchDispatcherLike;
 }

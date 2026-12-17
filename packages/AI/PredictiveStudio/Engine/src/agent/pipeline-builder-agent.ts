@@ -769,6 +769,7 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
    * when the build has no run or the row cannot be read (the report then says the cost was not measured; a failed read
    * is logged).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ReadRunCost(result: BuildPredictionResult, provider: IMetadataProvider, user: UserInfo): Promise<TrainingRunCost | null> {
     if (!result.run) return null;
     const runId = result.run.ID;
@@ -834,6 +835,7 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
    * payload cannot grant one: the claim row is written only by `BuildApprovalClaims.Claim` (its guard refuses any other
    * writer). Overridden in unit tests.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveHeldApproval(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<BuildApproval | AgentBuildApprovalRefusal | null> {
     const parentRunId = params.parentRun?.ID;
     const user = params.contextUser;

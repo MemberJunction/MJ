@@ -23,6 +23,7 @@ export type TypedQueryDriftMode = 'warn' | 'throw';
 /**
  * Minimal structural shape for a Zod-compatible row schema passed to {@link DefineTypedQuery}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TypedQueryRowValidator<TRow = Record<string, unknown>> {
     safeParse(data: unknown): {
         success: boolean;
@@ -81,6 +82,7 @@ export interface TypedQuerySignatureSource {
  * Includes every {@link RunQueryParams} pass-through option (except `QueryID`, `QueryName`, `SQL`, and `Parameters`)
  * plus optional `contextUser`, `provider`, and per-call `driftMode`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TypedQueryRunOptions
     extends Omit<RunQueryParams, 'QueryID' | 'QueryName' | 'CategoryPath' | 'CategoryID' | 'SQL' | 'Parameters'> {
     /** User context for permissions, row-level security, and field-level security (required on the server). */

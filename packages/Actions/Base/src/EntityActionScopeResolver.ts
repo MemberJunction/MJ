@@ -67,6 +67,7 @@ export class EntityActionScopeResolver {
      * workflow to the wrong relationship (a `Deal` with both `OwnerCompanyID` and `ClientCompanyID`
      * has no single defensible "the" Company).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DefaultForeignKeyWalk(
         subject: BaseEntity,
         scopeEntityID: string,
@@ -84,6 +85,7 @@ export class EntityActionScopeResolver {
     }
 
     /** Names of the subject entity's fields that are foreign keys into the scope entity. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected FindForeignKeyFields(subjectEntity: EntityInfo, scopeEntityID: string): string[] {
         return subjectEntity.Fields
             .filter(f => f.RelatedEntityID && UUIDsEqual(f.RelatedEntityID, scopeEntityID))
@@ -95,6 +97,7 @@ export class EntityActionScopeResolver {
      * as text and may be UUIDs (which differ in case between SQL Server and PostgreSQL) or numeric
      * keys, so `UUIDsEqual` handles the former and a trimmed comparison the latter.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ValuesMatch(subjectValue: string, scopeRecordID: string): boolean {
         return UUIDsEqual(subjectValue, scopeRecordID) ||
             subjectValue.trim() === (scopeRecordID ?? '').trim();

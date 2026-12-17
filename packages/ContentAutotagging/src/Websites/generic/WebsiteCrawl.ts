@@ -245,11 +245,13 @@ export class WebsiteCrawl {
     }
 
     /** What one page is and which pages are visited. Called from the constructor: an override must not read its own fields. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateScope(options: CrawlOptions): CrawlScope {
         return new CrawlScope(options);
     }
 
     /** How each host is paced: one bucket per host. Called from the constructor, like {@link CreateScope}. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateRateLimiter(options: CrawlOptions, sleep: (ms: number) => Promise<void>): RateLimiter {
         return new RateLimiter({
             TokensPerSec: options.Politeness?.RequestsPerSecond ?? DEFAULT_CRAWL_REQUESTS_PER_SECOND,
@@ -402,7 +404,7 @@ export class WebsiteCrawl {
 
     /** Whether a URL is one of the start page's sibling paths, when the crawl takes them. */
     private underSiblingRoot(url: string): boolean {
-        return this.options.SiblingFanOut && this.scope.UnderRoot(url, SiblingRoot(this.options.SeedURL));
+        return this.options.SiblingFanOut && this.scope.UnderRoot(url, siblingRoot(this.options.SeedURL));
     }
 
     /**
@@ -518,14 +520,14 @@ export class WebsiteCrawl {
                     if (answer && IsRateLimitedAnswer(answer)) {
                         throw new RateLimitedAnswer(answer.Status, ParseRetryAfterValue(answer.Headers?.['retry-after']));
                     }
-                    if (answer && IsRealAnswer(answer)) {
+                    if (answer && isRealAnswer(answer)) {
                         this.limiter.ReportSuccess(host); // a timeout, a server error or a challenge is no sign the host has recovered
                     }
                     return answer;
                 },
                 this.retryConfig(),
                 (error) => error instanceof RateLimitedAnswer && !this.options.Signal.aborted,
-                (_attempt, error) => this.limiter.ReportThrottle(host, CappedWait((error as RateLimitedAnswer).RetryAfterMs, maxBackoffMs)),
+                (_attempt, error) => this.limiter.ReportThrottle(host, cappedWait((error as RateLimitedAnswer).RetryAfterMs, maxBackoffMs)),
                 {
                     // Never sooner than the backoff, even when Retry-After says 0: the burst is what got the crawl limited.
                     DelayForError: (error, _attempt, backoffMs) => Math.min(maxBackoffMs, Math.max((error as RateLimitedAnswer).RetryAfterMs ?? 0, backoffMs)),
@@ -534,7 +536,7 @@ export class WebsiteCrawl {
             );
         } catch (error) {
             if (error instanceof RateLimitedAnswer) {
-                this.limiter.ReportThrottle(host, CappedWait(error.RetryAfterMs, maxBackoffMs));
+                this.limiter.ReportThrottle(host, cappedWait(error.RetryAfterMs, maxBackoffMs));
                 return 'limited';
             }
             if (this.options.Signal.aborted) {
@@ -548,9 +550,9 @@ export class WebsiteCrawl {
     private retryConfig(): RetryConfig {
         const limits = this.options.Politeness ?? {};
         return {
-            MaxAttempts: NonNegative(limits.MaxRetries, DEFAULT_CRAWL_MAX_RETRIES) + 1,
-            InitialBackoffMs: NonNegative(limits.BackoffMs, DEFAULT_CRAWL_BACKOFF_MS),
-            MaxBackoffMs: NonNegative(limits.MaxBackoffMs, DEFAULT_CRAWL_MAX_BACKOFF_MS),
+            MaxAttempts: nonNegative(limits.MaxRetries, DEFAULT_CRAWL_MAX_RETRIES) + 1,
+            InitialBackoffMs: nonNegative(limits.BackoffMs, DEFAULT_CRAWL_BACKOFF_MS),
+            MaxBackoffMs: nonNegative(limits.MaxBackoffMs, DEFAULT_CRAWL_MAX_BACKOFF_MS),
             JitterFraction: CRAWL_BACKOFF_JITTER,
         };
     }
@@ -592,6 +594,7 @@ export class WebsiteCrawl {
      * The page's in-scope links (with its sibling paths, unfollowed, for the start page when asked) and its canonical.
      * A subclass reads links its own way (links a script builds, a form's action) and may call this for the rest.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ParsePage(page: CrawlPage, siblings: boolean): ParsedPage {
         const $ = cheerio.load(page.Html);
         const base = page.FinalURL;
@@ -616,6 +619,7 @@ export class WebsiteCrawl {
     }
 
     /** An href resolved against the page and cleaned, or null when it is not a URL. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Resolve(href: string | undefined, base: string): string | null {
         if (!href) {
             return null;
@@ -645,7 +649,7 @@ export class WebsiteCrawl {
             }
             progress.Read.push(sitemapURL);
             readThisPart++;
-            const xml = await this.readText(sitemapURL, IsSitemapContentType);
+            const xml = await this.readText(sitemapURL, isSitemapContentType);
             if (!xml) {
                 continue;
             }
@@ -701,7 +705,7 @@ export class WebsiteCrawl {
     /** The sitemaps robots.txt names on the start page's own site, else the conventional /sitemap.xml. */
     private async discoverSitemaps(): Promise<string[]> {
         const origin = new URL(this.options.SeedURL).origin;
-        const robots = await this.readText(`${origin}/robots.txt`, (type) => !IsHtmlType(type));
+        const robots = await this.readText(`${origin}/robots.txt`, (type) => !isHtmlType(type));
         const listed = (robots ?? '')
             .split(/\r?\n/)
             .map((line) => /^\s*sitemap\s*:\s*(\S+)/i.exec(line)?.[1])
@@ -739,7 +743,7 @@ export function NormalizeURL(href: string): string {
 }
 
 /** The start page's parent path: its sibling paths start with this. */
-function SiblingRoot(url: string): string {
+function siblingRoot(url: string): string {
     const parsed = new URL(url);
     const segments = parsed.pathname.split('/').filter((s) => s);
     segments.pop();
@@ -768,33 +772,33 @@ export function DecodeCrawlState(token: string): CrawlState {
 }
 
 /** Whether an answer is the host really answering (2xx or 3xx, not a challenge or a refusal): what lets its pace recover. */
-function IsRealAnswer(page: CrawlPage): boolean {
+function isRealAnswer(page: CrawlPage): boolean {
     return !page.Blocked && page.Status >= 200 && page.Status < 400 && !page.Headers?.['cf-mitigated'];
 }
 
 /** A host's requested wait, no longer than `maxMs`; undefined when it asked none. */
-function CappedWait(ms: number | undefined, maxMs: number): number | undefined {
+function cappedWait(ms: number | undefined, maxMs: number): number | undefined {
     return ms === undefined ? undefined : Math.min(ms, maxMs);
 }
 
 /** The media type of a `Content-Type`, lower-cased, without its parameters; '' when unset. */
-function MediaType(contentType: string | undefined): string {
+function mediaType(contentType: string | undefined): string {
     return (contentType ?? '').split(';')[0].trim().toLowerCase();
 }
 
 /** Whether a `Content-Type` names an HTML page (an unset one does not). */
-function IsHtmlType(contentType: string | undefined): boolean {
-    const type = MediaType(contentType);
+function isHtmlType(contentType: string | undefined): boolean {
+    const type = mediaType(contentType);
     return type === 'text/html' || type === 'application/xhtml+xml';
 }
 
 /** Whether a `Content-Type` may be a sitemap: unset, XML of any kind (not XHTML), or plain text. */
-function IsSitemapContentType(contentType: string | undefined): boolean {
-    const type = MediaType(contentType);
-    return type.length === 0 || type === 'text/plain' || (!IsHtmlType(type) && (type.endsWith('/xml') || type.endsWith('+xml')));
+function isSitemapContentType(contentType: string | undefined): boolean {
+    const type = mediaType(contentType);
+    return type.length === 0 || type === 'text/plain' || (!isHtmlType(type) && (type.endsWith('/xml') || type.endsWith('+xml')));
 }
 
 /** A non-negative number, else `fallback`. */
-function NonNegative(value: number | undefined, fallback: number): number {
+function nonNegative(value: number | undefined, fallback: number): number {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
 }

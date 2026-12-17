@@ -9,6 +9,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 /**
  * Represents a view in the dropdown
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ViewListItem {
   id: string;
   name: string;
@@ -22,6 +23,7 @@ export interface ViewListItem {
 }
 
 /** Category group wrapper for organizing saved views in the selector dropdown. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ViewCategoryGroup {
   categoryId: string | null;
   categoryName: string;

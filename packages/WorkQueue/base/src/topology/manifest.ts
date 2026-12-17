@@ -38,7 +38,7 @@ export function BuildTopologyManifest(snapshot: TopologySnapshot, transportName:
             Subscriptions: snapshot.Subscriptions
                 .filter(s => UUIDsEqual(s.TopicID, topic.ID) && s.Status !== 'Disabled')
                 .sort((a, b) => a.Name.localeCompare(b.Name))
-                .map(s => ToManifestSubscription(s, topic)),
+                .map(s => toManifestSubscription(s, topic)),
         }));
     return {
         ManifestVersion: 1,
@@ -52,7 +52,7 @@ export function BuildTopologyManifest(snapshot: TopologySnapshot, transportName:
     };
 }
 
-function ToManifestSubscription(subscription: SubscriptionRow, topic: TopicRow): ManifestSubscription {
+function toManifestSubscription(subscription: SubscriptionRow, topic: TopicRow): ManifestSubscription {
     return {
         Name: subscription.Name,
         Filter: ParseSubscriptionFilter(subscription.Filter, WORK_QUEUE_FILTER_SUPPORT),

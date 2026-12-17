@@ -8,6 +8,7 @@ import { ChartOfAccount } from '../../../types';
 /**
  * Interface for a GL Account (Chart of Accounts) entry from Business Central
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCGLAccount {
     id: string;
     number: string;

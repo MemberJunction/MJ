@@ -29,6 +29,7 @@ export type WriteRefusalCode =
     | 'CONCURRENT_MODIFICATION_CONFLICT';
 
 /** The `extensions` payload of a write-refusal `GraphQLError`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type WriteRefusalExtensions = {
     code: WriteRefusalCode;
     entityName: string;

@@ -21,6 +21,7 @@ import {
 export type StrategicDivergenceSeverity = 'Info' | 'Warning' | 'High';
 
 /** Stated strategic priority from the user's or organization's Strategic Plan. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicPriority {
     id: string;
     title: string;
@@ -35,6 +36,7 @@ export interface StrategicPriority {
 }
 
 /** Observed execution signal from `WorkActivity`, Tasks, or Meeting Decisions over a multi-day/multi-week window. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicWorkSignal {
     id: string;
     kind: 'WorkActivity' | 'Task' | 'MeetingDecision';
@@ -57,6 +59,7 @@ export interface StrategicWorkSignal {
 }
 
 /** Concrete evidence anchor attached to a {@link StrategicDivergenceFinding}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicDivergenceEvidence {
     signalId: string;
     kind: StrategicWorkSignal['kind'];
@@ -77,6 +80,7 @@ export type StrategicDivergenceFindingCode =
     | 'unaddressed_blockers';
 
 /** Single structured finding emitted by {@link AnalyzeStrategicDivergence}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicDivergenceFinding {
     code: StrategicDivergenceFindingCode;
     severity: StrategicDivergenceSeverity;
@@ -91,6 +95,7 @@ export interface StrategicDivergenceFinding {
 }
 
 /** Per-priority execution summary included in {@link StrategicDivergenceReport}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicPriorityExecutionBreakdown {
     priorityId: string;
     priorityTitle: string;
@@ -103,6 +108,7 @@ export interface StrategicPriorityExecutionBreakdown {
 }
 
 /** Input bundle accepted by {@link AnalyzeStrategicDivergence}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicDivergenceInput {
     priorities: readonly StrategicPriority[];
     signals: readonly StrategicWorkSignal[];
@@ -121,6 +127,7 @@ export interface StrategicDivergenceInput {
 }
 
 /** Complete report returned by {@link AnalyzeStrategicDivergence}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StrategicDivergenceReport {
     analyzedAt: Date;
     windowStart: Date;

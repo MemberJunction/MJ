@@ -51,6 +51,7 @@ import type {
 import { ResolveWorkerScriptPath } from './worker-script-path';
 
 /** Options for configuring {@link LiveKitWorkerRoomClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LiveKitWorkerRoomClientOptions extends MediaWorkerClientOptions {
     /** Optional factory for injecting custom or mock media workers (e.g. for testing). */
     workerFactory?: () => IMediaWorker;

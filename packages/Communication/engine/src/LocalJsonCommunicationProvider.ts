@@ -78,6 +78,7 @@ export const LOCAL_JSON_COMMUNICATION_PROVIDER_NAME = 'Local JSON Mock';
 export const MJ_MOCK_COMM_DIR_ENV = 'MJ_MOCK_COMM_DIR';
 
 /** Optional credential extension allowing per-request directory override in tests. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LocalJsonCommunicationCredentials extends ProviderCredentialsBase {
     mockDir?: string;
 }

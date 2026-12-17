@@ -174,6 +174,7 @@ export class RexRecommendationsProvider extends RecommendationProviderBase {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetRecommendations(params: GetRecommendationParams): Promise<RecommendationResponse[] | null> {
         try{
             const config: Omit<HttpRequestConfig, 'Url' | 'Method' | 'Body'> = {
@@ -214,6 +215,7 @@ export class RexRecommendationsProvider extends RecommendationProviderBase {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ConvertRecommendationsToItemEntities(recommendationEntity: MJRecommendationEntity, recommendations: RecommendationResponse[], currentUser: UserInfo, typeMap: Record<string, string>): Promise<MJRecommendationItemEntity[]> {
         const md = this.Provider;
 
@@ -292,6 +294,7 @@ export class RexRecommendationsProvider extends RecommendationProviderBase {
      * @param maxValue The maximum value the probability can be
      * @returns The clamped probability
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ClampScore(probability: number, minValue: number, maxValue: number): number {
         if(probability < minValue){
             return minValue;

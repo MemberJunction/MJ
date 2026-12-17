@@ -14,6 +14,7 @@
 /**
  * Optional controls for {@link runBounded}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunBoundedOptions {
   /**
    * A predicate consulted by each worker BEFORE it pulls the next task. When it

@@ -15,6 +15,7 @@ export type MJImpersonationMode = 'ViewAs' | 'ActAs';
 export type MJImpersonationBadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'brand';
 
 /** Optional visual badge attached to a candidate by an app adapter. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationBadge {
     readonly label: string;
     readonly tone?: MJImpersonationBadgeTone;
@@ -22,6 +23,7 @@ export interface MJImpersonationBadge {
 }
 
 /** Category filter pill contributed by an app adapter. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationCategory {
     readonly key: string;
     readonly label: string;
@@ -29,6 +31,7 @@ export interface MJImpersonationCategory {
 }
 
 /** A user selectable in the generic "View As User..." impersonation dialog. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationCandidate {
     readonly userId: string;
     readonly name: string;
@@ -53,6 +56,7 @@ export interface MJImpersonationCandidate {
 }
 
 /** One-click preset card contributed by an app adapter. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationQuickPreset {
     readonly key: string;
     readonly label: string;
@@ -68,6 +72,7 @@ export interface MJImpersonationQuickPreset {
  * First-class extension hook allowing any MemberJunction application to customize
  * the generic Explorer "View As User..." dialog and post-switch behavior.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationAppAdapter {
     /** Unique identifier for this adapter (used for replacement/unregistration). */
     readonly id: string;
@@ -97,6 +102,7 @@ export interface MJImpersonationAppAdapter {
 }
 
 /** Identity of the real underlying authenticated user who initiated impersonation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationActorIdentity {
     readonly id: string;
     readonly name: string;
@@ -104,6 +110,7 @@ export interface MJImpersonationActorIdentity {
 }
 
 /** Observable state emitted by {@link MJUserImpersonationService}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationState {
     readonly canImpersonate: boolean;
     readonly canImpersonateWithWrites: boolean;
@@ -120,6 +127,7 @@ export interface MJImpersonationState {
 }
 
 /** Result returned by `StartImpersonation` and `ExitImpersonation`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationActionResult {
     readonly success: boolean;
     readonly message: string;
@@ -142,6 +150,7 @@ export interface MJImpersonationProviderLike {
 }
 
 /** Transport adapter abstraction enabling clean unit testing without network calls. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJImpersonationTransportAdapter {
     getActiveProvider(): MJImpersonationProviderLike | null;
     installProvider(provider: MJImpersonationProviderLike): void;

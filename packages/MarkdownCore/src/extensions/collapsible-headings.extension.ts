@@ -3,6 +3,7 @@ import { MarkedExtension, Tokens } from 'marked';
 /**
  * Options for the collapsible headings extension
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CollapsibleHeadingsOptions {
   /**
    * The minimum heading level to make collapsible (1-6)

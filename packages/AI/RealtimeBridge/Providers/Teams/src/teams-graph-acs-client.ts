@@ -47,6 +47,7 @@ import type {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One fluent Graph request (`client.api(path)`) — the subset of verbs we issue. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphRequestLike {
     /** Issues `POST {path}` with a JSON body; resolves the parsed response. */
     post(body: unknown): Promise<unknown>;
@@ -57,6 +58,7 @@ export interface GraphRequestLike {
 }
 
 /** The constructed Graph client surface — just the `api(path)` request-builder entry point. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphClientLike {
     /** Begins a fluent request against a Graph resource path (e.g. `/communications/calls`). */
     api(path: string): GraphRequestLike;
@@ -75,6 +77,7 @@ export interface GraphModuleLike {
 }
 
 /** The `Client.init` options subset we pass — just the bearer-token `authProvider` callback. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphClientInitOptions {
     /**
      * The Graph auth-provider callback. The SDK invokes it for each request and expects the bearer access
@@ -264,6 +267,7 @@ export class RealGraphCallsClient implements IGraphCallsLike {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** The Graph `POST /communications/calls` body subset we construct for a join-by-URL app-hosted-media bot call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphCallPostBody {
     '@odata.type': '#microsoft.graph.call';
     callbackUri?: string;

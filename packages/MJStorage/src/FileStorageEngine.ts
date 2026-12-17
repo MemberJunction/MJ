@@ -19,6 +19,7 @@ import { StorageAccessEvaluator, StorageAccountAccess } from './StorageAccessEva
 /**
  * Options for uploading a file to MJ Storage.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UploadFileOptions {
     /** Raw file content as a Buffer */
     content: Buffer;

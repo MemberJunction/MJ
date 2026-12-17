@@ -159,6 +159,7 @@ export class CacheBroadcastConnectionToken {
  * Payload interface for publishing cache invalidation events.
  * Used by PubSubManager.Publish() to send events from Redis callbacks.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheInvalidationPayload {
     entityName: string;
     primaryKeyValues: string | null;
@@ -178,6 +179,7 @@ export interface CacheInvalidationPayload {
  * — importing `configInfo` here is what previously broke every unit test that touched the resolver,
  * and the import-surface test in this package exists to keep it that way.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheInvalidationFilterContext {
     userPayload?: { userRecord?: unknown };
 }

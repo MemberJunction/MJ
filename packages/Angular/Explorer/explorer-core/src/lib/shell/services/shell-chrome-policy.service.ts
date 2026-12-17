@@ -11,6 +11,7 @@ import type { ShellChromeFlags } from '../shell-chrome-policy';
  * Restricted participant profiles narrow these flags deterministically while
  * standard and administrative users retain full baseline shell chrome.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ShellChromeVisibility {
     showGlobalSearch: boolean;
     showFloatingChat: boolean;
@@ -30,6 +31,7 @@ export interface ShellChromeVisibility {
  * Role-based visibility rule evaluated against `UserInfo.UserRoles`.
  * Multiple matching rules compose fail-closed (boolean AND).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ShellChromePolicyRoleRule {
     /** Role name matched case-insensitively against `UserRoleInfo.Role`. */
     roleName?: string;
@@ -44,6 +46,7 @@ export interface ShellChromePolicyRoleRule {
 /**
  * Domain-neutral policy configuration driving `ShellChromePolicyService`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ShellChromePolicyConfig {
     /** Role names classified as restricted participants (case-insensitive). */
     restrictedRoleNames: string[];
@@ -61,6 +64,7 @@ export interface ShellChromePolicyConfig {
  * Non-escalating per-user chrome preferences persisted via `UserInfoEngine.SetSettingDebounced`.
  * Preferences may narrow chrome (`false`) but can never re-enable controls disabled by policy.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ShellChromeUserPreferences {
     showGlobalSearch?: boolean;
     showFloatingChat?: boolean;
@@ -73,6 +77,7 @@ export interface ShellChromeUserPreferences {
 /**
  * Optional evaluation context for deterministic unit testing and multi-provider callers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ShellChromePolicyEvaluateOptions {
     provider?: IMetadataProvider | null;
     user?: UserInfo | null;

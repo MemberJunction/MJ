@@ -57,6 +57,7 @@ export class FeaturePinResolver {
   }
 
   /** An `llm-derived` step's pin: its Record Process (by ID, or by name) and that process's one Active version. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ResolvePipelinePin(step: LLMDerivedStep, provider: IMetadataProvider, contextUser: UserInfo): Promise<FeatureVersionPin | AssemblyRefusal> {
     const unpinned: AssemblyRefusal = { kind: 'unpinned-feature-version', featureName: (step.Columns || [])[0] || step.Id };
     const ref = step.FeaturePipelineRef || '';
@@ -72,6 +73,7 @@ export class FeaturePinResolver {
   }
 
   /** A `model-prediction` step's pin: its Active binding, carrying the step's feature, and the binding's pipeline's Published model. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ResolvePredictionPin(step: ModelPredictionStep, provider: IMetadataProvider, contextUser: UserInfo): Promise<PredictionFeaturePin | AssemblyRefusal> {
     const unpinned: AssemblyRefusal = { kind: 'unpinned-feature-version', featureName: step.FeatureName };
     const bindings = await FeaturePinResolver.read<BindingRow>(provider, contextUser, 'MJ: ML Model Scoring Bindings',

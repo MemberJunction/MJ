@@ -24,12 +24,12 @@ export class IndependentProviderSource implements WorkQueueProviderSource {
     }
 
     public async ReleaseProvider(provider: IMetadataProvider): Promise<void> {
-        if (IsIndependentProvider(provider)) {
+        if (isIndependentProvider(provider)) {
             await provider.ReleaseIndependentInstance();
         }
     }
 }
 
-function IsIndependentProvider(provider: IMetadataProvider): provider is IndependentProvider {
+function isIndependentProvider(provider: IMetadataProvider): provider is IndependentProvider {
     return 'ReleaseIndependentInstance' in provider && typeof provider.ReleaseIndependentInstance === 'function';
 }

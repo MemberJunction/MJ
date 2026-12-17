@@ -89,6 +89,7 @@ export class RunCodeGenBase {
   protected commandFailures: Array<{ context: string; message: string }> = [];
 
   /** Records a step failure for the end-of-run list, and logs it now. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected RecordStepFailure(context: string, message: string): void {
     this.commandFailures.push({ context, message });
     logError(`${context}: ${message}`);

@@ -6,6 +6,7 @@ import type { ThemeDefinition } from '@memberjunction/ng-shared-generic';
 /**
  * Defines a single menu item in the user context menu
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserMenuItem {
     /** Unique identifier for the menu item */
     id: string;
@@ -50,6 +51,7 @@ export interface UserMenuItem {
 /**
  * Defines a separator/divider in the menu
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserMenuDivider {
     type: 'divider';
     group: string;
@@ -96,6 +98,7 @@ export interface ApplicationInfoRef {
 /**
  * Minimal tab info exposed to user menu (avoids importing full WorkspaceTab)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkspaceTabRef {
     id: string;
     title: string;
@@ -123,6 +126,7 @@ export interface PinServiceRef {
 /**
  * Interface for auth service operations needed by user menu
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthServiceRef {
     logout: () => void | Promise<void>;
 }
@@ -130,6 +134,7 @@ export interface AuthServiceRef {
 /**
  * Context passed to menu handlers
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserMenuContext {
     /** Current authenticated user info */
     user: UserInfo;
@@ -189,6 +194,7 @@ export interface UserMenuContext {
 /**
  * Result of a menu item click handler
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserMenuActionResult {
     /** Whether the action succeeded */
     success: boolean;
@@ -203,6 +209,7 @@ export interface UserMenuActionResult {
 /**
  * User display information for the menu header
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserDisplayInfo {
     /** User's display name */
     name: string;
@@ -223,6 +230,7 @@ export interface UserDisplayInfo {
 /**
  * Options for menu configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserMenuOptions {
     /** Whether to show the user name in menu header */
     showUserName: boolean;

@@ -54,6 +54,7 @@ export type SpeechExecutionLocation = 'Local' | 'Cloud';
  * optional because not every provider or response format returns it, and an absent duration must
  * stay absent rather than becoming a zero that prices as free.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type TranscriptionPiece = {
     text: string;
     durationSeconds?: number;
@@ -374,6 +375,7 @@ export interface AudioSplitter {
 /**
  * Interface defining voice configuration settings for text-to-speech generation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VoiceSettings {
     /** Stability of the voice (0-1), higher values result in more consistent/stable voice output */
     stability: number;
@@ -390,6 +392,7 @@ export interface VoiceSettings {
 /**
  * Parameters for text-to-speech generation requests
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TextToSpeechParams {
     /** Voice ID or name to use for speech generation */
     voice: string;

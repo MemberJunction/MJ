@@ -18,6 +18,7 @@ export const RESOURCE_SHARE_LEVELS: ResourceShareLevel[] = ['View', 'Edit', 'Own
  * is a direct match; `MJDashboardPermissionEntity` maps to a combination of
  * `Can*` booleans).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResourceSharePermissionModel {
     /** BaseEntity instance to persist on save / delete on remove. */
     PermissionEntity: BaseEntity;

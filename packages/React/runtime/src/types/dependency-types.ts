@@ -8,6 +8,7 @@ import { MJComponentLibraryEntity } from '@memberjunction/core-entities';
 /**
  * Represents a parsed dependency with name and version specification
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedDependency {
   name: string;
   versionSpec: string;
@@ -16,6 +17,7 @@ export interface ParsedDependency {
 /**
  * Represents a version requirement for a library
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VersionRequirement {
   library: string;
   versionSpec: string;
@@ -25,6 +27,7 @@ export interface VersionRequirement {
 /**
  * Represents a resolved version after conflict resolution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedVersion {
   library: string;
   version: string;
@@ -35,6 +38,7 @@ export interface ResolvedVersion {
 /**
  * Node in the dependency graph
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyNode {
   library: MJComponentLibraryEntity;
   dependencies: Map<string, string>; // dependency name -> version spec
@@ -44,6 +48,7 @@ export interface DependencyNode {
 /**
  * Dependency graph structure
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyGraph {
   nodes: Map<string, DependencyNode>;
   roots: Set<string>; // libraries with no dependents
@@ -52,6 +57,7 @@ export interface DependencyGraph {
 /**
  * Result of determining load order
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadOrderResult {
   success: boolean;
   order?: MJComponentLibraryEntity[];
@@ -68,6 +74,7 @@ export type VersionRangeType = 'exact' | 'tilde' | 'caret' | 'range' | 'any';
 /**
  * Parsed semver version
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedVersion {
   major: number;
   minor: number;
@@ -79,6 +86,7 @@ export interface ParsedVersion {
 /**
  * Version range specification
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VersionRange {
   type: VersionRangeType;
   operator?: string;
@@ -89,6 +97,7 @@ export interface VersionRange {
 /**
  * Library load state tracking
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadedLibraryState {
   name: string;
   version: string;
@@ -101,6 +110,7 @@ export interface LoadedLibraryState {
 /**
  * Options for dependency resolution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyResolutionOptions {
   allowPrerelease?: boolean;
   preferLatest?: boolean;

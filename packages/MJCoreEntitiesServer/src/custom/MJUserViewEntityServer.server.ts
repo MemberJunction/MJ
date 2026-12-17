@@ -722,6 +722,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
      * Builds the template data object for the Smart Filter Generation prompt.
      * This data is used to populate the Nunjucks template variables.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected BuildTemplateData(entityInfo: EntityInfo, options?: SmartFilterTemplateOptions): SmartFilterTemplateData {
         const pinnedAbv = this.AlternateBaseView
             ? entityInfo.GetAlternateBaseView(this.AlternateBaseView)
@@ -828,6 +829,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
      * Builds the description of related views for the prompt template, omitting any related entity
      * the acting user cannot read and omitting any FLS-denied fields from both root FKs and related entities.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected BuildRelatedViewsDescription(
         entityInfo: EntityInfo,
         md: IMetadataProvider,

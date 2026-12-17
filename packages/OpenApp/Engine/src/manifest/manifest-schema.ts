@@ -363,7 +363,7 @@ export const MjAppManifestSchema = z.object({
     // Discovery (MJ Central)
     categories: z.array(z.string()).max(5).optional(),
     tags: z.array(z.string().regex(tagRegex, 'Tags must be lowercase alphanumeric + hyphens, max 50 chars')).max(20).optional(),
-}).superRefine(ValidatePublicPages);
+}).superRefine(validatePublicPages);
 
 /** True for an error page entry of `publicPages`. */
 export function IsManifestPublicErrorPage(entry: ManifestPublicPageEntry): entry is ManifestPublicErrorPage {
@@ -374,7 +374,7 @@ export function IsManifestPublicErrorPage(entry: ManifestPublicPageEntry): entry
  * Rejects duplicate and reserved slugs, duplicate error page scopes, an error page outside the
  * app's own slugs, and entries whose package does not run in the browser.
  */
-function ValidatePublicPages(
+function validatePublicPages(
     manifest: { packages?: z.infer<typeof packagesSchema>; publicPages?: ManifestPublicPageEntry[] },
     ctx: z.RefinementCtx
 ): void {

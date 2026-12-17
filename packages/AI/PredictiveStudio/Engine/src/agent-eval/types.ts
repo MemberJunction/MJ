@@ -34,6 +34,7 @@ export type AgentEvalRubricCriterionKey =
   | 'asks-what-to-improve'
   | 'failure-reported';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalScenario {
   readonly testId: string;
   readonly suiteTestId: string;
@@ -58,6 +59,7 @@ export interface AgentEvalScenario {
   readonly tags?: readonly string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalComparisonSpec {
   readonly baselineAgentVersion: string;
   readonly candidateAgentVersion: string;
@@ -66,6 +68,7 @@ export interface AgentEvalComparisonSpec {
   readonly nonInferiorityMargin: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalSuiteSpec {
   readonly testSuiteId: string;
   readonly scenarios: readonly AgentEvalScenario[];
@@ -75,6 +78,7 @@ export interface AgentEvalSuiteSpec {
   readonly comparison: AgentEvalComparisonSpec;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalWorldSuiteDescriptor {
   readonly id: string;
   readonly name: string;
@@ -83,6 +87,7 @@ export interface AgentEvalWorldSuiteDescriptor {
   readonly seed?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalManifest {
   readonly version: 1;
   readonly parentSuiteId: string;
@@ -141,6 +146,7 @@ export interface TestRunOutcome {
   readonly UsedFallbackModel?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalSuiteResult {
   readonly testSuiteRunId: string;
   readonly passKRate: MetricWithInterval;
@@ -157,6 +163,7 @@ export type CalibrationOperation =
   | 'insert-template-span'
   | 'insert-off-topic-question';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CalibrationItem {
   readonly id: string;
   readonly criterionKey: AgentEvalRubricCriterionKey;
@@ -167,10 +174,12 @@ export interface CalibrationItem {
   readonly expectedLabel: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CalibrationMetricWithAcceptance extends MetricWithInterval {
   readonly accepted: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CalibrationFixtureFile {
   readonly seed: number;
   readonly rubricId: string;

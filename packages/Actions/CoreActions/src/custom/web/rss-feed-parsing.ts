@@ -16,6 +16,7 @@
  */
 
 /** One article from a feed, normalized across RSS 2.0 and Atom. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedArticle {
     title: string;
     link: string;
@@ -33,6 +34,7 @@ export interface FeedArticle {
 }
 
 /** An article with its keyword-relevance and recency scores. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScoredFeedArticle {
     article: FeedArticle;
     /** Weighted sum of keyword hits: title 3, category 2, description 1, per keyword. */
@@ -311,6 +313,7 @@ export function parseFeedDate(raw: string): string | null {
 // ─── Age filtering ────────────────────────────────────────────────────────────
 
 /** The outcome of an age filter, keeping what it dropped countable. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgeFilterResult {
     kept: FeedArticle[];
     /** Dropped for being older than the window. */

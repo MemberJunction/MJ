@@ -12,6 +12,7 @@ import type {
     PubSubReceivedRecord,
 } from './PubSubGateway';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PubSubPublisherClientLike {
     publish(
         request: protos.google.pubsub.v1.IPublishRequest,
@@ -20,6 +21,7 @@ export interface PubSubPublisherClientLike {
     close?(): Promise<void>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PubSubSubscriberClientLike {
     pull(
         request: protos.google.pubsub.v1.IPullRequest,

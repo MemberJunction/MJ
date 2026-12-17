@@ -39,6 +39,7 @@ export interface FieldDescriptor {
 }
 
 /** The structured JSON response from the AI prompt */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DocumentSuggestionResult {
     template: string;
     selectedFields: string[];
@@ -65,6 +66,7 @@ export class EntityDocumentSuggester {
     private _provider?: IMetadataProvider;
 
     /** Returns the active provider — explicit override if set, otherwise the global default. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ProviderToUse(): IMetadataProvider {
         return this._provider ?? Metadata.Provider;
     }

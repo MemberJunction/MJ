@@ -8,6 +8,7 @@ import { ChatMessageContent } from "./chat.types";
  */
 export type EmbeddingInputType = 'query' | 'document';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbedTextParams = BaseParams & {
     text: string
     /**
@@ -42,6 +43,7 @@ export type EmbedTextParams = BaseParams & {
     CancellationToken?: AbortSignal
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbedTextsParams = BaseParams & {
     texts: string[]
     /**
@@ -63,6 +65,7 @@ export type EmbedTextsParams = BaseParams & {
     CancellationToken?: AbortSignal
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbedContentParams = BaseParams & {
     content: ChatMessageContent
     /**
@@ -79,16 +82,19 @@ export type EmbedContentParams = BaseParams & {
     CancellationToken?: AbortSignal
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbedResult = {
     object: 'object' | 'list',
     model: string,
     ModelUsage: ModelUsage,
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbedTextResult = EmbedResult & {
     vector: number[]
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmbedTextsResult = EmbedResult & {
     vectors: number[][]
 }

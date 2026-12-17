@@ -19,6 +19,7 @@ import { EscapeHtml } from '../helpers/escape.js';
 /**
  * Options that tune a single {@link MarkdownEngine.configureMarked} call.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConfigureMarkedOptions {
   /**
    * Syntax-highlight function used by the HTML output path. The engine itself

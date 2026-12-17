@@ -147,6 +147,7 @@ async function preResolveComponentSpec(
  * a bridge result is serialized in Node, shipped over CDP and rehydrated in Chromium,
  * leaving several resident copies of the same data.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataCapOptions {
   /** Ceiling for `RunView` / `RunViews`. @default 1000 */
   runViewMaxRows?: number;
@@ -172,6 +173,7 @@ export interface DataCapOptions {
  * It mirrors that vocabulary rather than referencing the spec, because a record must be
  * able to describe a call that appears nowhere in `dataRequirements`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataAccessIdentity {
   /** Entity name — corresponds to `ComponentEntityDataRequirement.name`. */
   entityName?: string;
@@ -187,6 +189,7 @@ export interface DataAccessIdentity {
   viewName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataAccessRecord {
   kind: 'RunView' | 'RunViews' | 'RunQuery';
   /**
@@ -460,6 +463,7 @@ export function DescribeViewTarget(params: {
  * to run the linter as a prelude, so accepting a superset keeps the call sites
  * tidy without leaking browser concerns into the linter package.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentExecutionOptions extends LinterOptions {
   componentSpec: ComponentSpec;
   props?: Record<string, any>;
@@ -647,6 +651,7 @@ export function LibraryNetworkUrls(libraries: readonly Pick<MJComponentLibraryEn
   ]);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentExecutionResult {
   success: boolean;
   html: string;
@@ -2966,6 +2971,7 @@ export class ComponentRunner {
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BuildLocalSimpleAITools(contextUser: UserInfo): Promise<SimpleAITools> {
     // Use AIEngine directly since we're in Node.js with full MJ backend
     const aiEngine = AIEngine.Instance;

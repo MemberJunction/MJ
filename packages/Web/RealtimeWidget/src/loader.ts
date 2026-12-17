@@ -17,6 +17,7 @@ import { DEFAULT_VOICE_LIMITS, type VoiceAbuseLimits } from './voice/voice-abuse
 import { SupportWidgetElement, DefineSupportWidgetElement, WIDGET_TAG_NAME } from './ui/support-widget-element.js';
 
 /** Optional injection points so the loader is unit-testable without a network/runtime. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetMountDeps {
     /** Builds the session client (defaults to the real fetch-based one). */
     sessionClientFactory?: (apiUrl: string, widgetKey: string) => WidgetSessionClient;

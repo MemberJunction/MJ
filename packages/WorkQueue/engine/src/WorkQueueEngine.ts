@@ -52,11 +52,11 @@ interface CachedDriver {
 interface ClosableDriver { Close(): Promise<void>; }
 interface PrerequisiteChecker { CheckPrerequisites(): Promise<BindingValidationIssue[]>; }
 
-function IsClosable(driver: ITransportDriver): driver is ITransportDriver & ClosableDriver {
+function isClosable(driver: ITransportDriver): driver is ITransportDriver & ClosableDriver {
     return 'Close' in driver && typeof driver.Close === 'function';
 }
 
-function ChecksPrerequisites(driver: ITransportDriver): driver is ITransportDriver & PrerequisiteChecker {
+function checksPrerequisites(driver: ITransportDriver): driver is ITransportDriver & PrerequisiteChecker {
     return 'CheckPrerequisites' in driver && typeof driver.CheckPrerequisites === 'function';
 }
 
@@ -155,7 +155,7 @@ export class WorkQueueEngine extends BaseSingleton<WorkQueueEngine> implements I
         }
         issues.push(...this.Metadata.ValidateTopologyRows(capabilities));
         for (const driver of new Set(resolved.values())) {
-            if (ChecksPrerequisites(driver)) {
+            if (checksPrerequisites(driver)) {
                 issues.push(...await driver.CheckPrerequisites());
             }
         }
@@ -246,11 +246,13 @@ export class WorkQueueEngine extends BaseSingleton<WorkQueueEngine> implements I
      * transport's artifacts (AWS: `DriverArtifacts.SnsFilterPolicy`, CD8). Database manifests pass through; a cloud
      * manifest whose engine entry was not imported is refused (03 §0, F12).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected EnrichManifest(manifest: TopologyManifest): TopologyManifest {
         return ManifestEnricherRegistry.Instance.Apply(manifest);
     }
 
     /** The shared server provider. Used ONLY to mint independent executors and as PublishAs's default (03 §11). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Executor(): WorkQueueExecutorSource {
         const provider = this.providerInstance;
         if (!IsWorkQueueExecutorSource(provider)) {
@@ -294,7 +296,7 @@ export class WorkQueueEngine extends BaseSingleton<WorkQueueEngine> implements I
         this.drivers.delete(cacheID);
         try {
             const driver = await entry.Driver;
-            if (IsClosable(driver)) {
+            if (isClosable(driver)) {
                 await driver.Close();
             }
         } catch (error) {

@@ -71,6 +71,7 @@ export type ActionableCommand =
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenResourceCommand {
     /** Command type identifier */
     type: 'open:resource';
@@ -163,6 +164,7 @@ export type ResourceType =
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenURLCommand {
     /** Command type identifier */
     type: 'open:url';
@@ -219,6 +221,7 @@ export interface OpenURLCommand {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CaptureDataSnapshotCommand {
     /** Command type identifier */
     type: 'client:capture-data-snapshot';
@@ -303,6 +306,7 @@ export type AutomaticCommand =
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RefreshDataCommand {
     /** Command type identifier */
     type: 'refresh:data';
@@ -363,6 +367,7 @@ export type CacheName =
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ShowNotificationCommand {
     /** Command type identifier */
     type: 'notification';
@@ -419,6 +424,7 @@ export interface ShowNotificationCommand {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComposeEmailCommand {
     /** Command type identifier */
     type: 'compose:email';
@@ -492,6 +498,7 @@ export interface ComposeEmailCommand {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface InvokeUICommand {
     /** Command type identifier */
     type: 'invoke:handler';
@@ -551,6 +558,7 @@ export const MAILTO_MAX_URL_LENGTH = 1800;
  * body of roughly 1,000 characters already yields a ~1,450-character URL. Agents should be told a
  * body ceiling near 1,000, not one near {@link MAILTO_MAX_URL_LENGTH}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MailtoURLResult {
     /** The built `mailto:` URL. */
     url: string;

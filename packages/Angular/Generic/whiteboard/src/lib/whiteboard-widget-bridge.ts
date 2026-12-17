@@ -559,6 +559,7 @@ export const WHITEBOARD_INTERACTION_SUMMARY_MAX_CHARS = 300;
 export type WhiteboardWidgetInteractionKind = 'click' | 'change' | 'input' | 'focus' | 'blur';
 
 /** One recorded in-widget interaction, as posted by the injected recorder. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardWidgetInteractionRecord {
   /** What happened. */
   kind: WhiteboardWidgetInteractionKind;

@@ -26,6 +26,7 @@ import {
 export type ProactiveDelegationMode = 'Off' | 'Propose' | 'AutoWithinBounds';
 
 /** Policy controlling how Chief of Staff handles proactive research opportunities and strategic alignment alerts. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveDelegationPolicy {
 /**
      * Safe-by-default operating mode:
@@ -187,6 +188,7 @@ export function NormalizeProactiveDelegationPolicy(
 }
 
 /** Narrowed projection of `MJAIAgentUserPolicyEntity` using derived entity field unions. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface UserPolicyCeilingSnapshot {
     Status: MJAIAgentUserPolicyEntity['Status'];
     CoordinationMode: MJAIAgentUserPolicyEntity['CoordinationMode'];
@@ -257,6 +259,7 @@ export type ProactiveResearchCategory =
     | 'GeneralResearch';
 
 /** Unstructured source item scanned for unanswered executive research questions. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveOpportunityInput {
     sourceRecordId: string;
     sourceEntityId?: string | null;
@@ -271,6 +274,7 @@ export interface ProactiveOpportunityInput {
 }
 
 /** Structured research opportunity candidate ready for policy evaluation. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveResearchOpportunity {
     /** Deterministic SHA-256 fingerprint for cross-pass deduplication. */
     fingerprint: string;
@@ -293,6 +297,7 @@ export interface ProactiveResearchOpportunity {
 }
 
 /** Options controlling {@link ExtractResearchOpportunities}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ExtractResearchOpportunitiesOptions {
     /** Target sub-agent assigned to extracted research questions (default `'Research Agent'`). */
     defaultSubAgentName?: string;
@@ -301,6 +306,7 @@ export interface ExtractResearchOpportunitiesOptions {
 }
 
 /** Rolling per-user spend, run-count, and deduplication snapshot for policy evaluation. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveDelegationUsageState {
     /** UTC date string (`YYYY-MM-DD`) corresponding to `dailySpendUSD` and `dailyAutoRuns`. */
     utcDateKey: string;
@@ -327,6 +333,7 @@ export type ProactiveOpportunityDecisionReason =
     | 'within_auto_dispatch_bounds';
 
 /** Full decision returned by {@link EvaluateProactiveOpportunity}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveOpportunityDecision {
     action: ProactiveOpportunityAction;
     reason: ProactiveOpportunityDecisionReason;

@@ -5,6 +5,7 @@
 import { DatabaseDocumentation } from '../types/state.js';
 import { ErdColumnMode } from '../types/config.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MermaidGeneratorOptions {
   approvedOnly?: boolean;
   confidenceThreshold?: number;

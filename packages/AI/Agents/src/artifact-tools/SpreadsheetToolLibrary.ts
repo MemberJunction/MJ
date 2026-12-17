@@ -102,7 +102,7 @@ function computeFastCellSortKey(addr: string): number {
     return row * 65_536 + col;
 }
 
-export interface UnsearchableSpreadsheetCell {
+export interface UnsearchableSpreadsheetCell {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     sheet: string;
     cell: string;
     reason: 'exceeds_64kb_regex_limit' | 'regex_timeout';

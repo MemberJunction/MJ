@@ -22,6 +22,7 @@ export type LogLevel = 'info' | 'warn' | 'error';
  * timeout can budget correctly rather than killing a healthy long-running
  * command midway (plan §1d / D12).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeHint {
   /**
    * - `fast`: <5s (no start advisory emitted).
@@ -37,6 +38,7 @@ export interface RuntimeHint {
 }
 
 /** One flag described in a plugin's usage metadata. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PluginUsageFlag {
   name: string;
   type: string;
@@ -49,6 +51,7 @@ export interface PluginUsageFlag {
  * advisory (plan §5). Co-located with the plugin so it can never drift from the
  * actual flags.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PluginUsage {
   /** Groups commands in `mj usage` — e.g. 'sync', 'codegen', 'migrate'. */
   domain: string;
@@ -99,6 +102,7 @@ export const MJCLIErrorCodes = {
 export type MJCLIErrorCode = (typeof MJCLIErrorCodes)[keyof typeof MJCLIErrorCodes];
 
 /** A single failure, collected (not interleaved) so an agent can read them as a list. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJCLIResultError {
   /** Entity name, file path, phase — whatever is relevant. */
   context?: string;
@@ -122,6 +126,7 @@ export interface MJCLIResultError {
  * goes in the typed {@link MJCLIResult.data} field; failures always go in
  * {@link MJCLIResult.errors} with full detail (not just a count).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJCLIResult {
   /**
    * {@link MJ_CLI_RESULT_VERSION}. Optional on construction — `SerializeResult`

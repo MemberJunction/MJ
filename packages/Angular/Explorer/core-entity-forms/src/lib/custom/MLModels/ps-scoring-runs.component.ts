@@ -132,6 +132,7 @@ export class PSScoringRunsComponent extends BaseAngularComponent implements OnIn
   }
 
   /** The model's scoring runs, newest first, through the host's provider (one batched `RunViews`). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadRuns(modelId: string): Promise<MJMLScoringRunEntity[]> {
     const [result] = await RunView.FromMetadataProvider(this.ProviderToUse).RunViews<MJMLScoringRunEntity>([
       {

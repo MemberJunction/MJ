@@ -55,6 +55,7 @@ export type StallDecision<TResult> = 'continue' | { resolve: TResult } | { rejec
  *
  * @template TResult The type of the final result
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FireAndForgetConfig<TResult> {
     /** The GraphQL data provider instance */
     dataProvider: GraphQLDataProvider;

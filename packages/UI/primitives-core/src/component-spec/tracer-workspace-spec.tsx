@@ -33,6 +33,7 @@ export interface WorkspaceOrgDirectoryData {
 }
 
 /** User-authored sub-components map demonstrating `components` isolation from `props.primitives`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkspaceDirectoryUserComponents = {
   RoleBadge: ComponentType<{ RoleName: string; Tone?: string }>;
   /** Deliberately named `Surface` to prove `props.primitives.Surface` cannot be shadowed by `props.components`. */

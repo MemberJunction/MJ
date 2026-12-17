@@ -29,6 +29,7 @@ export type ListAssignmentMode = 'RoundRobin' | 'LeastBusy' | 'Random';
  *
  * Resolution walks bottom-up: params → agentType → category (tree walk) → requestType → fallback.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRequestAssignmentStrategy {
     /**
      * How to resolve the assignee.

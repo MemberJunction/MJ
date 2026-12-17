@@ -269,6 +269,7 @@ export class SingleDashboardComponent extends BaseDashboard implements OnInit {
     this.NotifyLoadComplete();
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateDashboardItem(item: any): DashboardItem {
     const dashboardItem = new DashboardItem();
     if (item) {

@@ -11,6 +11,7 @@ export interface ShardableTest {
 }
 
 /** 1-based shard specification (`1 <= index <= total`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SuiteShardSpec {
     index: number;
     total: number;

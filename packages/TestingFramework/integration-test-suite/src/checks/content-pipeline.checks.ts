@@ -388,7 +388,7 @@ const itemByURL = async (ctx: IntegrationCheckContext, url: string) => {
 };
 
 /** AssertEqual compares by identity, so lists are compared by their contents. */
-function AssertSameList(actual: readonly string[], expected: readonly string[], message: string): void {
+function assertSameList(actual: readonly string[], expected: readonly string[], message: string): void {
     AssertEqual(JSON.stringify(actual), JSON.stringify(expected), message);
 }
 
@@ -505,7 +505,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             await run(ctx, ['Discover'], [S.SourceID]);
 
             const found = await items(ctx);
-            AssertSameList(found.map((i) => i.URL ?? ''), [URL_A, URL_B], 'one item per document');
+            assertSameList(found.map((i) => i.URL ?? ''), [URL_A, URL_B], 'one item per document');
             S.ItemIDs = found.map((i) => i.ID);
             Assert(found.every((i) => i.ExtractionStatus === 'Pending'), 'discovered items wait for Extract');
 
@@ -605,7 +605,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             const firstChunkSet = new UUIDSet(S.FirstChunkIDs);
             Assert(live.length > 0 && live.length < S.FirstChunkIDs.length, `fewer chunks after the edit (${live.length} < ${S.FirstChunkIDs.length})`);
             Assert(live.every((c) => !firstChunkSet.Has(c.ID)), 'the new chunks are new rows, not old ones overwritten');
-            AssertSameList(pending.map((c) => c.ID).sort(), [...S.FirstChunkIDs].sort(), 'EVERY previous chunk is marked for deletion');
+            assertSameList(pending.map((c) => c.ID).sort(), [...S.FirstChunkIDs].sort(), 'EVERY previous chunk is marked for deletion');
 
             await run(ctx, ['Discover'], [S.SourceID]);
             AssertEqual((await itemByURL(ctx, URL_A)).ExtractionStatus, 'Complete', 'the walk after a change is a no-op again');
@@ -622,7 +622,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             resetStore();
             await run(ctx, ['Delete'], S.FirstChunkIDs);
 
-            AssertSameList(Store.Deletes.map((d) => d.id).sort(), [...S.FirstChunkIDs].sort(), 'exactly the superseded vectors were deleted');
+            assertSameList(Store.Deletes.map((d) => d.id).sort(), [...S.FirstChunkIDs].sort(), 'exactly the superseded vectors were deleted');
             Assert(Store.Deletes.every((d) => UUIDsEqual(d.namespace ?? '', S.SourceID)), 'each delete was routed to the namespace the write used');
             const a = await itemByURL(ctx, URL_A);
             const left = await chunksOf(ctx, a.ID);
@@ -682,7 +682,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
 
             resetStore();
             await run(ctx, ['Delete'], chunkIDs);
-            AssertSameList(Store.Deletes.map((d) => d.id).sort(), [...chunkIDs].sort(), "every one of the item's vectors was removed");
+            assertSameList(Store.Deletes.map((d) => d.id).sort(), [...chunkIDs].sort(), "every one of the item's vectors was removed");
             Assert(Store.Deletes.every((d) => UUIDsEqual(d.namespace ?? '', S.SourceID)), 'each delete was routed to its namespace');
             const item = (await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ID='${b.ID}'`))[0];
             AssertEqual(item.DeleteStatus, 'Deleted', 'the item is kept as a tombstone');
@@ -751,7 +751,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             AssertEqual(c.Checksum, beforeChecksum, 'SHA-256 content checksum is unchanged');
             AssertEqual(c.SegmentationStatus, 'Complete', 'unchanged content hash leaves SegmentationStatus Complete');
             const afterChunks = await liveChunks(ctx, c.ID);
-            AssertSameList(afterChunks.map((ch) => ch.ID).sort(), [...beforeChunkIDs].sort(), 'existing chunk rows are untouched');
+            assertSameList(afterChunks.map((ch) => ch.ID).sort(), [...beforeChunkIDs].sort(), 'existing chunk rows are untouched');
             Assert(afterChunks.every((ch) => ch.EmbeddingStatus === 'Complete'), 'chunk EmbeddingStatus remains Complete');
             console.log('      → CP10: unchanged content re-extract left chunks and downstream statuses untouched');
         },
@@ -780,7 +780,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             AssertEqual(c.EmbeddingStatus, 'MetadataOnly', 'the embedded item is promoted to MetadataOnly with its chunks');
 
             const chunks = await liveChunks(ctx, c.ID);
-            AssertSameList(chunks.map((ch) => ch.ID).sort(), [...beforeChunkIDs].sort(), 'same chunk rows kept');
+            assertSameList(chunks.map((ch) => ch.ID).sort(), [...beforeChunkIDs].sort(), 'same chunk rows kept');
             Assert(chunks.every((ch) => ch.EmbeddingStatus === 'MetadataOnly'), 'all live chunks promoted to MetadataOnly');
 
             resetStore();
@@ -1064,7 +1064,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             await run(ctx, ['DeleteContentItem'], [cRevived.ID]);
             resetStore();
             await run(ctx, ['Delete'], cChunkIDs);
-            AssertSameList(Store.Deletes.map((d) => d.id).sort(), [...cChunkIDs].sort(), 'Sync-removed item C had all its vectors deleted');
+            assertSameList(Store.Deletes.map((d) => d.id).sort(), [...cChunkIDs].sort(), 'Sync-removed item C had all its vectors deleted');
             console.log('      → CP14: Sync ScopeFilter, empty-walk safeguard, orphan removal, ForceDiscovery preservation, and revival verified');
         },
     },
@@ -1187,7 +1187,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
                 AssertEqual(ids.length, 2, 'precondition: both items discovered');
                 await run(ctx, ['Extract'], ids);
                 AssertEqual(DriverMode.BatchCalls.length, 1, 'one batch call for the page');
-                AssertSameList([...DriverMode.BatchCalls[0]].sort(), [...urls].sort(), 'with both items in it');
+                assertSameList([...DriverMode.BatchCalls[0]].sort(), [...urls].sort(), 'with both items in it');
                 for (const url of urls) {
                     const item = await itemByURL(ctx, url);
                     AssertEqual(item.ExtractionStatus, 'Complete', `${url} was read from the batch`);

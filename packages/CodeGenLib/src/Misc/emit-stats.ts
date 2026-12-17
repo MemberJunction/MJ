@@ -6,6 +6,7 @@
  * graph. `runCodeGen` copies the snapshot onto `CodeGenReporter` at the end of
  * the file-generation phase.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EmitStatsSnapshot = {
   filesWritten: number;
   filesSkipped: number;

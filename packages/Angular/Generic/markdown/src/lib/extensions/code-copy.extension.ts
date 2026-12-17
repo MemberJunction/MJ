@@ -10,6 +10,7 @@ import { formatLanguageName } from '@memberjunction/markdown-core';
 /**
  * Options for the code copy functionality
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CodeCopyOptions {
   /**
    * CSS class for the copy button

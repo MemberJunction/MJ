@@ -14,6 +14,7 @@ import { CreateProofOfPossessionJwt, CreateProofOfPossessionKey, TrimTrailingSla
 export type WidgetKeyModality = 'Text' | 'Voice' | 'Both';
 
 /** What the server decided for this guest. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetGuestSession {
   token: string;
   /**
@@ -45,6 +46,7 @@ export class WidgetKeyError extends Error {
 }
 
 /** Injectable `fetch`, so the client runs under a plain node test. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FetchLike = (
   input: string,
   init?: { method: string; headers: Record<string, string>; body: string }

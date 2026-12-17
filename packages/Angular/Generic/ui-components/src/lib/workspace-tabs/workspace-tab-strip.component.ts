@@ -7,6 +7,7 @@ import { MJTabListDirective, MJTabListRequest } from '../tabs/tab-list.directive
 import { WarnIfTabChromeMissing } from '../tabs/tab-chrome-guard';
 
 /** A drag-reorder request from the strip: move the tab at `previousIndex` to `currentIndex`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJTabReorder {
   previousIndex: number;
   currentIndex: number;

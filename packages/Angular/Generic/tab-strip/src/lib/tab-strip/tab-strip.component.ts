@@ -39,6 +39,7 @@ export class MJTabStripComponent implements AfterContentInit, AfterContentChecke
   protected _selectedTabIndex: number = 0; // default to negative 1 so any valid value of 0+ will invoke a state change internally later
 
   public static OutputDebugInfo: boolean = false;
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static OutputDebugMessage(message: string): void {
     if (MJTabStripComponent.OutputDebugInfo) {
       console.log(message);

@@ -257,6 +257,7 @@ export class SmartFilterPreviewResolver extends ResolverBase {
      * Checks server configuration for whether Smart Filters are enabled.
      * Protected so subclasses and tests can verify toggle behavior cleanly.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected IsSmartFiltersEnabled(): boolean {
         return configInfo.viewingSystem?.enableSmartFilters === true;
     }
@@ -264,6 +265,7 @@ export class SmartFilterPreviewResolver extends ResolverBase {
     /**
      * Instantiates an unsaved `MJ: User Views` entity bound to the request's provider and user.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async CreateTempUserView(
         provider: DatabaseProviderBase,
         user: UserInfo

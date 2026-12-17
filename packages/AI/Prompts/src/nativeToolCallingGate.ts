@@ -38,6 +38,7 @@ export type ToolCallingMode = NonNullable<MJAIPromptRunEntity['ToolCallingMode']
 export type NativeControlFlow = 'envelope' | 'implicit';
 
 /** Everything the gate needs. Every config layer is optional; absent layers contribute nothing. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeToolCallingGateInput {
     /**
      * The merged model-catalog configuration for the SELECTED (model, vendor) — the output of
@@ -60,6 +61,7 @@ export interface NativeToolCallingGateInput {
 }
 
 /** The gate's decision. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeToolCallingDecision {
     /** Whether this request should carry native tool declarations. */
     useNativeTools: boolean;

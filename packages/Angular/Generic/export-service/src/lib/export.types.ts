@@ -1,6 +1,7 @@
 /**
  * Export dialog configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportDialogConfig {
   /** Title for the dialog */
   title?: string;
@@ -27,6 +28,7 @@ export interface ExportColumnInfo {
 /**
  * Result from the export dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportDialogResult {
   /** Whether the user confirmed the export */
   confirmed: boolean;

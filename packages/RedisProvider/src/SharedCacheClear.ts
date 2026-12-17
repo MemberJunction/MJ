@@ -16,6 +16,7 @@ import { RedisLocalStorageProvider, RedisProviderConfig } from './RedisLocalStor
 export const ENTITY_INVALIDATION_FANOUT_CHANNEL = 'entity-cache-invalidation';
 
 /** Wire payload published on {@link ENTITY_INVALIDATION_FANOUT_CHANNEL} and consumed by MJServer peers. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EntityInvalidationNotice {
     entityName: string;
     primaryKeyValues: string | null;

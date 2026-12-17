@@ -27,6 +27,7 @@ const AUDIT_LOG_TYPE_NAMES = {
 /**
  * Details for OAuth authorization initiated event
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthorizationInitiatedDetails {
     connectionId: string;
     serverId: string;
@@ -39,6 +40,7 @@ export interface AuthorizationInitiatedDetails {
 /**
  * Details for OAuth authorization completed event
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthorizationCompletedDetails {
     connectionId: string;
     issuerUrl: string;
@@ -50,6 +52,7 @@ export interface AuthorizationCompletedDetails {
 /**
  * Details for OAuth authorization failed event
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthorizationFailedDetails {
     connectionId: string;
     issuerUrl?: string;
@@ -61,6 +64,7 @@ export interface AuthorizationFailedDetails {
 /**
  * Details for OAuth token refresh event
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TokenRefreshDetails {
     connectionId: string;
     issuerUrl: string;
@@ -71,6 +75,7 @@ export interface TokenRefreshDetails {
 /**
  * Details for OAuth token refresh failed event
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TokenRefreshFailedDetails {
     connectionId: string;
     issuerUrl: string;
@@ -81,6 +86,7 @@ export interface TokenRefreshFailedDetails {
 /**
  * Details for OAuth credentials revoked event
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialsRevokedDetails {
     connectionId: string;
     reason?: string;

@@ -55,6 +55,7 @@ export function IsComponentArtifactDescriptor(
 
 export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactSelectionAnchor {
   domain: ArtifactSelectionDomain;
   heading?: string;
@@ -67,6 +68,7 @@ export interface ArtifactSelectionAnchor {
   elementId?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactSelectionDelta {
   instanceId: string;
   artifactId: string;

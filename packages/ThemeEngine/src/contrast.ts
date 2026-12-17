@@ -13,6 +13,7 @@ export const AA_TEXT = 4.5;
 export const AA_LARGE = 3;
 
 /** One evaluated contrast pair. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ContrastCheck {
   /** Human-readable pair name, e.g. "text-on-primary (hover)". */
   name: string;
@@ -33,6 +34,7 @@ export interface ContrastCheck {
 }
 
 /** Full report across both user modes. `passes` is true only if every pair passes. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ContrastReport {
   light: ContrastCheck[];
   dark: ContrastCheck[];
@@ -40,6 +42,7 @@ export interface ContrastReport {
 }
 
 /** A pair to evaluate; `clamp` names which side to move if it fails. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PairSpec {
   name: string;
   fg: string;

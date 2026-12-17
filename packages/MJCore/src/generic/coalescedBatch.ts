@@ -4,6 +4,7 @@ import { LogWarning } from './logging';
  * One caller waiting on a coalesced batch: the promise it is awaiting, settled with only its own
  * result or its own error.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CoalescedCaller<TResult> {
     resolve: (result: TResult) => void;
     reject: (error: unknown) => void;

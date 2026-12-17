@@ -27,13 +27,13 @@ export interface SourceConfigurationLayers {
 }
 
 /** The layers in precedence order. */
-function Ordered(layers: SourceConfigurationLayers): Readonly<Record<string, unknown>>[] {
+function ordered(layers: SourceConfigurationLayers): Readonly<Record<string, unknown>>[] {
     return [layers.Run, layers.Source, layers.Settings, layers.Type].filter((l): l is Readonly<Record<string, unknown>> => !!l);
 }
 
 /** The value at `path` (e.g. `['Website', 'UserAgent']`) in the first layer that sets it, else undefined. */
 export function ConfiguredPath(layers: SourceConfigurationLayers, path: readonly string[]): unknown {
-    for (const layer of Ordered(layers)) {
+    for (const layer of ordered(layers)) {
         let value: unknown = layer;
         for (const key of path) {
             value = IsPlainObject(value) && Object.hasOwn(value as object, key) ? (value as Record<string, unknown>)[key] : undefined;
@@ -57,7 +57,7 @@ export function WebsiteValue(layers: SourceConfigurationLayers, key: string): un
 
 /** The `Website` settings across the layers, as one object: each key from the first layer that sets it. */
 export function MergedWebsiteConfiguration(layers: SourceConfigurationLayers): Record<string, unknown> {
-    const keys = new Set(Ordered(layers).flatMap((layer) => (IsPlainObject(layer.Website) ? Object.keys(layer.Website as object) : [])));
+    const keys = new Set(ordered(layers).flatMap((layer) => (IsPlainObject(layer.Website) ? Object.keys(layer.Website as object) : [])));
     return Object.fromEntries([...keys].map((key) => [key, WebsiteValue(layers, key)]).filter(([, value]) => value !== undefined));
 }
 

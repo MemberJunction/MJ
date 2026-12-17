@@ -29,7 +29,7 @@ interface SubAgentOutputChange {
 }
 
 /** True when a dotted path names a prototype key in any segment (`[]` suffix ignored). */
-function HasUnsafeSegment(pathParts: string[]): boolean {
+function hasUnsafeSegment(pathParts: string[]): boolean {
     return pathParts.some((p) => IsUnsafeObjectKey(p.endsWith('[]') ? p.slice(0, -2) : p));
 }
 
@@ -37,7 +37,7 @@ function HasUnsafeSegment(pathParts: string[]): boolean {
  * True when a path read from a payload names a prototype key in any segment. A segment's
  * `[n]` index is ignored, since `name[0]` reads the property `name`.
  */
-function IsUnsafeSourcePath(path: string): boolean {
+function isUnsafeSourcePath(path: string): boolean {
     return path.split('.').some((part) => {
         const bracket = part.indexOf('[');
         return IsUnsafeObjectKey(bracket >= 0 ? part.slice(0, bracket) : part);
@@ -76,17 +76,17 @@ export function BuildSubAgentOutputChangeRequest<P>(
                 LogError(`SubAgentOutputMapping entry '${subAgentPath}' skipped: ${parsed.Error}`);
                 continue;
             }
-            if (subAgentPath !== '*' && IsUnsafeSourcePath(subAgentPath)) {
+            if (subAgentPath !== '*' && isUnsafeSourcePath(subAgentPath)) {
                 LogError(`SubAgentOutputMapping entry '${subAgentPath}' skipped: the path names a prototype key`);
                 continue;
             }
             const value = subAgentPath === '*' ? subAgentResult : getPath(subAgentResult, subAgentPath);
             if (value !== undefined) {
-                AddMappedOutput(change, parsed.Target, value, parentPayload);
+                addMappedOutput(change, parsed.Target, value, parentPayload);
             }
         }
 
-        return ToPayloadChangeRequest<P>(change);
+        return toPayloadChangeRequest<P>(change);
     } catch (error: unknown) {
         LogError(`Failed to parse SubAgentOutputMapping: ${error instanceof Error ? error.message : String(error)}`);
         return null;
@@ -94,18 +94,18 @@ export function BuildSubAgentOutputChangeRequest<P>(
 }
 
 /** Files one mapped value into the bucket its target's merge mode calls for. */
-function AddMappedOutput(
+function addMappedOutput(
     change: SubAgentOutputChange,
     target: ResolvedSubAgentOutputTarget,
     value: unknown,
     parentPayload: Record<string, unknown>
 ): void {
     if (target.To === '*') {
-        AddRootOutput(change, target.Merge, value, parentPayload);
+        addRootOutput(change, target.Merge, value, parentPayload);
         return;
     }
     const pathParts = target.To.split('.');
-    if (HasUnsafeSegment(pathParts)) {
+    if (hasUnsafeSegment(pathParts)) {
         return;
     }
     if (target.Merge === 'replace') {
@@ -117,11 +117,11 @@ function AddMappedOutput(
     // newElements appends to a list the parent already has; updateElements would merge into its
     // first item.
     const appends = pathParts[pathParts.length - 1].endsWith('[]');
-    SetNestedValue(appends ? change.New : change.Update, pathParts, value, true);
+    setNestedValue(appends ? change.New : change.Update, pathParts, value, true);
 }
 
 /** Applies an object result at the parent payload's root, by merge or by replacement. */
-function AddRootOutput(
+function addRootOutput(
     change: SubAgentOutputChange,
     merge: SubAgentOutputMergeMode,
     value: unknown,
@@ -151,7 +151,7 @@ function AddRootOutput(
  * `appendSuffix`, a `[]` suffix on an intermediate segment is ignored and one on the last segment
  * appends to a list (`SetMappedValue`); without it the path is used as written.
  */
-function SetNestedValue(target: Record<string, unknown>, pathParts: string[], value: unknown, appendSuffix: boolean): void {
+function setNestedValue(target: Record<string, unknown>, pathParts: string[], value: unknown, appendSuffix: boolean): void {
     let current = target;
     for (let i = 0; i < pathParts.length - 1; i++) {
         const part = pathParts[i];
@@ -170,7 +170,7 @@ function SetNestedValue(target: Record<string, unknown>, pathParts: string[], va
 }
 
 /** The change request for the filled buckets, or null when no entry mapped anything. */
-function ToPayloadChangeRequest<P>(change: SubAgentOutputChange): AgentPayloadChangeRequest<P> | null {
+function toPayloadChangeRequest<P>(change: SubAgentOutputChange): AgentPayloadChangeRequest<P> | null {
     const request: AgentPayloadChangeRequest<P> = {};
     if (Object.keys(change.Update).length > 0) request.updateElements = change.Update as Partial<P>;
     if (Object.keys(change.New).length > 0) request.newElements = change.New as Partial<P>;
@@ -198,17 +198,17 @@ export function BuildSubAgentInputPayload(
 
         for (const [parentPath, subAgentPath] of Object.entries(mapping)) {
             if (parentPath === '*' && subAgentPath === '*') {
-                CopyRootInput(subAgentPayload, parentPayload);
+                copyRootInput(subAgentPayload, parentPayload);
                 continue;
             }
-            if (parentPath !== '*' && IsUnsafeSourcePath(parentPath)) {
+            if (parentPath !== '*' && isUnsafeSourcePath(parentPath)) {
                 LogError(`SubAgentInputMapping entry '${parentPath}' skipped: the path names a prototype key`);
                 continue;
             }
             const value = parentPath === '*' ? parentPayload : getPath(parentPayload, parentPath);
             const pathParts = subAgentPath.split('.');
-            if (value !== undefined && !HasUnsafeSegment(pathParts)) {
-                SetNestedValue(subAgentPayload, pathParts, value, false);
+            if (value !== undefined && !hasUnsafeSegment(pathParts)) {
+                setNestedValue(subAgentPayload, pathParts, value, false);
             }
         }
 
@@ -220,7 +220,7 @@ export function BuildSubAgentInputPayload(
 }
 
 /** Copies every top-level key of the parent payload into the sub-agent's starting payload. */
-function CopyRootInput(subAgentPayload: Record<string, unknown>, parentPayload: unknown): void {
+function copyRootInput(subAgentPayload: Record<string, unknown>, parentPayload: unknown): void {
     if (!IsPlainObject(parentPayload)) {
         LogError(`SubAgentInputMapping entry '*' -> '*' skipped: the parent payload is not an object`);
         return;

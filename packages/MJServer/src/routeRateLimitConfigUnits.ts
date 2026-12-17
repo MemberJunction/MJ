@@ -4,6 +4,7 @@
  */
 
 /** One route group's limiter settings. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RouteRateLimitSettings {
     /** When false, no limiter is mounted for the route group. */
     enabled: boolean;

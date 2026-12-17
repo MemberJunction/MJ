@@ -5,6 +5,7 @@ import { HttpError, HttpPost, IsHttpError } from "@memberjunction/network-utils"
 import { GetApiIntegrationsConfig } from "../../config";
 
 /** One result from Tavily's /search endpoint. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TavilySearchResultItem {
     title: string;
     url: string;

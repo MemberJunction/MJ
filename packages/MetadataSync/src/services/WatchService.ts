@@ -21,12 +21,14 @@ import { configManager } from '../lib/config-manager';
 import { JsonWriteHelper } from '../lib/json-write-helper';
 import type { SqlLoggingSession } from '@memberjunction/generic-database-provider';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WatchOptions {
   dir?: string;
   debounceMs?: number;
   ignorePatterns?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WatchCallbacks {
   onFileAdd?: (filePath: string, entityDir: string, entityConfig: any) => void;
   onFileChange?: (filePath: string, entityDir: string, entityConfig: any) => void;
@@ -39,6 +41,7 @@ export interface WatchCallbacks {
   onRecordSaved?: (entity: BaseEntity, isNew: boolean, entityConfig: any) => void;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WatchResult {
   watchers: FSWatcher[];
   stop: () => Promise<void>;

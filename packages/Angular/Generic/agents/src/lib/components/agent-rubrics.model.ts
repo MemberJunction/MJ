@@ -13,6 +13,7 @@ export interface AgentRubricLink {
     EvaluatorConfig?: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRubricDraft {
     purpose: 'Evaluation' | 'ProductionSampling' | 'SelfCheck';
     sampleRate: number | null;

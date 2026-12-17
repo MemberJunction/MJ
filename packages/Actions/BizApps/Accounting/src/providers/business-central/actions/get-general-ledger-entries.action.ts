@@ -7,6 +7,7 @@ import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../consta
 /**
  * Interface for a General Ledger Entry from Business Central
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCGeneralLedgerEntry {
     id: string;
     entryNumber: number;
@@ -25,6 +26,7 @@ export interface BCGeneralLedgerEntry {
     dimensionSetLines?: BCDimensionSetLine[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCDimensionSetLine {
     id: string;
     code: string;

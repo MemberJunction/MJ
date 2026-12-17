@@ -1,6 +1,7 @@
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { EvidenceSatisfied, RubricScoring, type RubricAnswer, type RubricScoreResult, type RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SupersedeTarget {
     status: string;
     subjectEntityId: string;
@@ -37,6 +38,7 @@ export class RubricEvaluationError extends Error {
     }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluationScoreInput {
     criterionId: string;
     scaleLevelId?: string | null;
@@ -49,6 +51,7 @@ export interface EvaluationScoreInput {
     isComputed?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubmitEvaluationInput {
     version: RubricVersionSnapshot;
     /** Published, or Retired only when this evaluation supersedes one pinned to this same version. */
@@ -60,6 +63,7 @@ export interface SubmitEvaluationInput {
     passThresholdOverride?: number | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PersistedScore {
     criterionId: string;
     normalizedScore: number | null;
@@ -71,6 +75,7 @@ export interface PersistedScore {
     confidence: number | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PersistedEvaluation {
     normalizedScore: number | null;
     completeness: number | null;

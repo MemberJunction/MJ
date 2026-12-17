@@ -446,6 +446,7 @@ export interface CollaborationRoom {
 /**
  * JSON payload sent inside a {@link YJS_MESSAGE_PERMISSION_STATUS} frame (`type = 3`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CollaborationPermissionStatusFrame {
     canRead: boolean;
     canEdit: boolean;
@@ -457,6 +458,7 @@ export interface CollaborationPermissionStatusFrame {
 /**
  * JSON payload sent inside a {@link YJS_MESSAGE_CONTROL} frame (`type = 2`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CollaborationControlFrame {
     action: 'save-version' | 'version-saved' | 'readonly-rejected' | 'room-reset' | 'merge-conflict';
     versionId?: string;

@@ -452,6 +452,7 @@ function assertReadableRLSCatalog(
  * Configuration options for batch SQL execution.
  * Shared between GenericDatabaseProvider and platform-specific providers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExecuteSQLBatchOptions {
     /** Optional description for this batch operation */
     description?: string;
@@ -556,6 +557,7 @@ export class DoomedTransactionError extends Error {
  * Summary of a bound SQL parameter (name, runtime type, byte length, and value only when safe).
  * Mutation parameters omit values by default so customer field writes are not captured.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlParameterSummary {
     name: string;
     type: string;
@@ -566,6 +568,7 @@ export interface SqlParameterSummary {
 /**
  * Structured observation emitted for each executed SQL statement or batch.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlObservation {
     ts: number;
     durationMs: number;
@@ -587,6 +590,7 @@ export interface SqlObservation {
 /**
  * Observer callback for SQL statement executions across SQL Server and PostgreSQL providers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ISqlObserver {
     onSqlExecuted(observation: SqlObservation): void;
 }

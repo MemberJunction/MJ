@@ -29,6 +29,7 @@ import { CountStorageAccountGrants, DescribeStorageAccountAccess, DescribeUnedit
 
 export type StorageAdminTab = 'accounts' | 'providers';
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StorageAccountRow {
   account: MJFileStorageAccountEntity;
   provider?: MJFileStorageProviderEntity;

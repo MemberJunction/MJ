@@ -38,7 +38,7 @@ export interface PublishOrderLocker {
                              executor: WorkQueueTransactionalExecutor): Promise<void>;
 }
 
-function IsPublishOrderLocker(driver: ITransportDriver): driver is ITransportDriver & PublishOrderLocker {
+function isPublishOrderLocker(driver: ITransportDriver): driver is ITransportDriver & PublishOrderLocker {
     return 'AcquirePublishOrderLocks' in driver && typeof driver.AcquirePublishOrderLocks === 'function';
 }
 
@@ -77,14 +77,14 @@ export class WorkQueuePublishCoordinator {
         try {
             resolved = this.deps.ResolveTopic(topicName);
         } catch (error) {
-            return RejectAll(requests, { Code: 'TransportUnavailable', Message: ErrorText(error), Retryable: true });
+            return rejectAll(requests, { Code: 'TransportUnavailable', Message: ErrorText(error), Retryable: true });
         }
         if (!resolved) {
-            return RejectAll(requests, { Code: 'TopicNotFound', Message: `Topic '${topicName}' does not exist`, Retryable: false });
+            return rejectAll(requests, { Code: 'TopicNotFound', Message: `Topic '${topicName}' does not exist`, Retryable: false });
         }
-        const topicError = TopicRejection(resolved, options.External);
+        const topicError = topicRejection(resolved, options.External);
         if (topicError) {
-            return RejectAll(requests, topicError);
+            return rejectAll(requests, topicError);
         }
         const results: PublishResult[] = new Array<PublishResult>(requests.length);
         const prepared = this.prepare(resolved, requests, results);
@@ -139,7 +139,7 @@ export class WorkQueuePublishCoordinator {
             return;
         }
         if (resolved.Transport.DriverClass === DATABASE_DRIVER_CLASS) {
-            if (options.CallerExecutor && IsPublishOrderLocker(driver)) {
+            if (options.CallerExecutor && isPublishOrderLocker(driver)) {
                 // One caller transaction for the whole batch: every lock first, in sorted key order (03 §7).
                 await driver.AcquirePublishOrderLocks(resolved.Binding, prepared.map(p => p.Message), resolved.Subscriptions, options.CallerExecutor);
             }
@@ -157,7 +157,7 @@ export class WorkQueuePublishCoordinator {
         const work = () => RunInWorkQueueTransaction(this.deps.Executor, async tx => {
             const ledger = this.deps.CreateLedger(tx);
             if (item.DedupKey) {
-                const refusal = ReservationRefusal(await ledger.Reserve(resolved.Topic.ID, item.DedupKey, messageID), messageID, item.DedupKey);
+                const refusal = reservationRefusal(await ledger.Reserve(resolved.Topic.ID, item.DedupKey, messageID), messageID, item.DedupKey);
                 if (refusal) {
                     return { Commit: false, Value: refusal };
                 }
@@ -225,7 +225,7 @@ export class WorkQueuePublishCoordinator {
             }
             try {
                 const reservation = await ledger.Reserve(resolved.Topic.ID, item.DedupKey, item.Message.MessageID);
-                const refusal = ReservationRefusal(reservation, item.Message.MessageID, item.DedupKey);
+                const refusal = reservationRefusal(reservation, item.Message.MessageID, item.DedupKey);
                 if (refusal) {
                     results[item.Index] = refusal;
                 } else {
@@ -255,7 +255,7 @@ export class WorkQueuePublishCoordinator {
 }
 
 /** 03 §2.1 (F1): only a Confirmed row is a duplicate; someone else's unconfirmed reservation is a retryable rejection. */
-function ReservationRefusal(reservation: LedgerReservation, messageID: string, key: string): PublishResult | null {
+function reservationRefusal(reservation: LedgerReservation, messageID: string, key: string): PublishResult | null {
     switch (reservation.Kind) {
         case 'Reserved':
             return null;
@@ -267,11 +267,11 @@ function ReservationRefusal(reservation: LedgerReservation, messageID: string, k
     }
 }
 
-function RejectAll<TPayload extends WorkJson>(requests: PublishRequest<TPayload>[], error: PublishError): PublishResult[] {
+function rejectAll<TPayload extends WorkJson>(requests: PublishRequest<TPayload>[], error: PublishError): PublishResult[] {
     return requests.map(r => ({ MessageID: r.MessageID ?? '', Status: 'Rejected', Error: error }));
 }
 
-function TopicRejection(resolved: ResolvedTopic, external: boolean): PublishError | null {
+function topicRejection(resolved: ResolvedTopic, external: boolean): PublishError | null {
     const { Topic: topic, Transport: transport } = resolved;
     if (topic.Status !== 'Active') {
         return { Code: 'TopicDisabled', Message: `Topic '${topic.Name}' is disabled`, Retryable: false };

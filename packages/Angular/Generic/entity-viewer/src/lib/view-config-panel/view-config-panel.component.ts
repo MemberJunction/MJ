@@ -59,6 +59,7 @@ import { StagedViewPermissionGrant, ViewSharingPanelComponent } from './view-sha
 /**
  * Column configuration for the view (internal use)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnConfig {
   fieldId: string;
   fieldName: string;
@@ -79,6 +80,7 @@ export interface ColumnConfig {
 /**
  * Sort item for multi-column sorting
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SortItem {
   field: string;
   direction: 'asc' | 'desc';
@@ -487,7 +489,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private customTakeoverMount: MountedDynamicHost | null = null;
 
   @ViewChild('typeSettingsHost', { read: ViewContainerRef })
-  protected set TypeSettingsHostRef(vcr: ViewContainerRef | undefined) {
+  protected set typeSettingsHostRef(vcr: ViewContainerRef | undefined) {
     if (this.typeSettingsHostVcr === vcr) {
       return;
     }
@@ -500,7 +502,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   @ViewChild('customTabHost', { read: ViewContainerRef })
-  protected set CustomTabHostRef(vcr: ViewContainerRef | undefined) {
+  protected set customTabHostRef(vcr: ViewContainerRef | undefined) {
     if (this.customTabHostVcr === vcr) {
       return;
     }
@@ -513,7 +515,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   @ViewChild('customTakeoverHost', { read: ViewContainerRef })
-  protected set CustomTakeoverHostRef(vcr: ViewContainerRef | undefined) {
+  protected set customTakeoverHostRef(vcr: ViewContainerRef | undefined) {
     if (this.customTakeoverHostVcr === vcr) {
       return;
     }

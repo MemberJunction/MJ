@@ -51,6 +51,7 @@ export type FileRouting =
   | 'needs-hand-authoring';
 
 /** A classified region detected in the hand-authored portion. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegionFinding {
   kind: MigrationRegionKind;
   /** The matched signature (keyword / pattern) that produced this finding. */
@@ -59,6 +60,7 @@ export interface RegionFinding {
   line: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MigrationSplitResult {
   fileName: string;
   totalLines: number;

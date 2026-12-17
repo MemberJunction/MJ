@@ -1,6 +1,7 @@
 /**
  * Result from agent similarity matching
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentMatchResult {
     /**
      * The agent's unique ID
@@ -60,6 +61,7 @@ export interface AgentMatchResult {
 /**
  * Metadata about an agent for embedding purposes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEmbeddingMetadata {
     id: string;
     name: string;

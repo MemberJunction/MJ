@@ -18,6 +18,7 @@ import { MJGlobal } from '@memberjunction/global';
 import { BaseWidgetChannel, type WidgetChannelContext, type WidgetChannelToolDefinition } from './base-widget-channel.js';
 
 /** Result of routing a tool call through the host. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChannelToolRouteResult {
     /** Whether a channel owned (and applied) the tool. When false, the caller relays it to the server. */
     handled: boolean;

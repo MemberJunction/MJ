@@ -106,6 +106,7 @@ export interface ExposedRemoteOperationToolDescriptor {
  * it to `Authorize` and `InternalExecute`) when a Remote Operation runs in-process on the server.
  * It carries everything a server implementation needs without coupling the operation to any transport.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RemoteOpServerContext {
     /** The provider that owns this execution (use this for data access — never `new Metadata()`). */
     provider: IMetadataProvider;
@@ -380,6 +381,7 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
      * @param _context - The full server execution context (provider, user, progress emitter, handle, origin, IP).
      * @returns The typed output payload.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected InternalExecute(_input: TInput, _provider: IMetadataProvider, _user: UserInfo, _context: RemoteOpServerContext): Promise<TOutput> {
         throw new Error(
             `Remote operation '${this.OperationKey}' has no server implementation. ` +
@@ -397,6 +399,7 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
      * @param _context - Optional server execution context (always supplied by {@link ExecuteServer}).
      * @returns True if the operation may proceed.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Authorize(_input: TInput, _user: UserInfo, _context?: RemoteOpServerContext): Promise<boolean> {
         return true;
     }

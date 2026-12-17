@@ -114,6 +114,7 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
      * `ComputeBasisHash` counts, not the record-content fallback.
      * @param params - The batch check's parameters (`SkipUnchanged` off, strategy `Checksum`).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RefreshDecisions(params: CheckBatchWatermarksParams): Promise<Map<string, WatermarkDecision>> {
         const processor = params.Processor;
         if (!CanComputeBasisHash(processor)) {
@@ -133,6 +134,7 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
      * A "process, nothing to refresh" decision for every record.
      * @param records - The batch's records.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ProcessAll(records: RecordRef[]): Map<string, WatermarkDecision> {
         return new Map(records.map((r): [string, WatermarkDecision] => [r.RecordID, { ShouldSkip: false }]));
     }
@@ -141,6 +143,7 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
      * The context the processor gets for the batch check, built from the parameters.
      * @param params - The batch check's parameters.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ProcessorContextOf(params: CheckBatchWatermarksParams): RecordProcessorContext {
         return {
             ContextUser: params.ContextUser,

@@ -9,6 +9,7 @@ import { EscapeHtml } from '../helpers/escape.js';
  * `MarkdownService.RenderMath` in ng-markdown), and a native renderer can read
  * {@link text} directly or show it as-is.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MathToken extends Tokens.Generic {
   /** `mathBlock` for a block on its own lines, `math` for a span inside a paragraph. */
   type: 'math' | 'mathBlock';
@@ -25,6 +26,7 @@ export interface MathToken extends Tokens.Generic {
  * `text` is the markup with namespace prefixes removed (`<mml:mi>` becomes `<mi>`): the HTML parser
  * only recognizes unprefixed MathML and treats `<mml:math>` as an unknown element.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MathMLToken extends Tokens.Generic {
   /** `mathmlBlock` for an element on its own lines, `mathml` for one inside a paragraph. */
   type: 'mathml' | 'mathmlBlock';

@@ -79,6 +79,7 @@ export function toPcmArrayBuffer(data: Uint8Array | ArrayBuffer): ArrayBuffer {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One raw per-participant audio frame the native addon surfaces (inbound hearing + diarization). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeAudioFrame {
     /** Raw PCM bytes for this frame (`Uint8Array` view or standalone `ArrayBuffer`). */
     data: Uint8Array | ArrayBuffer;
@@ -91,6 +92,7 @@ export interface NativeAudioFrame {
 }
 
 /** One participant as the native addon reports it. Mapped onto {@link TeamsParticipant}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeParticipant {
     /** The native participant id. */
     participantId: string | number;
@@ -103,6 +105,7 @@ export interface NativeParticipant {
 }
 
 /** The arguments the native addon's `join()` accepts. Mirrors {@link TeamsJoinArgs} plus raw-audio opts. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeJoinArgs {
     /** The Teams meeting join URL (the `https://teams.microsoft.com/l/meetup-join/...` link). */
     joinUrl: string;
@@ -121,6 +124,7 @@ export interface NativeJoinArgs {
 }
 
 /** What the native addon's `join()` resolves to. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeJoinResult {
     /** The bot's own participant id in the joined meeting. */
     botParticipantId: string | number;
@@ -133,6 +137,7 @@ export interface NativeJoinResult {
  * but in the addon's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native Teams real-time-media addon.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetingClient {
     /** Joins the meeting (async — the native join handshake is network-bound). */
     join(args: NativeJoinArgs): Promise<NativeJoinResult>;
@@ -159,6 +164,7 @@ export interface NativeMeetingClient {
 }
 
 /** The native addon module surface — a factory that constructs a {@link NativeMeetingClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetingModule {
     /**
      * Constructs a native meeting client from resolved options (credentials already resolved upstream).

@@ -19,6 +19,7 @@ export type PipeValue = null | boolean | number | string | PipeValue[] | { [key:
 export type PipelineProviderKind = 'Action' | 'ArtifactTool' | 'Transform';
 
 /** Pointer from a step back to its underlying log (polymorphic by substrate). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineStepLogRef {
     providerKind: PipelineProviderKind;
     /** ActionExecutionLog row ID for Action steps; undefined otherwise. */
@@ -28,6 +29,7 @@ export interface PipelineStepLogRef {
 }
 
 /** Result of invoking a single capability stage. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineStepResult {
     output: PipeValue;
     success: boolean;
@@ -49,6 +51,7 @@ export interface PipelineInvocable {
 }
 
 /** A pure operator — value in, value out. May throw (executor catches and reports the stage). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineOperator {
     readonly name: string;
     readonly description: string;
@@ -91,6 +94,7 @@ export interface PipelineStage {
 }
 
 /** Per-stage record emitted by the executor; persisted in the pipeline `Tool` run-step's `OutputData`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineStepRecord {
     index: number;
     toolName: string;
@@ -106,6 +110,7 @@ export interface PipelineStepRecord {
 }
 
 /** Outcome of executing a whole pipeline. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineExecutionResult {
     success: boolean;
     /** The final stage's value — the ONLY thing returned to the LLM. Null when the pipeline failed. */

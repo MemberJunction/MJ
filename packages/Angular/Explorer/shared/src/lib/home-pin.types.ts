@@ -47,6 +47,7 @@ export interface HomeAppPinnedItem {
  * Configuration shape for pins with ResourceType === 'Actions'.
  * Stored inside HomeAppPinnedItem.Configuration as a plain object.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionPinConfiguration {
   /** ID of the MJ Action to execute */
   actionId: string;

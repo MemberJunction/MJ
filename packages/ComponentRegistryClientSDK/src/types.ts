@@ -3,6 +3,7 @@ import { ComponentSpec } from '@memberjunction/interactive-component-types';
 /**
  * Configuration for the Component Registry Client
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentRegistryClientConfig {
   /**
    * Base URL of the Component Registry Server
@@ -33,6 +34,7 @@ export interface ComponentRegistryClientConfig {
 /**
  * Retry policy configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RetryPolicy {
   /**
    * Maximum number of retry attempts
@@ -58,6 +60,7 @@ export interface RetryPolicy {
 /**
  * Parameters for getting a component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GetComponentParams {
   /**
    * Registry identifier
@@ -93,6 +96,7 @@ export interface GetComponentParams {
 /**
  * Component response with hash and caching support
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentResponse {
   /**
    * Component ID
@@ -138,6 +142,7 @@ export interface ComponentResponse {
 /**
  * Parameters for searching components
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchComponentsParams {
   /**
    * Optional registry filter
@@ -188,6 +193,7 @@ export interface SearchComponentsParams {
 /**
  * Search result containing components and metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentSearchResult {
   /**
    * Array of matching components
@@ -213,6 +219,7 @@ export interface ComponentSearchResult {
 /**
  * Resolved version information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedVersion {
   /**
    * The resolved version number
@@ -233,6 +240,7 @@ export interface ResolvedVersion {
 /**
  * Registry information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegistryInfo {
   /**
    * Registry identifier
@@ -273,6 +281,7 @@ export interface RegistryInfo {
 /**
  * Namespace information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Namespace {
   /**
    * Namespace path
@@ -303,6 +312,7 @@ export interface Namespace {
 /**
  * Dependency tree structure
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyTree {
   /**
    * Component identifier
@@ -375,6 +385,7 @@ export class RegistryError extends Error {
 /**
  * Parameters for component feedback submission
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentFeedbackParams {
   /**
    * Name of the component
@@ -440,6 +451,7 @@ export interface ComponentFeedbackParams {
 /**
  * Response from feedback submission
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentFeedbackResponse {
   /**
    * Whether the feedback was successfully submitted

@@ -145,6 +145,7 @@ export interface MCPToolDefinition {
 /**
  * Tool annotations from MCP spec
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPToolAnnotations {
     /** Display name for the tool */
     title?: string;
@@ -199,6 +200,7 @@ export interface MCPConnectionPermission {
 /**
  * Credential data for MCP authentication
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPCredentialData {
     /** API key for Bearer/APIKey/Custom auth */
     apiKey?: string;
@@ -219,6 +221,7 @@ export interface MCPCredentialData {
 /**
  * Options for calling an MCP tool
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPCallToolOptions {
     /** Tool input parameters */
     arguments: Record<string, unknown>;
@@ -233,6 +236,7 @@ export interface MCPCallToolOptions {
 /**
  * Progress information during tool execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPProgressInfo {
     /** Progress value (0-100) */
     progress?: number;
@@ -245,6 +249,7 @@ export interface MCPProgressInfo {
 /**
  * Result from calling an MCP tool
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPToolCallResult {
     /** Whether the call succeeded */
     success: boolean;
@@ -265,6 +270,7 @@ export interface MCPToolCallResult {
 /**
  * Content block returned by an MCP tool
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPContentBlock {
     /** Content type */
     type: 'text' | 'image' | 'audio' | 'resource';
@@ -281,6 +287,7 @@ export interface MCPContentBlock {
 /**
  * Result from listing tools
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPListToolsResult {
     /** Whether the list succeeded */
     success: boolean;
@@ -293,6 +300,7 @@ export interface MCPListToolsResult {
 /**
  * Tool information returned from list
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPToolInfo {
     /** Tool name */
     name: string;
@@ -309,6 +317,7 @@ export interface MCPToolInfo {
 /**
  * Result from syncing tools
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPSyncToolsResult {
     /** Whether the sync succeeded */
     success: boolean;
@@ -349,6 +358,7 @@ export interface MCPSyncActionsResult {
 /**
  * Result from testing a connection
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPTestConnectionResult {
     /** Whether the test passed */
     success: boolean;
@@ -367,6 +377,7 @@ export interface MCPTestConnectionResult {
 /**
  * Server capabilities from MCP handshake
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPServerCapabilities {
     /** Supports logging */
     logging?: boolean;
@@ -390,6 +401,7 @@ export interface MCPServerCapabilities {
 /**
  * Active client connection state
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPActiveConnection {
     /** Connection ID */
     connectionId: string;
@@ -412,6 +424,7 @@ export interface MCPActiveConnection {
 /**
  * Rate limit configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RateLimitConfig {
     /** Maximum requests per minute */
     perMinute?: number;
@@ -422,6 +435,7 @@ export interface RateLimitConfig {
 /**
  * Rate limit state for tracking
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RateLimitState {
     /** Timestamps of requests in current minute window */
     minuteRequests: number[];
@@ -432,6 +446,7 @@ export interface RateLimitState {
 /**
  * Queued request waiting for rate limit
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueuedRequest {
     /** Unique request ID */
     id: string;
@@ -448,6 +463,7 @@ export interface QueuedRequest {
 /**
  * Execution log entry for tool calls
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPExecutionLogEntry {
     /** Connection ID */
     connectionId: string;
@@ -478,6 +494,7 @@ export interface MCPExecutionLogEntry {
 /**
  * Logging configuration for a connection
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPLoggingConfig {
     /** Log all tool calls */
     logToolCalls: boolean;
@@ -492,6 +509,7 @@ export interface MCPLoggingConfig {
 /**
  * Options for MCPClientManager methods
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPClientOptions {
     /** User context for permissions and logging */
     contextUser: UserInfo;
@@ -507,6 +525,7 @@ export interface MCPClientOptions {
 /**
  * Options for connecting to an MCP server
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPConnectOptions extends MCPClientOptions {
     /** Force reconnect even if already connected */
     forceReconnect?: boolean;
@@ -517,6 +536,7 @@ export interface MCPConnectOptions extends MCPClientOptions {
 /**
  * Options for disconnecting from an MCP server
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPDisconnectOptions extends MCPClientOptions {
     /** Force disconnect even if operations pending */
     force?: boolean;
@@ -541,6 +561,7 @@ export type MCPClientEventType =
 /**
  * Event data for MCPClientManager events
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPClientEvent {
     /** Event type */
     type: MCPClientEventType;

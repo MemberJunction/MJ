@@ -5,6 +5,7 @@ import { Subject, BehaviorSubject } from 'rxjs';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { BaseNavigationComponent } from '@memberjunction/ng-shared';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SettingsTab {
   id: string;
   label: string;
@@ -16,12 +17,14 @@ export interface SettingsTab {
   description?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SettingsComponentState {
   activeTab: string;
   searchTerm: string;
   expandedSections: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchableItem {
   id: string;
   tabId: string;

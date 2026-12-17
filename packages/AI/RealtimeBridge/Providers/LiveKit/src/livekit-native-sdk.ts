@@ -62,6 +62,7 @@ import {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One subscribed per-participant audio frame the native room client surfaces (inbound hearing + diarization). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeRoomAudioFrame {
     /** Raw PCM bytes for this frame (`Uint8Array` view or standalone `ArrayBuffer`). */
     data: Uint8Array | ArrayBuffer;
@@ -175,6 +176,7 @@ export interface NativeRoomVideoOptions {
 }
 
 /** One participant as the native room client reports it. Mapped onto {@link LiveKitParticipant}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeRoomParticipant {
     /** The native participant identity (stable, application-assigned). */
     identity: string;
@@ -187,6 +189,7 @@ export interface NativeRoomParticipant {
 }
 
 /** The arguments the native room client's `connect()` accepts. Mirrors {@link LiveKitConnectArgs}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeConnectArgs {
     /** The LiveKit room server ws URL (e.g. `wss://livekit.myorg.com`). Resolved upstream. */
     url: string;
@@ -197,6 +200,7 @@ export interface NativeConnectArgs {
 }
 
 /** What the native room client's `connect()` resolves to. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeConnectResult {
     /** The bot's own participant identity in the joined room. */
     localIdentity: string;
@@ -306,6 +310,7 @@ export interface NativeRoomClient {
 }
 
 /** The native room module surface — a factory that constructs a {@link NativeRoomClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeRoomModule {
     /**
      * Constructs a native room client from resolved options (credentials already resolved upstream).

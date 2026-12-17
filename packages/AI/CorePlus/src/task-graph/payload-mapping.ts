@@ -29,6 +29,7 @@
 export type PayloadMapping = Record<string, string>;
 
 /** Everything an input mapping can read from, beyond the literal values in the mapping itself. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type PayloadMappingContext = {
     /** The workflow payload — what `payload.x` resolves against. */
     payload?: unknown;
@@ -51,6 +52,7 @@ export type PayloadMappingContext = {
 };
 
 /** Fields an output mapping can route away from the payload, using a `$`-prefixed target. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MappedSpecialFields = {
     message?: string;
     reasoning?: string;
@@ -58,6 +60,7 @@ export type MappedSpecialFields = {
 };
 
 /** What an output mapping produced. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OutputMappingResult = {
     /** Nested object of payload updates, ready to merge. Empty when the mapping matched nothing. */
     updates: Record<string, unknown>;

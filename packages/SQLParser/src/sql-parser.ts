@@ -53,6 +53,7 @@ export type { CheckedColumnReferences, CheckedSelectColumns } from './legacy/leg
 // ═══════════════════════════════════════════════════
 
 /** Result of Astify — the full parsed representation of MJ SQL */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJAstifyResult {
     /** The node-sql-parser AST of the placeholder-substituted SQL (null if parsing failed) */
     ast: NodeSqlParser.AST | NodeSqlParser.AST[] | null;
@@ -111,6 +112,7 @@ export interface SQLSelectColumn {
 }
 
 /** Deterministic parameter info extracted from template expressions */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJParameterInfo {
     name: string;
     type: 'string' | 'number' | 'date' | 'boolean' | 'array' | 'unknown';
@@ -134,6 +136,7 @@ export interface SQLParseResult {
 }
 
 /** Options for Parse() and ParseWithTemplatePreprocessing() methods */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SQLParseOptions {
     /** The SQL string to parse */
     sql: string;

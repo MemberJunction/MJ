@@ -134,6 +134,7 @@ export class DecisionFeaturePipelineDriver extends BaseFeaturePipelineDriver {
      * compared by ID. The prompt's name plays no part, so a prompt whose type is LLM is refused here, before
      * the record's state is rendered, whatever it is called.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsDecisionPrompt(prompt: MJAIPromptEntityExtended): boolean {
         const decisionTypeID = this.decisionModelTypeID();
         if (!prompt || !decisionTypeID) {
@@ -151,6 +152,7 @@ export class DecisionFeaturePipelineDriver extends BaseFeaturePipelineDriver {
      * checked against every model it may pick rather than against whichever binding is read first. Those
      * models are the Decision models bound to the prompt or, when none is bound, every active Decision model.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveMaxStateTokens(prompt: MJAIPromptEntityExtended): number | undefined {
         const limits = this.eligibleDecisionModels(prompt)
             .map((model) => AIEngine.Instance.GetEffectiveModelConfiguration(model.ID)?.Decision?.MaxStateTokens)
@@ -188,6 +190,7 @@ export class DecisionFeaturePipelineDriver extends BaseFeaturePipelineDriver {
     }
 
     /** Factory method to create an AIDecisionRunner instance (extension point for unit testing). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateDecisionRunner(): AIDecisionRunner {
         return new AIDecisionRunner();
     }
@@ -245,6 +248,7 @@ export class DecisionFeaturePipelineDriver extends BaseFeaturePipelineDriver {
     }
 
     /** Maps the decision model's answers back to structured output values and per-output confidences. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MapAnswers(
         outputs: DataFeatureOutput[],
         answers: Record<string, DecisionAnswer>

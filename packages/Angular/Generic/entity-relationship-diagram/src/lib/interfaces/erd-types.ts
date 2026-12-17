@@ -6,6 +6,7 @@
 /**
  * Represents a field in an ERD node (entity).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDField {
   /** Unique identifier for the field */
   id: string;
@@ -46,6 +47,7 @@ export interface ERDField {
 /**
  * Represents a possible value for an ERD field (enum values, dropdown options, etc.)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDFieldValue {
   /** Unique identifier for the value */
   id?: string;
@@ -62,6 +64,7 @@ export interface ERDFieldValue {
 /**
  * Represents a node (entity/table) in the ERD.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNode {
   /** Unique identifier for the node */
   id: string;
@@ -84,6 +87,7 @@ export interface ERDNode {
 /**
  * Represents a link (relationship) between two nodes in the ERD.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDLink {
   /** ID of the source node */
   sourceNodeId: string;
@@ -104,6 +108,7 @@ export interface ERDLink {
 /**
  * Configuration options for the ERD diagram.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDConfig {
   /** Width of each node box in pixels */
   nodeWidth?: number;
@@ -143,6 +148,7 @@ export interface ERDConfig {
 /**
  * Color scheme for the ERD diagram.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDColorScheme {
   /** Background color for node rectangles */
   nodeBackground?: string;
@@ -173,6 +179,7 @@ export interface ERDColorScheme {
 /**
  * Filter configuration for the ERD.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDFilter {
   /** Filter by schema name */
   schemaName?: string | null;
@@ -189,6 +196,7 @@ export interface ERDFilter {
 /**
  * Event data for node selection events.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNodeSelectionEvent {
   /** The selected node (null if deselected) */
   node: ERDNode | null;
@@ -201,6 +209,7 @@ export interface ERDNodeSelectionEvent {
 /**
  * Event data for node click events.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNodeClickEvent {
   /** The clicked node */
   node: ERDNode;
@@ -213,6 +222,7 @@ export interface ERDNodeClickEvent {
 /**
  * Event data for node double-click events.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNodeDoubleClickEvent {
   /** The double-clicked node */
   node: ERDNode;
@@ -225,6 +235,7 @@ export interface ERDNodeDoubleClickEvent {
 /**
  * Event data for link click events.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDLinkClickEvent {
   /** The clicked link */
   link: ERDLink;
@@ -241,6 +252,7 @@ export interface ERDLinkClickEvent {
 /**
  * Event data for zoom change events.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDZoomEvent {
   /** Current zoom level */
   zoomLevel: number;
@@ -265,6 +277,7 @@ export interface ERDZoomEvent {
  * erdComponent.setState(savedState);
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDState {
   /** ID of the currently selected node */
   selectedNodeId: string | null;
@@ -294,6 +307,7 @@ export interface ERDState {
  * Event data for node hover events.
  * Emitted when the mouse enters a node.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNodeHoverEvent {
   /** The hovered node */
   node: ERDNode;
@@ -309,6 +323,7 @@ export interface ERDNodeHoverEvent {
  * Event data for link hover events.
  * Emitted when the mouse enters a relationship link.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDLinkHoverEvent {
   /** The hovered link */
   link: ERDLink;
@@ -326,6 +341,7 @@ export interface ERDLinkHoverEvent {
  * Event data for context menu events on nodes.
  * Set `cancel = true` to prevent default browser context menu.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNodeContextMenuEvent {
   /** The right-clicked node */
   node: ERDNode;
@@ -341,6 +357,7 @@ export interface ERDNodeContextMenuEvent {
  * Event data for context menu events on links.
  * Set `cancel = true` to prevent default browser context menu.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDLinkContextMenuEvent {
   /** The right-clicked link */
   link: ERDLink;
@@ -360,6 +377,7 @@ export interface ERDLinkContextMenuEvent {
  * Event data for context menu events on the diagram background.
  * Set `cancel = true` to prevent default browser context menu.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDDiagramContextMenuEvent {
   /** The mouse event */
   mouseEvent: MouseEvent;
@@ -375,6 +393,7 @@ export interface ERDDiagramContextMenuEvent {
  * Event data for node drag events.
  * Set `cancel = true` in dragStart to prevent dragging.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDNodeDragEvent {
   /** The dragged node */
   node: ERDNode;
@@ -400,6 +419,7 @@ export type ERDLayoutAlgorithm = 'schema-grid' | 'force' | 'dagre' | 'horizontal
 /**
  * Dagre-specific layout configuration options.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDDagreConfig {
   /** Direction of the graph layout. Default: 'LR' (left-to-right) */
   rankDir?: 'TB' | 'BT' | 'LR' | 'RL';
@@ -419,6 +439,7 @@ export interface ERDDagreConfig {
  * Extended configuration options for the ERD diagram.
  * All options are optional with sensible defaults.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDConfig {
   // ============================================================================
   // Node Sizing
@@ -546,6 +567,7 @@ export interface ERDConfig {
 /**
  * Information about a relationship for highlighting purposes.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDRelationshipInfo {
   /** The related node */
   node: ERDNode;

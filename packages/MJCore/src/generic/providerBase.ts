@@ -120,6 +120,7 @@ export function MetadataFromSimpleObjectWithoutUser(data: any, md: IMetadataProv
  * resolution + authorization computation the RunQuery TTL cache gate relies on (B45/B46).
  * See the method JSDoc for the full contract.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryCacheAuthorization {
     /** Metadata could resolve the request (by ID, or by name [+ stated category]). */
     resolvable: boolean;

@@ -136,6 +136,7 @@ export interface RecordSetDescriptor {
 /**
  * Parameters for a FeatureAssembly run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeatureAssemblyParams {
   /** Entity whose records are the training/scoring units (e.g. `Members`). */
   targetEntityName: string;
@@ -188,6 +189,7 @@ export interface FeatureAssemblyParams {
 /**
  * The output of a FeatureAssembly run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeatureAssemblyResult {
   /** The assembled RAW feature matrix (columns + row-major values). */
   matrix: MatrixData;

@@ -111,6 +111,7 @@ export class TransactionResolver extends ResolverBase {
      * CRUD mutations enforce (ResolverBase.CreateRecord/UpdateRecord/DeleteRecord), so the
      * transaction path cannot be used to sidestep a key's scope ceiling.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetScopePathForOperation(operationType: TransactionOperationType): string {
         switch (operationType) {
             case TransactionOperationType.Create:
@@ -287,6 +288,7 @@ export class TransactionResolver extends ResolverBase {
      * when the group submits. A conflict found here is recorded on the entity's result and
      * `null` is returned, so the caller refuses the item without submitting the group.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ApplyItemValues(
         item: TransactionItemInputType,
         entity: BaseEntity,
@@ -318,6 +320,7 @@ export class TransactionResolver extends ResolverBase {
     /**
      * An item's `OldValues` with each key mapped back from its GraphQL form to the field's name.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MapOldValues(oldValues: KeyValuePairInput[]): Array<{ Key: string; Value: string | null }> {
         const mapper = new FieldMapper();
         return oldValues.map((kv) => ({ Key: mapper.ReverseMapFieldName(kv.Key), Value: kv.Value ?? null }));
@@ -327,6 +330,7 @@ export class TransactionResolver extends ResolverBase {
      * The entries of a client payload that name a field of the entity. The group path has always
      * ignored any other key, which a single-record update's typed input cannot carry.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected OnlyEntityFieldValues(entityInfo: EntityInfo, values: Record<string, unknown>): Record<string, unknown> {
         const fieldValues: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(values)) {
@@ -342,6 +346,7 @@ export class TransactionResolver extends ResolverBase {
      * the entity as a failed update result carrying the conflicting fields, and returns `true`.
      * Any other error is left for the caller.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordConcurrencyConflict(entity: BaseEntity, err: unknown): boolean {
         if (!(err instanceof GraphQLError) || err.extensions?.code !== 'CONCURRENT_MODIFICATION_CONFLICT') {
             return false;
@@ -364,6 +369,7 @@ export class TransactionResolver extends ResolverBase {
      * Writes the same `SAVE_INCONSISTENCY` error log a single-record update writes, for each item
      * the provider rejected at submit because its row changed after the group loaded it.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LogConcurrencyConflicts(entityObjects: BaseEntity[], user: UserInfo): Promise<void> {
         for (const entity of entityObjects) {
             const conflict = entity.LatestResult?.ConcurrencyConflict;
@@ -386,6 +392,7 @@ export class TransactionResolver extends ResolverBase {
      * nothing on an entity are not affected. A delete payload is not gated: only its primary key
      * is read, and the record is loaded from the database.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssertNetworkInputWritable(group: TransactionInputType, entityObjects: BaseEntity[], user: UserInfo): void {
         for (const [index, item] of group.Items.entries()) {
             if (item.OperationType === TransactionOperationType.Delete) {
@@ -421,6 +428,7 @@ export class TransactionResolver extends ResolverBase {
      *   (`EntityIDFieldName`) whose sibling entity-ID field in the `Use` item's payload matches the
      *   `Define` item's entity.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssertNetworkVariablesLinkNewRecords(group: TransactionInputType, entityObjects: BaseEntity[]): void {
         const variables = group.Variables ?? [];
         const defines = variables.filter((v) => v.Type === TransactionVariableType.Define);
@@ -446,6 +454,7 @@ export class TransactionResolver extends ResolverBase {
      * an item the group creates, and its value is set after the save-time field checks, so they do
      * not see it.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssertNetworkUseFieldsWritable(group: TransactionInputType, entityObjects: BaseEntity[], user: UserInfo): void {
         for (const useVar of (group.Variables ?? []).filter((v) => v.Type === TransactionVariableType.Use)) {
             const entityInfo = entityObjects[useVar.ItemIndex]?.EntityInfo;
@@ -563,6 +572,7 @@ export class TransactionResolver extends ResolverBase {
      * object built for that item and its field name to the entity's own field name, which the group
      * uses to read and write the value.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddNetworkVariables(group: TransactionInputType, entityObjects: BaseEntity[], tg: TransactionGroupBase): void {
         for (const networkVar of group.Variables ?? []) {
             if (networkVar.ItemIndex >= 0 && networkVar.ItemIndex < entityObjects.length) {
@@ -579,6 +589,7 @@ export class TransactionResolver extends ResolverBase {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PrepareReturnValue(
         success: boolean,
         entityObjects: BaseEntity[],

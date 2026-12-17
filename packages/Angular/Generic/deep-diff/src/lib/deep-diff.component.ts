@@ -1,6 +1,7 @@
 import { Component, Input, OnInit, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
 import { DeepDiffer, DeepDiffResult, DiffChangeType, DiffChange } from '@memberjunction/global';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeepDiffItem extends DiffChange {
   level: number;
   isExpanded: boolean;

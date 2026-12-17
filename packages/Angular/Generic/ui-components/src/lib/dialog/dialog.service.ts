@@ -13,6 +13,7 @@ import { Subject, Observable } from 'rxjs';
 /**
  * Result returned when a dialog action button is clicked.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJDialogAction {
   text: string;
   primary?: boolean;
@@ -22,6 +23,7 @@ export interface MJDialogAction {
 /**
  * Options for opening a dialog programmatically.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJDialogSettings {
   /** Dialog title */
   title?: string;

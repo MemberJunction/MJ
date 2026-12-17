@@ -221,6 +221,7 @@ export type { ExecutionBound, FailoverConfiguration } from './BaseModelRunner';
  * ExecutePrompt → executeSinglePrompt / executePromptInParallel without
  * discarding vendor-resolution data that would need to be re-derived.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModelSelectionResult {
   model: MJAIModelEntityExtended | null;
   vendorDriverClass?: string;

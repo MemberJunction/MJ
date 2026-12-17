@@ -130,6 +130,7 @@ export abstract class BaseTelemetrySink {
   /**
    * Protected helper for sending JSON over an HTTP transport and mapping response/exceptions to SinkAckResult.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async PostJson(
     transport: TelemetryHttpTransport,
     url: string,

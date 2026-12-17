@@ -77,6 +77,7 @@ export interface PanelDropEvent {
  * {@link BaseFormContext} from `@memberjunction/ng-base-forms`. This allows
  * BaseFormComponent.formContext to be passed directly to ng-forms components.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormContext {
   /** Current search filter string for highlighting/filtering sections and fields */
   sectionFilter?: string;

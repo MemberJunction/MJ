@@ -30,6 +30,7 @@ export type NowFn = () => number;
 export type SleepFn = (ms: number) => Promise<void>;
 
 /** Construction options for {@link RateLimiter}. All fields optional; sensible defaults applied. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RateLimiterOptions {
     /**
      * Ceiling refill rate in tokens per second — the steady-state target a key ramps back

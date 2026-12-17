@@ -11,6 +11,7 @@ interface TestRunIdRef { id?: string; }
 /**
  * Parameters for running a test
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunTestParams {
     testId: string;
     verbose?: boolean;
@@ -27,6 +28,7 @@ export interface RunTestParams {
 /**
  * Result from running a test
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunTestResult {
     success: boolean;
     errorMessage?: string;
@@ -37,6 +39,7 @@ export interface RunTestResult {
 /**
  * Parameters for running a test suite
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunTestSuiteParams {
     suiteId: string;
     verbose?: boolean;
@@ -69,6 +72,7 @@ export interface RunTestSuiteParams {
 /**
  * Result from running a test suite
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunTestSuiteResult {
     success: boolean;
     errorMessage?: string;
@@ -79,6 +83,7 @@ export interface RunTestSuiteResult {
 /**
  * Test execution progress update
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestExecutionProgress {
     currentStep: string;
     percentage: number;

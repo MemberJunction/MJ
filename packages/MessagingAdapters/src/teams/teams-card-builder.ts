@@ -37,6 +37,7 @@ const ADAPTIVE_CARD_VERSION = '1.4';
 /**
  * Options for building a rich Adaptive Card response.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuildRichCardOptions {
     /** Base URL of MJ Explorer for deep-linking. */
     explorerBaseURL?: string;

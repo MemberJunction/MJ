@@ -34,6 +34,7 @@ export interface WorkspaceJournalEntry {
 }
 
 /** The storage surface the journal needs — `window.localStorage` in a browser. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkspaceJournalStorage {
     getItem(key: string): string | null;
     setItem(key: string, value: string): void;

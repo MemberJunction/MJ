@@ -28,6 +28,7 @@ import { WebExtensionBrowserBridge } from './web-extension-bridge.js';
 /**
  * Strongly-typed Chrome/WebExtension `runtime.MessageSender` subset used for sender verification.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ServiceWorkerMessageSender {
     id?: string;
     url?: string;

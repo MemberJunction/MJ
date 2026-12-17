@@ -7,6 +7,7 @@ export type AzurePropertyValue = string | number | boolean | Date | null | undef
  * Azure Functions Service Bus trigger message shape (v3 / v4 isolated & in-process Node.js).
  * Kept dependency-free so `@memberjunction/work-queue-azure/functions` never requires `@azure/functions`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureFunctionServiceBusMessage {
     body?: unknown;
     messageId?: string;
@@ -23,6 +24,7 @@ export interface AzureFunctionServiceBusMessage {
     deadLetterErrorDescription?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureFunctionLogger {
     info?(...args: unknown[]): void;
     warn?(...args: unknown[]): void;
@@ -30,6 +32,7 @@ export interface AzureFunctionLogger {
 }
 
 /** Optional settlement actions exposed by Azure Functions Service Bus extensions when `autoCompleteMessages` is false. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureFunctionMessageActions {
     completeMessage?(message: AzureFunctionServiceBusMessage): Promise<void>;
     abandonMessage?(message: AzureFunctionServiceBusMessage, propertiesToModify?: Record<string, AzurePropertyValue>): Promise<void>;
@@ -40,6 +43,7 @@ export interface AzureFunctionMessageActions {
     renewMessageLock?(message: AzureFunctionServiceBusMessage): Promise<Date | void>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureFunctionInvocationContext {
     invocationId?: string;
     functionName?: string;
@@ -54,6 +58,7 @@ export interface AzureFunctionInvocationContext {
 }
 
 /** Partial batch failure response compatible with Azure Functions Service Bus `batchItemFailures`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureFunctionBatchResponse {
     batchItemFailures: { itemIdentifier: string }[];
 }

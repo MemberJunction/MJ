@@ -39,6 +39,7 @@ export const REALTIME_MODERATOR_CALIBRATION_KEY: DecisionCalibrationKey = Object
 export const REALTIME_MODERATOR_MIN_PROBABILITY = 0.6;
 
 /** One agent in the room as the decision asks about it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModeratorDecisionAgent {
     /** The agent's name, as the prompt names speakers and the moderator maps them to sessions. */
     readonly name: string;
@@ -51,6 +52,7 @@ export interface ModeratorDecisionAgent {
 }
 
 /** The decision's state: the roster and the recent conversation, as the moderator prompt sees them. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModeratorDecisionState {
     readonly agents: readonly ModeratorDecisionAgent[];
     readonly latestSpeaker: string;

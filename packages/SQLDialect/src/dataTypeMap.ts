@@ -1,6 +1,7 @@
 /**
  * Represents a mapped data type from one database platform to another.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MappedType {
     /** The target platform data type name (e.g., "VARCHAR", "UUID", "BOOLEAN") */
     typeName: string;

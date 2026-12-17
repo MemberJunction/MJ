@@ -9,6 +9,7 @@ import { LogStatus, LogStatusEx } from "./logging";
 /**
  * Options for the @RegisterForStartup decorator
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegisterForStartupOptions {
     /**
      * Loading priority. Lower numbers load first.
@@ -81,6 +82,7 @@ export type IStartupClass = IStartupSink;
 /**
  * Registration information for a startup class
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StartupRegistration {
     /**
      * The constructor function of the registered class
@@ -111,6 +113,7 @@ export interface StartupRegistration {
 /**
  * Result of loading a single startup class
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadResult {
     /**
      * Name of the class that was loaded
@@ -141,6 +144,7 @@ export interface LoadResult {
 /**
  * Result of the LoadAllStartupClasses operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadAllResult {
     /**
      * Whether all required classes loaded successfully (no fatal errors)
@@ -184,6 +188,7 @@ export type StartupMode = 'full' | 'task';
  * Options for StartupManager.Startup(). All fields optional; omitted ⇒ 'full'
  * mode with no filter, i.e. pre-change behavior.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StartupOptions {
     /**
      * Which startup profile to run. Defaults to 'full'.
@@ -237,6 +242,7 @@ export type StartupModeSource = 'env' | 'option' | 'config' | 'default';
  * Result of ResolveStartupMode() — the effective mode plus which precedence
  * level supplied it (for boot logging / diagnostics).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedStartupMode {
     mode: StartupMode;
     source: StartupModeSource;

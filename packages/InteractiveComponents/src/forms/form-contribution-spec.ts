@@ -30,6 +30,7 @@ export const GENERATED_FORM_CONTRIBUTION_SLOTS: readonly FormContributionSlot[] 
  * `MJ: Entity Form Contributions` columns one-to-one, minus scope and precedence
  * (host decisions) and minus identity (`Name` / `ComponentID`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormContributionSpec {
     /**
      * Where on the form the panel sits.
@@ -78,6 +79,7 @@ export interface FormContributionSpec {
 export type FormContributionSectionPosition = 'start' | 'end';
 
 /** A contribution block after normalization, where the slot has been resolved. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NormalizedFormContributionSpec = FormContributionSpec & { slot: FormContributionSlot };
 
 /** True iff the spec commits to the form-panel contract. */

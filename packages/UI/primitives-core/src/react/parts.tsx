@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 
 /** Props shared across plain Web React named layout part wrappers. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PrimitivePartProps {
   children?: ReactNode;
   className?: string;

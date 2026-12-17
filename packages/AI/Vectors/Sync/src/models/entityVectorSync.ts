@@ -490,6 +490,7 @@ export class EntityVectorSyncer extends VectorBase {
    * Skipped when the index declares no width — see {@link ResolveIndexDimensions} for when that
    * is legitimate.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected AssertVectorWidth(
     embeddings: EmbeddingRunResult,
     expectedDimensions: number | undefined,
@@ -534,6 +535,7 @@ export class EntityVectorSyncer extends VectorBase {
    * "index" is a logical pairing and the vectors live in `MJ: Entity Record Documents.VectorJSON`,
    * a JSON column with no fixed width. There is nothing to check against and nothing to refuse.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveIndexDimensions(vectorIndex: MJVectorIndexEntity, vectorDB: VectorDBBase): Promise<number | null> {
     if (!vectorDB.ManagesIndexes) {
       return null;
@@ -609,6 +611,7 @@ export class EntityVectorSyncer extends VectorBase {
    * `embeddingDimensions` is the index's `MJ: Vector Indexes.Dimensions` (undefined for the model's
    * native size).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async EmbedRenderedTexts(
     texts: string[],
     embeddingRunner: AIEmbeddingRunner,
@@ -992,6 +995,7 @@ export class EntityVectorSyncer extends VectorBase {
    * and the entity document's record filter (`Configuration.recordFilter.extraFilter`) when one
    * is set, ANDed together. Undefined when neither applies.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildRecordPageFilter(entity: EntityInfo, params: VectorizeEntityParams, entityDocument: MJEntityDocumentEntity, md: IMetadataProvider): string | undefined {
     const listFilter = params.listID ? this.BuildListFilter(entity, md.ConfigData.MJCoreSchemaName, params.listID) : undefined;
     const combinedInputFilter = CombineExtraFilters(listFilter, params.extraFilter);
@@ -1204,6 +1208,7 @@ export class EntityVectorSyncer extends VectorBase {
    * an unordered list, which is how an index ends up holding vectors of a width it never agreed to.
    * A document that names a different model is reported rather than quietly honoured.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async GetVectorDatabaseAndEmbeddingClassByEntityDocumentID( entityDocumentID: string, createDocumentIfNotFound?: boolean, vectorIndex?: MJVectorIndexEntity ): Promise<VectorEmeddingData> {
     let entityDocument: MJEntityDocumentEntity | null = EntityDocumentCache.Instance.GetDocument(entityDocumentID);
     if (!entityDocument) {
@@ -1285,6 +1290,7 @@ export class EntityVectorSyncer extends VectorBase {
    * index cannot hold — but it is the operator's to fix, and failing the run would strand every
    * tenant whose document and index drifted apart while still embedding correctly.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveEmbeddingModel(entityDocument: MJEntityDocumentEntity, vectorIndex?: MJVectorIndexEntity): MJAIModelEntity {
     if (!vectorIndex?.EmbeddingModelID) {
       return this.GetAIModel(entityDocument.AIModelID);
@@ -1319,6 +1325,7 @@ export class EntityVectorSyncer extends VectorBase {
    * first (if VectorDatabase.CredentialID is set), then falls back to the legacy
    * environment variable AI_VENDOR_API_KEY__<ClassKey>.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveVectorDBAPIKey(vectorDBEntity: MJVectorDatabaseEntity): Promise<string> {
     if (vectorDBEntity.CredentialID) {
       try {
@@ -1464,6 +1471,7 @@ export class EntityVectorSyncer extends VectorBase {
     return vectorIndex;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CreateTemplateForEntityDocument(entityDocument: MJEntityDocumentEntity): Promise<MJTemplateEntity> {
     const templateEntity: MJTemplateEntityExtended = await super.Metadata.GetEntityObject<MJTemplateEntityExtended>('MJ: Templates');
     templateEntity.NewRecord();
@@ -1533,12 +1541,14 @@ export class EntityVectorSyncer extends VectorBase {
     return templateEntity;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildTemplateContent(entityFields: EntityField[]): string {
     return entityFields.map((field: EntityField) => {
       return `{{${field.Name}}}`;
     }).join(' ');
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async GetEntityFieldsForSimilaritySearch(entityID: string): Promise<EntityField[]> {
     //We only want fields that can potentially be the same across records
     //which means things such as IDs, timestamps, etc. are not useful
@@ -1560,6 +1570,7 @@ export class EntityVectorSyncer extends VectorBase {
    * The data one record's template renders. Built by {@link EntityDocumentTemplateDataBuilder}, which
    * duplicate detection renders with too, so the text it queries with matches the text stored here.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async GetTemplateData(entity: EntityInfo, record: Record<string, unknown>, template: MJTemplateEntityExtended, relatedData: TemplateParamData[]): Promise<Record<string, unknown>> {
     return this.templateDataBuilder().BuildTemplateData(entity, record, template, relatedData);
   }
@@ -1577,6 +1588,7 @@ export class EntityVectorSyncer extends VectorBase {
   }
 
   /** The related-entity rows a page of records' templates render; see {@link EntityDocumentTemplateDataBuilder.LoadRelatedData}. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async GetRelatedTemplateDataForBatch(entity: EntityInfo, records: unknown[], template: MJTemplateEntityExtended): Promise<TemplateParamData[]> {
     return this.templateDataBuilder().LoadRelatedData(entity, records as Record<string, unknown>[], template);
   }
@@ -1590,6 +1602,7 @@ export class EntityVectorSyncer extends VectorBase {
    * Thin back-compat wrapper over {@link UpsertEntityRecordDocumentBatch}; the pipeline
    * uses the batch path directly to avoid an N+1 read per record.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async UpsertEntityRecordDocumentRecords(embeddingData: EmbeddingData, contextUser: UserInfo): Promise<void> {
     await this.UpsertEntityRecordDocumentBatch([embeddingData], contextUser);
   }
@@ -1606,6 +1619,7 @@ export class EntityVectorSyncer extends VectorBase {
    * per-record `Save()` is inherent to the BaseEntity contract). Grouping is usually a single read
    * within one entity's pipeline; a mixed batch produces several views, now executed together.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async UpsertEntityRecordDocumentBatch(batch: EmbeddingData[], contextUser: UserInfo): Promise<void> {
     if (batch.length === 0) {
       return;
@@ -1732,6 +1746,7 @@ export class EntityVectorSyncer extends VectorBase {
    * different meanings. It is okay for scenarios where there are > 1 template in use for a message to have different parameter names, but if they have the SAME parameter names
    * they must not have different settings.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ValidateTemplateContextParamAlignment(template: MJTemplateEntityExtended): boolean {
     // the params are defined in each template they will be in the Params property of the template
     const seenParams: {[key: string]: MJTemplateParamEntity } = {};
@@ -1755,6 +1770,7 @@ export class EntityVectorSyncer extends VectorBase {
    * For single PK entities, uses a simple IN clause.
    * For composite PK entities, uses an EXISTS clause that concatenates PK columns to match the RecordID format.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildListFilter(entity: EntityInfo, listDetailsSchema: string, listId: string): string {
     const primaryKeys = entity.PrimaryKeys;
 

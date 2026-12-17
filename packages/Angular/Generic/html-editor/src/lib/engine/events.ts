@@ -11,6 +11,7 @@ import {
  * Each key is an event name; its value is the payload handlers receive. `void` payloads are
  * notifications with nothing to say beyond "this happened".
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface HtmlEditorEngineEventMap {
     /** The document changed through user action or a command. Not fired for `SetHTML`. */
     input: void;

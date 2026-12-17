@@ -197,8 +197,8 @@ export function FilterProductionCards<T extends ProductionCardSnapshot>(
     const brandKitId = (filters.BrandKitID ?? '').trim().toLowerCase();
     const companyId = (filters.CompanyID ?? '').trim().toLowerCase();
     const status = (filters.Status ?? '').trim().toLowerCase();
-    const fromTime = ParseFilterDateStart(filters.FromDate);
-    const toTime = ParseFilterDateEnd(filters.ToDate);
+    const fromTime = parseFilterDateStart(filters.FromDate);
+    const toTime = parseFilterDateEnd(filters.ToDate);
 
     return cards.filter((card) => {
         if (query) {
@@ -254,7 +254,7 @@ export function FilterProductionCards<T extends ProductionCardSnapshot>(
 
 const LOCAL_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-function ParseFilterDateStart(dateStr: string): number | null {
+function parseFilterDateStart(dateStr: string): number | null {
     const trimmed = (dateStr ?? '').trim();
     if (!trimmed) {
         return null;
@@ -271,7 +271,7 @@ function ParseFilterDateStart(dateStr: string): number | null {
     return Number.isFinite(parsed) ? parsed : null;
 }
 
-function ParseFilterDateEnd(dateStr: string): number | null {
+function parseFilterDateEnd(dateStr: string): number | null {
     const trimmed = (dateStr ?? '').trim();
     if (!trimmed) {
         return null;

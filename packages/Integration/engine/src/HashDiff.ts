@@ -41,6 +41,7 @@ export function partitionKeyForIdentity(identity: string, partitionCount = 256):
 }
 
 /** Outcome of comparing a local partition→rollup map against a remote one. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PartitionDiff = {
     /** Partitions present on BOTH sides whose rollup hash differs — need a deep re-sync. */
     changed: string[];

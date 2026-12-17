@@ -9,6 +9,7 @@ import { ReadStoredVector } from '@memberjunction/ai-vectors-memory';
  * Threshold knobs for the Tag Health emitters. Defaults are conservative;
  * tune up/down per deployment based on inbox volume.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TagHealthThresholds {
     /** Minimum CoOccurrenceCount for a pair to be considered as a merge candidate. */
     minCoOccurrence: number;
@@ -33,6 +34,7 @@ export const DEFAULT_TAG_HEALTH_THRESHOLDS: TagHealthThresholds = {
     maxImplicitChildren: 25,
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TagHealthSummary {
     mergeCount: number;
     lowUsageCount: number;

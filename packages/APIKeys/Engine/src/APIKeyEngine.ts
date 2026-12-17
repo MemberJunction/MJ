@@ -254,6 +254,7 @@ export class APIKeyEngine {
      * Access to the cached metadata from APIKeysEngineBase.
      * This allows direct access to cached scopes, applications, and key bindings.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Base(): APIKeysEngineBase {
         return APIKeysEngineBase.Instance;
     }

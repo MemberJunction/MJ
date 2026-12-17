@@ -22,6 +22,7 @@ import type { Duplex } from 'node:stream';
  * Structural interface representing a WebSocketServer target for upgrade handling.
  * Duck-typed so callers don't need a direct dependency on the `ws` package.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IWebSocketUpgradeTarget {
     handleUpgrade(
         req: IncomingMessage,

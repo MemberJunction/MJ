@@ -20,6 +20,7 @@
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, basename } from 'node:path';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SequenceFix {
   /** Migration file that was modified */
   file: string;
@@ -33,6 +34,7 @@ export interface SequenceFix {
   line: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeduplicationResult {
   /** Total files scanned */
   filesScanned: number;

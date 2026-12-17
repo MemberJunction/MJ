@@ -7,6 +7,7 @@ import type { SipTrunkCarrierSettings } from './telephony/sipTrunkCarrier.js';
  * Settings that apply to every carrier. They are configured once under `telephony` and merged into each
  * carrier's extension settings by the host (a carrier block may override them).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelephonySharedSettings {
     /**
      * Email of the user INBOUND calls run as. Required for inbound calls: if unset, unknown, inactive, or the
@@ -42,6 +43,7 @@ export type OnMachineAction = 'hangup' | 'continue';
 /**
  * Twilio Programmable Voice + Media Streams telephony binding configuration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioTelephonyConfig extends TelephonySharedSettings {
     /** Twilio Account SID (`AC…`). */
     accountSid: string;
@@ -72,6 +74,7 @@ export interface TwilioTelephonyConfig extends TelephonySharedSettings {
 /**
  * Vonage Voice + WebSocket-media telephony binding configuration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageTelephonyConfig extends TelephonySharedSettings {
     /** Vonage Application ID (UUID) — the JWT-auth identity for the Voice API. */
     applicationId?: string;
@@ -97,6 +100,7 @@ export interface VonageTelephonyConfig extends TelephonySharedSettings {
 /**
  * RingCentral SIP softphone telephony binding configuration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RingCentralTelephonyConfig extends TelephonySharedSettings {
     /** SIP domain (e.g. `sip.ringcentral.com`). */
     sipDomain: string;
@@ -121,6 +125,7 @@ export interface RingCentralTelephonyConfig extends TelephonySharedSettings {
  * LiveKit credentials come from here or, when omitted, from `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`
  * (the same ones the Meet room uses).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LiveKitSipSettings extends TelephonySharedSettings {
     /** LiveKit server URL (`wss://…`). Defaults to `LIVEKIT_URL`. */
     serverUrl?: string;
@@ -149,6 +154,7 @@ export interface LiveKitSipSettings extends TelephonySharedSettings {
 /**
  * Teams meetings binding configuration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TeamsMeetingsConfig {
     /** Whether Teams meeting joins are enabled. */
     enabled?: boolean;
@@ -169,6 +175,7 @@ export interface TeamsMeetingsConfig {
 /**
  * Full telephony section configuration shape.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelephonyConfig extends TelephonySharedSettings {
     enabled: boolean;
     twilio?: TwilioTelephonyConfig;
@@ -181,6 +188,7 @@ export interface TelephonyConfig extends TelephonySharedSettings {
 /**
  * Context user payload passed from auth middleware to GraphQL resolvers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserPayload {
     email: string;
     userRecord?: UserInfo;
@@ -195,6 +203,7 @@ export interface UserPayload {
 /**
  * Provider info shape passed in GraphQL context.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProviderInfo {
     type: string;
     provider: DatabaseProviderBase;
@@ -203,6 +212,7 @@ export interface ProviderInfo {
 /**
  * AppContext shape consumed by telephony GraphQL resolvers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelephonyResolverContext {
     userPayload?: UserPayload;
     providers?: ProviderInfo[];

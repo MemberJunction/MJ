@@ -1938,6 +1938,7 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
      * at once from the entity's fields, then again once the lookup outputs' allowed rows have loaded. The lookup step
      * is debounced ({@link LOOKUP_PREVIEW_DEBOUNCE_MS}) so a filter typed character by character reads its entity once.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RenderConstraintPreview(): void {
         const outputs = this.spec.Outputs;
         const entity = this.PreviewEntity();
@@ -1949,6 +1950,7 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
     }
 
     /** The pipeline's entity, whose fields the constraints resolve against; undefined before one is chosen. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PreviewEntity(): EntityInfo | undefined {
         const entityID = this.Record?.EntityID || this.EntityID;
         return entityID ? this.ProviderToUse.EntityByID(entityID) : undefined;
@@ -1958,6 +1960,7 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
      * Re-renders the preview with the lookup rows loaded, unless a later edit has rendered it since. Afterwards the
      * rows cache keeps only the lookups this render used, so edited-away filters and removed outputs do not pile up.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RenderPreviewWithLookupRows(outputs: DataFeatureOutput[], entity: EntityInfo | undefined, version: number): Promise<void> {
         const keysInUse = new Set<string>();
         const resolved = await OutputConstraintResolver.Resolve(outputs, entity, (lookup) => this.PreviewLookupRows(lookup, keysInUse));
@@ -1977,6 +1980,7 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
      * A lookup's allowed rows for the preview; none for an entity that is not known (one still being typed). The
      * lookup's cache key is added to `keysInUse`, so the render can drop the cache entries it no longer needs.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PreviewLookupRows(lookup: ResolvedConstraint, keysInUse: Set<string>): Promise<LookupValueRow[]> {
         const entityName = lookup.RelatedEntityName;
         if (!entityName || !this.ProviderToUse.EntityByName(entityName)) {
@@ -1993,6 +1997,7 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
     }
 
     /** Reads a lookup's allowed rows for the preview. A failed read is logged and dropped, so the next edit reads again. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadPreviewLookupRows(lookup: ResolvedConstraint, key: string): Promise<LookupValueRow[]> {
         try {
             return await LookupConstraintValues.Load(lookup, this.ProviderToUse, this.ProviderToUse.CurrentUser);

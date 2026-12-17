@@ -25,18 +25,18 @@ export async function TryAcquireSweepLock(source: WorkQueueExecutorSource, conte
         const sql = CreateWorkQueueSqlBuilder(holder).Operator;
         const rows = await ExecuteRows<SweepLockRow>(holder, sql.AcquireSweepLock(SWEEP_LOCK_RESOURCE), contextUser);
         if (!ToBoolean(rows[0]?.Acquired)) {
-            await EndLock(holder, scope, false);
+            await endLock(holder, scope, false);
             return null;
         }
         const worker = await source.CreateIndependentInstance();
-        return BuildSweepLock(holder, scope, worker);
+        return buildSweepLock(holder, scope, worker);
     } catch (error) {
-        await EndLock(holder, scope, false);
+        await endLock(holder, scope, false);
         throw error;
     }
 }
 
-function BuildSweepLock(holder: WorkQueueIndependentExecutor, scope: EntityTransactionScope, worker: WorkQueueIndependentExecutor): SweepLock {
+function buildSweepLock(holder: WorkQueueIndependentExecutor, scope: EntityTransactionScope, worker: WorkQueueIndependentExecutor): SweepLock {
     let released = false;
     return {
         Executor: worker,
@@ -46,13 +46,13 @@ function BuildSweepLock(holder: WorkQueueIndependentExecutor, scope: EntityTrans
             }
             released = true;
             await worker.ReleaseIndependentInstance().catch(() => undefined);
-            await EndLock(holder, scope, true);
+            await endLock(holder, scope, true);
         },
     };
 }
 
 /** Ends the lock transaction and releases its executor. Never throws: the caller's own error must survive. */
-async function EndLock(holder: WorkQueueIndependentExecutor, scope: EntityTransactionScope | null, commit: boolean): Promise<void> {
+async function endLock(holder: WorkQueueIndependentExecutor, scope: EntityTransactionScope | null, commit: boolean): Promise<void> {
     try {
         await (commit ? scope?.Commit() : scope?.Rollback());
     } catch {

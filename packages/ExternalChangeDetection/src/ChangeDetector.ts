@@ -472,6 +472,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DoValuesDiffer(tsType: EntityFieldTSType, value1: unknown, value2: unknown): {differ: boolean, castValue1: unknown, castValue2: unknown} {
         let castValue1: unknown = value1;
         let castValue2: unknown = value2;
@@ -505,6 +506,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
      * Casts a value to a boolean, properly handling string representations like 'false' and '0'
      * which are truthy in JavaScript but should be treated as false.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CastToBoolean(value: unknown): boolean {
         if (typeof value === 'string') {
             const lower = value.toLowerCase().trim();
@@ -513,6 +515,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
         return !!value;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetLatestRecordChangesDataForEntityRecord(change: ChangeDetectionItem): Promise<Record<string, unknown> | null> {
         try {
             const rv = new RunView();
@@ -890,6 +893,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
      * For Delete: creates a fresh entity on the per-save provider, loads by
      * primary key, then deletes.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ReplayChange(provider: SQLServerDataProvider, change: ChangeDetectionItem): Promise<boolean> {
         try {
             switch (change.Type) {
@@ -948,6 +952,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
         return Promise.all(providerPromises);
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async StartRun(staleTimeoutHours: number = 24): Promise<MJRecordChangeReplayRunEntity> {
         // first make sure an existing run isn't in progress
         const rv = new RunView();

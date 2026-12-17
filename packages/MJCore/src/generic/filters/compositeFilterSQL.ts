@@ -27,6 +27,7 @@ import {
  * Security hook result returned by {@link CompositeFilterSQLCompileOptions.resolveEntityHopSecurity}
  * for each related entity (or list metadata entity) traversed during SQL compilation.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EntityHopSecurityResult {
     /**
      * Effective row-level security SQL fragment already rewritten to target `alias`
@@ -40,6 +41,7 @@ export interface EntityHopSecurityResult {
 /**
  * Options for compiling a {@link CompositeFilterDescriptor} or {@link CompositeFilter} into SQL.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CompositeFilterSQLCompileOptions {
     /**
      * Target database platform (`'sqlserver'` or `'postgresql'`).
@@ -141,6 +143,7 @@ export interface CompositeFilterSQLCompileOptions {
 /**
  * Result of compiling a structured filter into parameterized SQL.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompositeFilterCompiledSQL {
     /**
      * Compiled SQL `WHERE` fragment (without leading `WHERE`), or `''` if the filter has no rules.

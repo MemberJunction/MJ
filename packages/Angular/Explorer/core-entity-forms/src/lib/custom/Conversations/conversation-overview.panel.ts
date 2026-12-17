@@ -248,11 +248,13 @@ export class ConversationOverviewPanel extends BaseFormPanel<MJConversationEntit
     }
 
     /** A turn the user sent. `Role` is stored as 'User', 'AI' or 'Error'. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsUserTurn(detail: ConversationDetailRow): boolean {
         return detail.Role === 'User';
     }
 
     /** A turn an agent sent. An 'Error' turn is neither a user turn nor an agent turn. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsAgentTurn(detail: ConversationDetailRow): boolean {
         return detail.Role === 'AI';
     }

@@ -68,7 +68,7 @@ export interface LocalhostGuardResult {
 
 const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-function TrimTrailingSlashes(value: string): string {
+function trimTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47) {
     end--;
@@ -270,7 +270,7 @@ export function RegisterLocalDevAuthProvider(publicUrl?: string): void {
   AssertLocalDevAuthAllowed();
   MagicLinkKeyManager.Instance.Initialize(configInfo.magicLink?.rsaPrivateKey);
 
-  const base = publicUrl ? TrimTrailingSlashes(publicUrl) : undefined;
+  const base = publicUrl ? trimTrailingSlashes(publicUrl) : undefined;
   const issuer = base ? `${base}/local-dev` : ApiRoute('/local-dev', { absolute: true });
   const jwksUri = base ? `${base}${MAGIC_LINK_JWKS_PATH}` : ApiRoute(MAGIC_LINK_JWKS_PATH, { absolute: true });
   const providerConfig: AuthProviderConfig = {
@@ -384,7 +384,7 @@ export function MintLocalDevJwt(
   AssertLocalDevAuthAllowed();
   MagicLinkKeyManager.Instance.Initialize(configInfo.magicLink?.rsaPrivateKey);
 
-  const base = publicUrl ? TrimTrailingSlashes(publicUrl) : undefined;
+  const base = publicUrl ? trimTrailingSlashes(publicUrl) : undefined;
   const issuer = base ? `${base}/local-dev` : ApiRoute('/local-dev', { absolute: true });
   const nowSeconds = Math.floor(Date.now() / 1000);
   const expSeconds = nowSeconds + ttlSeconds;

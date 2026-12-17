@@ -100,6 +100,7 @@ const VALID_UNTRUSTED_SENDERS_POLICIES: ReadonlySet<UntrustedSendersPolicy> = ne
 ]);
 
 /** Typed channel-specific runtime settings derived directly from CodeGen's `SettingsJSON` JSONType. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type CommunicationChannelPolicySettings =
     MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings & {
         /** Policy for inbound messages from unverified / non-owner external senders (R7). Defaults to `'Ignore'`. */
@@ -426,6 +427,7 @@ export const DEFAULT_AGENT_USER_POLICY_POSTURE: DefaultAgentUserPolicyPosture = 
 /**
  * Options for {@link ApplyDefaultAgentUserPolicyValues}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ApplyDefaultAgentUserPolicyOptions {
     overwriteExisting?: boolean;
     /**
@@ -542,6 +544,7 @@ interface PolicyCacheEntry {
  * Discriminated result of looking up a `(agentId, userId)` policy so security-critical
  * callers can distinguish "no policy row configured" from "policy lookup failed" and fail closed.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PolicyLookupResult =
     | { status: 'found'; policy: MJAIAgentUserPolicyEntity }
     | { status: 'none'; policy: null }
@@ -550,6 +553,7 @@ export type PolicyLookupResult =
 /**
  * Options for {@link AgentUserPolicyEngine.ResolvePolicyForAgentAndUser}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvePolicyLookupOptions {
     forceRefresh?: boolean;
     provider?: IMetadataProvider;
@@ -603,6 +607,7 @@ export type AgentEntityCrudOperation = 'Read' | 'Create' | 'Update' | 'Delete';
 /**
  * Optional explicit user permission flags for an entity (auto-resolved from `Metadata` when omitted).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserEntityPermissionCeiling {
     canRead: boolean;
     canCreate: boolean;
@@ -613,6 +618,7 @@ export interface UserEntityPermissionCeiling {
 /**
  * Input parameters for evaluating entity access under a user's agent policy.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluateEntityAccessInput {
     entityName: string;
     operation: AgentEntityCrudOperation;
@@ -633,6 +639,7 @@ export interface EvaluateEntityAccessInput {
 /**
  * Detailed result of evaluating an entity access request against the user's ceiling + agent policy.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityAccessEvaluationResult {
     verdict: AgentPolicyVerdict;
     reason: string;
@@ -653,6 +660,7 @@ export interface EntityAccessEvaluationResult {
 /**
  * Input parameters for evaluating an action execution under a user's agent policy.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluateActionExecutionInput {
     actionName: string;
     params?: Record<string, string | number | boolean | object | null | undefined>;
@@ -671,6 +679,7 @@ export interface EvaluateActionExecutionInput {
 /**
  * Detailed result of evaluating an action execution against the user's agent policy.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionPolicyEvaluationResult {
     verdict: AgentPolicyVerdict;
     reason: string;
@@ -697,6 +706,7 @@ interface GlobalUserCacheLookup {
  * whose narrowed `MJ: AI Agent User Policies` apply as ceilings (e.g. Chief of Staff
  * delegating to a specialist sub-agent).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ExecutingAgentFrame {
     agentId: string;
     policyCeilingAgentIds: readonly string[];
@@ -709,6 +719,7 @@ export interface ExecutingAgentFrame {
  * so `@memberjunction/ai-core-plus` remains browser-safe without importing `node:async_hooks`
  * while isolating concurrent agent turns and human saves on the server.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExecutingAgentContextStore {
     getStore(): string | ExecutingAgentFrame | undefined;
     run<T>(store: string | ExecutingAgentFrame, callback: () => Promise<T>): Promise<T>;

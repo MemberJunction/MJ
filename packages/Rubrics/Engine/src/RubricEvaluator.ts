@@ -2,12 +2,14 @@ import { RubricScoring, type RubricAnswer, type RubricScoreResult, type RubricVe
 import type { RubricSubjectContent } from './content.js';
 import type { RubricEvaluatorContext, RubricEvaluatorRun, RubricEvaluatorType } from './evaluatorServices.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvidenceRef {
     ref: string;
     quote?: string;
 }
 
 /** One leaf the evaluator chose, before the shared scorer turns it into a 0..1 result. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricCandidate {
     criterionId: string;
     scaleLevelId?: string | null;
@@ -18,12 +20,14 @@ export interface RubricCandidate {
     confidence?: number | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricEvaluatorRequest {
     version: RubricVersionSnapshot;
     subject: { entityName: string; recordId: string };
     content: RubricSubjectContent;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricEvaluatorOutput {
     /** 0..1 overall score from RubricScoring. Null when nothing applicable was scored. */
     normalizedScore: number | null;

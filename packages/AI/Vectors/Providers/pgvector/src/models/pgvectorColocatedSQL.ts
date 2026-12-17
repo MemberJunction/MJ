@@ -97,6 +97,7 @@ export function DeriveContent(metadata: Record<string, unknown> | undefined): st
 }
 
 /** A parameterized SQL fragment: a clause string plus its ordered parameter values. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlFragment {
     /** The clause text (without a leading `WHERE`), or empty string if no conditions. */
     clause: string;
@@ -179,12 +180,14 @@ export function BuildFilterFragment(filter: object | undefined, startParamIndex:
 }
 
 /** A fully-built parameterized statement. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuiltQuery {
     sql: string;
     params: unknown[];
 }
 
 /** Inputs to {@link BuildColocatedQuery}. `qualifiedTable` is the schema-qualified table name. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColocatedQueryBuild {
     qualifiedTable: string;
     metric: string;

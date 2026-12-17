@@ -58,6 +58,7 @@ export interface PolicyPairLookupKey {
 /**
  * Options controlling policy lookup behavior.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PolicyBatchLoadOptions {
     /** Optional metadata provider override for server/test environments. */
     provider?: IMetadataProvider;

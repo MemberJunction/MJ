@@ -113,6 +113,7 @@ export interface SyncResolutionCollector {
 /**
  * Represents the structure of a metadata record with optional sync tracking
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordData {
   /** Primary key field(s) and their values */
   primaryKey?: Record<string, any>;

@@ -43,6 +43,7 @@ export interface EmailUtilityMailboxExtensionSettings {
 }
 
 /** Normalized item parsed from a Microsoft Graph `value[]` change notification payload. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MSGraphNormalizedNotificationItem {
     subscriptionId?: string;
     clientState?: string;
@@ -53,12 +54,14 @@ export interface MSGraphNormalizedNotificationItem {
 }
 
 /** Result of normalizing a Microsoft Graph webhook request (either handshake or notification batch). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MSGraphWebhookNormalizeResult =
     | { kind: 'handshake'; validationToken: string }
     | { kind: 'notifications'; items: MSGraphNormalizedNotificationItem[] }
     | { kind: 'invalid'; error: string };
 
 /** Result of normalizing a Gmail Cloud Pub/Sub push webhook payload. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type GmailPubSubNormalizeResult =
     | {
           kind: 'notification';

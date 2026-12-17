@@ -4,6 +4,7 @@ import { Metadata, EntityDependency } from '@memberjunction/core';
  * Information about a reverse foreign key relationship
  * (which entities reference a given entity)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReverseFKInfo {
     entityName: string;         // Entity that has the FK
     fieldName: string;          // FK field name in that entity

@@ -17,6 +17,7 @@ import type { EntityMetadataResolver, TsxTypeCheckExtensions } from './tsx/types
  * Keeping the linter's surface narrow avoids dragging Playwright-shaped
  * options into server-side action callers that only want static checks.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface LinterOptions {
   /** Component spec being analyzed (linter walks `code`, `dataRequirements`, etc.). */
   componentSpec?: ComponentSpec;

@@ -2,7 +2,7 @@ import { createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { Badge, Card, CardBody, CardHeader, Row, RowContent, RowLeading, RowTrailing, StatTile, Surface } from "../../../dist/react/index.js";
 
-function FocusHarnessApp() {
+function focusHarnessApp() {
   useEffect(() => {
     document.body.dataset["focusHarnessReady"] = "true";
   }, []);
@@ -85,5 +85,5 @@ function FocusHarnessApp() {
 
 const rootEl = document.getElementById("focus-root");
 if (rootEl) {
-  createRoot(rootEl).render(createElement(FocusHarnessApp));
+  createRoot(rootEl).render(createElement(focusHarnessApp));
 }

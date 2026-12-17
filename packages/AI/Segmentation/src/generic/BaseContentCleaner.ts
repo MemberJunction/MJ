@@ -80,6 +80,7 @@ export abstract class BaseContentCleaner {
     public abstract get Key(): string;
 
     /** Perform the cleaning. The base class handles validation, whitespace, and truncation. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract CleanCore(params: ContentCleaningParams): string;
 
     /**

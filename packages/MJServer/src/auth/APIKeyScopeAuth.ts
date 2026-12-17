@@ -18,6 +18,7 @@ export type ApplicationName = 'MJAPI' | 'MCPServer' | 'A2AServer' | string;
 /**
  * Options for scope authorization
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopeAuthOptions {
     /** The application making the request (default: 'MJAPI') */
     applicationName?: ApplicationName;

@@ -14,6 +14,7 @@ export const REALTIME_WIDGET_TAG = 'mj-realtime-widget';
  * coerced; properties accept the real types. `launcher`, `channelInputs` and `themeTokens` are most useful as
  * properties (they carry code or objects).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RealtimeWidgetElement extends HTMLElement {
   /** `api-url` — the MJAPI root. */
   apiUrl: string | null;

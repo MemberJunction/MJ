@@ -21,6 +21,7 @@ type MaterializedFreshnessRow = {
  */
 
 /** One entity's freshness posture within a planned read/join. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityFreshness {
     entityName: string;
     /** True when this entity is being read from its materialized snapshot (DataSource:'Materialized'). */
@@ -32,6 +33,7 @@ export interface EntityFreshness {
 }
 
 /** The mixed-freshness verdict for a planned read/join across a set of entities. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MixedFreshnessReport {
     /** True when the read mixes a LIVE entity with a MATERIALIZED (snapshot) one — the canonical hazard. */
     mixed: boolean;
@@ -100,6 +102,7 @@ export function analyzeMixedFreshness(entities: EntityFreshness[]): MixedFreshne
 }
 
 /** A planned read of one entity: its name and whether the caller intends to read it live or materialized. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlannedEntityRead {
     entityName: string;
     dataSource?: 'Live' | 'Materialized';

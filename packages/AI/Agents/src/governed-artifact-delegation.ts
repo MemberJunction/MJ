@@ -9,6 +9,7 @@ import {
 import type { ArtifactToolArgs, ArtifactToolResult } from '@memberjunction/ai-core-plus';
 import type { ArtifactMutationOperation } from './GovernedArtifactService';
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CreateGovernedArtifactParams {
   provider: IMetadataProvider;
   contextUser: UserInfo;
@@ -34,6 +35,7 @@ export interface CreateGovernedArtifactParams {
   comments?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CreateGovernedArtifactOutcome {
   success: boolean;
   artifactId?: string;

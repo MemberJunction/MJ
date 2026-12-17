@@ -14,6 +14,7 @@ import sql from 'mssql';
 /**
  * Configuration options for SQL execution with logging support
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ExecuteSQLOptions {
   /** Optional description for this SQL operation */
   description?: string;

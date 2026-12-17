@@ -104,6 +104,7 @@ export interface ProduceVideoPresetLookup {
 /**
  * Lookup callbacks supplied to `BuildProduceVideoRequest` so unit tests need no engine.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProduceVideoLookups {
     findArchetype?: (nameOrId: string) => ProduceVideoArchetypeLookup | null | undefined;
     findBrandKit?: (nameOrId: string) => ProduceVideoBrandKitLookup | null | undefined;

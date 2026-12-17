@@ -7,6 +7,7 @@ import { BaseAction } from '@memberjunction/actions';
 /**
  * TikTok video information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TikTokVideo {
     id: string;
     share_url: string;
@@ -24,6 +25,7 @@ export interface TikTokVideo {
 /**
  * TikTok user information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TikTokUser {
     open_id: string;
     union_id: string;

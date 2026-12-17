@@ -13,6 +13,7 @@ import {
 import { UserInfo, Metadata, RunView, EntityPermissionType } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FolderSharePermission {
   permissionId: string | null;
   type: 'User' | 'Role';
@@ -24,6 +25,7 @@ export interface FolderSharePermission {
   permissionLevel: 'View' | 'Edit' | 'Owner';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProjectFormData {
   name: string;
   description: string;

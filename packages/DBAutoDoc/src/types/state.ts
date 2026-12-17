@@ -11,6 +11,7 @@ import type { AutoDocPluginStateSection } from '../plugins/types.js';
 import type { AutoDocIndex } from './driver.js';
 import type { DataQualityFinding, DataQualityPhase } from './data-quality.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseDocumentation {
   version: string;
   summary: AnalysisSummary; // Now includes timing and iteration counts
@@ -44,6 +45,7 @@ export interface DatabaseDocumentation {
  * Summary of analysis with timing and high-level metrics
  * Moved timing fields from top-level DatabaseDocumentation here
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisSummary {
   // Timing and versioning
   createdAt: string;
@@ -63,6 +65,7 @@ export interface AnalysisSummary {
   totalColumns: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseInfo {
   name: string;
   server: string;
@@ -71,6 +74,7 @@ export interface DatabaseInfo {
   provider?: 'sqlserver' | 'mysql' | 'postgresql' | 'oracle';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SeedContext {
   overallPurpose?: string;
   businessDomains?: string[];
@@ -85,6 +89,7 @@ export interface SeedContext {
  * Each phase is optional and tracked separately
  * Phases describe HOW deliverables were generated (process history)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisPhases {
   dataSampling?: DataSamplingPhase; // Table data sampling (statistics and sample values); absent on states older than this field
   keyDetection?: RelationshipDiscoveryPhase; // Primary key and foreign key detection
@@ -101,6 +106,7 @@ export interface AnalysisPhases {
  * Data sampling phase metadata. `skipped` is honoured by a later resume (the run opted out, so a
  * resume does not start the pass); `partial` means the pass was interrupted and a resume finishes it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataSamplingPhase {
   status: 'completed' | 'partial' | 'skipped';
   startedAt: string;
@@ -114,6 +120,7 @@ export interface DataSamplingPhase {
  * Query generation phase metadata (process tracking)
  * The actual queries are stored as a top-level deliverable
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGenerationPhase {
   startedAt: string;
   completedAt?: string;
@@ -130,6 +137,7 @@ export interface QueryGenerationPhase {
  * Sample queries deliverable (product of analysis)
  * Training queries generated from database schemas for AI agents
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SampleQueriesDeliverable {
   generatedAt: string;
   status: 'completed' | 'partial' | 'failed';
@@ -138,6 +146,7 @@ export interface SampleQueriesDeliverable {
   modelUsed?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaDefinition {
   name: string;
   tables: TableDefinition[];
@@ -147,6 +156,7 @@ export interface SchemaDefinition {
   businessDomains?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableDefinition {
   name: string;
   /** Row count. Read from catalog estimates at introspection; the data quality phase replaces it with the exact count. */
@@ -170,6 +180,7 @@ export interface TableDefinition {
   userApproved?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnDefinition {
   name: string;
   dataType: string;
@@ -202,6 +213,7 @@ export interface ColumnDefinition {
  * LLM verdict on whether a column represents a finite value list (enum).
  * Persisted on ColumnDefinition for downstream emission into additionalSchemaInfo.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValueListVerdict {
   /** Whether the LLM determined this column is an enum */
   isEnum: boolean;
@@ -223,6 +235,7 @@ export interface ValueListVerdict {
   modelUsed?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ForeignKeyReference {
   schema: string;
   table: string;
@@ -244,6 +257,7 @@ export interface ForeignKeyReference {
  * Column statistics merged from both discovery cache and description analysis
  * Replaces separate ColumnStatisticsCache - now embedded in column definitions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnStatistics {
   // Core statistics (from discovery cache)
   totalRows: number;
@@ -291,6 +305,7 @@ export interface ColumnStatistics {
   queryTimeMs?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DescriptionIteration {
   description: string;
   reasoning: string;
@@ -303,6 +318,7 @@ export interface DescriptionIteration {
   isGroundTruth?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisRun {
   runId: string;
   startedAt: string;
@@ -339,12 +355,14 @@ export interface AnalysisRun {
 /**
  * Per-phase token and cost metrics for granular guardrail enforcement
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PhaseMetrics {
   discovery?: PhaseMetric;     // Discovery phase
   analysis?: PhaseMetric;      // Main analysis phase
   sanityChecks?: PhaseMetric;  // Sanity checks phase
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PhaseMetric {
   startedAt: string;
   completedAt?: string;
@@ -359,6 +377,7 @@ export interface PhaseMetric {
 /**
  * Per-iteration metrics for detecting iteration-level resource exhaustion
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IterationMetrics {
   iterationNumber: number;
   startedAt: string;
@@ -374,6 +393,7 @@ export interface IterationMetrics {
 /**
  * Information about guardrails that were enforced or triggered
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GuardrailEnforcement {
   exceedances: GuardrailExceeded[];  // Which limits were exceeded
   warnings: GuardrailWarning[];      // Which warnings were triggered
@@ -381,6 +401,7 @@ export interface GuardrailEnforcement {
   stoppedReason?: string;            // Reason for stopping
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GuardrailExceeded {
   type: 'tokens_per_run' | 'tokens_per_phase' | 'tokens_per_iteration' | 'duration' | 'cost' | 'iteration_duration';
   phase?: string;                    // Phase name if phase-specific
@@ -390,6 +411,7 @@ export interface GuardrailExceeded {
   unit: string;                      // 'tokens', 'seconds', 'dollars', etc.
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GuardrailWarning {
   type: string;                      // Type of warning
   phase?: string;                    // Phase name if phase-specific
@@ -398,6 +420,7 @@ export interface GuardrailWarning {
   message: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProcessingLogEntry {
   timestamp: string;
   level: number;
@@ -422,6 +445,7 @@ export interface ProcessingLogEntry {
   };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SanityCheckRecord {
   timestamp: string;
   checkType: 'dependency_level' | 'schema_level' | 'cross_schema';
@@ -440,6 +464,7 @@ export interface SanityCheckRecord {
  * Statistics are now embedded directly in ColumnDefinition.statistics
  * This type remains for backward compatibility with old state files
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnStatisticsCache {
   computedAt: string;
   totalSchemas: number;
@@ -452,6 +477,7 @@ export interface ColumnStatisticsCache {
  * DEPRECATED: TableStatisticsEntry is no longer used
  * This type remains for backward compatibility with old state files
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableStatisticsEntry {
   schemaName: string;
   tableName: string;

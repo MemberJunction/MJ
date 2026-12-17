@@ -14,6 +14,7 @@ import type { RubricEvaluatorContext, RubricEvaluatorRun, RubricEvaluatorType } 
  */
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeterministicRule {
     Path?: string;
     path?: string;

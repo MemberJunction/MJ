@@ -1,6 +1,7 @@
 /**
  * Options for creating mock entity objects
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MockEntityOptions {
   /** Whether the entity should report as saved (existing in DB) */
   isSaved?: boolean;

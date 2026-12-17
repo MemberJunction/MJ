@@ -304,7 +304,7 @@ type BatchableProvider = IEntityDataProvider & {
  * @returns The key, or `null` for a record with no primary-key value yet (a brand-new record cannot
  *          be its own ancestor, so it needs no guard).
  */
-function GraphNodeKey(entity: BaseEntity): string | null {
+function graphNodeKey(entity: BaseEntity): string | null {
     const entityName = entity.EntityInfo?.Name;
     const key = entity.PrimaryKey?.ToString();
     return entityName && key ? `${entityName}|${key}` : null;
@@ -330,7 +330,7 @@ export async function ExecuteEntitySavePlan(
 
     // The root is an ancestor of everything this plan will run, so it goes in before the loop.
     // Its own node is `SelfOnly` and therefore exempt from the check below — it cannot recurse.
-    const rootKey = GraphNodeKey(plan.Root);
+    const rootKey = graphNodeKey(plan.Root);
     const rootWasAlreadyVisited = rootKey !== null && visited.has(rootKey);
     if (rootKey && !rootWasAlreadyVisited) {
         visited.add(rootKey);
@@ -359,7 +359,7 @@ export async function ExecuteEntitySavePlan(
             // here rather than letting the recursion run until the stack overflows, which surfaces
             // as an unattributable crash rather than a fixable message.
             if (!node.SelfOnly) {
-                const key = GraphNodeKey(node.Entity);
+                const key = graphNodeKey(node.Entity);
                 if (key && visited.has(key)) {
                     const message =
                         `Cycle detected in the entity graph at ${node.Label} (${key}): this record is already ` +
@@ -430,7 +430,7 @@ function isBatchEligibleLeafNode(
     if (!provider || (expectedProvider !== null && provider !== expectedProvider)) {
         return null;
     }
-    const key = GraphNodeKey(entity);
+    const key = graphNodeKey(entity);
     if (key && (visited.has(key) || batchKeys.has(key))) {
         return null;
     }
@@ -453,7 +453,7 @@ function collectContiguousLeafBatch(
     if (!provider) {
         return null;
     }
-    const firstKey = GraphNodeKey(firstNode.Entity);
+    const firstKey = graphNodeKey(firstNode.Entity);
     if (firstKey) {
         batchKeys.add(firstKey);
     }
@@ -464,7 +464,7 @@ function collectContiguousLeafBatch(
         if (!isBatchEligibleLeafNode(candidate, provider, options, visited, batchKeys)) {
             break;
         }
-        const candidateKey = GraphNodeKey(candidate.Entity);
+        const candidateKey = graphNodeKey(candidate.Entity);
         if (candidateKey) {
             batchKeys.add(candidateKey);
         }

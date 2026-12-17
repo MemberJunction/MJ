@@ -3,6 +3,7 @@ import { DescribeTokenEndpointFailure } from '@memberjunction/global';
 /**
  * Configuration options for OAuth2Manager
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuth2Config {
     /**
      * OAuth2 client ID
@@ -79,6 +80,7 @@ export interface OAuth2Config {
 /**
  * Standard OAuth2 token response
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuth2TokenResponse {
     access_token: string;
     refresh_token?: string;
@@ -90,6 +92,7 @@ export interface OAuth2TokenResponse {
 /**
  * OAuth2 token data with computed expiration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuth2TokenData {
     accessToken: string;
     refreshToken?: string;

@@ -13,8 +13,10 @@
 import type { AgentRefusal, MetricWithInterval } from '@memberjunction/predictive-studio-core';
 
 /** The small-data refusal. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SmallDataRefusal = Extract<AgentRefusal, { kind: 'small-data' }>;
 /** The no-usable-signal refusal. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NoSignalRefusal = Extract<AgentRefusal, { kind: 'no-usable-signal' }>;
 
 /** The fixed refusals of a profile. */

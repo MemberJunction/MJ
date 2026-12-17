@@ -198,7 +198,7 @@ export async function ExtractHarnessCredentialSecret(
         typeof parsed.privateKey === 'string' &&
         parsed.privateKey.trim().length > 0
     ) {
-        return MintSandboxGitHubAppToken(
+        return mintSandboxGitHubAppToken(
             {
                 appId: parsed.appId.trim(),
                 installationId: parsed.installationId.trim(),
@@ -449,12 +449,14 @@ export function ExtractAuthModeFromConfigJson(
 }
 
 /** Result of inspecting the local filesystem for an active CLI subscription login session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LocalCliLoginDetectionResult {
     hasLocalLogin: boolean;
     indicatorPath: string | null;
 }
 
 /** Options for {@link DetectLocalCliLoginSession}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DetectLocalCliLoginOptions {
     homeDir?: string;
     env?: NodeJS.ProcessEnv;
@@ -565,6 +567,7 @@ export function GetLocalCliLoginCommand(driverClass: string): string {
 }
 
 /** Inputs for {@link ResolveEffectiveHarnessAuthMode}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveHarnessAuthModeOptions {
     /** Explicit auth mode from `HarnessSessionConfig.AuthMode` or `AIAgent.TypeConfiguration.authMode`. */
     configuredAuthMode?: HarnessAuthMode | string | null;
@@ -579,6 +582,7 @@ export interface ResolveHarnessAuthModeOptions {
 }
 
 /** Resolved effective authentication mode and detection details for a harness session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedHarnessAuthMode {
     effectiveMode: 'cli-login' | 'api-key';
     requestedMode: HarnessAuthMode;
@@ -787,7 +791,7 @@ function stripBearerPrefix(value: string): string {
 // Internal GitHub App JWT & Installation Token Helper
 // ============================================================================
 
-async function MintSandboxGitHubAppToken(
+async function mintSandboxGitHubAppToken(
     config: {
         appId: string;
         installationId: string;
@@ -822,7 +826,7 @@ async function MintSandboxGitHubAppToken(
 
     // Scope installation token to specific repository names when allowedRepositories contains exact repos
     const body: Record<string, unknown> = {};
-    const repoNames = ExtractExactRepoNames(config.allowedRepositories);
+    const repoNames = extractExactRepoNames(config.allowedRepositories);
     if (repoNames) {
         body.repositories = repoNames;
     }
@@ -853,7 +857,7 @@ async function MintSandboxGitHubAppToken(
     return data.token;
 }
 
-function ExtractExactRepoNames(rawAllowlist: unknown): string[] | undefined {
+function extractExactRepoNames(rawAllowlist: unknown): string[] | undefined {
     let patterns: string[] = [];
     if (Array.isArray(rawAllowlist)) {
         patterns = rawAllowlist.map((v) => String(v).trim()).filter(Boolean);

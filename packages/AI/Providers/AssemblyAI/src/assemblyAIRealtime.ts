@@ -111,6 +111,7 @@ export const ASSEMBLYAI_PCM_SAMPLE_RATE = 24000;
 // per-type sub-objects), so one interface carries every inbound field.
 
 /** A parsed inbound websocket frame. The Voice Agent protocol multiplexes on `type`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AssemblyAIServerEvent {
     type?: string;
     /** `session.ready` — the provider-assigned session id (also used by `session.resume`). */
@@ -153,6 +154,7 @@ export interface AssemblyAIServerEvent {
  * frames and drives {@link AssemblyAIRealtimeSession.HandleServerEvent} with provider-shaped
  * events — no websocket, no network.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AssemblyAIRealtimeSocket {
     /** Sends one JSON-serialized client frame. */
     send(data: string): void;

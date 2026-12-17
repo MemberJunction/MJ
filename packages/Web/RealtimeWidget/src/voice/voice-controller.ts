@@ -11,6 +11,7 @@
 export type WidgetVoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'ended' | 'error';
 
 /** A transcript line delivered to the widget while voice is active. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetVoiceTranscript {
     role: 'user' | 'agent';
     text: string;
@@ -18,6 +19,7 @@ export interface WidgetVoiceTranscript {
 }
 
 /** Callbacks the widget supplies when starting voice. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VoiceControllerCallbacks {
     onState: (state: WidgetVoiceState) => void;
     onTranscript: (transcript: WidgetVoiceTranscript) => void;

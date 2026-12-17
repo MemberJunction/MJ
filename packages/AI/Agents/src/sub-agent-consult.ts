@@ -27,6 +27,7 @@ export function GetMaxSubAgentConsultRounds(): number {
  * Metadata persisted in `MJAIAgentRunStepEntity.OutputData.consult` and tracked
  * in memory when a child sub-agent pauses with `FinalStep === 'Chat'` under `'Consult'`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubAgentConsultRecord {
     childRunId: string;
     subAgentId: string;
@@ -38,6 +39,7 @@ export interface SubAgentConsultRecord {
 /**
  * Parameters for {@link FormatSubAgentConsultMessage}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormatSubAgentConsultMessageParams {
     subAgentName: string;
     round: number;

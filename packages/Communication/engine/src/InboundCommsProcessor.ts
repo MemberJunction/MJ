@@ -67,6 +67,7 @@ export interface ProcessInboundWorkItemResult {
     readonly ErrorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProcessInboundWorkItemOptions {
     provider?: IMetadataProvider | null;
     credentials?: ProviderCredentialsBase;

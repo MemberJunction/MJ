@@ -92,6 +92,7 @@ export class BeforeRecordPreviewSaveEventArgs extends CancellableFormEvent {
 /**
  * Anchor rectangle used to position {@link MjRecordPreviewPopoverComponent} in viewport coordinates.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordPreviewAnchorRect {
     top: number;
     bottom: number;

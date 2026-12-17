@@ -3,6 +3,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { MJSignatureAccountEntity, MJSignatureProviderEntity } from '@memberjunction/core-entities';
 
 /** A signature account paired with its resolved provider entity. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SignatureAccountWithProvider {
     account: MJSignatureAccountEntity;
     provider: MJSignatureProviderEntity;

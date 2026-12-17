@@ -37,6 +37,7 @@ export interface ViewTypeSwitcherOption {
  * Payload emitted by {@link ViewTypeSwitcherComponent.ViewTypeSelected} when the user picks a
  * view type from the menu.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewTypeSelectedEvent {
   /** The `MJ: View Types` row ID that was selected. */
   viewTypeId: string;

@@ -192,6 +192,7 @@ const ARTIFACT_PERMISSION_SUMMARY_FIELDS: string[] = [
   '__mj_CreatedAt',
 ];
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryExternalRouteParams {
   mode?: string | null;
   tab?: string | null;

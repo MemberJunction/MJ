@@ -15,6 +15,7 @@ const REGISTRATION_CODE_TTL_MS = 24 * 60 * 60_000;
 const MAX_FIELD_LENGTH = { installId: 100, keyId: 100, publicKeyBase64: 255, registrationCode: 200, proof: 200 } as const;
 
 /** Body of `POST /diagnostics/intake/v1/enroll`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnrolRequestBody {
   installId: string;
   registrationCode: string;
@@ -24,6 +25,7 @@ export interface EnrolRequestBody {
 }
 
 /** Response of a successful enrolment. The sender pins both collector keys. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnrolResponseBody {
   installId: string;
   keyId: string;

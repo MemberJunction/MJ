@@ -32,12 +32,14 @@ import {
     type TimeWindow,
 } from './health-observatory-agent-context';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrudStepStatus {
     name: 'Create' | 'Read' | 'Update' | 'Delete' | 'Rollback';
     status: 'pending' | 'running' | 'success' | 'failed';
     durationMs?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserObservatoryPreferences {
     activeTab: ObservatoryTab;
     checkMode: CheckMode;

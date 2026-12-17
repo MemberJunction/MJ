@@ -42,6 +42,7 @@ export const MemoryToolNames = ['searchMemory', 'expandMemoryGraph'] as const;
 export type MemoryToolName = (typeof MemoryToolNames)[number];
 
 /** One in-flight memory tool invocation from the LLM. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface MemoryToolCall {
     readonly tool: MemoryToolName;
     readonly input: {
@@ -80,6 +81,7 @@ export interface MemorySearchNoteHit {
 }
 
 /** Execution record for one memory tool call. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface MemoryToolExecutionResult {
     readonly tool: MemoryToolName;
     readonly input: MemoryToolCall['input'];

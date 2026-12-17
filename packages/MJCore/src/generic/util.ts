@@ -129,7 +129,7 @@ export function FormatValue(sqlType: string,
                             maxLength: number = 0, 
                             trailingChars: string = "..."): string {
     try {
-        const retVal = FormatValueInternal(sqlType, value, decimals, currency, maxLength, trailingChars);
+        const retVal = formatValueInternal(sqlType, value, decimals, currency, maxLength, trailingChars);
         if (maxLength > 0 && retVal && retVal.length > maxLength)
             return retVal.substring(0, maxLength) + trailingChars;
         else
@@ -142,7 +142,7 @@ export function FormatValue(sqlType: string,
 }
 
 // internal only function used by FormatValue() to do the actual formatting
-function FormatValueInternal(sqlType: string,
+function formatValueInternal(sqlType: string,
                              value: any,
                              decimals: number = 2,
                              currency: string = 'USD',

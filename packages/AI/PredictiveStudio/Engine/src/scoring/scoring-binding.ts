@@ -28,6 +28,7 @@ export type ScoringBindingMode = NonNullable<MJMLModelScoringBindingEntity['Mode
  * Input to {@link ScoringBindings.Upsert}: the create shape of a binding. With `bindingId` the existing binding is
  * updated; otherwise a new one is created (`Status` starts `Active`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScoringBindingInput {
   /** Existing binding id to update; omit to create a new binding. */
   bindingId?: string;

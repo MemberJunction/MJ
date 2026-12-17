@@ -25,6 +25,7 @@ const ACL_ID_BATCH_SIZE = 200;
 type WithID = { ID: string };
 
 /** Effective direct permission flags shared across `AIAgentPermissionHelper`, `AISkillPermissionHelper`, and graph access policies (Finding 308). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EffectiveDirectAIPermissions {
     canView: boolean;
     canRun: boolean;
@@ -34,6 +35,7 @@ export interface EffectiveDirectAIPermissions {
 }
 
 /** Effective direct permission flags for `MJ: AI Agents`, extending {@link EffectiveDirectAIPermissions} with `canInstantiate`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface EffectiveDirectAIAgentPermissions extends EffectiveDirectAIPermissions {
     canInstantiate: boolean;
 }

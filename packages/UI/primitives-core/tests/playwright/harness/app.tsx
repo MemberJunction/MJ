@@ -161,7 +161,7 @@ class AngularHarnessAppComponent {
   }));
 }
 
-function PlainReactHarnessApp() {
+function plainReactHarnessApp() {
   const [selectedId, setSelectedId] = useState<string>('mem-101');
   return createElement(
     Surface,
@@ -242,7 +242,7 @@ function PlainReactHarnessApp() {
   );
 }
 
-function ComponentSpecHarnessApp() {
+function componentSpecHarnessApp() {
   const [selectedId, setSelectedId] = useState<string>('mem-101');
   const CollidingUserSurface = () =>
     createElement('div', { 'data-testid': 'colliding-user-surface' }, 'COLLIDED');
@@ -284,12 +284,12 @@ async function mountHarnesses(): Promise<void> {
 
   const reactRootEl = document.getElementById('react-root');
   if (reactRootEl) {
-    createRoot(reactRootEl).render(createElement(PlainReactHarnessApp));
+    createRoot(reactRootEl).render(createElement(plainReactHarnessApp));
   }
 
   const specRootEl = document.getElementById('component-spec-root');
   if (specRootEl) {
-    createRoot(specRootEl).render(createElement(ComponentSpecHarnessApp));
+    createRoot(specRootEl).render(createElement(componentSpecHarnessApp));
   }
 
   document.body.dataset['harnessReady'] = 'true';

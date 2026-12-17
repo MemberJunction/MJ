@@ -19,6 +19,7 @@ import { IsBrowser, UUIDsEqual } from "@memberjunction/global";
  * UI configuration for API Scopes.
  * This interface defines the JSON structure stored in the UIConfig field.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface APIScopeUIConfig {
     /** Font Awesome icon class (e.g., 'fa-solid fa-database') */
     icon?: string;
@@ -164,6 +165,7 @@ export class APIKeysEngineBase extends BaseEngine<APIKeysEngineBase> {
      * One table's load config. With a refresh interval the table expires on that timer and is
      * not kept in the local cache, whose copy could outlive the interval and defeat the refresh.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildTableConfig(propertyName: string, entityName: string): Partial<BaseEnginePropertyConfig> {
         const interval = this._refreshIntervalMs;
         return {

@@ -9,6 +9,7 @@ import { DatabaseDocumentation, ColumnDefinition } from '../types/state.js';
 import { ErdColumnMode } from '../types/config.js';
 import { ErdCluster, ErdClusterPage, ErdClusterPlan, ErdEdge } from './ErdClusterer.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ErdClusterGeneratorOptions {
   /** Which columns each entity shows. Default `keys`. */
   columns?: ErdColumnMode;

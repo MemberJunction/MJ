@@ -41,6 +41,7 @@ import { CODE_FALLBACK_LIMITS } from '@memberjunction/core';
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResponseTypeInclusionRules {
     /**
      * Include payloadChangeRequest type definition in the response interface.
@@ -289,6 +290,7 @@ export type FinishIfMode = 'off' | 'shadow' | 'on';
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoopAgentTypePromptParams {
     // === Section Inclusion Flags ===
 

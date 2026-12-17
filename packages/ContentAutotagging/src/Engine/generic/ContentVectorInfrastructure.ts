@@ -30,6 +30,7 @@ import { RateLimiter } from './RateLimiter';
 /**
  * Resolved vector infrastructure for one (embedding model, vector index) pair.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedVectorInfrastructure {
     /**
      * @deprecated Embedding goes through AIEmbeddingRunner, pinned to {@link embeddingModelID}. For

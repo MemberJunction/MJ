@@ -15,6 +15,7 @@ import {
   USER_ADMIN_REASONS,
   UserAdminActor,
 } from '../user-admin-permissions';
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface UserDialogData {
   user?: MJUserEntity;
   mode: 'create' | 'edit';
@@ -26,6 +27,7 @@ export interface UserDialogData {
 /** Form controls holding the user's identity — frozen for every non-Owner, on their own record too. */
 const IDENTITY_CONTROLS = ['name', 'email', 'type'] as const;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserDialogResult {
   action: 'save' | 'cancel';
   user?: MJUserEntity;

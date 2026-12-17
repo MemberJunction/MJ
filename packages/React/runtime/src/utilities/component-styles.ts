@@ -363,6 +363,7 @@ export type ThemeTokenReader = (token: string) => string | undefined;
 /**
  * Minimal structural view of a DOM Element needed for container-scoped token reading.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ThemeStyleSourceElement {
   classList?: {
     contains(token: string): boolean;

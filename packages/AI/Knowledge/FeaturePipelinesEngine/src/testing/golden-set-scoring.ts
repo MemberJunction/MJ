@@ -105,6 +105,7 @@ export class GoldenSetScorer {
     }
 
     /** The cases that score an output (it has `Expected` labels or expects an abstention), each with its verdict. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ScoredPairs(cases: GoldenCase[], byCase: Map<string, GoldenAnswer>, output: string): ScoredPair[] {
         const norm = GoldenSetScorer.NormalizeLabel;
         return cases.filter((c) => (c.Expected[output] || []).length > 0 || (c.ExpectAbstain || []).includes(output)).map((c): ScoredPair => {
@@ -122,6 +123,7 @@ export class GoldenSetScorer {
     }
 
     /** One output's accuracy over its scored cases. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ScoreOutput(pairs: ScoredPair[]): OutputScore {
         const correct = pairs.filter((p) => p.Correct).length;
         const w = GoldenSetScorer.WilsonInterval(correct, pairs.length);
@@ -129,6 +131,7 @@ export class GoldenSetScorer {
     }
 
     /** How many cases came from each label source. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CountLabelSources(cases: GoldenCase[]): Record<string, number> {
         const counts: Record<string, number> = {};
         for (const c of cases) {

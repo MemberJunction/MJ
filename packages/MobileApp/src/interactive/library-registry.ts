@@ -280,7 +280,7 @@ export function PublishLibraryGlobals(libraries: Record<string, unknown>): void 
  *
  * @param ref The unsatisfiable library reference.
  */
-function DescribeMissing(ref: ComponentLibraryDependency): string {
+function describeMissing(ref: ComponentLibraryDependency): string {
     const reason = DESKTOP_ONLY[ref.globalVariable];
     return reason ? `${ref.name} (${reason})` : ref.name;
 }
@@ -308,7 +308,7 @@ export async function ResolveMobileLibraries(
     for (const ref of refs) {
         const entry = FindMobileLibrary(ref);
         if (!entry) {
-            result.Missing.push(DescribeMissing(ref));
+            result.Missing.push(describeMissing(ref));
             continue;
         }
 

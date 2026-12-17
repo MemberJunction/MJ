@@ -23,6 +23,7 @@ export interface ArtifactLockValidationResult {
 }
 
 /** Optional configuration / context payloads evaluated alongside primary `Content` during lock validation (`B3`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactLockValidationOptions {
     currentConfiguration?: string | null;
     nextConfiguration?: string | null;

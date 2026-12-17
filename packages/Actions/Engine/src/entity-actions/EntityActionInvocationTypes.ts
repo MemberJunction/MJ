@@ -490,6 +490,7 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
      * Resolves the record set for a View or List invocation into loaded entity objects, which the
      * per-record loop in {@link InvokeAction} then processes one at a time.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetRecordList(params: EntityActionInvocationParams): Promise<BaseEntity[]> {
         const invoType = params.InvocationType.Name.trim().toLowerCase();
         if (invoType === 'view') {

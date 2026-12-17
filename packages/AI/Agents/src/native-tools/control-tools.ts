@@ -31,6 +31,7 @@ export const NATIVE_CONTROL_TOOL_NAMES: readonly string[] = [PAYLOAD_CHANGE_TOOL
 const MAX_TOOL_NAME_LENGTH = 64;
 
 /** Every tool the agent can declare, and what a call to it means. Discriminated on `kind`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type NativeToolBinding =
     | ActionToolBinding
     | { kind: 'subAgent'; toolName: string; agent: MJAIAgentEntityExtended; tool: ChatTool }
@@ -42,6 +43,7 @@ export type NativeToolBinding =
     /** A Loop step-transition control tool (`run_foreach`, `activate_skill`, `submit_task_graph`, etc.). */
     | { kind: 'loopControl'; controlKind: LoopControlToolKind; toolName: string; tool: ChatTool };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeToolSet {
     tools: ChatTool[];
     /** Keyed by the declared tool name. */
@@ -249,6 +251,7 @@ export function BuildCompleteTaskTool(options: CompleteTaskToolOptions = {}): Ch
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubAgentToolOptions {
     /** When true, exposes `resumeRunId` in the tool's inputSchema so the parent can resume an open consult. */
     consultEnabled?: boolean;

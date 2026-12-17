@@ -35,6 +35,7 @@ export type MermaidDiagramType =
  * Mermaid configuration options
  * See: https://mermaid.js.org/config/schema-docs/config.html
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MermaidConfig {
     /**
      * Flowchart-specific configuration

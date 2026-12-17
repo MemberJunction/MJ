@@ -97,6 +97,7 @@ export type TaskGraphSubmitRequest = {
 };
 
 /** What a Debug-workflow start may seed on the graph. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphStartDebug = {
     paused?: boolean;
     /**

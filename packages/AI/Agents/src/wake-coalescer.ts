@@ -20,6 +20,7 @@ import { MJUserRoutineEntity_IRoutineWakeConfiguration } from '@memberjunction/c
 /**
  * Strongly-typed event item stored inside `resumeState.pendingEvents` and top-level wake resume payloads.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CoalescedWakeEventPayload {
     triggerType?: string;
     workstreamKey?: string;

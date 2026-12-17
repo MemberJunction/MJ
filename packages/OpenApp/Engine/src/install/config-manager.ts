@@ -94,18 +94,18 @@ export function AddServerDynamicPackages(
     manifest: MJAppManifest,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    const serverPackages = GetServerPackagesFromManifest(manifest);
+    const serverPackages = getServerPackagesFromManifest(manifest);
 
     if (serverPackages.length === 0) {
         return { Success: true };
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'update dynamicPackages.server', (input) => {
-        let content = EnsureDynamicPackagesSection(input);
-        content = EnsureDynamicArrayPresent(content, 'server');
+    return applyToConfigs(repoRoot, serverPackagePath, 'update dynamicPackages.server', (input) => {
+        let content = ensureDynamicPackagesSection(input);
+        content = ensureDynamicArrayPresent(content, 'server');
 
         for (const entry of serverPackages) {
-            content = AddEntryToDynamicArray(content, entry, 'server');
+            content = addEntryToDynamicArray(content, entry, 'server');
         }
         return content;
     });
@@ -129,18 +129,18 @@ export function AddClientDynamicPackages(
     manifest: MJAppManifest,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    const clientPackages = GetClientPackagesFromManifest(manifest);
+    const clientPackages = getClientPackagesFromManifest(manifest);
 
     if (clientPackages.length === 0) {
         return { Success: true };
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'update dynamicPackages.client', (input) => {
-        let content = EnsureDynamicPackagesSection(input);
-        content = EnsureDynamicArrayPresent(content, 'client');
+    return applyToConfigs(repoRoot, serverPackagePath, 'update dynamicPackages.client', (input) => {
+        let content = ensureDynamicPackagesSection(input);
+        content = ensureDynamicArrayPresent(content, 'client');
 
         for (const entry of clientPackages) {
-            content = AddEntryToDynamicArray(content, entry, 'client');
+            content = addEntryToDynamicArray(content, entry, 'client');
         }
         return content;
     });
@@ -162,19 +162,19 @@ export function AddPublicPages(
     manifest: MJAppManifest,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    const pages = GetPublicPagesFromManifest(manifest);
+    const pages = getPublicPagesFromManifest(manifest);
     if (pages.length === 0) {
         return { Success: true };
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'update publicPages', (input) => {
-        const conflict = FindSlugConflict(input, manifest);
+    return applyToConfigs(repoRoot, serverPackagePath, 'update publicPages', (input) => {
+        const conflict = findSlugConflict(input, manifest);
         if (conflict) {
             throw new Error(conflict);
         }
-        let content = EnsurePublicPagesSection(input);
+        let content = ensurePublicPagesSection(input);
         for (const page of pages) {
-            content = UpsertPublicPage(content, page);
+            content = upsertPublicPage(content, page);
         }
         return content;
     });
@@ -197,7 +197,7 @@ export function CheckPublicPageSlugConflicts(
         return { Success: true };
     }
     for (const configPath of resolveConfigPaths(repoRoot, serverPackagePath)) {
-        const conflict = FindSlugConflict(readFileSync(configPath, 'utf-8'), manifest);
+        const conflict = findSlugConflict(readFileSync(configPath, 'utf-8'), manifest);
         if (conflict) {
             return { Success: false, ErrorMessage: conflict };
         }
@@ -219,7 +219,7 @@ export function RemoveServerDynamicPackages(
     appName: string,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'remove dynamicPackages entries', (content) => RemoveEntriesForApp(content, appName));
+    return applyToConfigs(repoRoot, serverPackagePath, 'remove dynamicPackages entries', (content) => removeEntriesForApp(content, appName));
 }
 
 /**
@@ -246,12 +246,12 @@ export function PruneDynamicPackagesNotInManifest(
     manifest: MJAppManifest,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'prune stale dynamicPackages entries', (content) => {
-        let result = PruneEntriesForApp(content, manifest, 'server');
-        result = PruneEntriesForApp(result, manifest, 'client');
-        result = NormalizeEmptyDynamicArray(result, 'server');
-        result = NormalizeEmptyDynamicArray(result, 'client');
-        return PrunePublicPagesForApp(result, manifest);
+    return applyToConfigs(repoRoot, serverPackagePath, 'prune stale dynamicPackages entries', (content) => {
+        let result = pruneEntriesForApp(content, manifest, 'server');
+        result = pruneEntriesForApp(result, manifest, 'client');
+        result = normalizeEmptyDynamicArray(result, 'server');
+        result = normalizeEmptyDynamicArray(result, 'client');
+        return prunePublicPagesForApp(result, manifest);
     });
 }
 
@@ -269,7 +269,7 @@ export function ToggleServerDynamicPackages(
     enabled: boolean,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'toggle dynamicPackages entries', (content) => ToggleEntriesForApp(content, appName, enabled));
+    return applyToConfigs(repoRoot, serverPackagePath, 'toggle dynamicPackages entries', (content) => toggleEntriesForApp(content, appName, enabled));
 }
 
 /**
@@ -315,8 +315,8 @@ function resolveConfigPaths(repoRoot: string, serverPackagePath?: string): strin
  * Note `module.exports = { ...require('../../mj.config.cjs') }` deliberately does NOT match — that
  * spread form HAS an object literal, so it is editable and inserting into it is correct.
  */
-function IsDelegatingConfig(content: string): boolean {
-    return /module\.exports\s*=\s*require\s*\(/.test(BlankComments(content));
+function isDelegatingConfig(content: string): boolean {
+    return /module\.exports\s*=\s*require\s*\(/.test(blankComments(content));
 }
 
 /**
@@ -330,13 +330,13 @@ function IsDelegatingConfig(content: string): boolean {
  *    some other target succeeded would report success and silently re-create #3271, so a root
  *    write failure is FATAL even when another config was updated.
  * 2. A non-root target may legitimately be un-editable, and is collected as a warning. The only
- *    such shape in practice is a delegating config, which {@link IsDelegatingConfig} skips
+ *    such shape in practice is a delegating config, which {@link isDelegatingConfig} skips
  *    silently before we ever try to edit it.
  *
  * `operation` names the caller's intent so a failure keeps the diagnostic specificity these
  * messages had before they were funnelled through one helper (e.g. "update excludeSchemas").
  */
-function ApplyToConfigs(
+function applyToConfigs(
     repoRoot: string,
     serverPackagePath: string | undefined,
     operation: string,
@@ -356,11 +356,11 @@ function ApplyToConfigs(
         try {
             const content = readFileSync(configPath, 'utf-8');
             // Re-exports another config in this list — correct to leave alone, so stay quiet.
-            if (IsDelegatingConfig(content)) {
+            if (isDelegatingConfig(content)) {
                 delegated++;
                 continue;
             }
-            WriteConfigChecked(configPath, edit(content), content);
+            writeConfigChecked(configPath, edit(content), content);
             updated++;
         }
         catch (error: unknown) {
@@ -396,7 +396,7 @@ function ApplyToConfigs(
  * it, so the `require(...)` / `process.env` references in a real config never run. It throws on
  * failure so the caller's existing try/catch surfaces it as `{ Success: false, ErrorMessage }`.
  */
-function WriteConfigChecked(configPath: string, content: string, original: string): void {
+function writeConfigChecked(configPath: string, content: string, original: string): void {
     try {
         compileFunction(content);
     } catch (parseError: unknown) {
@@ -421,7 +421,7 @@ function WriteConfigChecked(configPath: string, content: string, original: strin
 /**
  * Extracts server package entries from a manifest's packages section.
  */
-function GetServerPackagesFromManifest(manifest: MJAppManifest): DynamicPackageEntry[] {
+function getServerPackagesFromManifest(manifest: MJAppManifest): DynamicPackageEntry[] {
     const entries: DynamicPackageEntry[] = [];
     const serverPkgs = manifest.packages?.server ?? [];
     const sharedPkgs = manifest.packages?.shared ?? [];
@@ -454,7 +454,7 @@ function GetServerPackagesFromManifest(manifest: MJAppManifest): DynamicPackageE
  * Unlike server entries, a qualifying package is emitted regardless of startupExport — client
  * entries are side-effect imports and the client bootstrap never calls a startup function.
  */
-function GetClientPackagesFromManifest(manifest: MJAppManifest): DynamicPackageEntry[] {
+function getClientPackagesFromManifest(manifest: MJAppManifest): DynamicPackageEntry[] {
     const entries: DynamicPackageEntry[] = [];
     const clientPkgs = manifest.packages?.client ?? [];
     const sharedPkgs = manifest.packages?.shared ?? [];
@@ -478,11 +478,11 @@ function GetClientPackagesFromManifest(manifest: MJAppManifest): DynamicPackageE
  * If it doesn't exist, adds one (with empty server + client arrays) before
  * module.exports closing.
  */
-function EnsureDynamicPackagesSection(content: string): string {
+function ensureDynamicPackagesSection(content: string): string {
     // Match the actual `dynamicPackages:` key. A bare substring check (`includes`)
     // false-matches a comment or unrelated text mentioning the word, which would
     // skip section creation and silently drop the entry (B6).
-    if (/dynamicPackages\s*:/.test(BlankComments(content))) {
+    if (/dynamicPackages\s*:/.test(blankComments(content))) {
         return content;
     }
 
@@ -491,7 +491,7 @@ function EnsureDynamicPackagesSection(content: string): string {
     // section in the wrong block (B4). Fails loudly if module.exports isn't an object
     // literal (B10).
     const section = `\n  dynamicPackages: {\n    server: [],\n    client: []\n  },\n`;
-    return InsertBeforeModuleExportsClose(content, section);
+    return insertBeforeModuleExportsClose(content, section);
 }
 
 /**
@@ -499,14 +499,14 @@ function EnsureDynamicPackagesSection(content: string): string {
  * dynamicPackages section. Configs created before the `client` array existed have only
  * `server`, so the array must be injected before its first entry is added.
  */
-function EnsureDynamicArrayPresent(content: string, arrayName: 'server' | 'client'): string {
-    const code = BlankComments(content);
+function ensureDynamicArrayPresent(content: string, arrayName: 'server' | 'client'): string {
+    const code = blankComments(content);
     const dynMatch = code.match(/dynamicPackages\s*:\s*\{/);
     if (!dynMatch || dynMatch.index === undefined) {
         throw new Error('dynamicPackages section not found in mj.config.cjs.');
     }
     const openBracePos = dynMatch.index + dynMatch[0].length - 1; // the '{'
-    const closeBracePos = FindMatchingBracket(content, openBracePos);
+    const closeBracePos = findMatchingBracket(content, openBracePos);
     if (closeBracePos === -1) {
         throw new Error('Could not find the closing brace of the dynamicPackages section in mj.config.cjs.');
     }
@@ -527,22 +527,22 @@ function EnsureDynamicArrayPresent(content: string, arrayName: 'server' | 'clien
  * which could be an unrelated nested config (B8). Returns null when the section, the array, or
  * the array's closing bracket is absent, so callers decide whether that is fatal.
  */
-function LocateDynamicArray(
+function locateDynamicArray(
     content: string,
     arrayName: 'server' | 'client'
 ): { OpenBracketPos: number; ClosePos: number } | null {
-    const code = BlankComments(content);
+    const code = blankComments(content);
     const dynMatch = code.match(/dynamicPackages\s*:\s*\{/);
     if (!dynMatch || dynMatch.index === undefined) return null;
     const sectionOpen = dynMatch.index + dynMatch[0].length - 1;
-    const sectionClose = FindMatchingBracket(content, sectionOpen);
+    const sectionClose = findMatchingBracket(content, sectionOpen);
     if (sectionClose === -1) return null;
     // Searched only inside the section, so an unrelated `server: [` after it is never edited.
     const sectionBody = code.slice(sectionOpen, sectionClose);
     const arrayRel = sectionBody.match(new RegExp(`${arrayName}:\\s*\\[`));
     if (!arrayRel || arrayRel.index === undefined) return null;
     const openBracketPos = sectionOpen + arrayRel.index + arrayRel[0].length - 1; // the '['
-    const closePos = FindMatchingBracket(content, openBracketPos);
+    const closePos = findMatchingBracket(content, openBracketPos);
     if (closePos === -1) return null;
     return { OpenBracketPos: openBracketPos, ClosePos: closePos };
 }
@@ -551,8 +551,8 @@ function LocateDynamicArray(
  * Adds a single entry to the named dynamicPackages array (`server` | `client`) in the
  * config string. Client entries omit the StartupExport line (they are side-effect imports).
  */
-function AddEntryToDynamicArray(content: string, entry: DynamicPackageEntry, arrayName: 'server' | 'client'): string {
-    const location = LocateDynamicArray(content, arrayName);
+function addEntryToDynamicArray(content: string, entry: DynamicPackageEntry, arrayName: 'server' | 'client'): string {
+    const location = locateDynamicArray(content, arrayName);
     if (!location) {
         throw new Error(`dynamicPackages.${arrayName} array not found in mj.config.cjs when adding a package.`);
     }
@@ -562,9 +562,9 @@ function AddEntryToDynamicArray(content: string, entry: DynamicPackageEntry, arr
     // earlier satisfied the client check, so the client insert was skipped and the package never
     // reached dynamicPackages.client — its @RegisterClass components were then absent from the
     // bundle with no error raised anywhere.
-    const arrayBody = BlankComments(content).slice(location.OpenBracketPos, location.ClosePos);
+    const arrayBody = blankComments(content).slice(location.OpenBracketPos, location.ClosePos);
     const existsPattern = new RegExp(
-        `PackageName:\\s*['"]${EscapeRegex(entry.PackageName)}['"][^{}]*AppName:\\s*['"]${EscapeRegex(entry.AppName)}['"]`
+        `PackageName:\\s*['"]${escapeRegex(entry.PackageName)}['"][^{}]*AppName:\\s*['"]${escapeRegex(entry.AppName)}['"]`
     );
     if (existsPattern.test(arrayBody)) {
         return content;
@@ -583,7 +583,7 @@ function AddEntryToDynamicArray(content: string, entry: DynamicPackageEntry, arr
 
 /**
  * Removes this app's entries from ONE dynamicPackages array when their PackageName is absent from
- * the manifest's set for that array. Scoped to the array's own body via {@link LocateDynamicArray},
+ * the manifest's set for that array. Scoped to the array's own body via {@link locateDynamicArray},
  * so pruning `server` can never touch `client`.
  *
  * An entry block whose PackageName cannot be parsed is left in place: this function deletes config
@@ -605,7 +605,7 @@ function AddEntryToDynamicArray(content: string, entry: DynamicPackageEntry, arr
  * the operator may have added by hand is a guess, and the entry-removal path already covers a
  * server package that genuinely stopped declaring one.
  */
-function RetargetStartupExport(block: string, expectedExport: string | undefined): string {
+function retargetStartupExport(block: string, expectedExport: string | undefined): string {
     if (!expectedExport) return block;
 
     const existing = block.match(/StartupExport:\s*(['"])(?:[^'"\\]|\\.)*\1/);
@@ -621,26 +621,26 @@ function RetargetStartupExport(block: string, expectedExport: string | undefined
     return block.replace(packageLine[0], () => `${packageLine[0]}\n        StartupExport: ${JSON.stringify(expectedExport)},`);
 }
 
-function PruneEntriesForApp(content: string, manifest: MJAppManifest, arrayName: 'server' | 'client'): string {
-    const location = LocateDynamicArray(content, arrayName);
+function pruneEntriesForApp(content: string, manifest: MJAppManifest, arrayName: 'server' | 'client'): string {
+    const location = locateDynamicArray(content, arrayName);
     if (!location) return content;
 
     const manifestEntries = arrayName === 'server'
-        ? GetServerPackagesFromManifest(manifest)
-        : GetClientPackagesFromManifest(manifest);
+        ? getServerPackagesFromManifest(manifest)
+        : getClientPackagesFromManifest(manifest);
     const keep = new Map(manifestEntries.map((e) => [e.PackageName, e.StartupExport]));
 
     // Same entry-block shape as RemoveEntriesForApp: [^{}] keeps the match inside a single entry
     // object rather than spanning from the enclosing dynamicPackages brace.
     const entryPattern = new RegExp(
-        `\\s*\\{[^{}]*AppName:\\s*['"]${EscapeRegex(manifest.name)}['"][^{}]*\\},?`,
+        `\\s*\\{[^{}]*AppName:\\s*['"]${escapeRegex(manifest.name)}['"][^{}]*\\},?`,
         'g'
     );
-    return ReplaceInRange(content, location.OpenBracketPos, location.ClosePos, entryPattern, (block) => {
+    return replaceInRange(content, location.OpenBracketPos, location.ClosePos, entryPattern, (block) => {
         const packageMatch = block.match(/PackageName:\s*['"]([^'"]+)['"]/);
         if (!packageMatch) return block;
         if (!keep.has(packageMatch[1])) return '';
-        return RetargetStartupExport(block, keep.get(packageMatch[1]));
+        return retargetStartupExport(block, keep.get(packageMatch[1]));
     });
 }
 
@@ -649,27 +649,27 @@ function PruneEntriesForApp(content: string, manifest: MJAppManifest, arrayName:
  * The entry-block match is keyed by AppName only, so a single pass sweeps whichever
  * array(s) the app's packages landed in.
  */
-function RemoveEntriesForApp(content: string, appName: string): string {
+function removeEntriesForApp(content: string, appName: string): string {
     // Match entry-level object blocks containing the appName.
     // Uses [^{}]* instead of [^}]* to prevent matching across nested object boundaries
     // (e.g., matching from the outer dynamicPackages { instead of just the entry {).
     // Scoped to each dynamicPackages array, so a matching block elsewhere (or in a comment) stays.
     const pattern = new RegExp(
-        `\\s*\\{[^{}]*AppName:\\s*['"]${EscapeRegex(appName)}['"][^{}]*\\},?`,
+        `\\s*\\{[^{}]*AppName:\\s*['"]${escapeRegex(appName)}['"][^{}]*\\},?`,
         'g'
     );
     let result = content;
     for (const arrayName of ['server', 'client'] as const) {
-        const location = LocateDynamicArray(result, arrayName);
+        const location = locateDynamicArray(result, arrayName);
         if (location) {
-            result = ReplaceInRange(result, location.OpenBracketPos, location.ClosePos, pattern, () => '');
+            result = replaceInRange(result, location.OpenBracketPos, location.ClosePos, pattern, () => '');
         }
     }
-    result = NormalizeEmptyDynamicArray(result, 'server');
-    result = NormalizeEmptyDynamicArray(result, 'client');
-    const pages = LocatePublicPagesArray(result);
+    result = normalizeEmptyDynamicArray(result, 'server');
+    result = normalizeEmptyDynamicArray(result, 'client');
+    const pages = locatePublicPagesArray(result);
     if (pages) {
-        result = CollapseEmptyPublicPagesArray(ReplaceInRange(result, pages.OpenBracketPos, pages.ClosePos, pattern, () => ''));
+        result = collapseEmptyPublicPagesArray(replaceInRange(result, pages.OpenBracketPos, pages.ClosePos, pattern, () => ''));
     }
     return result;
 }
@@ -681,8 +681,8 @@ function RemoveEntriesForApp(content: string, appName: string): string {
  * Anchored to that specific array (via FindMatchingBracket) so no other array in the
  * file is touched (B12).
  */
-function NormalizeEmptyDynamicArray(content: string, arrayName: 'server' | 'client'): string {
-    const location = LocateDynamicArray(content, arrayName);
+function normalizeEmptyDynamicArray(content: string, arrayName: 'server' | 'client'): string {
+    const location = locateDynamicArray(content, arrayName);
     if (!location) return content;
     if (content.slice(location.OpenBracketPos + 1, location.ClosePos).trim() === '') {
         return content.slice(0, location.OpenBracketPos) + '[]' + content.slice(location.ClosePos + 1);
@@ -693,25 +693,25 @@ function NormalizeEmptyDynamicArray(content: string, arrayName: 'server' | 'clie
 /**
  * Toggles enabled state for all entries with a given appName.
  */
-function ToggleEntriesForApp(content: string, appName: string, enabled: boolean): string {
+function toggleEntriesForApp(content: string, appName: string, enabled: boolean): string {
     // Find entries with the given appName and replace enabled value.
     // Uses [^{}]* to prevent matching across nested object boundaries.
     // Scoped to each dynamicPackages array, so text outside them (or in a comment) is never touched.
     const pattern = new RegExp(
-        `AppName:\\s*['"]${EscapeRegex(appName)}['"][^{}]*Enabled:\\s*(?:true|false)`,
+        `AppName:\\s*['"]${escapeRegex(appName)}['"][^{}]*Enabled:\\s*(?:true|false)`,
         'g'
     );
     let result = content;
     for (const arrayName of ['server', 'client'] as const) {
-        const location = LocateDynamicArray(result, arrayName);
+        const location = locateDynamicArray(result, arrayName);
         if (location) {
-            result = ReplaceInRange(result, location.OpenBracketPos, location.ClosePos, pattern,
+            result = replaceInRange(result, location.OpenBracketPos, location.ClosePos, pattern,
                 (match) => match.replace(/(?:true|false)$/, () => String(enabled)));
         }
     }
-    const pages = LocatePublicPagesArray(result);
+    const pages = locatePublicPagesArray(result);
     if (pages) {
-        result = ReplaceInRange(result, pages.OpenBracketPos, pages.ClosePos, pattern,
+        result = replaceInRange(result, pages.OpenBracketPos, pages.ClosePos, pattern,
             (match) => match.replace(/(?:true|false)$/, () => String(enabled)));
     }
     return result;
@@ -722,7 +722,7 @@ function ToggleEntriesForApp(content: string, appName: string, enabled: boolean)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Builds the `publicPages` entries for a manifest. */
-function GetPublicPagesFromManifest(manifest: MJAppManifest): PublicPageConfigEntry[] {
+function getPublicPagesFromManifest(manifest: MJAppManifest): PublicPageConfigEntry[] {
     return (manifest.publicPages ?? []).map((page): PublicPageConfigEntry => {
         const common = { AppName: manifest.name, PackageName: page.package, ExportName: page.export, Enabled: true };
         if (IsManifestPublicErrorPage(page)) {
@@ -736,15 +736,15 @@ function GetPublicPagesFromManifest(manifest: MJAppManifest): PublicPageConfigEn
  * Quotes free text as a string literal for mj.config.cjs. Braces, quotes and slashes become
  * escapes, so the entry-block patterns (`[^{}]*`, quoted values) and comment masking still work.
  */
-function QuoteConfigText(value: string): string {
+function quoteConfigText(value: string): string {
     return JSON.stringify(value).replace(/[{}'/]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /** Lines for the optional text keys of a page entry, each ending with a comma. */
-function OptionalPageTextLines(page: PublicPageConfigEntry): string {
+function optionalPageTextLines(page: PublicPageConfigEntry): string {
     return (['Title', 'Description'] as const)
         .filter((key) => page[key] !== undefined)
-        .map((key) => `\n      ${key}: ${QuoteConfigText(page[key] ?? '')},`)
+        .map((key) => `\n      ${key}: ${quoteConfigText(page[key] ?? '')},`)
         .join('');
 }
 
@@ -752,53 +752,53 @@ function OptionalPageTextLines(page: PublicPageConfigEntry): string {
  * Sets an optional text key in an entry block: replaces its value, adds it before `Enabled`,
  * or removes the key when the value is undefined.
  */
-function SetOptionalEntryText(block: string, key: 'Title' | 'Description', value: string | undefined): string {
+function setOptionalEntryText(block: string, key: 'Title' | 'Description', value: string | undefined): string {
     const quoted = `(["'])(?:(?!\\1)[^\\\\]|\\\\.)*\\1`;
     const existing = new RegExp(`\\n?[ \\t]*\\b${key}:\\s*${quoted},?`);
     if (value === undefined) {
         return block.replace(existing, '');
     }
     if (existing.test(block)) {
-        return block.replace(existing, (match) => match.replace(new RegExp(quoted), () => QuoteConfigText(value)));
+        return block.replace(existing, (match) => match.replace(new RegExp(quoted), () => quoteConfigText(value)));
     }
-    return block.replace(/(\n[ \t]*)Enabled:/, (match, indent: string) => `${indent}${key}: ${QuoteConfigText(value)},${match}`);
+    return block.replace(/(\n[ \t]*)Enabled:/, (match, indent: string) => `${indent}${key}: ${quoteConfigText(value)},${match}`);
 }
 
 /** Sets the `SubPaths: true` line of an entry block: adds it before `Enabled`, or removes it. */
-function SetSubPathsFlag(block: string, subPaths: boolean): string {
+function setSubPathsFlag(block: string, subPaths: boolean): string {
     const existing = /\n?[ \t]*\bSubPaths:\s*(?:true|false),?/;
     const without = block.replace(existing, '');
     return subPaths ? without.replace(/(\n[ \t]*)Enabled:/, (match, indent: string) => `${indent}SubPaths: true,${match}`) : without;
 }
 
 /** True when an entry block is the config entry of `page`: the same error scope, or the same slug. */
-function IsEntryBlockOf(block: string, page: PublicPageConfigEntry): boolean {
-    const isErrorBlock = ReadEntryValue(block, 'Role') === 'error';
+function isEntryBlockOf(block: string, page: PublicPageConfigEntry): boolean {
+    const isErrorBlock = readEntryValue(block, 'Role') === 'error';
     if (page.Role === 'error') {
-        return isErrorBlock && ReadEntryValue(block, 'Scope') === page.Scope;
+        return isErrorBlock && readEntryValue(block, 'Scope') === page.Scope;
     }
-    return !isErrorBlock && ReadEntryValue(block, 'Slug') === page.Slug;
+    return !isErrorBlock && readEntryValue(block, 'Slug') === page.Slug;
 }
 
 /** The identity lines of a new entry: role and scope for an error page, slug for a page. */
-function PageIdentityLines(page: PublicPageConfigEntry): string {
+function pageIdentityLines(page: PublicPageConfigEntry): string {
     return page.Role === 'error'
         ? `\n      Role: "error",\n      Scope: ${JSON.stringify(page.Scope ?? '')},`
         : `\n      Slug: ${JSON.stringify(page.Slug ?? '')},`;
 }
 
 /** Locates the first `publicPages: [` array outside comments, or null when there is none. */
-function LocatePublicPagesArray(content: string): { OpenBracketPos: number; ClosePos: number } | null {
-    const match = BlankComments(content).match(/\bpublicPages\s*:\s*\[/);
+function locatePublicPagesArray(content: string): { OpenBracketPos: number; ClosePos: number } | null {
+    const match = blankComments(content).match(/\bpublicPages\s*:\s*\[/);
     if (!match || match.index === undefined) return null;
     const openBracketPos = match.index + match[0].length - 1;
-    const closePos = FindMatchingBracket(content, openBracketPos);
+    const closePos = findMatchingBracket(content, openBracketPos);
     return closePos === -1 ? null : { OpenBracketPos: openBracketPos, ClosePos: closePos };
 }
 
 /** Collapses a whitespace-only `publicPages` array to `[]`. */
-function CollapseEmptyPublicPagesArray(content: string): string {
-    const location = LocatePublicPagesArray(content);
+function collapseEmptyPublicPagesArray(content: string): string {
+    const location = locatePublicPagesArray(content);
     if (!location || content.slice(location.OpenBracketPos + 1, location.ClosePos).trim() !== '') {
         return content;
     }
@@ -806,35 +806,35 @@ function CollapseEmptyPublicPagesArray(content: string): string {
 }
 
 /** Adds an empty top-level `publicPages` array when the config has none. */
-function EnsurePublicPagesSection(content: string): string {
-    if (LocatePublicPagesArray(content)) {
+function ensurePublicPagesSection(content: string): string {
+    if (locatePublicPagesArray(content)) {
         return content;
     }
-    return InsertBeforeModuleExportsClose(content, `\n  publicPages: [],\n`);
+    return insertBeforeModuleExportsClose(content, `\n  publicPages: [],\n`);
 }
 
 /** Reads the string value of `key` from one entry block, or undefined. */
-function ReadEntryValue(block: string, key: string): string | undefined {
+function readEntryValue(block: string, key: string): string | undefined {
     return block.match(new RegExp(`\\b${key}:\\s*['"]([^'"]*)['"]`))?.[1];
 }
 
 /** Returns each `{ Slug, AppName }` pair in the `publicPages` array. */
-function ReadPublicPageOwners(content: string): { Slug: string; AppName: string }[] {
-    const location = LocatePublicPagesArray(content);
+function readPublicPageOwners(content: string): { Slug: string; AppName: string }[] {
+    const location = locatePublicPagesArray(content);
     if (!location) return [];
-    const body = BlankComments(content).slice(location.OpenBracketPos, location.ClosePos);
+    const body = blankComments(content).slice(location.OpenBracketPos, location.ClosePos);
     const owners: { Slug: string; AppName: string }[] = [];
     for (const block of body.match(/\{[^{}]*\}/g) ?? []) {
-        const slug = ReadEntryValue(block, 'Slug');
-        const appName = ReadEntryValue(block, 'AppName');
+        const slug = readEntryValue(block, 'Slug');
+        const appName = readEntryValue(block, 'AppName');
         if (slug && appName) owners.push({ Slug: slug, AppName: appName });
     }
     return owners;
 }
 
 /** Returns an error message when another app owns one of the manifest's slugs, else undefined. */
-function FindSlugConflict(content: string, manifest: MJAppManifest): string | undefined {
-    const owners = ReadPublicPageOwners(content);
+function findSlugConflict(content: string, manifest: MJAppManifest): string | undefined {
+    const owners = readPublicPageOwners(content);
     for (const page of manifest.publicPages ?? []) {
         if (IsManifestPublicErrorPage(page)) continue;
         const owner = owners.find((o) => o.Slug === page.slug && o.AppName !== manifest.name);
@@ -847,7 +847,7 @@ function FindSlugConflict(content: string, manifest: MJAppManifest): string | un
 }
 
 /** Sets a string-valued key in an entry block, keeping every other line. */
-function SetEntryValue(block: string, key: string, value: string): string {
+function setEntryValue(block: string, key: string, value: string): string {
     const pattern = new RegExp(`\\b${key}:\\s*(['"])(?:[^'"\\\\]|\\\\.)*\\1`);
     return block.replace(pattern, () => `${key}: ${JSON.stringify(value)}`);
 }
@@ -856,43 +856,43 @@ function SetEntryValue(block: string, key: string, value: string): string {
  * Updates the app's existing entry for the page's slug to the page's package and export, or
  * appends a new entry when the app has none for that slug.
  */
-function UpsertPublicPage(content: string, page: PublicPageConfigEntry): string {
-    const location = LocatePublicPagesArray(content);
+function upsertPublicPage(content: string, page: PublicPageConfigEntry): string {
+    const location = locatePublicPagesArray(content);
     if (!location) {
         throw new Error('publicPages array not found in mj.config.cjs when adding a page.');
     }
     let found = false;
-    const pattern = new RegExp(`\\{[^{}]*AppName:\\s*['"]${EscapeRegex(page.AppName)}['"][^{}]*\\}`, 'g');
-    const updated = ReplaceInRange(content, location.OpenBracketPos, location.ClosePos, pattern, (block) => {
-        if (!IsEntryBlockOf(block, page)) return block;
+    const pattern = new RegExp(`\\{[^{}]*AppName:\\s*['"]${escapeRegex(page.AppName)}['"][^{}]*\\}`, 'g');
+    const updated = replaceInRange(content, location.OpenBracketPos, location.ClosePos, pattern, (block) => {
+        if (!isEntryBlockOf(block, page)) return block;
         found = true;
-        const withCode = SetEntryValue(SetEntryValue(block, 'PackageName', page.PackageName), 'ExportName', page.ExportName);
+        const withCode = setEntryValue(setEntryValue(block, 'PackageName', page.PackageName), 'ExportName', page.ExportName);
         if (page.Role === 'error') return withCode;
-        const withText = SetOptionalEntryText(SetOptionalEntryText(withCode, 'Title', page.Title), 'Description', page.Description);
-        return SetSubPathsFlag(withText, page.SubPaths === true);
+        const withText = setOptionalEntryText(setOptionalEntryText(withCode, 'Title', page.Title), 'Description', page.Description);
+        return setSubPathsFlag(withText, page.SubPaths === true);
     });
     if (found) {
         return updated;
     }
 
     // JSON.stringify every value so a manifest value cannot break out of its string literal.
-    const entryStr = `\n    {\n      AppName: ${JSON.stringify(page.AppName)},${PageIdentityLines(page)}` +
+    const entryStr = `\n    {\n      AppName: ${JSON.stringify(page.AppName)},${pageIdentityLines(page)}` +
         `\n      PackageName: ${JSON.stringify(page.PackageName)},\n      ExportName: ${JSON.stringify(page.ExportName)},` +
-        `${OptionalPageTextLines(page)}${page.SubPaths ? '\n      SubPaths: true,' : ''}\n      Enabled: ${page.Enabled}\n    },`;
-    const before = EnsureTrailingComma(content.slice(0, location.ClosePos), location.OpenBracketPos).trimEnd();
+        `${optionalPageTextLines(page)}${page.SubPaths ? '\n      SubPaths: true,' : ''}\n      Enabled: ${page.Enabled}\n    },`;
+    const before = ensureTrailingComma(content.slice(0, location.ClosePos), location.OpenBracketPos).trimEnd();
     return before + entryStr + '\n  ' + content.slice(location.ClosePos);
 }
 
 /** Removes the app's `publicPages` entries whose slug, or error scope, the manifest no longer declares. */
-function PrunePublicPagesForApp(content: string, manifest: MJAppManifest): string {
-    const location = LocatePublicPagesArray(content);
+function prunePublicPagesForApp(content: string, manifest: MJAppManifest): string {
+    const location = locatePublicPagesArray(content);
     if (!location) return content;
-    const declared = GetPublicPagesFromManifest(manifest);
-    const pattern = new RegExp(`\\s*\\{[^{}]*AppName:\\s*['"]${EscapeRegex(manifest.name)}['"][^{}]*\\},?`, 'g');
-    const result = ReplaceInRange(content, location.OpenBracketPos, location.ClosePos, pattern, (block) => {
-        return declared.some((page) => IsEntryBlockOf(block, page)) ? block : '';
+    const declared = getPublicPagesFromManifest(manifest);
+    const pattern = new RegExp(`\\s*\\{[^{}]*AppName:\\s*['"]${escapeRegex(manifest.name)}['"][^{}]*\\},?`, 'g');
+    const result = replaceInRange(content, location.OpenBracketPos, location.ClosePos, pattern, (block) => {
+        return declared.some((page) => isEntryBlockOf(block, page)) ? block : '';
     });
-    return CollapseEmptyPublicPagesArray(result);
+    return collapseEmptyPublicPagesArray(result);
 }
 
 /**
@@ -903,7 +903,7 @@ function PrunePublicPagesForApp(content: string, manifest: MJAppManifest): strin
  * depth count and mis-match the close (B11). Without this, e.g. a `description: 'a } b'`
  * or `// closes the } here` inside the scanned object corrupts the result.
  */
-function FindMatchingBracket(content: string, openPos: number): number {
+function findMatchingBracket(content: string, openPos: number): number {
     const openChar = content[openPos];
     const closeChar = openChar === '[' ? ']' : '}';
     let depth = 1;
@@ -957,9 +957,9 @@ const MASK_CHAR = '#';
  * inside a string literal) replaced by {@link MASK_CHAR}; quotes and newlines are kept. The result
  * has the same length and offsets as `content`. The placeholder is not whitespace, so a `\s*` in a
  * search pattern never runs through a comment. Uses the same string/comment state machine as
- * {@link FindMatchingBracket}.
+ * {@link findMatchingBracket}.
  */
-function MaskSource(content: string, maskStrings: boolean): string {
+function maskSource(content: string, maskStrings: boolean): string {
     const out = content.split('');
     const mask = (i: number): void => {
         if (i < out.length && out[i] !== '\n' && out[i] !== '\r') out[i] = MASK_CHAR;
@@ -1010,17 +1010,17 @@ function MaskSource(content: string, maskStrings: boolean): string {
  * a comment — such as the example `module.exports = { ... }` in the stock MJAPI config header — is
  * never taken for config (#3301).
  */
-function BlankComments(content: string): string {
-    return MaskSource(content, false);
+function blankComments(content: string): string {
+    return maskSource(content, false);
 }
 
 /**
  * Counts array holes (`[ , x]`, `[a, , b]`) outside strings and comments. A hole parses as valid
- * JavaScript and evaluates to `undefined`, so the parse check in {@link WriteConfigChecked} cannot
+ * JavaScript and evaluates to `undefined`, so the parse check in {@link writeConfigChecked} cannot
  * see one (#4547).
  */
 export function CountArrayHoles(content: string): number {
-    return MaskSource(content, true).match(/[[,]\s*,/g)?.length ?? 0;
+    return maskSource(content, true).match(/[[,]\s*,/g)?.length ?? 0;
 }
 
 /**
@@ -1029,14 +1029,14 @@ export function CountArrayHoles(content: string): number {
  * result is spliced into the original. Keeps a removal or rewrite inside its target array/object
  * and out of comments.
  */
-function ReplaceInRange(
+function replaceInRange(
     content: string,
     start: number,
     end: number,
     pattern: RegExp,
     replace: (original: string) => string
 ): string {
-    const region = BlankComments(content).slice(start, end);
+    const region = blankComments(content).slice(start, end);
     let result = '';
     let last = 0;
     for (const match of region.matchAll(pattern)) {
@@ -1052,10 +1052,10 @@ function ReplaceInRange(
 /**
  * Returns the index of the last *significant* character (not whitespace, not inside a string
  * literal, and not inside a `//` line or block comment) within `content[0, end)`, or -1 if
- * there is none. Mirrors {@link FindMatchingBracket}'s string/comment state machine so a `//`
+ * there is none. Mirrors {@link findMatchingBracket}'s string/comment state machine so a `//`
  * inside a value like `'http://x'`, or a brace/quote inside a string, is never miscounted.
  */
-function LastSignificantCharIndex(content: string, end: number): number {
+function lastSignificantCharIndex(content: string, end: number): number {
     let pos = 0;
     let last = -1;
     let inString: string | null = null;
@@ -1101,8 +1101,8 @@ function LastSignificantCharIndex(content: string, end: number): number {
  * `openBracePos` is the index of the object's own opening `{`; the inserted section carries
  * its own trailing comma, so an otherwise-empty literal stays valid.
  */
-function EnsureTrailingComma(before: string, openBracePos: number): string {
-    const idx = LastSignificantCharIndex(before, before.length);
+function ensureTrailingComma(before: string, openBracePos: number): string {
+    const idx = lastSignificantCharIndex(before, before.length);
     if (idx <= openBracePos || before[idx] === ',') {
         return before;
     }
@@ -1120,19 +1120,19 @@ function EnsureTrailingComma(before: string, openBracePos: number): string {
  * Anchoring to the correct closing brace (via FindMatchingBracket) is correct even when the
  * file has trailing code — unlike `lastIndexOf('};')`, which lands in the wrong block (B4).
  */
-function InsertBeforeModuleExportsClose(content: string, section: string): string {
+function insertBeforeModuleExportsClose(content: string, section: string): string {
     // Searched on the comment-blanked copy: the stock MJAPI header documents an example
     // `module.exports = { ... }` inside a comment, which a plain first match lands in (#3301).
-    const code = BlankComments(content);
+    const code = blankComments(content);
     // Try pattern 1: module.exports = { ... }
     const inlineMatch = code.match(/module\.exports\s*=\s*\{/);
     if (inlineMatch && inlineMatch.index !== undefined) {
         const bracePos = code.indexOf('{', inlineMatch.index);
-        const closePos = FindMatchingBracket(content, bracePos);
+        const closePos = findMatchingBracket(content, bracePos);
         if (closePos === -1) {
             throw new Error('Could not locate the closing brace of module.exports in mj.config.cjs.');
         }
-        const before = EnsureTrailingComma(content.slice(0, closePos), bracePos);
+        const before = ensureTrailingComma(content.slice(0, closePos), bracePos);
         return before + section + content.slice(closePos);
     }
 
@@ -1141,15 +1141,15 @@ function InsertBeforeModuleExportsClose(content: string, section: string): strin
     if (varMatch && varMatch.index !== undefined) {
         const varName = varMatch[1];
         // Find the variable's object literal: const/let/var varName = { ... }
-        const declPattern = new RegExp(`(?:const|let|var)\\s+${EscapeRegex(varName)}\\s*=\\s*\\{`);
+        const declPattern = new RegExp(`(?:const|let|var)\\s+${escapeRegex(varName)}\\s*=\\s*\\{`);
         const declMatch = code.match(declPattern);
         if (declMatch && declMatch.index !== undefined) {
             const bracePos = code.indexOf('{', declMatch.index);
-            const closePos = FindMatchingBracket(content, bracePos);
+            const closePos = findMatchingBracket(content, bracePos);
             if (closePos === -1) {
                 throw new Error(`Could not locate the closing brace of '${varName}' object in mj.config.cjs.`);
             }
-            const before = EnsureTrailingComma(content.slice(0, closePos), bracePos);
+            const before = ensureTrailingComma(content.slice(0, closePos), bracePos);
             return before + section + content.slice(closePos);
         }
     }
@@ -1182,18 +1182,18 @@ export function SetNewUserTemplate(
     preset: string,
     serverPackagePath?: string
 ): ConfigOperationResult {
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'set userHandling.newUserTemplate', (content) =>
-        UpsertNewUserTemplate(content, email, preset));
+    return applyToConfigs(repoRoot, serverPackagePath, 'set userHandling.newUserTemplate', (content) =>
+        upsertNewUserTemplate(content, email, preset));
 }
 
 /** Writes `newUserTemplate: { email, preset }` into the config's `userHandling`, creating what is missing. */
-function UpsertNewUserTemplate(content: string, email: string, preset: string): string {
+function upsertNewUserTemplate(content: string, email: string, preset: string): string {
     const literal = `{ email: ${JSON.stringify(email)}, preset: ${JSON.stringify(preset)} }`;
-    const code = BlankComments(content);
+    const code = blankComments(content);
     const existing = /newUserTemplate\s*:\s*\{/.exec(code);
     if (existing) {
         const open = code.indexOf('{', existing.index);
-        const close = FindMatchingBracket(content, open);
+        const close = findMatchingBracket(content, open);
         if (close === -1) {
             throw new Error('Could not locate the end of userHandling.newUserTemplate in mj.config.cjs.');
         }
@@ -1204,7 +1204,7 @@ function UpsertNewUserTemplate(content: string, email: string, preset: string): 
         const open = code.indexOf('{', handling.index);
         return content.slice(0, open + 1) + `\n    newUserTemplate: ${literal},` + content.slice(open + 1);
     }
-    return InsertBeforeModuleExportsClose(content, `\n  userHandling: {\n    newUserTemplate: ${literal},\n  },\n`);
+    return insertBeforeModuleExportsClose(content, `\n  userHandling: {\n    newUserTemplate: ${literal},\n  },\n`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1233,8 +1233,8 @@ export function AddExcludeSchema(
         return { Success: true };
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'update excludeSchemas', (input) =>
-        AddSchemaToExcludeArray(EnsureExcludeSchemasSection(input), schemaName));
+    return applyToConfigs(repoRoot, serverPackagePath, 'update excludeSchemas', (input) =>
+        addSchemaToExcludeArray(ensureExcludeSchemasSection(input), schemaName));
 }
 
 /**
@@ -1254,23 +1254,23 @@ export function RemoveExcludeSchema(
         return { Success: true };
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'remove schema from excludeSchemas', (content) =>
-        RemoveSchemaFromExcludeArray(content, schemaName));
+    return applyToConfigs(repoRoot, serverPackagePath, 'remove schema from excludeSchemas', (content) =>
+        removeSchemaFromExcludeArray(content, schemaName));
 }
 
 /**
  * Ensures the config file has an excludeSchemas array.
  * If it doesn't exist, adds one inside the module.exports object.
  */
-function EnsureExcludeSchemasSection(content: string): string {
+function ensureExcludeSchemasSection(content: string): string {
     // `excludeSchemas_append` (concatenated onto the defaults by the config merger) counts as the
     // section too; missing it wrote a second `excludeSchemas: []` into the file (#3301).
-    if (/\bexcludeSchemas(?:_append)?\s*:/.test(BlankComments(content))) {
+    if (/\bexcludeSchemas(?:_append)?\s*:/.test(blankComments(content))) {
         return content;
     }
 
     const section = `\n  excludeSchemas: [],\n`;
-    return InsertBeforeModuleExportsClose(content, section);
+    return insertBeforeModuleExportsClose(content, section);
 }
 
 /** An `excludeSchemas` or `excludeSchemas_append` array: its key and bracket offsets. */
@@ -1281,11 +1281,11 @@ interface ExcludeArrayLocation {
 }
 
 /** Finds every `excludeSchemas` / `excludeSchemas_append` array outside comments, in file order. */
-function LocateExcludeArrays(content: string): ExcludeArrayLocation[] {
+function locateExcludeArrays(content: string): ExcludeArrayLocation[] {
     const locations: ExcludeArrayLocation[] = [];
-    for (const match of BlankComments(content).matchAll(/\b(excludeSchemas(?:_append)?)\s*:\s*\[/g)) {
+    for (const match of blankComments(content).matchAll(/\b(excludeSchemas(?:_append)?)\s*:\s*\[/g)) {
         const openBracketPos = (match.index ?? 0) + match[0].length - 1;
-        const closePos = FindMatchingBracket(content, openBracketPos);
+        const closePos = findMatchingBracket(content, openBracketPos);
         if (closePos !== -1) {
             locations.push({ Key: match[1], OpenBracketPos: openBracketPos, ClosePos: closePos });
         }
@@ -1298,11 +1298,11 @@ function LocateExcludeArrays(content: string): ExcludeArrayLocation[] {
  * Writes to `excludeSchemas_append` when the host uses that key, otherwise to the first
  * `excludeSchemas` array.
  */
-function AddSchemaToExcludeArray(content: string, schemaName: string): string {
-    const arrays = LocateExcludeArrays(content);
-    const code = BlankComments(content);
+function addSchemaToExcludeArray(content: string, schemaName: string): string {
+    const arrays = locateExcludeArrays(content);
+    const code = blankComments(content);
     // Already listed in any exclusion array (case-insensitive)? A commented-out entry does not count.
-    const listed = new RegExp(`['"]${EscapeRegex(schemaName)}['"]`, 'i');
+    const listed = new RegExp(`['"]${escapeRegex(schemaName)}['"]`, 'i');
     if (arrays.some((a) => listed.test(code.slice(a.OpenBracketPos, a.ClosePos)))) {
         return content;
     }
@@ -1315,7 +1315,7 @@ function AddSchemaToExcludeArray(content: string, schemaName: string): string {
     // JSON.stringify: quoted + escaped literal, so the value can't break out of the string
     // and inject code into the executed config (see AddEntryToDynamicArray).
     const value = JSON.stringify(schemaName);
-    const lastIdx = LastSignificantCharIndex(content, target.ClosePos);
+    const lastIdx = lastSignificantCharIndex(content, target.ClosePos);
     if (lastIdx <= target.OpenBracketPos) {
         // Empty array.
         return content.slice(0, target.ClosePos) + value + content.slice(target.ClosePos);
@@ -1331,26 +1331,26 @@ function AddSchemaToExcludeArray(content: string, schemaName: string): string {
  * Each removal is scoped to its array, so the same name elsewhere in the file (or in a comment)
  * is left alone.
  */
-function RemoveSchemaFromExcludeArray(content: string, schemaName: string): string {
+function removeSchemaFromExcludeArray(content: string, schemaName: string): string {
     // Remove the schema entry (with optional leading comma+space or trailing comma+space).
     // Both quote styles accepted: AddSchemaToExcludeArray now writes JSON.stringify (double
     // quotes), while pre-existing configs hold single-quoted entries.
     const patterns = [
         // Entry with leading comma: , 'schemaName'
-        new RegExp(`,\\s*['"]${EscapeRegex(schemaName)}['"]`, 'gi'),
+        new RegExp(`,\\s*['"]${escapeRegex(schemaName)}['"]`, 'gi'),
         // Entry with trailing comma (first in array): 'schemaName',
-        new RegExp(`['"]${EscapeRegex(schemaName)}['"]\\s*,\\s*`, 'gi'),
+        new RegExp(`['"]${escapeRegex(schemaName)}['"]\\s*,\\s*`, 'gi'),
         // Sole entry: 'schemaName'
-        new RegExp(`['"]${EscapeRegex(schemaName)}['"]`, 'gi'),
+        new RegExp(`['"]${escapeRegex(schemaName)}['"]`, 'gi'),
     ];
 
     let result = content;
     // Last array first, so an edit never shifts the offsets of an array still to be edited.
-    for (const location of LocateExcludeArrays(content).reverse()) {
-        const region = BlankComments(result).slice(location.OpenBracketPos + 1, location.ClosePos);
+    for (const location of locateExcludeArrays(content).reverse()) {
+        const region = blankComments(result).slice(location.OpenBracketPos + 1, location.ClosePos);
         const pattern = patterns.find((p) => region.match(p) !== null);
         if (pattern) {
-            result = ReplaceInRange(result, location.OpenBracketPos + 1, location.ClosePos, pattern, () => '');
+            result = replaceInRange(result, location.OpenBracketPos + 1, location.ClosePos, pattern, () => '');
         }
     }
     return result;
@@ -1381,13 +1381,13 @@ export function AddEntityPackageMapping(
         return { Success: true }; // No schema → nothing to map
     }
 
-    const entityPkg = ResolveEntityPackageFromManifest(manifest);
+    const entityPkg = resolveEntityPackageFromManifest(manifest);
     if (!entityPkg) {
         return { Success: true }; // No entities package found → nothing to map
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'update entityPackageName', (input) =>
-        AddEntityPackageEntry(EnsureEntityPackageNameSection(input), schemaName, entityPkg));
+    return applyToConfigs(repoRoot, serverPackagePath, 'update entityPackageName', (input) =>
+        addEntityPackageEntry(ensureEntityPackageNameSection(input), schemaName, entityPkg));
 }
 
 /**
@@ -1406,8 +1406,8 @@ export function RemoveEntityPackageMapping(
         return { Success: true };
     }
 
-    return ApplyToConfigs(repoRoot, serverPackagePath, 'remove entityPackageName mapping', (content) =>
-        RemoveEntityPackageEntry(content, schemaName));
+    return applyToConfigs(repoRoot, serverPackagePath, 'remove entityPackageName mapping', (content) =>
+        removeEntityPackageEntry(content, schemaName));
 }
 
 /**
@@ -1417,7 +1417,7 @@ export function RemoveEntityPackageMapping(
  * 1. Explicit `schema.entityPackage` field
  * 2. First `library`-role package in `packages.shared` whose name contains "entities"
  */
-function ResolveEntityPackageFromManifest(manifest: MJAppManifest): string | undefined {
+function resolveEntityPackageFromManifest(manifest: MJAppManifest): string | undefined {
     // Explicit declaration takes priority
     if (manifest.schema?.entityPackage) {
         return manifest.schema.entityPackage;
@@ -1436,9 +1436,9 @@ function ResolveEntityPackageFromManifest(manifest: MJAppManifest): string | und
  * If it exists as a string, converts it to a Record (only when safe — see B9).
  * If it doesn't exist, adds an empty Record section.
  */
-function EnsureEntityPackageNameSection(content: string): string {
+function ensureEntityPackageNameSection(content: string): string {
     // Check if entityPackageName already exists as a Record (has opening brace)
-    const code = BlankComments(content);
+    const code = blankComments(content);
     const recordMatch = code.match(/entityPackageName\s*:\s*\{/);
     if (recordMatch) {
         return content; // Already a Record — nothing to do
@@ -1473,19 +1473,19 @@ function EnsureEntityPackageNameSection(content: string): string {
     // entityPackageName doesn't exist at all — insert into the module.exports object literal
     // (anchored, not at the file's last `};`) — B4.
     const section = `\n  entityPackageName: {\n  },\n`;
-    return InsertBeforeModuleExportsClose(content, section);
+    return insertBeforeModuleExportsClose(content, section);
 }
 
 /**
  * Adds a single schema→package entry to the entityPackageName Record.
  * If the schema already has a mapping, it is replaced.
  */
-function AddEntityPackageEntry(content: string, schemaName: string, packageName: string): string {
+function addEntityPackageEntry(content: string, schemaName: string, packageName: string): string {
     // First remove any existing entry for this schema to avoid duplicates
-    content = RemoveEntityPackageEntry(content, schemaName);
+    content = removeEntityPackageEntry(content, schemaName);
 
     // Find the entityPackageName Record opening brace
-    const code = BlankComments(content);
+    const code = blankComments(content);
     const recordMatch = code.match(/entityPackageName\s*:\s*\{/);
     if (!recordMatch || recordMatch.index === undefined) {
         throw new Error('entityPackageName record not found in mj.config.cjs when adding a schema mapping.');
@@ -1503,34 +1503,34 @@ function AddEntityPackageEntry(content: string, schemaName: string, packageName:
 /**
  * Removes a schema entry from the entityPackageName Record.
  */
-function RemoveEntityPackageEntry(content: string, schemaName: string): string {
+function removeEntityPackageEntry(content: string, schemaName: string): string {
     // Anchor the removal to the entityPackageName record block ONLY. A global
     // replace would delete an identically-named key ANYWHERE else in the config
     // (e.g. a `'crm': 'CRM Agent'` entry under serverExtensions.SlashCommands) — B5.
-    const code = BlankComments(content);
+    const code = blankComments(content);
     const recordMatch = code.match(/entityPackageName\s*:\s*\{/);
     if (!recordMatch || recordMatch.index === undefined) {
         return content;
     }
     const bracePos = code.indexOf('{', recordMatch.index);
-    const closePos = FindMatchingBracket(content, bracePos);
+    const closePos = findMatchingBracket(content, bracePos);
     if (closePos === -1) {
         return content;
     }
     // Accept a single-quoted, double-quoted or bare key, and either quote style for the value
     // (B7). A bare key (`__mj_X: '...'`) needs no quotes in JS; missing it made every install
     // add a second, quoted copy (#4548).
-    const name = EscapeRegex(schemaName);
+    const name = escapeRegex(schemaName);
     const pattern = new RegExp(
         `\\s*(?:(['"])${name}\\1|(?<![\\w$])${name}(?![\\w$]))\\s*:\\s*['"][^'"]*['"]\\s*,?`,
         'g'
     );
-    return ReplaceInRange(content, bracePos + 1, closePos, pattern, () => '');
+    return replaceInRange(content, bracePos + 1, closePos, pattern, () => '');
 }
 
 /**
  * Escapes special regex characters in a string.
  */
-function EscapeRegex(str: string): string {
+function escapeRegex(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

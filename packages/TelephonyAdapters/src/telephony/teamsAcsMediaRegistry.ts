@@ -10,6 +10,7 @@ import type { AcsInboundAudioFrame, IAcsMediaPump } from '@memberjunction/ai-bri
 /**
  * The minimal ACS media-transport surface the registry drives.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IAcsMediaTransport {
     /** Sends one outbound PCM16 frame on the call's application-hosted-media outbound audio socket. */
     sendAudioFrame(pcm: ArrayBuffer): void;

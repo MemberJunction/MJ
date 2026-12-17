@@ -84,7 +84,7 @@ const TREEMAP_COLORS = [
 ];
 
 /** The UTC day key ('YYYY-MM-DD') for an instant — the same bucketing the server applies. */
-function CostBudgetUTCDayKey(d: Date): string {
+function costBudgetUTCDayKey(d: Date): string {
     return d.toISOString().slice(0, 10);
 }
 
@@ -850,10 +850,10 @@ export class AnalyticsCostBudgetComponent extends BaseAngularComponent implement
         // of UTC: in US/Eastern, local midnight is 04:00Z, so today's bucket (00:00Z) sorts before it
         // and "Today's Spend" rendered $0.00 every day. The same shift dropped the oldest day of the
         // week and the 1st of the month.
-        const todayKey = CostBudgetUTCDayKey(now);
-        const weekKey = CostBudgetUTCDayKey(new Date(Date.UTC(
+        const todayKey = costBudgetUTCDayKey(now);
+        const weekKey = costBudgetUTCDayKey(new Date(Date.UTC(
             now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6)));
-        const monthKey = CostBudgetUTCDayKey(new Date(Date.UTC(
+        const monthKey = costBudgetUTCDayKey(new Date(Date.UTC(
             now.getUTCFullYear(), now.getUTCMonth(), 1)));
 
         const todaySpend = this.sumCostInRange(this.dailyRows, todayKey, todayKey);

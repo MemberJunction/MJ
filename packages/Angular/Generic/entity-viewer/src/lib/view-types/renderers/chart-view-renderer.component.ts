@@ -212,7 +212,7 @@ export interface ChartDrilldownFilterRequest extends ViewDrilldownFilterRequest 
               data-testid="chart-studio-btn"
               [Toggleable]="true"
               [(Selected)]="ShowSettings"
-              (click)="Cdr.markForCheck()">
+              (click)="cdr.markForCheck()">
               <i class="fa-solid fa-sliders" aria-hidden="true"></i>
               <span>Chart Studio</span>
             </button>
@@ -786,7 +786,7 @@ export interface ChartDrilldownFilterRequest extends ViewDrilldownFilterRequest 
 export class ChartViewRendererComponent
   extends BaseAngularComponent
   implements IViewRenderer<ChartViewConfig>, OnInit, OnDestroy {
-  protected readonly Cdr = inject(ChangeDetectorRef);
+  protected readonly cdr = inject(ChangeDetectorRef);
 
   public readonly DefaultDrilldownSplitSize = DEFAULT_DRILLDOWN_SPLIT_SIZE;
   public readonly MinDrilldownSplitSize = MIN_DRILLDOWN_SPLIT_SIZE;
@@ -831,7 +831,7 @@ export class ChartViewRendererComponent
     if (changed && normalized && !this.hasExplicitDrilldownConfig) {
       this.clearDrilldownInMemory(false);
       this.applyDrilldownFromConfig(this._config);
-      this.Cdr.markForCheck();
+      this.cdr.markForCheck();
     }
   }
   get SavedViewID(): string | null {
@@ -1101,7 +1101,7 @@ export class ChartViewRendererComponent
     this._config = { ...this._config, showDataLabels: !this.EffectiveShowDataLabels };
     this.configChanged.emit(this._config);
     this.syncDynamicChart();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   /** Toggles a series on or off via the interactive legend pill bar and persists `hiddenSeries`. */
@@ -1205,7 +1205,7 @@ export class ChartViewRendererComponent
     if (tabId === this.ActiveDrilldownTabId || !this.drilldownTabs.some((t) => t.id === tabId)) return;
     this.ActiveDrilldownTabId = tabId;
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public OnDrilldownTabClosed(tabId: string): void {
@@ -1214,18 +1214,18 @@ export class ChartViewRendererComponent
     this.ActiveDrilldownTabId = result.ActiveTabId;
     this.rehydrateDrilldownTabs();
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public OnDrilldownSplitSizeChange(size: number): void {
     this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public OnDrilldownSplitResizeEnd(size: number): void {
     this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   /**
@@ -1285,7 +1285,7 @@ export class ChartViewRendererComponent
   public ClearDrilldown(persist = false): void {
     this.clearDrilldownInMemory(false);
     if (persist) this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public ResetDrilldownTabs(): void {
@@ -1300,12 +1300,12 @@ export class ChartViewRendererComponent
       drilldownSplitSize: this.DrilldownSplitSize,
     };
     if (hadTabs) this.persistDefaultDrilldownState();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public ToggleSettings(): void {
     this.ShowSettings = !this.ShowSettings;
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   public DescribeRecord(record: IViewRenderer['records'][number]): string {
@@ -1523,7 +1523,7 @@ export class ChartViewRendererComponent
     this.ActiveDrilldownTabId = result.ActiveTabId;
     this.rehydrateDrilldownTabs();
     this.commitDrilldownConfigChange();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   private commitDrilldownConfigChange(): void {
@@ -1815,7 +1815,7 @@ export class ChartViewRendererComponent
     this.Projection = this.applyTopNRollup(projection, topN);
     this.buildVisualSeriesModels();
     this.syncDynamicChart();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   private resetEmptyProjection(): void {
@@ -1841,7 +1841,7 @@ export class ChartViewRendererComponent
     this.hasOtherRollupSlice = false;
     this.sliceColorByCategory.clear();
     this.syncDynamicChart();
-    this.Cdr.markForCheck();
+    this.cdr.markForCheck();
   }
 
   private applyTopNRollup(projection: ChartProjection, topN: number | null): ChartProjection {

@@ -12,6 +12,7 @@
 /**
  * Tag delimiters for a thinking/reasoning block embedded in streamed text.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ThinkingTagFormat {
     open: string;
     close: string;
@@ -20,6 +21,7 @@ export interface ThinkingTagFormat {
 /**
  * Result of feeding one raw text delta into {@link ThinkingStreamExtractor.ProcessChunk}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ThinkingChunkResult {
     /** User-visible content delta safe to emit immediately. */
     contentDelta: string;

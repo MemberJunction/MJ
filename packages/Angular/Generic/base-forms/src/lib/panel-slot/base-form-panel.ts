@@ -64,6 +64,7 @@ export type FormPanelSlot =
  *                Use ranges (e.g., 100/50/10) so future panels can wedge in
  *                without recomputing every neighbor's sort.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
     entity: string;
     slot: FormPanelSlot;
@@ -174,6 +175,7 @@ export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
 }
 
 /** The related rows a contribution's badge / empty check counts. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormContributionCountSpec {
     /** Entity to count (e.g. `'MJ_BizApps_Orders: Order Headers'`). */
     entity: string;
@@ -239,6 +241,7 @@ export abstract class BaseFormPanel<TRecord extends BaseEntity = BaseEntity> {
      * The registration a subclass answers from. Overridden where the panel holds its
      * registration somewhere other than {@link RegistrationMetadata}.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get PanelMetadata(): FormPanelRegistrationMetadata | undefined {
         return this.RegistrationMetadata;
     }

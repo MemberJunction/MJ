@@ -21,6 +21,7 @@ export const ASSEMBLYAI_PCM_SAMPLE_RATE = 24000;
 // ── Wire-event shapes (flat snake_case envelope, exactly as the socket emits) ──
 
 /** A parsed inbound websocket frame. The Voice Agent protocol multiplexes on `type`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AssemblyAIServerEvent {
     type?: string;
     /** `session.ready` — the provider-assigned session id. */
@@ -63,6 +64,7 @@ export interface AssemblyAIServerEvent {
  * lets unit tests inject a fully in-memory fake that captures outbound frames and drives the
  * handlers with AssemblyAI-shaped events — no websocket, no network.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IAssemblyAIClientSocket {
     /** Invoked once the socket is open. */
     onopen: (() => void) | null;

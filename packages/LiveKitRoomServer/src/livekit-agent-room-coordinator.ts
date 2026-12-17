@@ -65,7 +65,7 @@ const DRIVER_STATIC_CAPABILITIES: Record<string, { FullDuplex?: boolean }> = {
   OpenAILiveRealtime: { FullDuplex: true },
 };
 
-function GetDriverStaticCapabilities(driverClass?: string | null): { FullDuplex?: boolean } | null {
+function getDriverStaticCapabilities(driverClass?: string | null): { FullDuplex?: boolean } | null {
   if (!driverClass) {
     return null;
   }
@@ -639,10 +639,10 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
             if (resolved.ModelID) {
               const effective = AIEngine.Instance.GetEffectiveModelConfiguration(resolved.ModelID, resolved.ModelVendorID);
               const model = (AIEngine.Instance.Models ?? []).find(m => UUIDsEqual(m.ID, resolved.ModelID!));
-              const staticCaps = GetDriverStaticCapabilities(resolved.DriverClass);
+              const staticCaps = getDriverStaticCapabilities(resolved.DriverClass);
               resolvedFullDuplex = ResolveIsModelFullDuplex(effective ?? model?.ModelConfigurationObject, staticCaps);
             } else if (resolved.DriverClass) {
-              const staticCaps = GetDriverStaticCapabilities(resolved.DriverClass);
+              const staticCaps = getDriverStaticCapabilities(resolved.DriverClass);
               resolvedFullDuplex = staticCaps?.FullDuplex === true;
             }
           }
@@ -1014,7 +1014,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
       const primaryVendor = vendors[0];
       const effective = AIEngine.Instance.GetEffectiveModelConfiguration(model.ID, primaryVendor?.ID);
-      const staticCaps = GetDriverStaticCapabilities(primaryVendor?.DriverClass);
+      const staticCaps = getDriverStaticCapabilities(primaryVendor?.DriverClass);
       return ResolveIsModelFullDuplex(effective ?? model.ModelConfigurationObject, staticCaps);
     } catch (err) {
       LogError(`[LiveKitAgentRoomCoordinator] resolveIsModelFullDuplexFromId failed: ${err instanceof Error ? err.message : String(err)}`);

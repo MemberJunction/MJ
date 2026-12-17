@@ -30,6 +30,7 @@ type RequestStatus = 'Draft' | 'Sent' | 'Delivered' | 'Signed' | 'Completed' | '
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Input for {@link SignatureEngine.SendForSignature}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SendForSignatureOptions {
     /** Account (provider instance) to send through. */
     signatureAccountId: string;
@@ -56,6 +57,7 @@ export interface SendForSignatureOptions {
 }
 
 /** Result of {@link SignatureEngine.SendForSignature}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SendForSignatureResult {
     Success: boolean;
     signatureRequestId?: string;
@@ -65,6 +67,7 @@ export interface SendForSignatureResult {
 }
 
 /** Result of {@link SignatureEngine.RefreshStatus}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RefreshStatusResult {
     Success: boolean;
     status?: EnvelopeStatus;
@@ -72,6 +75,7 @@ export interface RefreshStatusResult {
 }
 
 /** Result of {@link SignatureEngine.DownloadSigned}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DownloadSignedResult {
     Success: boolean;
     document?: { bytes: Buffer; filename: string; contentType: string };

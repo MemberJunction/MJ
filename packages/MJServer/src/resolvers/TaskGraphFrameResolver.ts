@@ -122,6 +122,7 @@ export class TaskGraphFrameNotification {
  * server-side filter key and is never returned to a subscriber — the same discipline
  * `PushStatusNotificationPayload` uses for `ownerUserId`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphFramePayload extends TaskGraphFrame {
   /** User the graph belongs to. Filter key; never sent to the client. */
   ownerUserId: string;
@@ -132,6 +133,7 @@ interface TaskGraphFrameArgs {
 }
 
 /** Minimal shape of the subscription's connection context needed by the filter. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphFrameFilterContext {
   userPayload?: { userRecord?: { ID?: string } };
 }

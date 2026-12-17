@@ -42,6 +42,7 @@ const ALLOWED_TAINTED_PROACTIVE_ACTIONS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /** Bounded invocation request handed to an {@link IProactiveSubAgentRunner}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DelegatedSubAgentRunRequest {
     subAgentName: string;
     question: string;
@@ -56,6 +57,7 @@ export interface DelegatedSubAgentRunRequest {
 }
 
 /** Citation entry returned by a delegated research sub-agent. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DelegatedSubAgentCitation {
     title: string;
     url?: string | null;
@@ -63,6 +65,7 @@ export interface DelegatedSubAgentCitation {
 }
 
 /** Outcome returned by an {@link IProactiveSubAgentRunner}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DelegatedSubAgentRunResult {
     success: boolean;
     /**

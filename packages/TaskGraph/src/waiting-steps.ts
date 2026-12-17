@@ -209,6 +209,7 @@ export function WaitingStepOutputTaint(
 }
 
 /** A signal held on a step that was not reached yet; applied the moment the dispatcher reaches it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PendingWaitingSignal = {
     status: 'Complete' | 'Failed';
     payload?: Record<string, unknown> | null;

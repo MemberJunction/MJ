@@ -107,12 +107,12 @@ export function AccessAppliesTo(access: AccessArtifact | null | undefined, url: 
         return false;
     }
     const allowed = access.Origins?.length ? access.Origins : sourceURL ? [sourceURL] : [];
-    const target = OriginOf(url);
-    return target !== null && allowed.some((origin) => OriginOf(origin) === target);
+    const target = originOf(url);
+    return target !== null && allowed.some((origin) => originOf(origin) === target);
 }
 
 /** A URL's origin, or null when it does not parse. */
-function OriginOf(url: string): string | null {
+function originOf(url: string): string | null {
     try {
         return new URL(url).origin;
     } catch {

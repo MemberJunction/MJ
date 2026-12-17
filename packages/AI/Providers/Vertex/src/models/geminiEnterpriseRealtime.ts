@@ -295,6 +295,7 @@ export class GeminiEnterpriseRealtime extends GeminiRealtime {
      *
      * @param options The credentials' `google-auth-library` options, with the `cloud-platform` scope.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateGoogleAuth(options: GoogleAuthOptions): VertexGoogleAuth {
         if (!this.credentialHash) {
             return new GoogleAuth(options);
@@ -308,6 +309,7 @@ export class GeminiEnterpriseRealtime extends GeminiRealtime {
      * @param options The credentials' Vertex options (`VertexGenAIOptions`), with the Live API version and any Live base
      *   URL (see {@link LiveUrl}).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateVertexClient(options: GoogleGenAIOptions): GeminiEnterpriseLiveClient {
         return new GoogleGenAI(options);
     }
@@ -333,6 +335,7 @@ export class GeminiEnterpriseRealtime extends GeminiRealtime {
      *   a moved URL the SDK cannot open as given: one without the socket path at its end, or with a user, a query or a
      *   fragment.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected LiveUrl(credentials: VertexAICredentials, location: string | null): string {
         return GeminiEnterpriseRealtime.defaultLiveUrl(credentials, location);
     }

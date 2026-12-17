@@ -23,6 +23,7 @@ import {
 } from '@memberjunction/viewing-core';
 
 /** Editable field descriptor presented inside {@link GridBulkEditDialogComponent}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface BulkEditableFieldOption {
   name: string;
   displayName: string;

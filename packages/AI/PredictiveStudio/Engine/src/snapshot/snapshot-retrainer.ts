@@ -109,6 +109,7 @@ export class SnapshotRetrainer {
    * @throws Error when the deps have no trainer, the protocol or unit row is missing or does not parse, or the
    * retraining does not complete
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RetrainThroughTrainer(
     run: MJMLTrainingRunEntity, snapshot: MJMLTrainingSnapshotEntity, files: ISnapshotFileStore, logged: LoggedTrainerRun, deps: TrainingDeps,
   ): Promise<Record<string, number>> {
@@ -139,6 +140,7 @@ export class SnapshotRetrainer {
   }
 
   /** The Evaluation Protocol a run was trained under, read through `deps.protocols` (default: RunView on `deps.provider`). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadProtocolSpec(protocolId: string, deps: TrainingDeps): Promise<EvaluationProtocolSpec> {
     const spec = await EvaluationProtocolSpecs.LoadSpec(deps.protocols || new RunViewEvaluationProtocolStore(deps.provider, deps.contextUser), protocolId);
     if (!spec) throw new Error(`Evaluation Protocol ${protocolId} not found`);
@@ -146,6 +148,7 @@ export class SnapshotRetrainer {
   }
 
   /** The Prediction Unit version a snapshot was built from, read through `deps.predictionUnits` (default: RunView on `deps.provider`). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadUnitSpec(unitId: string, deps: TrainingDeps): Promise<PredictionUnitSpec> {
     const row = await (deps.predictionUnits || new RunViewPredictionUnitStore(deps.provider, deps.contextUser)).Load(unitId);
     if (!row) throw new Error(`Prediction Unit ${unitId} not found`);
@@ -205,6 +208,7 @@ export class SnapshotRetrainer {
    *
    * @throws SnapshotIntegrityError naming the file, or `'content'`
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ReadVerifiedContent(snapshot: MJMLTrainingSnapshotEntity, files: ISnapshotFileStore): Promise<SnapshotContent> {
     const [matrix, manifest, provenance] = await Promise.all([
       files.Get(snapshot.MatrixFileID),
@@ -230,6 +234,7 @@ export class SnapshotRetrainer {
   }
 
   /** The run's results envelope, parsed once; a run without a readable envelope is refused, naming it. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected StoredResultsOf(run: MJMLTrainingRunEntity): TrainingRunResults {
     const results = TrainingRunResultsParser.ParseTrainingRunResults(run.ValidationResults);
     if (results.Ok === false) throw new Error(`Training run ${run.ID} has no readable results: ${results.Errors.join('; ')}`);
@@ -237,11 +242,13 @@ export class SnapshotRetrainer {
   }
 
   /** Where the run and its snapshot are read: `deps.snapshots`, or the RunView store on the request's provider. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected SnapshotStore(deps: TrainingDeps): ITrainingSnapshotStore {
     return deps.snapshots || new RunViewTrainingSnapshotStore(deps.provider, deps.contextUser);
   }
 
   /** Where the snapshot files are read: `deps.snapshotFiles`, or the storage-provider store on the request's provider. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected FileStore(deps: TrainingDeps): ISnapshotFileStore {
     return deps.snapshotFiles || StorageProviderSnapshotFileStore.ForProviderName(deps.entityFactory, deps.provider, deps.contextUser);
   }

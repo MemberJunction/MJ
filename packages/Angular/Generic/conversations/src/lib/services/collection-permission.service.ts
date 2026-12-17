@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { UserInfo, RunView, Metadata, IMetadataProvider } from '@memberjunction/core';
 import { MJCollectionPermissionEntity } from '@memberjunction/core-entities';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CollectionPermission {
     id: string;
     collectionId: string;
@@ -16,6 +17,7 @@ export interface CollectionPermission {
     sharedAt: Date;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PermissionSet {
     canRead: boolean;
     canShare: boolean;

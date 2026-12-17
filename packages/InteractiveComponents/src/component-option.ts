@@ -3,6 +3,7 @@ import { ComponentSpec } from "./component-spec";
 /**
  * Defines a given option for a generated component that the user can choose. The code/componentObjectName properties are used to render the component in the UI.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ComponentOption = {
     /**
      * Full details of the generated component option including functional, technical, code, dependencies and libraries 

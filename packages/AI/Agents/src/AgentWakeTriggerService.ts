@@ -76,6 +76,7 @@ export type AgentWakeResumeState = CoalescedWakeResumeState;
 /**
  * Envelope shape stored in `MJAIAgentRequestEntity.Comments` by `Send Inter-Agent Request`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InterAgentCoordinationEnvelopeShape {
     interAgentCoordination?: boolean;
     /** Written by `InterAgentCoordinationEnvelope` (`Send Inter-Agent Request`). */
@@ -106,6 +107,7 @@ export interface InterAgentCoordinationEnvelopeShape {
 /**
  * Optional configuration stored in `MJAIBridgeAgentIdentityEntity.Configuration` for utility mailbox routing.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UtilityMailboxIdentityConfiguration {
     allowedUserID?: string;
     allowedEmailDomains?: string[];
@@ -115,6 +117,7 @@ export interface UtilityMailboxIdentityConfiguration {
 /**
  * Input for routing an inbound email sent to an agent utility mailbox (e.g. `cos@company.com`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InboundUtilityMailboxEmailInput {
     /** Recipient mailbox address (e.g. `cos@company.com`). */
     toAddress: string;
@@ -149,6 +152,7 @@ export interface InboundUtilityMailboxEmailInput {
  * Used by task lifecycle hooks (`TaskType.OnCreateActionID` / `OnStatusChangeActionID`),
  * external webhook handlers (e.g., GitHub PR/CI events), and `Trigger Agent Wake`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TriggerWorkstreamWakeInput {
     /** Owning MJ User ID under whose identity and policy the woken agent will run. */
     targetUserID: string;
@@ -205,6 +209,7 @@ export type { ResolvedPrimaryUserAgentResult } from './AgentWakePrimaryAgentReso
 /**
  * Input for waking peer participants when a message is posted in an `AGENT_CHANNEL` conversation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentChannelMessageWakeInput {
     /** The Agent Channel / Conversation ID (`MJ: Agent Channels.ID`). */
     channelID: string;
@@ -227,6 +232,7 @@ export interface AgentChannelMessageWakeInput {
 /**
  * Aggregated outcome of waking peer participants in an Agent Channel.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentChannelWakeOutcome {
     channelID: string;
     channelStatus: MJAgentChannelEntity['ChannelStatus'];
@@ -238,6 +244,7 @@ export interface AgentChannelWakeOutcome {
 /**
  * Outcome of an event-driven wake trigger evaluation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentWakeTriggerResult {
     triggered: boolean;
     resultCode: AgentWakeTriggerResultCode;

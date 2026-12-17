@@ -54,7 +54,7 @@ function exceedsRegexInputBytes(text: string): boolean {
     return Buffer.byteLength(text, 'utf8') > MAX_REGEX_INPUT_BYTES;
 }
 
-export interface UnsearchableDocumentBlock {
+export interface UnsearchableDocumentBlock {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     blockId: string;
     startLine: number;
     endLine: number;
@@ -66,7 +66,7 @@ export type { UnsearchableDocumentLine };
 /**
  * Logical block parsed from a Markdown Document.
  */
-export interface ParsedMarkdownLogicalBlock {
+export interface ParsedMarkdownLogicalBlock {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** Stable block identifier (from `<!-- mj-block-id: ... -->`, `BlockSpec.BlockID`, or deterministic `blk-<index>`). */
     blockId: string;
     /** True when the block carried an explicit `<!-- mj-block-id: ... -->` anchor comment in the Markdown (`D6`). */
@@ -127,7 +127,7 @@ function toChartType(value: ArtifactJsonValue | undefined): DocumentBlockSpec['C
 /**
  * Heading outline entry returned by `get_outline`.
  */
-export interface DocumentOutlineNode {
+export interface DocumentOutlineNode {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     blockId: string;
     level: number;
     title: string;

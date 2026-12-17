@@ -312,6 +312,7 @@ function isMaterializedDefault(value: JSONValue): boolean {
 // devices, which a server bridge must not), so the minimal frame shapes are declared here.
 
 /** A parsed inbound websocket frame. The protocol multiplexes on `type`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ElevenLabsServerEvent {
     type?: string;
     conversation_initiation_metadata_event?: {
@@ -337,6 +338,7 @@ export interface ElevenLabsServerEvent {
  * frames and drives {@link ElevenLabsRealtimeSession.HandleServerEvent} with ElevenLabs-shaped
  * events — no websocket, no network.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ElevenLabsRealtimeSocket {
     /** Sends one JSON-serialized client frame. */
     send(data: string): void;
@@ -381,6 +383,7 @@ interface NativeWebSocketLike {
 const ENSURE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 /** What the ensure cache remembers per managed-agent name. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ManagedAgentCacheEntry {
     /** The ensure in flight or finished; callers for the same name await the same promise. */
     agentId: Promise<string>;

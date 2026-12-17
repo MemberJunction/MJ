@@ -79,6 +79,7 @@ export type SecondaryScopeValue = string | number | boolean | string[];
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SecondaryScopeConfig {
     /**
      * Array of dimension definitions.
@@ -120,6 +121,7 @@ export interface SecondaryScopeConfig {
  *
  * @since 2.131.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SecondaryDimension {
     /**
      * Dimension name/key (e.g., "ContactID", "TeamName", "Region").
@@ -183,6 +185,7 @@ import type { TaskGraphSpec } from './task-graph/task-graph-spec';
  *
  * @since 3.1.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MediaOutput {
     /** Reference to source AIPromptRunMedia (if promoted from prompt execution) */
     promptRunMediaId?: string;
@@ -245,6 +248,7 @@ export interface MediaOutput {
  *
  * @since 5.22.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileOutputRef {
     /** Original filename (e.g. "report.xlsx") */
     fileName: string;
@@ -314,6 +318,7 @@ export function ParseFileOutputRef(raw: unknown): FileOutputRef | null {
 /**
  * Represents a single action to be executed.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentAction = {
     /** Name of the action */
     name: string;
@@ -339,6 +344,7 @@ export type AgentAction = {
  * trusted. A run with any of these is tainted — its memory writes land `Pending`, and a parent run
  * absorbs its sub-agents' sources so delegation cannot launder external content.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentTaintedSource {
     /** The step that ingested the source, numbered as the run's steps are. */
     stepNumber: number;
@@ -401,6 +407,7 @@ export interface AgentPipelineStage {
  * each stage's structured value feeding the next. Only the FINAL stage's value is returned to the
  * agent — intermediate values never enter the context window.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentPipelineRequest {
     steps: AgentPipelineStage[];
 }
@@ -484,6 +491,7 @@ export interface ClientToolResultSummary {
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentSubAgentRequest<TContext = any> = {
     /** Name of the sub-agent */
     name: string;
@@ -528,6 +536,7 @@ export type SkillAvailabilityPurpose = 'catalog' | 'auto-activation' | 'requeste
  * A skill the agent's response requested be activated (by catalog name — the agent only
  * ever sees name + description in its prompt, per progressive disclosure).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentSkillActivationRequest = {
     /** Name of the skill (MJ: AI Skills.Name) to activate */
     name: string;
@@ -597,6 +606,7 @@ export type AgentSkillInvocationProvenance = {
  * → legacy chain. The two vetoes still win.
  * @since 6.1.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ArtifactDirective = {
     /**
      * - 'create-new': create a new artifact (version 1) even when the run carries a sourceArtifactId.
@@ -637,6 +647,7 @@ export type ArtifactDirective = {
 };
 
 /** A native call to one of an agent's own tools, as the loop carries it from the turn to execution. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentToolCallRequest {
     /** The provider's call id, answered by the call's tool result. */
     toolCallId: string;
@@ -661,6 +672,7 @@ export function GetMaxHandoffHops(): number {
  * Request emitted by an agent to transfer the conversation turn to another agent (`step === 'Handoff'`).
  * The target agent runs as itself in the same conversation rather than as a nested sub-agent.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentHandoffRequest = {
     /** Name of the target agent to transfer the conversation to. */
     agentName: string;
@@ -673,6 +685,7 @@ export type AgentHandoffRequest = {
 /**
  * Outcome recorded when a run ends with a `'Handoff'` step, read by the host to execute the transfer.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentHandoffResult = {
     /** Resolved ID of the target agent receiving the handoff. */
     targetAgentId: string;
@@ -749,6 +762,7 @@ export function ToAgentRunFinalStep(
     }
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type BaseAgentNextStep<P = any, TContext = any> = {
     /** Whether to terminate the agent execution after this step */
     terminate: boolean;
@@ -1038,6 +1052,7 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
  *
  * @template P - Generic type parameter for payload value, allowing flexibility in the type of data returned by the agent
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ExecuteAgentResult<P = any> = {
     /** Whether the agent execution was successful */
     success: boolean;
@@ -1259,6 +1274,7 @@ export interface GovernedRunArtifactSummary {
  * This captures not just what was decided, but why it was decided and what
  * will happen next, providing transparency into the agent's decision-making.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NextStepDecision = {
     /** The next step type that was decided */
     decision: BaseAgentNextStep['step'];
@@ -1274,6 +1290,7 @@ export type NextStepDecision = {
  * Union type that provides specific information based on the type of next step,
  * enabling proper preparation and execution of the subsequent operation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type NextStepDetails <P = any> = 
     | { type: 'Prompt'; promptId: string; promptName: string; payload?: P }
     | { type: 'Actions'; actions: AgentAction[]; payload?: P }
@@ -1286,6 +1303,7 @@ export type NextStepDetails <P = any> =
 /**
  * Callback function type for agent execution progress updates
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentExecutionProgressCallback = (progress: {
     /** Current step in the agent execution process */
     step: 'initialization' | 'validation' | 'prompt_execution' | 'action_execution' | 'subagent_execution' | 'decision_processing' | 'finalization';
@@ -1302,6 +1320,7 @@ export type AgentExecutionProgressCallback = (progress: {
 /**
  * Callback function type for streaming content updates during agent execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentExecutionStreamingCallback = (chunk: {
     /** The content chunk received */
     content: string;
@@ -1334,6 +1353,7 @@ export type AgentExecutionStreamingCallback = (chunk: {
  * core-plus rather than ai-agents so callers (AgentRunner, base-agent, external
  * orchestrators) can construct params without importing the runtime package.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InputArtifact {
     name: string;
     typeName: string;
@@ -1586,6 +1606,7 @@ export type StopContinuationMode = 'full_stack' | 'summary';
  * All post-run maintenance runs inside defensive error boundaries so failures are logged
  * diagnostically without ever failing a completed agent run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentPostRunCompactionConfig {
     /** Whether post-run compaction is enabled */
     enabled: boolean;
@@ -1642,6 +1663,7 @@ export interface AgentPostRunCompactionConfig {
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unknown> = {
     /** The agent entity to execute, containing all metadata and configuration */
     agent: MJAIAgentEntityExtended;
@@ -2824,6 +2846,7 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
  * `totalCost`) and checks the shared ceilings (`maxTreeSteps`, `maxTreeTokens`,
  * `maxTreeCost`, `maxTreeDurationMs`) before and after executing steps.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentTreeBudget {
     /** Maximum total steps allowed across the entire root-to-leaf agent tree */
     maxTreeSteps?: number;
@@ -2867,6 +2890,7 @@ export interface AgentTreeBudget {
  * about the agent, its sub-agents, and available actions. The sub-agent and action
  * details are JSON stringified to work with the template engine.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentContextData = {
     /** The name of the agent being executed */
     agentName: string | null;
@@ -2913,6 +2937,7 @@ export type AgentContextData = {
 /**
  * Configuration loaded for agent execution.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentConfiguration = {
     /** Whether configuration was loaded successfully */
     success: boolean;
@@ -2930,6 +2955,7 @@ export type AgentConfiguration = {
  * Typed metadata for agent conversation messages.
  * Extends ChatMessage<M> to provide agent-specific metadata for message lifecycle management.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type AgentChatMessageMetadata = {
     /** Turn number when this message was added to the conversation */
     turnAdded?: number;
@@ -3025,6 +3051,7 @@ export type MessageLifecycleEventType = 'message-expired' | 'message-compacted' 
 /**
  * Event data for message lifecycle callbacks.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MessageLifecycleEvent = {
     /** Type of lifecycle event */
     type: MessageLifecycleEventType;
@@ -3050,6 +3077,7 @@ export type MessageLifecycleCallback = (event: MessageLifecycleEvent) => void;
  * When specified in ExecuteAgentParams, these values take precedence over
  * the AIAgentAction configuration for all action results in this agent run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MessageExpirationOverride = {
     /** Number of turns before expiration (overrides AIAgentAction.ResultExpirationTurns) */
     expirationTurns?: number;
@@ -3068,6 +3096,7 @@ export type MessageExpirationOverride = {
 /**
  * Request to expand a compacted message to its original content.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExpandMessageRequest {
     /** Step type identifier */
     step: 'expand-message';
@@ -3148,6 +3177,7 @@ export type ActionChangeMode =
  *
  * @since 2.123.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionChange {
     /**
      * Scope of the action change - determines which agents it applies to.
@@ -3232,6 +3262,7 @@ export interface ActionChange {
  *
  * @since 2.132.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubAgentChange {
     /** Scope — which agents this change applies to (see {@link ActionChangeScope}). */
     scope: ActionChangeScope;

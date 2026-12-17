@@ -141,6 +141,7 @@ const ANSWERED_AGENT_REQUEST_STATUSES: ReadonlySet<MJAIAgentRequestEntity['Statu
 export type ProposalSettlementDecision = 'Approved' | 'Provisional' | 'Rejected';
 
 /** Structured human edits or disposition answers parsed from `MJAIAgentRequest.ResponseData`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProposalSettlementResponseData {
     readonly decision?: string;
     readonly action?: string;

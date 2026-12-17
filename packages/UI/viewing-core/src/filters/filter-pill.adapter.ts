@@ -62,6 +62,7 @@ export interface RelatedFilterDescriptor {
 /**
  * Discriminated union node representing an `MJ: Lists` membership predicate (`any` / `none`).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ListFilterDescriptor {
   /** Target list reference. */
   list: {

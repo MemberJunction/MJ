@@ -49,6 +49,7 @@ import { MJGlobal, NormalizeUUID } from '@memberjunction/global';
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RedisProviderConfig {
     /**
      * Redis connection URL (e.g., `redis://localhost:6379`, `rediss://user:pass@host:6380`).

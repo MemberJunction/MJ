@@ -20,6 +20,7 @@ export type RubricOutcome =
 /** How much a draft differs from the version it was cloned from. Initial is the first publish. */
 export type VersionBump = 'Major' | 'Minor' | 'Patch' | 'Initial';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricScaleLevelSnapshot {
     id: string;
     label: string;
@@ -30,6 +31,7 @@ export interface RubricScaleLevelSnapshot {
     sequence: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricScaleSnapshot {
     id: string;
     /** Display name. The author select shows this, not the id. */
@@ -42,12 +44,14 @@ export interface RubricScaleSnapshot {
     levels: RubricScaleLevelSnapshot[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricLevelAnchorSnapshot {
     scaleLevelId?: string | null;
     anchorValue?: number | null;
     descriptor: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricNodeSnapshot {
     id: string;
     /** Stable identity across versions. Diff and hashes match nodes by this, not by id. */
@@ -71,6 +75,7 @@ export interface RubricNodeSnapshot {
     anchors?: RubricLevelAnchorSnapshot[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricBandSnapshot {
     id: string;
     label: string;
@@ -82,6 +87,7 @@ export interface RubricBandSnapshot {
 }
 
 /** One published or draft version, already loaded. Ids are local to this snapshot. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricVersionSnapshot {
     id: string;
     rubricId: string;
@@ -100,6 +106,7 @@ export interface RubricVersionSnapshot {
 }
 
 /** One leaf answer. Groups are not answered; the scorer writes their rows. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricAnswer {
     criterionId: string;
     scaleLevelId?: string | null;
@@ -113,6 +120,7 @@ export interface RubricAnswer {
     evidence?: unknown;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricScoreInput {
     version: RubricVersionSnapshot;
     answers: RubricAnswer[];
@@ -120,6 +128,7 @@ export interface RubricScoreInput {
     passThresholdOverride?: number | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScoredNode {
     id: string;
     key: string;
@@ -141,6 +150,7 @@ export interface ScoredNode {
     confidence?: number | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricScoreResult {
     /** 0..1 WeightedMean of the included top-level nodes, or null when nothing was included. */
     normalizedScore: number | null;
@@ -167,6 +177,7 @@ export interface RubricScoreResult {
     scoringEngineVersion: '1.0';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VersionChange {
     bump: 'Major' | 'Minor' | 'Patch';
     /** Node key, band id, scale id, or "version". */
@@ -178,6 +189,7 @@ export interface VersionChange {
     to: unknown;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VersionDiffResult {
     changes: VersionChange[];
     /** Null when the draft is identical to its base and cannot be published. */

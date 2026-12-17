@@ -12,6 +12,7 @@ import { FormQuestion, FormOption } from '@memberjunction/ai-core-plus';
 /**
  * Represents a resolved form response field ready for display.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormResponseField {
     /** Question ID or key name */
     key: string;

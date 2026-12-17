@@ -25,6 +25,7 @@ export type ChatMessageRole = typeof ChatMessageRole[keyof typeof ChatMessageRol
  * Defines the shape of a content block in a chat message.
  * This can be used to represent different types of content in a message.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatMessageContentBlock = {
     /**
      * The type of content block.
@@ -93,6 +94,7 @@ export type ChatMessageContent = string | ChatMessageContentBlock[];
  * per-property `description` strings, so that is the interchange format here — `input_schema`
  * (Anthropic), `parameters` (OpenAI), `parameters` / `parametersJsonSchema` (Gemini).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChatTool {
     /**
      * The tool's name, as the model will call it. Providers constrain this to `[a-zA-Z0-9_-]`,
@@ -126,11 +128,13 @@ export interface ChatTool {
  * Forcing a call typically SUPPRESSES text output, and Anthropic additionally disables extended
  * thinking under a forced tool choice — never assume text accompanies a forced call.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatToolChoice = 'auto' | 'none' | 'required' | { name: string };
 
 /**
  * One tool call the model asked for, normalized across providers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChatToolCall {
     /**
      * The provider's call id, echoed back on the matching `tool_result` block so the provider can
@@ -176,6 +180,7 @@ export type ChatReasoningKind = 'thinking' | 'redacted_thinking' | 'thought' | '
  * `provider` is not its own, so a conversation that fails over to another provider stays valid.
  * Never shown to the model as text and never read by the agent loop.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChatReasoningBlock {
     /** The driver family that produced the block, e.g. `'anthropic'` or `'gemini'`. */
     provider: string;
@@ -289,6 +294,7 @@ export function NormalizeFinishReason(raw: string | null | undefined, fallback: 
  * @template M - Optional metadata type. Use this to attach typed metadata to messages
  * without coupling the core ChatMessage type to specific implementations.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatMessage<M = any> = {
     /**
      * Role of the message in the conversation.
@@ -325,6 +331,7 @@ export type ChatMessage<M = any> = {
 /**
  * Defines the shape of an individual message from the model in response to a chat completion request.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatCompletionMessage = {
     /**
      * Role of the message in the conversation. For completions, this is always 'assistant'.
@@ -585,6 +592,7 @@ export function GetSystemPromptFromChatParams(p: ChatParams): ChatMessageContent
 /**
  * Single message content token with log probability information.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatResultSingleLogProb = {
     /**
      * A list of integers representing the UTF-8 bytes representation of the token. 
@@ -627,6 +635,7 @@ export type ChatResultSingleLogProb = {
 /**
  * Log probability information for a given ChatResultChoice.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatResultLogProbs = {
     /**
      * A list of message content tokens with log probability information.
@@ -641,6 +650,7 @@ export type ChatResultLogProbs = {
 /**
  * A single choice in the chat completion result.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatResultChoice = {
     message: ChatCompletionMessage
     /**
@@ -662,6 +672,7 @@ export type ChatResultChoice = {
 /**
  * A response returned from a chat model for a given chat completion request.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ChatResultData = {
     /**
      * A list of chat completion choices. Can be more than one if n is greater than 1.
@@ -680,6 +691,7 @@ export type ChatResultData = {
 /**
  * Cache metadata returned from the provider
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheMetadata {
     /**
      * Whether the request had a cache hit

@@ -136,6 +136,7 @@ export class QueueManager extends BaseSingleton<QueueManager> implements IShutdo
   // Initialize a map to hold ongoing queue creation promises
   private ongoingQueueCreations = new Map<string, Promise<QueueBase>>();
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckCreateQueue(queueType: MJQueueTypeEntity, contextUser: UserInfo): Promise<QueueBase | undefined> {
     let queue = this._queues.find(q => q.QueueTypeID == queueType.ID);
 
@@ -162,6 +163,7 @@ export class QueueManager extends BaseSingleton<QueueManager> implements IShutdo
   }
 
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CreateQueue(queueType: MJQueueTypeEntity, contextUser: UserInfo): Promise<QueueBase | null | undefined> {
     try {
       // create a new queue, based on the Queue Type metadata and process info
@@ -211,6 +213,7 @@ export class QueueManager extends BaseSingleton<QueueManager> implements IShutdo
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get Queues(): QueueBase[] {
     return this._queues;
   }

@@ -65,6 +65,7 @@ export interface IVisionPromptRunner {
  * Per-record output of a vision extraction. `value` is the parsed feature cell
  * (or `null` when the image is missing or the output couldn't be parsed).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VisionExtractionResult {
   /** The parsed feature value for the row, or `null`. */
   value: string | number | null;

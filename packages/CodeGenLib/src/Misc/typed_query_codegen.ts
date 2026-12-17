@@ -94,6 +94,7 @@ export interface TypedQueryCodeGenQuery {
 /**
  * Options controlling typed query code generation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GenerateTypedQueriesOptions {
     /** Database platform used when parsing MJQ SQL templates (defaults to `'sqlserver'`). */
     platform?: DatabasePlatform;

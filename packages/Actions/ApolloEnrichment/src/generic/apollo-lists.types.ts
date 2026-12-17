@@ -45,6 +45,7 @@
  * A label. Apollo overloads "label" to mean account lists, contact lists, and
  * freeform tags; `modality` discriminates, and is surfaced here as `kind`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloLabel {
     id: string;
     name: string;
@@ -67,6 +68,7 @@ export interface ApolloLabel {
  * current label set, so a move can preserve it. Apollo returns far more fields
  * and they are not modelled.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloAccount {
     id: string;
     name: string;
@@ -88,6 +90,7 @@ export interface ApolloAccount {
 }
 
 /** A contact from the saved-contact search. Thin for the same reason as {@link ApolloAccount}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloContact {
     id: string;
     firstName: string;
@@ -109,6 +112,7 @@ export interface ApolloContact {
  * design; that is the enrichment surface, which the other actions in this
  * package cover.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloPerson {
     id: string;
     firstName: string;
@@ -136,6 +140,7 @@ export interface ApolloPerson {
  * `total_entries`; the client fills this shape from that, with `totalPages`
  * computed from the requested page size.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloPagination {
     page: number;
     perPage: number;
@@ -152,6 +157,7 @@ export interface ApolloPagination {
  * read page 1 again; it now surfaces what used to be page 2. The default is 1
  * precisely so a caller who has not read that paragraph still drains correctly.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloPagingOptions {
     /** 1-based page. Defaults to 1 (drain-safe). Apollo's max is 500. */
     page?: number;
@@ -160,18 +166,21 @@ export interface ApolloPagingOptions {
 }
 
 /** One page of accounts plus the pagination envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloAccountsPage {
     accounts: ApolloAccount[];
     pagination: ApolloPagination;
 }
 
 /** One page of contacts plus the pagination envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloContactsPage {
     contacts: ApolloContact[];
     pagination: ApolloPagination;
 }
 
 /** One page of prospecting people plus the pagination envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloPeoplePage {
     people: ApolloPerson[];
     pagination: ApolloPagination;
@@ -180,6 +189,7 @@ export interface ApolloPeoplePage {
 // ─── Search filters ─────────────────────────────────────────────────────────
 
 /** Account search filter. `labelIds` → `account_label_ids`; `keywords` → `q_organization_name`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloAccountSearchFilter {
     labelIds?: string[];
     keywords?: string;
@@ -189,6 +199,7 @@ export interface ApolloAccountSearchFilter {
  * Contact search filter. `labelIds` → `contact_label_ids`; `keywords` →
  * `q_keywords`, which Apollo matches against names, titles, employers and emails.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloContactSearchFilter {
     labelIds?: string[];
     keywords?: string;
@@ -202,6 +213,7 @@ export interface ApolloContactSearchFilter {
  * none returns an unscoped firehose that burns the rate limit for nothing, so the
  * action requires at least one.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloPeopleSearchFilter {
     organizationDomains?: string[];
     organizationIds?: string[];
@@ -221,6 +233,7 @@ export interface ApolloPeopleSearchFilter {
  * separately, because an add that succeeded followed by a remove that failed
  * leaves the record in both lists — a state the caller has to be able to see.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloMoveItemResult {
     /** Apollo id of the account or contact. */
     id: string;
@@ -245,6 +258,7 @@ export interface ApolloMoveItemResult {
  * bug in the caller. Those records are not retried here: they resurface on the
  * next page-1 drain carrying both labels and get stripped then.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloMoveResult {
     /** Destination added AND source removed, and not flagged stuck. */
     movedCount: number;

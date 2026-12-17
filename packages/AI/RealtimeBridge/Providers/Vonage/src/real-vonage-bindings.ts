@@ -78,6 +78,7 @@ export function BuildVonageMediaUrl(mediaUrl: string, params: Record<string, str
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One NCCO action (the JSON building block of a Vonage Call Control Object document). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NccoAction {
     /** The action verb (`'connect'`, `'talk'`, `'input'`, …). */
     action: string;
@@ -88,6 +89,7 @@ export interface NccoAction {
 }
 
 /** One NCCO `connect`-action endpoint. For media bridging this is a `websocket` endpoint. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NccoEndpoint {
     /** Endpoint type — `'websocket'` for the bidirectional media leg. */
     type: string;
@@ -166,6 +168,7 @@ export function buildTransferNccoAction(toNumber: string): NccoAction[] {
  * Vonage sends `websocket:connected` on open, `websocket:dtmf` for keypad input (with `digit` at the TOP
  * level, not nested), and a close event when the leg ends.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageControlEvent {
     /** The event verb — e.g. `'websocket:connected'`, `'websocket:dtmf'`, `'close'`. */
     event: string;

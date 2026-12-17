@@ -235,6 +235,7 @@ export type SQLValidationContext =
 /**
  * Validation result with detailed error information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SQLValidationResult {
   /** Whether the expression passed validation */
   valid: boolean;
@@ -249,6 +250,7 @@ export interface SQLValidationResult {
 /**
  * Options for SQL expression validation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SQLValidationOptions {
   /** Validation context affects what's allowed */
   context: SQLValidationContext;

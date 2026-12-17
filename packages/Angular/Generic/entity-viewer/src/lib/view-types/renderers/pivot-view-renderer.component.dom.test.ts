@@ -534,7 +534,7 @@ describe('PivotViewRendererComponent (DOM)', () => {
         { Min: 0, Max: 400 },
       ],
     } as typeof comp.Projection;
-    (comp as unknown as { Cdr: { markForCheck(): void } }).Cdr.markForCheck();
+    (comp as unknown as { cdr: { markForCheck(): void } }).cdr.markForCheck();
     fixture.detectChanges();
 
     const dataCells = QueryAll(fixture, 'tbody .pivot-data-cell .pivot-cell-value').map((el) => el.textContent?.trim());

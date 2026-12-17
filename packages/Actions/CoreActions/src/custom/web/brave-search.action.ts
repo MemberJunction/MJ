@@ -5,6 +5,7 @@ import { HttpError, HttpGet, IsHttpError } from "@memberjunction/network-utils";
 import { getApiIntegrationsConfig } from "../../config";
 
 /** One result from Brave's web search endpoint, normalised to this package's naming. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BraveSearchResultItem {
     title: string;
     url: string;

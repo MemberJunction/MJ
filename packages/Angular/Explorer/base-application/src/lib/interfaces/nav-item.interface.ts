@@ -1,6 +1,7 @@
 /**
  * Navigation item displayed in the app header
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NavItem {
   /** Display label for the nav item */
   Label: string;
@@ -77,6 +78,7 @@ export interface NavItemClientTool {
  * Extended NavItem interface supporting dynamic nav items with custom matching logic.
  * Used by applications like HomeApplication to create nav items for orphan resources.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DynamicNavItem extends NavItem {
   /** Whether this is a dynamically generated nav item */
   isDynamic?: boolean;

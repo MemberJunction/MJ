@@ -11,6 +11,7 @@ import {
 } from '../core/descriptors.js';
 
 /** Canonical catalog part shape emitted in `components.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogPartEntry {
   angularDirectiveSelector: string;
   attributeSelector: string;
@@ -20,6 +21,7 @@ export interface CatalogPartEntry {
 }
 
 /** Canonical catalog prop shape emitted in `components.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogPropEntry {
   builtInValues: string[];
   defaultValue: string | boolean | null;
@@ -30,6 +32,7 @@ export interface CatalogPropEntry {
 }
 
 /** Canonical catalog component entry emitted in `components.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogComponentEntry {
   ariaRoles: string[];
   baseCssClass: string;
@@ -43,6 +46,7 @@ export interface CatalogComponentEntry {
 }
 
 /** Canonical catalog token entry emitted in `components.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogTokenEntry {
   component: string | null;
   description: string;
@@ -52,6 +56,7 @@ export interface CatalogTokenEntry {
 }
 
 /** Complete deterministic `components.json` structure (zero timestamps). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentCatalogDocument {
   components: CatalogComponentEntry[];
   grammar: NamingGrammarArrays;

@@ -40,6 +40,7 @@ export type ArtifactToolArgs = Record<string, ArtifactJsonValue | undefined>;
  * Enables live data materialization (`RefreshLiveTables`, `EvaluateMjCustomFunctions`,
  * `DocumentLiveBlockEngine`) under strict user permissions without breaking 3-arg subclasses.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactToolExecutionContext {
     /** Authenticated human user on whose behalf the tool is executing (enforces RLS/FLS/Query perms). */
     contextUser?: UserInfo;
@@ -63,12 +64,14 @@ export interface ArtifactToolExecutionContext {
     resolveVersionId?: (idOrAlpha: string) => string | undefined;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactToolDefinition {
     name: string;
     description: string;
     inputSchema: ArtifactToolArgs;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactToolResult {
     success: boolean;
     data: ArtifactJsonValue | object | undefined;
@@ -177,10 +180,12 @@ export abstract class BaseArtifactToolLibrary {
 const EMBEDDED_ARTIFACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMBEDDED_ARTIFACT_ALPHA_SHORT_ID_RE = /^(?:artifact\s+)?[A-Za-z]{1,2}$/i;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ResolveEmbeddedArtifactResult =
     | { ok: true; artifactId: string; errorMessage?: never }
     | { ok: false; artifactId?: never; errorMessage: string };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ResolveEmbeddedVersionResult =
     | { ok: true; versionId: string; errorMessage?: never }
     | { ok: false; versionId?: never; errorMessage: string };

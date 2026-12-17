@@ -72,6 +72,7 @@ export interface IMJChatHeaderComponent {
  * NOT rendered when a full `header` slot is projected — that slot replaces the
  * entire header, actions included.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IMJChatHeaderActionsContext {
     /** The active conversation (null before one exists). */
     $implicit: MJConversationEntity | null;
@@ -162,6 +163,7 @@ export type MJChatCitationTransform = (
  * Project via:
  * `<ng-template mjChatSlot="citedSources" let-citations let-message="message" let-openCitation="openCitation">`
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IMJChatCitedSourcesContext {
     /** Resolved (post-transform) citations for this message. */
     $implicit: readonly MessageCitation[];
@@ -181,6 +183,7 @@ export interface IMJChatCitedSourcesContext {
  * Project via:
  * `<ng-template mjChatSlot="citedSourcePill" let-citation let-icon="icon" let-title="title" let-open="open">`
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IMJChatCitedSourcePillContext {
     /** The citation rendered by this pill. */
     $implicit: MessageCitation;

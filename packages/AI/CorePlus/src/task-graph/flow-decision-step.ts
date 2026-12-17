@@ -19,6 +19,7 @@ import type { TaskGraphDecisionQuestion } from './task-graph-spec';
 import { DecisionConfigurationProblems } from './task-graph-validator';
 
 /** A Flow agent Decision step's `AIAgentStep.Configuration`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FlowDecisionStepConfiguration = {
     /**
      * Names the step in path conditions: `decisions.<key>.<question>`. A step's name is not unique

@@ -71,6 +71,7 @@ type StepSubAgentLink = { Source: 'spec'; SubAgent: SubAgentSpec } | { Source: '
 /**
  * Result of SaveToDatabase operation including all mutations performed
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentSpecSyncResult {
     /** ID of the saved agent */
     agentId: string;

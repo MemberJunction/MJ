@@ -9,6 +9,7 @@ const AMBIGUOUS = 'ambiguous';
  * instances → descriptions are left as honest gaps, never fabricated. Return null to
  * leave the description unset.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type DescribeFn = (input: {
     kind: 'object' | 'field';
     objectName: string;
@@ -16,10 +17,12 @@ export type DescribeFn = (input: {
     sourceType?: string;
 }) => Promise<string | null>;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnrichOptions {
     describeFn?: DescribeFn;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnrichResult {
     inferredForeignKeys: number;
     descriptionsAdded: number;

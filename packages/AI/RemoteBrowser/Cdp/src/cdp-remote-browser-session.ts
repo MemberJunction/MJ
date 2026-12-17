@@ -182,6 +182,7 @@ export class CdpRemoteBrowserSession implements IRemoteBrowserSession {
    * (`GetVisibleText`, `GetAccessibilitySnapshot`, `QueryElement`) beyond the Base session surface.
    * Protected: not part of the public {@link IRemoteBrowserSession} contract.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get Adapter(): PlaywrightBrowserAdapter {
     return this.adapter;
   }

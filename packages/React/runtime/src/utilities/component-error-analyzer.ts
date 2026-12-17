@@ -7,6 +7,7 @@
 /**
  * Information about a failed component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FailedComponentInfo {
   /** Component name that failed */
   componentName: string;

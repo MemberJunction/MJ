@@ -13,6 +13,7 @@ import { EntityFilter } from '../entity-filter-panel/entity-filter-panel.compone
  * State object for the ERD composite component.
  * Used for state persistence and restoration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERDCompositeState {
   filterPanelVisible: boolean;
   filterPanelWidth: number;

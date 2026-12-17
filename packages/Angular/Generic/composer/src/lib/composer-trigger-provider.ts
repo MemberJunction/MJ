@@ -50,6 +50,7 @@ export type ComposerGroupKey = 'frequent' | 'my-agents' | 'shared' | 'people' | 
  * dropdown only use it for cosmetic styling (chip palette, badge label) and for the
  * plain-text serialization prefix.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MentionSuggestion {
   /** Open string discriminator chosen by the provider (drives chip/badge styling). */
   type: string;

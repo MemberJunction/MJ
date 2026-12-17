@@ -416,6 +416,7 @@ export class JoinGridComponent extends BaseAngularComponent implements AfterView
     this.cdr.detectChanges(); // let Angular know we have changes
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async PopulateRowsAndColsData() {
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
     if (this.ColumnsMode==='Entity') {
@@ -435,6 +436,7 @@ export class JoinGridComponent extends BaseAngularComponent implements AfterView
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RunColumnsOrRowsView(dataSource: 'FullEntity' | 'ViewName', entityName: string, viewName?: string, extraFilter?: string, orderBy?: string): Promise<BaseEntity[]> {
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
     const params: RunViewParams = dataSource === 'FullEntity' ? { EntityName: entityName } : { ViewName: viewName };
@@ -453,6 +455,7 @@ export class JoinGridComponent extends BaseAngularComponent implements AfterView
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async PopulateGridData() {
     // we have the data, now we need to build the grid
     // we need to build the grid data
@@ -649,6 +652,7 @@ export class JoinGridComponent extends BaseAngularComponent implements AfterView
     this.PopulateGridData(); // refresh the grid's grid data array that is derived from all of the source data
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async EditingComplete() {
     // we've been told that editing is done. If we are in queue mode for editing, we do nothing because we've
     // already submitted our pending changes via events (below) but if we're in save mode we save stuff now
@@ -657,6 +661,7 @@ export class JoinGridComponent extends BaseAngularComponent implements AfterView
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RevertPendingChanges() {
     // this method means we should revert back to the last saved state
     // so just call Refresh

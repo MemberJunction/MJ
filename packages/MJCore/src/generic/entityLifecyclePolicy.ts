@@ -40,6 +40,7 @@ import type { UserInfo } from './securityInfo';
 export type WriteAuthorityMode = 'Standard' | 'AppendOnly' | 'ServerOperationOnly';
 export type EntityWriteOperation = 'Create' | 'Update' | 'Delete';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IStateTransitionRule {
     /** Source state value, or `'*'` to match any non-terminal stored state. */
     from: string | '*';
@@ -59,6 +60,7 @@ export interface IStateTransitionRule {
     errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityStateMachinePolicy {
     /** Exact field name on the entity holding the lifecycle status (e.g. `'Status'`). */
     statusField: string;
@@ -84,6 +86,7 @@ export interface IEntityStateMachinePolicy {
     fieldFreezeExemptOperations?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityWriteAuthorityPolicy {
     /** Default write authority mode across `Create`, `Update`, and `Delete`. */
     mode: WriteAuthorityMode;
@@ -95,6 +98,7 @@ export interface IEntityWriteAuthorityPolicy {
     errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityLifecyclePolicy {
     stateMachine?: IEntityStateMachinePolicy;
     writeAuthority?: IEntityWriteAuthorityPolicy;
@@ -109,6 +113,7 @@ export const CLIENT_DIRECT_CRUD_BOUNDARY_KEY = '__MJ_CLIENT_DIRECT_CRUD__';
 export const SERVER_WORK_OPERATION_KEY = '__MJ_SERVER_WORK__';
 export const DOCUMENT_SEQUENCE_SQL_STORE_OPERATION_KEY = '__MJ_INTERNAL_DOCUMENT_SEQUENCE_SQL_STORE__';
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ServerOperationScopeFrame {
     readonly operationKey: string;
     readonly source: 'RemotableOperation' | 'ServerEngine' | 'ServerAction' | 'ClientCrudBoundary';

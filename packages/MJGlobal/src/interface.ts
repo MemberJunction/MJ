@@ -34,6 +34,7 @@ export const MJEventType = {
 export type MJEventType = typeof MJEventType[keyof typeof MJEventType];
 
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type DisplaySimpleNotificationRequestData = {
     message: string
     title?: string

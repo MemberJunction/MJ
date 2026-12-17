@@ -16,6 +16,7 @@ import { MCPToolDefinition, MCPToolInfo, MCPToolCallResult, MCPContentBlock } fr
 /**
  * OpenAI-compatible function definition
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAIFunctionDefinition {
     type: 'function';
     function: {
@@ -28,6 +29,7 @@ export interface OpenAIFunctionDefinition {
 /**
  * Anthropic-compatible tool definition
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnthropicToolDefinition {
     name: string;
     description: string;
@@ -37,6 +39,7 @@ export interface AnthropicToolDefinition {
 /**
  * Generic tool definition that works across providers
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentToolDefinition {
     /** Unique identifier for the tool (includes connection context) */
     id: string;
@@ -61,6 +64,7 @@ export interface AgentToolDefinition {
 /**
  * Result from executing a tool through the adapter
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentToolResult {
     /** Whether the execution was successful */
     success: boolean;
@@ -81,6 +85,7 @@ export interface AgentToolResult {
 /**
  * Options for tool discovery
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolDiscoveryOptions {
     /** Filter to specific connection IDs */
     connectionIds?: string[];

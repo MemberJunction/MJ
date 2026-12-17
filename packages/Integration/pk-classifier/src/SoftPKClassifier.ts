@@ -48,6 +48,7 @@ export interface PKClassifierResult {
 }
 
 /** Options passed per Classify() call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ClassifyOptions {
     /** The IntegrationObject being classified. */
     object: MJIntegrationObjectEntity;
@@ -89,11 +90,13 @@ export interface ClassifyOptions {
 
 /** Callback shape for the one-shot LLM step. */
 export type LLMOneShotCallback = (prompt: LLMPrompt) => Promise<LLMResponse>;
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LLMPrompt {
     objectName: string;
     fields: Array<{ name: string; type?: string | null; isUnique?: boolean | null; length?: number | null }>;
     sampleSnippet?: string;
 }
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LLMResponse {
     nominee: string | null;
     confidence: number;

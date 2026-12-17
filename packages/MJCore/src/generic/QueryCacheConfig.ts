@@ -1,6 +1,7 @@
 /**
  * Configuration interface for query result caching with TTL-based expiration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryCacheConfig {
     /**
      * Whether caching is enabled for this query
@@ -31,6 +32,7 @@ export interface QueryCacheConfig {
 /**
  * Represents a cached query result entry with metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryCacheEntry {
     /**
      * The query ID this cache entry belongs to

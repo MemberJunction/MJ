@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url);
 /**
  * Configuration loading options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadConfigOptions {
   /**
    * Directory to start searching for config file.
@@ -43,6 +44,7 @@ export interface LoadConfigOptions {
 /**
  * Result of configuration loading
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadConfigResult<T = Record<string, any>> {
   /**
    * Final merged configuration

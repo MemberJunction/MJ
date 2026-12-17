@@ -386,6 +386,7 @@ export class MistralLLM extends BaseLLM {
         throw new Error("Method not implemented.");
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MapMJMessagesToMistral(messages: ChatMessage[], assistantPrefill?: string): Array<any> {
         const returnMessages: Array<any> = messages.map(m => {
             if (typeof m.content === 'string') {

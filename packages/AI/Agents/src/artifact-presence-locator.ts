@@ -97,6 +97,7 @@ export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Payload emitted whenever an agent artifact mutation tool updates an artifact's content. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactLiveMutationEvent {
     artifactId: string;
     alphaId: string;
@@ -114,6 +115,7 @@ export interface ArtifactLiveMutationEvent {
 }
 
 /** Optional reconciliation outcome returned by {@link ArtifactLiveMutationHook}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactLiveMutationHookResult {
     applied?: boolean;
     mergedContent?: string;

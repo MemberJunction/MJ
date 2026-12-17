@@ -9,6 +9,7 @@ import type { BaseEnginePropertyConfig } from './baseEngine';
 /**
  * Information about a registered engine instance
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineRegistrationInfo {
     /**
      * The constructor/class name of the engine
@@ -43,6 +44,7 @@ export interface EngineRegistrationInfo {
 /**
  * Memory statistics for all registered engines
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineMemoryStats {
     /**
      * Total number of registered engines
@@ -68,6 +70,7 @@ export interface EngineMemoryStats {
  * *use* the cache (a live pointer to the array) and *vet* it (the config that
  * produced it, and whether it's the full unfiltered entity set).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CachedEntityMatch<T extends BaseEntity = BaseEntity> {
     /** Class name of the engine that holds this cache (e.g. `'UserInfoEngine'`). */
     engineClassName: string;

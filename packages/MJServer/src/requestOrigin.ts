@@ -19,14 +19,14 @@ const SLASH_CHAR_CODE = 47;
  * @param origin an origin as written in a header or an allowlist entry
  */
 export function NormalizeOrigin(origin: string): string {
-  return StripTrailingSlashes(origin.trim().toLowerCase());
+  return stripTrailingSlashes(origin.trim().toLowerCase());
 }
 
 /**
  * Removes trailing `/` characters with a linear scan. A `/\/+$/` regex is quadratic on input with
  * many `/` not at the end, and this runs on a request header the client controls.
  */
-function StripTrailingSlashes(value: string): string {
+function stripTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === SLASH_CHAR_CODE) {
     end--;
@@ -48,11 +48,11 @@ export function ReadRequestOrigin(originHeader: string | string[] | undefined): 
     return undefined;
   }
   const normalized = NormalizeOrigin(originHeader);
-  return IsHttpOrigin(normalized) ? normalized : undefined;
+  return isHttpOrigin(normalized) ? normalized : undefined;
 }
 
 /** True when a normalized value is a parseable http(s) origin with no path, query, fragment or credentials. */
-function IsHttpOrigin(normalized: string): boolean {
+function isHttpOrigin(normalized: string): boolean {
   if (!HTTP_ORIGIN_PATTERN.test(normalized)) {
     return false;
   }

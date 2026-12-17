@@ -138,6 +138,7 @@ export class GoldenLabelQualityCheck {
      * One case's expected labels, counting A–B and A–C agreement per output: A–B agree → A's labels; otherwise C decides
      * between A and B; null when all three disagree on any output.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static AdjudicateCase(l: LabelledCase, outputs: string[], counts: AgreementCounts): GoldenCase | null {
         const agree = GoldenLabelQualityCheck.LabelsAgree;
         const expected: Record<string, string[]> = {};
@@ -167,6 +168,7 @@ export class GoldenLabelQualityCheck {
     }
 
     /** Each labeler pair whose agreement's Wilson lower bound, recomputed from the stored counts, is under the policy. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static AgreementProblems(q: GoldenLabelQuality, policy: GoldenLabelPolicy): string[] {
         const problems: string[] = [];
         for (const [o, a] of Object.entries(q.PerOutput)) {
@@ -182,6 +184,7 @@ export class GoldenLabelQualityCheck {
     }
 
     /** A zero count per output. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static Zeros(outputs: string[]): Record<string, number> {
         return Object.fromEntries(outputs.map((o) => [o, 0]));
     }

@@ -265,6 +265,7 @@ interface ReRankerConfig {
  * runs inside the provider's promise chain, so any throw it raises will
  * cancel that provider's contribution but won't take down the search.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OnProviderResolved = (event: {
     /** Source type as reported by the provider (e.g. 'vector', 'fulltext'). */
     sourceType: string;

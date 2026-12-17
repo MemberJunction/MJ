@@ -17,6 +17,7 @@
 import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
 
 /** A parse result: a value, or an error explaining what the value should have been. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedParam<T> {
     value: T | undefined;
     error: string | null;

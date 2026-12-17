@@ -1904,6 +1904,7 @@ export interface RunTagHealthResult {
 }
 
 /** Parameters for VectorizeEntity */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorizeEntityParams {
     entityDocumentID: string;
     entityID: string;
@@ -2049,6 +2050,7 @@ interface DuplicateEntryCheckResponse {
 /**
  * Parameters for executing a simple prompt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExecuteSimplePromptParams {
     /**
      * The system prompt to set context for the model
@@ -2079,6 +2081,7 @@ export interface ExecuteSimplePromptParams {
 /**
  * Result from executing a simple prompt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimplePromptResult {
     /**
      * Whether the execution was successful
@@ -2114,6 +2117,7 @@ export interface SimplePromptResult {
 /**
  * Parameters for generating text embeddings
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmbedTextParams {
     /**
      * Text or array of texts to embed
@@ -2135,6 +2139,7 @@ export interface EmbedTextParams {
 /**
  * Result from generating text embeddings
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmbedTextResult {
     /**
      * Single embedding vector or array of vectors
@@ -2160,6 +2165,7 @@ export interface EmbedTextResult {
 /**
  * Parameters for running an AI prompt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunAIPromptParams {
     /**
      * The ID of the AI prompt to run
@@ -2270,6 +2276,7 @@ export interface RunAIPromptParams {
 /**
  * Result from running an AI prompt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunAIPromptResult {
     /**
      * Whether the prompt execution was successful
@@ -2442,6 +2449,7 @@ export interface AgentReplyAcknowledgement {
  * Parameters for running an AI agent from an existing conversation detail.
  * This is the optimized method that loads conversation history server-side.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunAIAgentFromConversationDetailParams {
     /**
      * The person's message this turn answers, already saved. The server creates the agent's reply row (only the server

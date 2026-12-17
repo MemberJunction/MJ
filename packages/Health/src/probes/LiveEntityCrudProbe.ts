@@ -67,6 +67,7 @@ export class LiveEntityCrudProbe extends BaseHealthProbe {
   }
 
   /** Every `BaseLiveCrudVerifier` currently registered with the ClassFactory, regardless of owning app. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetRegisteredVerifiers(): BaseLiveCrudVerifier[] {
     return MJHealthEngine.Instance.GetRegisteredLiveCrudVerifiers();
   }

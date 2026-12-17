@@ -6,7 +6,7 @@ import { BaseTestDriver } from './BaseTestDriver';
 import { CalibrationOracles, CalibrationPairs, type CalibrationExpectation, type CalibrationPair } from './calibration';
 import type { DriverExecutionContext, DriverExecutionResult } from '../types';
 
-async function ReadRows(
+async function readRows(
     view: RunView,
     request: { EntityName: string; ExtraFilter?: string; ResultType: 'simple'; MaxRows: number },
     user: DriverExecutionContext['contextUser'],
@@ -64,6 +64,7 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
     }
 
     /** Human and AI scores for the gold subjects, paired on the same major and criterion. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadPairs(input: CalibrationInput, context: DriverExecutionContext): Promise<CalibrationPair[]> {
         const subjects = await this.goldSubjects(input, context);
         if (subjects.length === 0 || !input.rubricId) return [];
@@ -73,13 +74,13 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
         const user = context.contextUser;
         const rubricId = input.rubricId.replace(/'/g, "''");
         const subjectIds = subjects.map(subject => `'${subject.recordID.replace(/'/g, "''")}'`).join(', ');
-        const evaluationRows = await ReadRows(view, {
+        const evaluationRows = await readRows(view, {
             EntityName: 'MJ: Rubric Evaluations',
             ExtraFilter: `RubricID='${rubricId}' AND Status='Submitted' AND SubjectRecordID IN (${subjectIds})`,
             ResultType: 'simple',
             MaxRows: 1000,
         }, user);
-        const versionRows = await ReadRows(view, {
+        const versionRows = await readRows(view, {
             EntityName: 'MJ: Rubric Versions',
             ExtraFilter: `RubricID='${rubricId}'`,
             ResultType: 'simple',
@@ -98,7 +99,7 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
             const created = await this.ScoreSubject(input, subjectId, subjects.find(subject => UUIDsEqual(subject.recordID, subjectId))?.entity ?? '', versionRows, major, context);
             if (created) freshIds.add(created);
         }
-        const refreshed = await ReadRows(view, {
+        const refreshed = await readRows(view, {
             EntityName: 'MJ: Rubric Evaluations',
             ExtraFilter: `RubricID='${rubricId}' AND Status='Submitted' AND SubjectRecordID IN (${subjectIds})`,
             ResultType: 'simple',
@@ -113,7 +114,7 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
         const provider = this.Provider;
         if (!provider) throw new Error(`Could not read ${input.goldSet.subjectEntity}.`);
         const view = RunView.FromMetadataProvider(provider);
-        const rows = await ReadRows(view, {
+        const rows = await readRows(view, {
             EntityName: input.goldSet.subjectEntity,
             ExtraFilter: input.goldSet.filter || undefined,
             ResultType: 'simple',
@@ -126,6 +127,7 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
     }
 
     /** Runs the named evaluator for one gold subject, in this test's context. A subclass can replace this in a test. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ScoreSubject(
         input: CalibrationInput,
         subjectId: string,
@@ -154,28 +156,28 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
         const majorByVersion = new Map(versions.map(row => [String(row.ID), Number(row.MajorVersion ?? 0)]));
         const ids = evaluations.map(row => `'${String(row.ID).replace(/'/g, "''")}'`);
         if (ids.length === 0) return [];
-        const scoreRows = await ReadRows(view, {
+        const scoreRows = await readRows(view, {
             EntityName: 'MJ: Rubric Evaluation Scores',
             ExtraFilter: `EvaluationID IN (${ids.join(', ')}) AND NormalizedScore IS NOT NULL`,
             ResultType: 'simple',
             MaxRows: 2000,
         }, user);
         const levelIds = [...new Set(scoreRows.map(row => row.ScaleLevelID).filter(id => id != null).map(id => String(id)))];
-        const usedLevels = levelIds.length === 0 ? [] : await ReadRows(view, {
+        const usedLevels = levelIds.length === 0 ? [] : await readRows(view, {
             EntityName: 'MJ: Rubric Scale Levels',
             ExtraFilter: `ID IN (${levelIds.map(id => `'${id.replace(/'/g, "''")}'`).join(', ')})`,
             ResultType: 'simple',
             MaxRows: 500,
         }, user);
         const scaleIds = [...new Set(usedLevels.map(row => String(row.ScaleID ?? '')).filter(id => id.length > 0))];
-        const scaleLevels = scaleIds.length === 0 ? usedLevels : await ReadRows(view, {
+        const scaleLevels = scaleIds.length === 0 ? usedLevels : await readRows(view, {
             EntityName: 'MJ: Rubric Scale Levels',
             ExtraFilter: `ScaleID IN (${scaleIds.map(id => `'${id.replace(/'/g, "''")}'`).join(', ')})`,
             ResultType: 'simple',
             MaxRows: 500,
         }, user);
         const criterionIds = [...new Set(scoreRows.map(row => String(row.CriterionID ?? '')).filter(id => id.length > 0))];
-        const criteria = criterionIds.length === 0 ? [] : await ReadRows(view, {
+        const criteria = criterionIds.length === 0 ? [] : await readRows(view, {
             EntityName: 'MJ: Rubric Criteria',
             ExtraFilter: `ID IN (${criterionIds.map(id => `'${id.replace(/'/g, "''")}'`).join(', ')})`,
             ResultType: 'simple',

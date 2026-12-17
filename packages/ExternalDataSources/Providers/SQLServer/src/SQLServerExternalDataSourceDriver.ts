@@ -20,6 +20,7 @@ import {
 } from "@memberjunction/external-data-sources";
 
 /** Non-secret connection config stored in ExternalDataSource.ConnectionConfig (JSON). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SQLServerConnectionConfig {
   /** Server host (accepts `server` or `host`). */
   server?: string;
@@ -54,6 +55,7 @@ export interface SQLServerConnectionConfig {
 }
 
 /** Decrypted credential values from the Credential Engine — SQL auth or Entra service principal. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SQLServerCredentialValues extends Record<string, string> {
   /** SQL authentication. */
   username: string;
