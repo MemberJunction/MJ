@@ -1,9 +1,11 @@
 <div class="watchlist-widget">
     <div class="watchlist-widget__subrow">
         <span class="watchlist-widget__sub">Live probes &amp; recent audit alerts requiring attention</span>
-        <button type="button" class="watchlist-widget__link" (click)="OpenAll()">
-            View All <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
-        </button>
+        @if (IsAuthorized) {
+            <button type="button" class="watchlist-widget__link" (click)="OpenAll()">
+                View All <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
     </div>
 
     @if (ErrorMessage) {

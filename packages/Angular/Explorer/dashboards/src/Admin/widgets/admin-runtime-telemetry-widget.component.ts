@@ -9,6 +9,7 @@ import {
     inject,
 } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import {
     BaseDashboardPart,
@@ -80,6 +81,13 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
 
     constructor(cdr: ChangeDetectorRef) {
         super(cdr);
+    }
+
+    public get IsAuthorized(): boolean {
+        return (
+            UserHasNavItemAuthorization('Admin: Overview', this.ProviderToUse) ||
+            UserHasNavItemAuthorization('Admin: System & Dev', this.ProviderToUse)
+        );
     }
 
     public get SubtitleText(): string {
@@ -158,12 +166,30 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
     }
 
     protected override initialize(): void {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.Points = [];
+            this.OtelStatus = null;
+            this.TotalOps = 0;
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         queueMicrotask(() => {
             void this.loadContent();
         });
     }
 
     public async loadContent(): Promise<void> {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.Points = [];
+            this.OtelStatus = null;
+            this.TotalOps = 0;
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         this.IsLoading = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();

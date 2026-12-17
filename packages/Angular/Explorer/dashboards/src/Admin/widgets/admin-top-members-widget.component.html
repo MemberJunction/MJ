@@ -1,9 +1,11 @@
 <div class="top-members-widget">
     <div class="top-members-widget__subrow">
         <span class="top-members-widget__sub">Click any row to inspect dashboards, collections, and recent sessions</span>
-        <button type="button" class="top-members-widget__link" (click)="OpenAllMembers()">
-            All {{ TotalMembers }} Users <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
-        </button>
+        @if (IsAuthorized) {
+            <button type="button" class="top-members-widget__link" (click)="OpenAllMembers()">
+                All {{ TotalMembers }} Users <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
     </div>
 
     @if (ErrorMessage) {

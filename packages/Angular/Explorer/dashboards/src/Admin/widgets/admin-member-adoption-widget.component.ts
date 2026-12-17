@@ -10,6 +10,7 @@ import {
     inject,
 } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import {
     BaseDashboardPart,
@@ -91,6 +92,13 @@ export class AdminMemberAdoptionWidgetComponent extends BaseDashboardPart implem
         super(cdr);
     }
 
+    public get IsAuthorized(): boolean {
+        return (
+            UserHasNavItemAuthorization('Admin: Overview', this.ProviderToUse) ||
+            UserHasNavItemAuthorization('Admin: Analytics: Usage', this.ProviderToUse)
+        );
+    }
+
     public get EffectiveWindowDays(): UsageWindowDays {
         const setting = this.WidgetHostProps?.userSettings?.['windowDays'];
         if (setting === 7 || setting === 30 || setting === 90) return setting;
@@ -148,6 +156,13 @@ export class AdminMemberAdoptionWidgetComponent extends BaseDashboardPart implem
     }
 
     protected override initialize(): void {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.Snapshot = null;
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         this.WindowDays = this.analytics.WindowDays$.value;
         this.subs.add(
             this.analytics.WindowDays$.subscribe((days) => {
@@ -168,6 +183,13 @@ export class AdminMemberAdoptionWidgetComponent extends BaseDashboardPart implem
     }
 
     public async loadContent(): Promise<void> {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.Snapshot = null;
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         this.IsLoading = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();

@@ -10,6 +10,7 @@ import {
     inject,
 } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import {
     BaseDashboardPart,
@@ -94,12 +95,24 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
         super(cdr);
     }
 
+    public get IsAuthorized(): boolean {
+        return UserHasNavItemAuthorization('Admin: Overview', this.ProviderToUse);
+    }
+
     public get EffectiveWindowDays(): UsageWindowDays {
         const val = this.WidgetHostProps?.userSettings?.['windowDays'];
         return val === 7 || val === 30 || val === 90 ? val : this.WindowDays;
     }
 
     protected override initialize(): void {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.lastSnapshot = null;
+            this.Signals = [];
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         this.WindowDays = this.analytics.WindowDays$.value;
         this.subs.add(
             this.analytics.WindowDays$.subscribe((days) => {
@@ -128,6 +141,14 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
     }
 
     public async loadContent(): Promise<void> {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.lastSnapshot = null;
+            this.Signals = [];
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         this.IsLoading = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();

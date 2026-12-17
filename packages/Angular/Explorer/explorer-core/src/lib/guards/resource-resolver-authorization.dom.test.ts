@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ActivatedRouteSnapshot, RouterStateSnapshot } from '@angular/router';
 import { AuthorizationInfo, AuthorizationRoleInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { ResourceData } from '@memberjunction/core-entities';
 import { ResourceResolver } from '../../app-routing.module';
+import { DashboardResource } from '../resource-wrappers/dashboard-resource.component';
 
 const ADMIN_APP_ID = 'DBCB423E-F36B-1410-8DAC-00021F8B792E';
 const DATA_EXPLORER_ID = '867CB743-50F2-4239-AEE1-97F147C77B8F';
 const ERD_DASHBOARD_ID = 'F4C9433E-F36B-1410-8DAB-00021F8B792E';
+const ADMIN_OVERVIEW_DASHBOARD_ID = '7F453C7A-121C-4EF8-9E42-8DD9A69D9CCE';
 const DEV_ROLE_ID = 'R0000000-0000-4000-8000-000000000001';
 const AUTH_ROOT_ID = 'C0711BA4-2682-4BA0-8579-1EA6F1CF7281';
 
@@ -76,6 +79,20 @@ function createResolver(grantDevRole: boolean): {
   };
   internals['appManager'] = {
     CheckAppAccess: vi.fn(() => ({ status: 'accessible' })),
+    GetAppByPath: vi.fn((name: string) =>
+      name.toLowerCase() === 'admin'
+        ? { ID: ADMIN_APP_ID, Name: 'Admin' }
+        : name.toLowerCase() === 'data-explorer'
+          ? { ID: DATA_EXPLORER_ID, Name: 'Data Explorer' }
+          : undefined,
+    ),
+    GetAppByName: vi.fn((name: string) =>
+      name.toLowerCase() === 'admin'
+        ? { ID: ADMIN_APP_ID, Name: 'Admin' }
+        : name.toLowerCase() === 'data explorer'
+          ? { ID: DATA_EXPLORER_ID, Name: 'Data Explorer' }
+          : undefined,
+    ),
     WhenReady: vi.fn(async () => undefined),
   };
   internals['tabService'] = {
@@ -154,5 +171,69 @@ describe('ResourceResolver nav item authorization (DOM)', () => {
       Title: 'ERD',
       Configuration: expect.objectContaining({ resourceType: 'Dashboards', recordId: ERD_DASHBOARD_ID }),
     }));
+  });
+
+  it.each([
+    ['app-scoped Admin Overview', { appName: 'admin', resourceType: 'dashboard', param1: ADMIN_OVERVIEW_DASHBOARD_ID }, `/app/admin/dashboard/${ADMIN_OVERVIEW_DASHBOARD_ID}`],
+    ['app-scoped ERD', { appName: 'data-explorer', resourceType: 'dashboard', param1: ERD_DASHBOARD_ID }, `/app/data-explorer/dashboard/${ERD_DASHBOARD_ID}`],
+    ['resource Admin Overview', { dashboardId: ADMIN_OVERVIEW_DASHBOARD_ID }, `/resource/dashboard/${ADMIN_OVERVIEW_DASHBOARD_ID}`],
+    ['resource ERD', { dashboardId: ERD_DASHBOARD_ID }, `/resource/dashboard/${ERD_DASHBOARD_ID}`],
+  ])('blocks direct %s dashboard URL when the user lacks authorization', async (_label, params, url) => {
+    const { resolver, openTab, notify } = createResolver(false);
+    const route = { params, queryParams: {}, data: {}, url: [] } as unknown as ActivatedRouteSnapshot;
+    const state = { url } as unknown as RouterStateSnapshot;
+
+    await resolver.Resolve(route, state);
+
+    expect(openTab).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith("You don't have access to this area.", 'warning', 4000);
+  });
+
+  it('opens direct Admin Overview and ERD dashboard URLs when the user holds the required authorization', async () => {
+    const { resolver, openTab, notify } = createResolver(true);
+
+    await resolver.Resolve(
+      { params: { appName: 'admin', resourceType: 'dashboard', param1: ADMIN_OVERVIEW_DASHBOARD_ID }, queryParams: {}, data: {}, url: [] } as unknown as ActivatedRouteSnapshot,
+      { url: `/app/admin/dashboard/${ADMIN_OVERVIEW_DASHBOARD_ID}` } as unknown as RouterStateSnapshot,
+    );
+    expect(openTab).toHaveBeenCalledWith(expect.objectContaining({
+      ApplicationId: ADMIN_APP_ID,
+      ResourceRecordId: ADMIN_OVERVIEW_DASHBOARD_ID,
+    }));
+
+    openTab.mockClear();
+    await resolver.Resolve(
+      { params: { appName: 'data-explorer', resourceType: 'dashboard', param1: ERD_DASHBOARD_ID }, queryParams: {}, data: {}, url: [] } as unknown as ActivatedRouteSnapshot,
+      { url: `/app/data-explorer/dashboard/${ERD_DASHBOARD_ID}` } as unknown as RouterStateSnapshot,
+    );
+    expect(openTab).toHaveBeenCalledWith(expect.objectContaining({
+      ApplicationId: DATA_EXPLORER_ID,
+      ResourceRecordId: ERD_DASHBOARD_ID,
+    }));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Admin Overview', ADMIN_OVERVIEW_DASHBOARD_ID],
+    ['ERD', ERD_DASHBOARD_ID],
+  ])('blocks DashboardResource from loading %s when the user lacks authorization', async (_label, dashboardId) => {
+    const resource = Object.create(DashboardResource.prototype) as DashboardResource;
+    const internals = resource as unknown as Record<string, unknown>;
+    const notifyStarted = vi.fn();
+    const notifyComplete = vi.fn();
+    internals['NotifyLoadStarted'] = notifyStarted;
+    internals['NotifyLoadComplete'] = notifyComplete;
+    internals['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
+    resource.Provider = buildAuthProvider(false);
+
+    resource.Data = new ResourceData({
+      ResourceRecordID: dashboardId,
+      Configuration: { resourceType: 'Dashboards', dashboardId, recordId: dashboardId },
+    });
+    await Promise.resolve();
+
+    expect(resource.errorMessage).toContain('permission');
+    expect(resource.ConfigDashboardId).toBeNull();
+    expect(notifyComplete).toHaveBeenCalled();
   });
 });

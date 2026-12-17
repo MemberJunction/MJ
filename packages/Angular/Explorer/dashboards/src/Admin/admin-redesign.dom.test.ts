@@ -16,7 +16,12 @@ import { AdminOverviewResourceComponent } from './admin-overview-resource.compon
 import { AdminSystemDevComponent } from './admin-system-dev.component';
 import { BaseAdminContainerComponent } from './base-admin-container.component';
 import { AdminUsageAnalyticsService } from './services/admin-usage-analytics.service';
-import { BuildWatchlistSignals } from './widgets/admin-security-watchlist-widget.component';
+import { AdminMemberAdoptionWidgetComponent } from './widgets/admin-member-adoption-widget.component';
+import { AdminRuntimeTelemetryWidgetComponent } from './widgets/admin-runtime-telemetry-widget.component';
+import { AdminSecurityWatchlistWidgetComponent, BuildWatchlistSignals } from './widgets/admin-security-watchlist-widget.component';
+import { AdminTopMembersWidgetComponent } from './widgets/admin-top-members-widget.component';
+import { SystemHealthWidgetComponent } from '../SystemDiagnostics/system-health-widget.component';
+import { EntityAdminDashboardComponent } from '../EntityAdmin/entity-admin-dashboard.component';
 
 describe('BuildWatchlistSignals (DOM)', () => {
     it('emits UNAVAILABLE instead of CLEAR when MJ: Audit Logs could not be read', () => {
@@ -253,5 +258,118 @@ describe('Admin container authorization guards (DOM)', () => {
         );
         await comp.OnSectionClick(auditSection);
         expect(comp.ActiveSection).not.toBe('audit');
+    });
+
+    it('blocks all 5 Admin widgets from loading data when the user lacks authorization', async () => {
+        const analyticsSvc = new AdminUsageAnalyticsService();
+        const loadSnapshotSpy = vi.spyOn(analyticsSvc, 'LoadSnapshot').mockRejectedValue(new Error('should not be called'));
+        const observatoryMock = {
+            LatestHealthReport$: EMPTY,
+            RunHealthCheck: vi.fn(async () => null),
+            GetObservatoryMinuteSeries: vi.fn(async () => null),
+            GetRecentRingBufferEvents: vi.fn(async () => []),
+            GetOtelStatus: vi.fn(async () => null),
+        };
+        const cdrMock = { markForCheck: vi.fn(), detectChanges: vi.fn() };
+
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: cdrMock },
+                { provide: AdminUsageAnalyticsService, useValue: analyticsSvc },
+                { provide: HealthObservatoryService, useValue: observatoryMock },
+                { provide: NavigationService, useValue: { SwitchToApp: vi.fn(), OpenNavItemByName: vi.fn() } },
+            ],
+        });
+
+        const unauthorizedProvider = makeAuthProvider({ isOwner: false, grantRoot: false });
+        const authorizedProvider = makeAuthProvider({ isOwner: false, grantRoot: true });
+
+        const adoption = TestBed.runInInjectionContext(() => new AdminMemberAdoptionWidgetComponent(cdrMock as unknown as ChangeDetectorRef));
+        adoption.Provider = unauthorizedProvider;
+        expect(adoption.IsAuthorized).toBe(false);
+        await adoption.loadContent();
+        expect(adoption.ErrorMessage).toContain('permission');
+        expect(adoption.Snapshot).toBeNull();
+
+        const topMembers = TestBed.runInInjectionContext(() => new AdminTopMembersWidgetComponent(cdrMock as unknown as ChangeDetectorRef));
+        topMembers.Provider = unauthorizedProvider;
+        expect(topMembers.IsAuthorized).toBe(false);
+        await topMembers.loadContent();
+        expect(topMembers.ErrorMessage).toContain('permission');
+        expect(topMembers.Members).toEqual([]);
+
+        const watchlist = TestBed.runInInjectionContext(() => new AdminSecurityWatchlistWidgetComponent(cdrMock as unknown as ChangeDetectorRef));
+        watchlist.Provider = unauthorizedProvider;
+        expect(watchlist.IsAuthorized).toBe(false);
+        await watchlist.loadContent();
+        expect(watchlist.ErrorMessage).toContain('permission');
+        expect(watchlist.Signals).toEqual([]);
+
+        const telemetry = TestBed.runInInjectionContext(() => new AdminRuntimeTelemetryWidgetComponent(cdrMock as unknown as ChangeDetectorRef));
+        telemetry.Provider = unauthorizedProvider;
+        expect(telemetry.IsAuthorized).toBe(false);
+        await telemetry.loadContent();
+        expect(telemetry.ErrorMessage).toContain('permission');
+        expect(telemetry.Points).toEqual([]);
+
+        const sysHealth = TestBed.runInInjectionContext(() => new SystemHealthWidgetComponent(cdrMock as unknown as ChangeDetectorRef));
+        sysHealth.Provider = unauthorizedProvider;
+        expect(sysHealth.IsAuthorized).toBe(false);
+        await sysHealth.loadContent();
+        expect(sysHealth.ErrorMessage).toContain('permission');
+        expect(sysHealth.Signals).toEqual([]);
+
+        expect(loadSnapshotSpy).not.toHaveBeenCalled();
+        expect(observatoryMock.RunHealthCheck).not.toHaveBeenCalled();
+        expect(observatoryMock.GetObservatoryMinuteSeries).not.toHaveBeenCalled();
+
+        // Authorized users pass the gate on every widget.
+        for (const widget of [adoption, topMembers, watchlist, telemetry, sysHealth]) {
+            widget.Provider = authorizedProvider;
+            expect(widget.IsAuthorized).toBe(true);
+        }
+    });
+
+    it('blocks EntityAdminDashboardComponent when the user lacks Data Explorer: ERD authorization', () => {
+        const setAgentContext = vi.fn();
+        const setAgentClientTools = vi.fn();
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn(), detectChanges: vi.fn() } },
+                {
+                    provide: NavigationService,
+                    useValue: {
+                        SetAgentContext: setAgentContext,
+                        SetAgentClientTools: setAgentClientTools,
+                    },
+                },
+            ],
+        });
+
+        const erdAuthId = '85C33D4A-A985-4434-A05E-52EB377A6621';
+        const unauthorizedProvider = makeAuthProvider({ isOwner: false, grantRoot: false });
+        unauthorizedProvider.Authorizations.push(
+            new AuthorizationInfo({ ID: erdAuthId, Name: 'Data Explorer: ERD', ParentID: null, IsActive: true }, unauthorizedProvider),
+        );
+
+        const comp = TestBed.runInInjectionContext(() => new EntityAdminDashboardComponent());
+        comp.Provider = unauthorizedProvider;
+
+        expect(comp.RequiredAuthorizationName).toBe('Data Explorer: ERD');
+        expect(comp.IsAuthorized).toBe(false);
+
+        comp.ngAfterViewInit();
+        expect(comp.error).toContain('permission');
+        expect(setAgentContext).not.toHaveBeenCalled();
+        expect(setAgentClientTools).not.toHaveBeenCalled();
+
+        const authorizedProvider = makeAuthProvider({ isOwner: true, grantRoot: false });
+        authorizedProvider.Authorizations.push(
+            new AuthorizationInfo({ ID: erdAuthId, Name: 'Data Explorer: ERD', ParentID: null, IsActive: true }, authorizedProvider),
+        );
+        comp.Provider = authorizedProvider;
+        expect(comp.IsAuthorized).toBe(true);
     });
 });

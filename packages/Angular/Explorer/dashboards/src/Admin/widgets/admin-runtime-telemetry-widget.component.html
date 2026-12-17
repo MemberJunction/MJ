@@ -1,9 +1,11 @@
 <div class="telemetry-widget">
     <div class="telemetry-widget__subrow">
         <span class="telemetry-widget__sub">{{ SubtitleText }}</span>
-        <button type="button" class="telemetry-widget__link" (click)="OpenTelemetry()">
-            Open Telemetry <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
-        </button>
+        @if (IsAuthorized) {
+            <button type="button" class="telemetry-widget__link" (click)="OpenTelemetry()">
+                Open Telemetry <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
     </div>
 
     @if (ErrorMessage) {

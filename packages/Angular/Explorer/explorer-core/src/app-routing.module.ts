@@ -18,6 +18,7 @@ import {
   MOVED_NAV_ITEM_REDIRECT_ROUTE,
   RETIRED_APP_REDIRECT_ROUTE,
 } from './lib/guards/moved-nav-item-redirect';
+import { IsDashboardAuthorized } from './lib/guards/dashboard-authorization';
 import { LogError, Metadata, StartupManager, IMetadataProvider, IsNewEntityRecordUrlId, NEW_RECORD_VALUES_QUERY_PARAM, CompositeKey } from '@memberjunction/core';
 import { SharedService, SYSTEM_APP_ID, RECORDS_RESOURCE_TYPE, RecordTabQueryParams, FindMovedNavItem } from '@memberjunction/ng-shared';
 import { DetachedRouteHandle, RouteReuseStrategy } from '@angular/router';
@@ -286,20 +287,7 @@ export class ResourceResolver implements Resolve<void> {
       switch (resourceType) {
         case 'dashboard': {
           // /app/:appName/dashboard/:dashboardId
-          const dashboardId = param1;
-          this.tabService.OpenTab({
-            ApplicationId: app.ID,
-            Title: `Dashboard - ${dashboardId}`,
-            Configuration: {
-              resourceType: 'Dashboards',
-              dashboardId,
-              recordId: dashboardId,
-              appName: appName,
-              appId: app.ID
-            },
-            ResourceRecordId: dashboardId,
-            IsPinned: false
-          });
+          this.openDashboardRoute(app.ID, appName, param1, md);
           return;
         }
 
@@ -582,20 +570,7 @@ export class ResourceResolver implements Resolve<void> {
 
     if (route.params['dashboardId'] !== undefined) {
       // /resource/dashboard/:dashboardId
-      const dashboardId = route.params['dashboardId'];
-
-      // Queue tab request via TabService
-      this.tabService.OpenTab({
-        ApplicationId: SYSTEM_APP_ID,
-        Title: `Dashboard - ${dashboardId}`,
-        Configuration: {
-          resourceType: 'Dashboards',
-          dashboardId,
-          recordId: dashboardId
-        },
-        ResourceRecordId: dashboardId,
-        IsPinned: false
-      });
+      this.openDashboardRoute(SYSTEM_APP_ID, null, route.params['dashboardId'], md);
       return;
     }
 
@@ -659,6 +634,41 @@ export class ResourceResolver implements Resolve<void> {
     }
 
     LogError(`Unable to parse resource route parameters from URL: ${state.url}`);
+  }
+
+  /**
+   * Opens a dashboard tab for direct `/app/:appName/dashboard/:dashboardId` and
+   * `/resource/dashboard/:dashboardId` URLs after verifying any required authorization.
+   */
+  private openDashboardRoute(
+    applicationId: string,
+    appName: string | null,
+    dashboardId: string,
+    md: IMetadataProvider,
+  ): void {
+    if (!IsDashboardAuthorized(dashboardId, md)) {
+      LogError(`User is not authorized to open dashboard ${dashboardId}`);
+      this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
+      return;
+    }
+
+    const configuration: Record<string, unknown> = {
+      resourceType: 'Dashboards',
+      dashboardId,
+      recordId: dashboardId,
+    };
+    if (appName !== null) {
+      configuration['appName'] = appName;
+      configuration['appId'] = applicationId;
+    }
+
+    this.tabService.OpenTab({
+      ApplicationId: applicationId,
+      Title: `Dashboard - ${dashboardId}`,
+      Configuration: configuration,
+      ResourceRecordId: dashboardId,
+      IsPinned: false,
+    });
   }
 
   /**

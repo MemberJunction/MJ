@@ -15,6 +15,7 @@ import {
     TelemetryManager,
 } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import {
     BaseDashboardPart,
@@ -167,6 +168,13 @@ export class SystemHealthWidgetComponent extends BaseDashboardPart {
         super(cdr);
     }
 
+    public get IsAuthorized(): boolean {
+        return (
+            UserHasNavItemAuthorization('Admin: Overview', this.ProviderToUse) ||
+            UserHasNavItemAuthorization('Admin: System & Dev', this.ProviderToUse)
+        );
+    }
+
     public get EffectiveShowCacheStats(): boolean {
         const setting = this.WidgetHostProps?.userSettings?.['showCacheStats'];
         if (typeof setting === 'boolean') return setting;
@@ -174,12 +182,26 @@ export class SystemHealthWidgetComponent extends BaseDashboardPart {
     }
 
     protected override initialize(): void {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.Signals = [];
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         queueMicrotask(() => {
             void this.loadContent();
         });
     }
 
     public async loadContent(): Promise<void> {
+        if (!this.IsAuthorized) {
+            this.IsLoading = false;
+            this.Signals = [];
+            this.ErrorMessage = 'You do not have permission to view this widget.';
+            this.cdr.markForCheck();
+            return;
+        }
         this.ErrorMessage = null;
         this.IsLoading = true;
         this.cdr.markForCheck();
