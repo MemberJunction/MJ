@@ -173,6 +173,36 @@
   }
 }
 
+.vs-stream-card--loading .vs-table-wrap {
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+/* ── Pagination ─────────────────────────────────────────────────────────── */
+.vs-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mj-space-2) var(--mj-space-3);
+  padding-top: var(--mj-space-3);
+  border-top: 1px solid var(--mj-border-default);
+}
+
+.vs-pagination-summary,
+.vs-pagination-page {
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vs-pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+}
+
 .vs-card-title {
   margin: 0;
   font-size: var(--mj-text-base);
@@ -190,6 +220,28 @@
   font-size: var(--mj-text-xs);
   color: var(--mj-text-muted);
   white-space: nowrap;
+}
+
+/* ── Inline errors (page / refresh / inspector) ─────────────────────────── */
+.vs-alert {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  padding: var(--mj-space-2) var(--mj-space-3);
+  border: 1px solid var(--mj-status-error);
+  border-radius: var(--mj-radius-md);
+  background: color-mix(in srgb, var(--mj-status-error) 8%, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-sm);
+}
+
+.vs-alert > i {
+  color: var(--mj-status-error);
+}
+
+.vs-alert-text {
+  flex: 1;
+  min-width: 0;
 }
 
 /* ── Stream table ───────────────────────────────────────────────────────── */
@@ -227,8 +279,11 @@
 }
 
 .vs-table tbody tr {
-  cursor: pointer;
   transition: background var(--mj-transition-fast);
+}
+
+.vs-table tbody tr.vs-row--selectable {
+  cursor: pointer;
 }
 
 .vs-table tbody tr:hover td {
@@ -340,7 +395,7 @@
 
 .vs-bar-row {
   display: grid;
-  grid-template-columns: 130px minmax(0, 1fr) 36px;
+  grid-template-columns: 130px minmax(0, 1fr) minmax(36px, auto);
   align-items: center;
   gap: var(--mj-space-2);
   font-size: var(--mj-text-xs);

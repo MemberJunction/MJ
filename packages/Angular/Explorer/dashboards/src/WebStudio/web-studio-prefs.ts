@@ -6,6 +6,7 @@
 import type { BrandKitOverviewSection, SplitTestAnalyticsPanel, SplitTestChartLayout } from '@memberjunction/ng-pages';
 import type { UserSettingObject, UserSettingValue } from '@memberjunction/ng-shared';
 import type { TrafficClass, VisitorStreamFilters } from './visitors-view-model';
+import { IsChannelValue, IsEventTypeValue, IsIdentityValue } from './visitors-view-model';
 
 /** `MJ: User Settings` keys (versioned so a shape change can start clean). */
 export const BRAND_KITS_PREFS_KEY = 'mj.web-studio.brand-kits.prefs.v1';
@@ -179,10 +180,11 @@ export function NormalizeVisitorFilters(value: UserSettingValue | undefined): Vi
     const traffic = raw['Traffic'];
     return {
         SearchText: typeof search === 'string' ? search : '',
-        EventType: NormalizeOptionalString(raw['EventType']),
-        IdentityConfidence: NormalizeOptionalString(raw['IdentityConfidence']),
+        // Dropdown values must be in the entity value lists — anything else would reach SQL and agent context.
+        EventType: IsEventTypeValue(raw['EventType']) ? raw['EventType'] : null,
+        IdentityConfidence: IsIdentityValue(raw['IdentityConfidence']) ? raw['IdentityConfidence'] : null,
         Traffic: isMember(TRAFFIC_CLASSES, traffic) ? traffic : null,
-        Channel: NormalizeOptionalString(raw['Channel']),
+        Channel: IsChannelValue(raw['Channel']) ? raw['Channel'] : null,
     };
 }
 
