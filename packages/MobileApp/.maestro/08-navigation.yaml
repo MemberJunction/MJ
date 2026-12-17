@@ -14,7 +14,10 @@ appId: org.memberjunction.mobile
     visible: "Ask an agent anything, or pick up where you left off."
     timeout: 40000
 - assertVisible: "New conversation"
-- assertVisible: "Talk"
+# Talk's Pressable sets accessibilityLabel="Start a voice conversation" which shadows child <Text>Talk</Text>
+# under iOS XCUITest; target its explicit testID instead.
+- assertVisible:
+    id: "home-talk-button"
 
 # The 4-tab bar — every destination visible without a tap, asserted by explicit tabBarButtonTestID
 # so a renamed or reordered bar cannot pass by accident.

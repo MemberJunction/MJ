@@ -78,7 +78,7 @@ The native UI shell runs on **Hermes** with New Architecture enabled (`newArchEn
 | **Xcode + iOS Simulator** | Required for `pnpm run ios` (macOS). |
 | **Android Studio / SDK** | Required for `pnpm run android`. |
 | **MJAPI** | Running MemberJunction API server (defaults to `http://localhost:4000/graphql` on iOS and `http://10.0.2.2:4000/graphql` on Android emulator). |
-| **Auth0 or Microsoft Entra ID** | Configure via `EXPO_PUBLIC_*` env vars (see `.env.example`) and register `mjmobile://auth` as a native callback URI. |
+| **Auth0 or Microsoft Entra ID** | Configure via `EXPO_PUBLIC_*` env vars (see `.env.example`) and register `memberjunction://auth` as a native callback URI. |
 
 Install workspace dependencies from the **monorepo root** (never run `npm install` or install inside this package):
 
@@ -181,7 +181,7 @@ packages/MobileApp/
 
 Three auth paths are tried in priority order at boot ([`src/providers/mj-provider.tsx`](src/providers/mj-provider.tsx)):
 
-1. **Auth0 OAuth + PKCE** (`EXPO_PUBLIC_AUTH0_*`) — via `expo-auth-session`, redirect `mjmobile://auth`, rotating refresh tokens stored in `expo-secure-store`.
+1. **Auth0 OAuth + PKCE** (`EXPO_PUBLIC_AUTH0_*`) — via `expo-auth-session`, redirect `memberjunction://auth`, rotating refresh tokens stored in `expo-secure-store`.
 2. **Microsoft Entra ID / MSAL** (`EXPO_PUBLIC_MSAL_*`) — same PKCE flow and secure storage against `login.microsoftonline.com/<tenantId>`.
 3. **Dev-JWT paste** (`EXPO_PUBLIC_MJ_DEV_JWT` or in-app Developer options) — dev-only fallback stored in `expo-secure-store`.
 

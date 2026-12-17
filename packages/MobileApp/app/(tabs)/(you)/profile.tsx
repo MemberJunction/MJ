@@ -153,6 +153,7 @@ export default function ProfileScreen() {
                         onPress={() => setAgentPickerOpen(true)}
                     />
                     <SettingRow
+                        testID="setting-appearance"
                         icon={<Icons.Sliders size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Appearance"
                         sub="Follows system or pins light / dark palette"
@@ -218,18 +219,19 @@ export default function ProfileScreen() {
     );
 }
 
-function SettingRow({ icon, label, sub, value, arrow, onPress }: {
+function SettingRow({ icon, label, sub, value, arrow, onPress, testID }: {
     icon: React.ReactNode;
     label: string;
     sub?: string;
     value?: string;
     arrow?: boolean;
     onPress?: () => void;
+    testID?: string;
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     return (
-        <Pressable style={styles.row} onPress={onPress} disabled={!onPress}>
+        <Pressable testID={testID} style={styles.row} onPress={onPress} disabled={!onPress}>
             <View style={styles.rowIcon}>{icon}</View>
             <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>{label}</Text>

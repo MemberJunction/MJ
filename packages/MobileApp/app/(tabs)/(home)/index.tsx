@@ -105,6 +105,7 @@ export default function HomeScreen() {
                         <Text style={styles.actionPrimaryText}>New conversation</Text>
                     </Pressable>
                     <Pressable
+                        testID="home-talk-button"
                         style={[styles.action, styles.actionSecondary]}
                         accessibilityRole="button"
                         accessibilityLabel="Start a voice conversation"

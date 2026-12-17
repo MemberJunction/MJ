@@ -33,11 +33,16 @@ appId: org.memberjunction.mobile
     visible: "Profile & settings"
     timeout: 20000
 - assertVisible: "PREFERENCES"
-- assertVisible: "Appearance"
-# Exercise the ThemeEngine light/dark palette cycle (System -> Light -> Dark -> System)
-# so appearance switching renders cleanly without crashing, then restore initial mode.
-- tapOn: "Appearance"
-- tapOn: "Appearance"
-- tapOn: "Appearance"
+# SettingRow wraps label + subtitle + value inside one accessible Pressable, merging their text into
+# a composite accessibility label that shadows "Appearance". Target its explicit testID to exercise
+# the ThemeEngine light/dark palette cycle (System -> Light -> Dark -> System), then restore mode.
+- assertVisible:
+    id: "setting-appearance"
+- tapOn:
+    id: "setting-appearance"
+- tapOn:
+    id: "setting-appearance"
+- tapOn:
+    id: "setting-appearance"
 - assertVisible: "ACCOUNT"
 - assertVisible: "Sign out"

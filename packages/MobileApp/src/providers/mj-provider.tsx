@@ -300,12 +300,16 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 //    same code that handles a real in-app OAuth login.
                 if (Env.devAuthToken && Env.devAuth0RefreshToken && !(await LoadAuth0Tokens())) {
                     console.log('[MJProvider] seeding Auth0 secure-store from env (dev)');
-                    await PersistAuth0Tokens({
-                        idToken: Env.devAuthToken,
-                        accessToken: Env.devAuth0AccessToken,
-                        refreshToken: Env.devAuth0RefreshToken,
-                        expiresAt: Env.devAuth0ExpiresAtMs,
-                    });
+                    try {
+                        await PersistAuth0Tokens({
+                            idToken: Env.devAuthToken,
+                            accessToken: Env.devAuth0AccessToken,
+                            refreshToken: Env.devAuth0RefreshToken,
+                            expiresAt: Env.devAuth0ExpiresAtMs,
+                        });
+                    } catch (e) {
+                        console.warn('[MJProvider] Dev Auth0 secure-store seeding skipped (Keychain unavailable):', e);
+                    }
                 }
 
                 // 1. Try Auth0 stored tokens
@@ -379,11 +383,17 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     }, [bootWith]);
 
     /**
-     * Persist a manually-supplied dev JWT to secure-store and boot with it.
-     * @param token The raw JWT to use (and remember across launches).
+     * Persist a manually-supplied dev JWT to secure-store (best-effort on unsigned
+     * simulators lacking Keychain entitlements — never falls back to unencrypted disk
+     * storage) and boot with it in memory.
+     * @param token The raw JWT to use (and remember across launches when Keychain is available).
      */
     const setDevToken = useCallback(async (token: string) => {
-        await SecureStore.setItemAsync(DEV_TOKEN_KEY, token);
+        try {
+            await SecureStore.setItemAsync(DEV_TOKEN_KEY, token);
+        } catch (e) {
+            console.warn('[MJProvider] SecureStore unavailable for dev token; using in-memory session only:', e);
+        }
         await bootWith(token, 'dev-token');
     }, [bootWith]);
 

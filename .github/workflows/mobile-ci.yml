@@ -2,6 +2,7 @@ name: Mobile CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - next
       - 'lts/**'
@@ -13,6 +14,10 @@ on:
       - 'packages/ThemeEngine/**'
       - 'packages/ConversationsRuntime/**'
       - 'packages/RealtimeRuntime/**'
+      - 'packages/MarkdownCore/**'
+      - 'packages/AI/RealtimeClient/**'
+      - 'packages/React/runtime/**'
+      - 'packages/MJCoreEntities/src/index.ts'
       - '.github/workflows/mobile-ci.yml'
   workflow_dispatch:
     inputs:
@@ -31,7 +36,7 @@ on:
     - cron: '0 8 * * *'
 
 concurrency:
-  group: mobile-ci-${{ github.workflow }}-${{ github.ref }}
+  group: mobile-ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'labeled' || 'default' }}
   cancel-in-progress: true
 
 permissions:
@@ -42,11 +47,7 @@ jobs:
     name: Mobile PR Gate (typecheck, tests & Hermes <15 MB)
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-      TURBO_API: ${{ vars.TURBO_API }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -57,6 +58,11 @@ jobs:
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies
+        env:
+          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+          TURBO_API: ${{ vars.TURBO_API }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
         run: npx turbo run build --filter=@memberjunction/mobile-app^...
 
       - name: Typecheck MobileApp
@@ -125,10 +131,6 @@ jobs:
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mobile-ios-sim'))
     env:
       CI: 'true'
-      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-      TURBO_API: ${{ vars.TURBO_API }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -139,6 +141,11 @@ jobs:
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies
+        env:
+          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+          TURBO_API: ${{ vars.TURBO_API }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
         run: npx turbo run build --filter=@memberjunction/mobile-app^...
 
       - name: Expo CNG prebuild (iOS)
@@ -200,16 +207,53 @@ jobs:
           xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           xcrun simctl install "$SIM_UDID" "$APP_PATH"
-          xcrun simctl launch "$SIM_UDID" org.memberjunction.mobile
+          LAUNCH_START_MARKER="/tmp/ios-smoke-launch-start"
+          touch "$LAUNCH_START_MARKER"
+          LAUNCH_OUT=$(xcrun simctl launch "$SIM_UDID" org.memberjunction.mobile)
+          echo "$LAUNCH_OUT"
+          LAUNCH_PID=$(echo "$LAUNCH_OUT" | awk '{ print $NF }')
+          if ! [[ "$LAUNCH_PID" =~ ^[0-9]+$ ]] || [ "$LAUNCH_PID" -le 0 ]; then
+            echo "ERROR: Failed to parse launched app PID from: $LAUNCH_OUT" >&2
+            exit 1
+          fi
           sleep 8
-          xcrun simctl io "$SIM_UDID" screenshot /tmp/ios-boot-smoke.png
+          xcrun simctl io "$SIM_UDID" screenshot /tmp/ios-boot-smoke.png || true
+          # Verify org.memberjunction.mobile did not crash on Hermes JS startup (RCTFatal/abort)
+          RUNNING_PID=$(xcrun simctl spawn "$SIM_UDID" launchctl list | awk '$3 ~ /org\.memberjunction\.mobile/ && $1 ~ /^[0-9]+$/ && $1 > 0 { print $1; exit }')
+          if [ -z "$RUNNING_PID" ] || ! kill -0 "$LAUNCH_PID" 2>/dev/null; then
+            echo "ERROR: org.memberjunction.mobile (initial PID $LAUNCH_PID) exited within 8s of launch" >&2
+            xcrun simctl spawn "$SIM_UDID" launchctl list | grep -i memberjunction || true
+            exit 1
+          fi
+          echo "Verified org.memberjunction.mobile is still running (launch PID $LAUNCH_PID, launchctl PID $RUNNING_PID)"
+          # Fail if any MJMobile*.ips / .crash report was generated after launch
+          CRASH_REPORTS=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f \( -name 'MJMobile*.ips' -o -name 'MJMobile*.crash' \) -newer "$LAUNCH_START_MARKER" 2>/dev/null || true)
+          if [ -n "$CRASH_REPORTS" ]; then
+            echo "ERROR: Crash report(s) detected for MJMobile:" >&2
+            echo "$CRASH_REPORTS" >&2
+            while IFS= read -r report; do
+              [ -n "$report" ] && cp "$report" /tmp/ || true
+            done <<< "$CRASH_REPORTS"
+            exit 1
+          fi
+          if [ ! -s /tmp/ios-boot-smoke.png ]; then
+            echo "ERROR: Smoke screenshot /tmp/ios-boot-smoke.png was not captured" >&2
+            exit 1
+          fi
 
       - name: Run Maestro boot smoke (opt-in)
         if: github.event_name == 'workflow_dispatch' && inputs.run_maestro == true
         working-directory: packages/MobileApp
         run: |
-          curl -Ls "https://get.maestro.mobile.dev" | bash
-          export PATH="$HOME/.maestro/bin:$PATH"
+          MAESTRO_VERSION="cli-2.14.0"
+          MAESTRO_SHA256="8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500"
+          curl -fsSL -o /tmp/maestro.zip \
+            "https://github.com/mobile-dev-inc/Maestro/releases/download/${MAESTRO_VERSION}/maestro.zip"
+          echo "${MAESTRO_SHA256}  /tmp/maestro.zip" | shasum -a 256 -c -
+          rm -rf /tmp/maestro-cli
+          unzip -q /tmp/maestro.zip -d /tmp/maestro-cli
+          export PATH="/tmp/maestro-cli/maestro/bin:$PATH"
+          maestro --version
           maestro test .maestro/01-boot-smoke.yaml
 
       - name: Shutdown simulator
@@ -226,5 +270,7 @@ jobs:
           path: |
             /tmp/ios-boot-smoke.png
             /tmp/xcodebuild-ios-sim.log
+            /tmp/MJMobile*.ips
+            /tmp/MJMobile*.crash
           if-no-files-found: ignore
           retention-days: 14
