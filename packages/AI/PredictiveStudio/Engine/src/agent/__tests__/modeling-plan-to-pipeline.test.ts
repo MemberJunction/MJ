@@ -222,4 +222,21 @@ describe('modelingPlanToPipelineConfig — evaluation settings and refusals (I2)
     const peopleStep = steps.find((s) => s.Kind === 'select' && s.Entity === 'People');
     expect(peopleStep).not.toHaveProperty('KeyField');
   });
+
+  it('emits one keyed select per named KeyField, so two keys to one entity read two different records', () => {
+    const plan = baseSpec({
+      TargetDefinition: { EntityName: 'Orders', TargetVariable: 'IsOverdue', ProblemType: 'classification', SuccessMetric: 'AUC' },
+      CandidateSources: [{ Kind: 'Entity', Ref: 'Orders', Why: 'target' }, { Kind: 'Entity', Ref: 'People', Why: 'contacts' }],
+      CandidateFeatures: [
+        { Name: 'Title', SourceRef: 'People', Kind: 'categorical', Why: 'bill-to title', KeyField: 'BillToPersonID' },
+        { Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'ship-to status', KeyField: 'ShipToPersonID' },
+      ],
+      ProposedExperiments: [{ Label: 'LR', AlgorithmName: 'logistic_regression', FeatureSet: ['Title', 'Status'], Rationale: 'r', Priority: 1 }],
+    });
+    const selects = ModelingPlanToPipelineConfig(plan).featureSteps.Steps.filter((s) => s.Kind === 'select');
+    expect(selects).toEqual([
+      { Id: 'select-People-BillToPersonID', Kind: 'select', Entity: 'People', KeyField: 'BillToPersonID', Columns: ['Title'] },
+      { Id: 'select-People-ShipToPersonID', Kind: 'select', Entity: 'People', KeyField: 'ShipToPersonID', Columns: ['Status'] },
+    ]);
+  });
 });

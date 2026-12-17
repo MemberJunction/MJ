@@ -24,6 +24,7 @@ When proposing raw entity features (`Entity` / `ExternalEntity`), only propose *
 1. **One-Hop N:1 Relationships**:
    - Examine the target entity's own foreign keys in `ENTITY_RELATIONSHIPS` and the catalog.
    - Include parent entity (N:1) fields reachable through a single target foreign key to capture domain classifications, hierarchy, and configurations.
+   - When the target holds **more than one** foreign key to the same entity (an order's `BillToPersonID` and `ShipToPersonID` both reach People), name the one each feature is read through in the feature's `KeyField` (e.g. `{ "Name": "Title", "SourceRef": "MJ_BizApps_Common: People", "KeyField": "BillToPersonID", ... }`); without it such a feature is ambiguous and is left out of the plan.
    - Do not propose fields two or more hops away, and do not propose raw columns from child entities (1:N) or aggregates over child records.
 2. **Approved Queries & Behavioral Signals**:
    - When an approved `MJ: Query` already computes behavioral, activity, velocity, or recency aggregates over child records, propose that `Query` as a candidate source.
@@ -50,7 +51,7 @@ When analyzing entities with high-cardinality free-text fields:
 
 ## What you produce
 - **`CandidateSources`** — each `{ Kind, Ref, Why }`. `Kind` is one of `Entity`, `Query`, `ExternalEntity`, `VectorSet`, `FeaturePipeline`. `Ref` names the source. `Why` explains, in business terms, why this source is relevant to the target.
-- **`CandidateFeatures`** — each `{ Name, SourceRef, Kind, Why }`. `Kind` is one of `numeric`, `categorical`, `embedding`, `llm-derived`. `SourceRef` ties the feature back to a candidate source. `Why` explains the hypothesized signal (e.g. *"Recent login frequency — disengagement is an early churn signal."*).
+- **`CandidateFeatures`** — each `{ Name, SourceRef, Kind, Why }`, plus `KeyField` (the target's foreign key the feature is read through) for a related-entity feature whose entity the target references through more than one key. `Kind` is one of `numeric`, `categorical`, `embedding`, `llm-derived`. `SourceRef` ties the feature back to a candidate source. `Why` explains the hypothesized signal (e.g. *"Recent login frequency — disengagement is an early churn signal."*).
 - **`LeakageNotes`** — each `{ Field, Risk, Action }`. List **every** field that could leak, with a plain-language `Risk` description and an `Action` of `'exclude'` (default for real risks) or `'allow'` (only when you're confident it's safe and available at prediction time).
 
 ## Leakage — your most important responsibility

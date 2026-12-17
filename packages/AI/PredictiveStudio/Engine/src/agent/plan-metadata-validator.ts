@@ -128,8 +128,9 @@ export class PlanMetadataValidator {
   /**
    * Every column feature names a field of its source entity. A feature on the target (resolved by ID when target
    * resolves, or by name before target exists) is checked on it; an off-target entity feature is allowed only when it
-   * is one N:1 hop away through a single target foreign key ({@link OneHopKeyField}); a feature of a Query or Feature
-   * Pipeline source is derived there and has no column to check.
+   * is one N:1 hop away: through the target foreign key its `KeyField` names ({@link NamedKeyField}), or, with none
+   * named, through the single target foreign key to that entity ({@link OneHopKeyField}); a feature of a Query or
+   * Feature Pipeline source is derived there and has no column to check.
    */
   private static checkFeatures(plan: ModelingPlanSpec, provider: PlanValidationProvider, target: EntityInfo | null, out: ReferenceCollector): void {
     const targetName = plan.TargetDefinition.EntityName.trim().toLowerCase();
@@ -141,17 +142,30 @@ export class PlanMetadataValidator {
       const onTarget = target !== null && resolved !== null
         ? UUIDsEqual(resolved.ID, target.ID)
         : (f.SourceRef || '').trim().toLowerCase() === targetName;
+      const named = !onTarget && f.KeyField ? f.KeyField : null;
+      const keyOk = named === null || (resolved !== null && target !== null && PlanMetadataValidator.NamedKeyField(target, resolved, named) !== null);
       const reachable = onTarget
         ? target
-        : resolved && target && PlanMetadataValidator.OneHopKeyField(target, resolved) !== null ? resolved : null;
+        : resolved && target && (named !== null ? keyOk : PlanMetadataValidator.OneHopKeyField(target, resolved) !== null) ? resolved : null;
       if (!resolved && !onTarget) out.Add(`CandidateFeatures[${i}].SourceRef`, f.SourceRef, 'entity');
+      if (named !== null && resolved && !keyOk) out.Add(`CandidateFeatures[${i}].KeyField`, named, 'field');
       if (!PlanMetadataValidator.HasField(reachable, f.Name)) out.Add(`CandidateFeatures[${i}].Name`, f.Name, 'field');
     });
   }
 
   /**
+   * The target field named `keyField` (its canonical name) when it is a foreign key to `related`, or null. Names the
+   * key of a related-entity feature where the target holds several keys to that entity.
+   */
+  public static NamedKeyField(target: EntityInfo, related: EntityInfo, keyField: string): string | null {
+    const wanted = keyField.trim().toLowerCase();
+    const field = target.Fields.find((f) => f.Name.toLowerCase() === wanted);
+    return field && !!field.RelatedEntityID && !!related.ID && UUIDsEqual(field.RelatedEntityID, related.ID) ? field.Name : null;
+  }
+
+  /**
    * The single target field whose `RelatedEntityID` equals `related.ID`, or null when no such field exists or two or
-   * more exist (ambiguous).
+   * more exist (ambiguous: name the key in the feature's `KeyField`).
    */
   public static OneHopKeyField(target: EntityInfo, related: EntityInfo): string | null {
     const matches = target.Fields.filter((f) => !!f.RelatedEntityID && !!related.ID && UUIDsEqual(f.RelatedEntityID, related.ID));

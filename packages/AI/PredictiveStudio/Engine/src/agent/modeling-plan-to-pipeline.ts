@@ -71,7 +71,7 @@ type CandidateFeature = ModelingPlanSpec['CandidateFeatures'][number];
 /** The selected features sorted by how they become steps: raw target columns, off-target entity columns, persisted values per Feature Pipeline, and the dropped ones. */
 interface ClassifiedFeatures {
   readonly RawColumns: string[];
-  readonly RelatedColumns: Map<string, { readonly Entity: string; readonly Columns: string[] }>;
+  readonly RelatedColumns: Map<string, { readonly Entity: string; readonly KeyField: string | null; readonly Columns: string[] }>;
   readonly PersistedFeaturesByPipeline: Map<string, string[]>;
   readonly Warnings: FeatureStepWarning[];
 }
@@ -90,7 +90,7 @@ function classifyFeatures(spec: ModelingPlanSpec, selected: readonly CandidateFe
   const targetName = spec.TargetDefinition.EntityName.trim().toLowerCase();
   const out: ClassifiedFeatures = {
     RawColumns: [],
-    RelatedColumns: new Map<string, { readonly Entity: string; readonly Columns: string[] }>(),
+    RelatedColumns: new Map<string, { readonly Entity: string; readonly KeyField: string | null; readonly Columns: string[] }>(),
     PersistedFeaturesByPipeline: new Map<string, string[]>(),
     Warnings: [],
   };
@@ -126,15 +126,20 @@ function classifyFeatures(spec: ModelingPlanSpec, selected: readonly CandidateFe
   return out;
 }
 
-/** Places a numeric or categorical feature into target raw columns or its SourceRef's off-target select group (with no KeyField). */
+/**
+ * Places a numeric or categorical feature into target raw columns or the off-target select group of its SourceRef and
+ * KeyField (one group per key: an order's bill-to and ship-to person are two reads of People). A group with no
+ * KeyField has it filled from the single target key to the entity when the pipeline is built.
+ */
 function addRawOrRelatedFeature(f: CandidateFeature, targetName: string, out: ClassifiedFeatures): void {
   const sourceRef = (f.SourceRef ?? '').trim();
   if (!sourceRef || sourceRef.toLowerCase() === targetName) {
     out.RawColumns.push(f.Name);
     return;
   }
-  const key = sourceRef.toLowerCase();
-  const group = out.RelatedColumns.get(key) || { Entity: sourceRef, Columns: [] };
+  const keyField = f.KeyField?.trim() || null;
+  const key = `${sourceRef.toLowerCase()}|${(keyField ?? '').toLowerCase()}`;
+  const group = out.RelatedColumns.get(key) || { Entity: sourceRef, KeyField: keyField, Columns: [] };
   group.Columns.push(f.Name);
   out.RelatedColumns.set(key, group);
 }
@@ -150,8 +155,8 @@ function emitFeatureSteps(selected: readonly CandidateFeature[], classified: Cla
   if (classified.RawColumns.length > 0) {
     steps.push({ Id: 'select-raw', Kind: 'select', Columns: classified.RawColumns });
   }
-  for (const { Entity, Columns } of classified.RelatedColumns.values()) {
-    steps.push({ Id: `select-${Entity}`, Kind: 'select', Entity, Columns });
+  for (const { Entity, KeyField, Columns } of classified.RelatedColumns.values()) {
+    steps.push(KeyField ? { Id: `select-${Entity}-${KeyField}`, Kind: 'select', Entity, KeyField, Columns } : { Id: `select-${Entity}`, Kind: 'select', Entity, Columns });
   }
   for (const [pipelineRef, cols] of classified.PersistedFeaturesByPipeline.entries()) {
     steps.push({ Id: `llm-derived-${pipelineRef}`, Kind: 'llm-derived', FeaturePipelineRef: pipelineRef, Columns: cols });

@@ -222,6 +222,25 @@ describe('Task 1: one-hop related-entity features in PlanMetadataValidator.Valid
     );
     expect(PlanMetadataValidator.Validate(plan, oneHopProvider(ambiguousYears)).map((r) => r.name)).toEqual(['Status']);
   });
+
+  // MoreCheese M4 fix verification: an order's BillToPersonID and ShipToPersonID both reach People, so the person's
+  // Title was left out of the plan as "naming nothing the database holds" though the request named its key.
+  it('accepts a related feature through the key its KeyField names when two target fields point at that entity', () => {
+    const ambiguousYears = yearsEntity([{ ID: '6A1D2E3F-0000-4000-8000-0000000A3134', Name: 'SpouseID', Type: 'uniqueidentifier', Sequence: 5, RelatedEntityID: PEOPLE_ID }]);
+    const plan = oneHopPlan(
+      [{ Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'status', KeyField: 'spouseid' }],
+      [{ Kind: 'Entity', Ref: 'People', Why: 'the spouse' }],
+    );
+    expect(PlanMetadataValidator.Validate(plan, oneHopProvider(ambiguousYears))).toEqual([]);
+  });
+
+  it('reports a KeyField that is not a target key to the feature\'s entity', () => {
+    const plan = oneHopPlan(
+      [{ Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'status', KeyField: 'EventsAttended' }],
+      [{ Kind: 'Entity', Ref: 'People', Why: 'related person' }],
+    );
+    expect(PlanMetadataValidator.Validate(plan, oneHopProvider()).map((r) => `${r.path}=${r.name}`)).toEqual(['CandidateFeatures[0].KeyField=EventsAttended', 'CandidateFeatures[0].Name=Status']);
+  });
 });
 
 /** Facts of a complete, drafted, unpresented plan whose validation found `unresolved`, after `repairs` repairs. */
