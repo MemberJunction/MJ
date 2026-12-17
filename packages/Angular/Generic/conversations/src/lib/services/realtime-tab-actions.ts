@@ -1,20 +1,10 @@
+import type { SharedSurfaceController, SharedSurfaceElement as TabControl, SharedSurfaceResult as TabActionResult } from '@memberjunction/realtime-runtime';
+
 /** Trusted host selectors for navigation widgets that do not use native navigation semantics. */
 export interface RealtimeTabNavigationPolicy {
   NavigationSelector: string;
   CardSelector: string;
   CardTitleSelector: string;
-}
-
-interface TabControl {
-  target: string;
-  role: 'link' | 'tab' | 'button' | 'searchbox' | 'region';
-  label: string;
-}
-
-interface TabActionResult {
-  Success: boolean;
-  Data?: { Controls: TabControl[]; Total: number; NextOffset: number | null };
-  ErrorMessage?: string;
 }
 
 interface Candidate {
@@ -51,7 +41,7 @@ function failure(ErrorMessage: string): TabActionResult {
  * A single consent interval owns one instance. The caller checks consent and
  * capture before every Execute. No selector, URL or coordinate comes from the agent.
  */
-export class RealtimeTabActions {
+export class RealtimeTabActions implements SharedSurfaceController {
   private readonly handles = new Map<string, Candidate>();
 
   private readonly navigation: string;

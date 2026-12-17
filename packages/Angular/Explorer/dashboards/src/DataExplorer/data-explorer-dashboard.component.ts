@@ -126,6 +126,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   protected override destroy$ = new Subject<void>();
   private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
+  private readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef, { optional: true });
   private readonly sanitizer = inject(DomSanitizer, { optional: true });
   private readonly trustedPreviewSvgCache = new Map<string, SafeHtml>();
   private inputsInitialized = false;
@@ -783,6 +784,19 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   ngAfterViewInit(): void {
     this.publishAgentContext();
     this.syncAgentToolsForMode();
+    // A direct URL can render Overview before the shell finishes activating its app.
+    // The interim Home registration may have replaced ours without any change of mode.
+    this.appManager.ActiveApp.pipe(takeUntil(this.destroy$)).subscribe(app => {
+      const host = this.hostElement?.nativeElement;
+      if (app?.Name !== 'Data Explorer' || !host?.isConnected || host.checkVisibility?.() === false) return;
+      this.republishActiveSurface();
+    });
+  }
+
+  private republishActiveSurface(): void {
+    this.lastRegisteredToolMode = null;
+    this.syncAgentToolsForMode();
+    this.publishAgentContext();
   }
 
   // ========================================
@@ -813,6 +827,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     const pinned = this.RailPinnedViews;
     this.navigationService.SetAgentContext(this, {
       ...context,
+      Workspace: this.ViewWorkspaceRef?.AgentSummary,
       SavedViewsLoading: this.savedViewsLoading,
       SavedViewCount: this.AccessibleSavedViews.length,
       VisibleSavedViews: DescribeSavedViews(visible),
@@ -2008,7 +2023,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.CloseMobileNav();
     this.HomeViewsScope = 'all';
     this.HomeViewsExpanded = false;
+    const alreadyHome = this.IsAtHomeLevel;
     this.goToEntityBrowser();
+    if (alreadyHome) this.republishActiveSurface();
   }
 
   /** Opens a saved view card or pinned rail view straight into `<mj-view-workspace>`. */

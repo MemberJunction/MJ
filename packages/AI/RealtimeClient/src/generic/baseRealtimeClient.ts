@@ -743,6 +743,11 @@ export abstract class BaseRealtimeClient {
         }
     }
 
+    /** Typed turns are part of the standard driver contract. Voice-only drivers must opt out. */
+    public get SupportsTextInput(): boolean {
+        return true;
+    }
+
     /**
      * Injects typed text into the live session as a USER turn and asks the model to respond.
      * Implementations must route the reply through the same collision-safe path as tool

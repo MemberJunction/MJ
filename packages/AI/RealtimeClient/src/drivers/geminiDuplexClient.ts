@@ -368,6 +368,11 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         return true;
     }
 
+    /** Typed turns are part of the standard driver contract. Voice-only drivers must opt out. */
+    public override get SupportsTextInput(): boolean {
+        return false;
+    }
+
     /** Duplex accepts silent history at creation only. No discrete user turns are legal on a running interaction. */
     public SendText(_text: string): false {
         this.emitError({ Fatal: false, Message: 'Gemini Live Duplex 1 accepts voice input only. Use Gemini Live 1 for typed messages.' });

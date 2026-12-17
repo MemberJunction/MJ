@@ -1,3 +1,5 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { RecordFormAgent, VisibleFieldCaptions } from './record-form-agent';
 import {
   Component, Input, Output, EventEmitter,
   ChangeDetectionStrategy, ChangeDetectorRef, inject, NgZone,
@@ -230,6 +232,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private fieldEdits = inject(FormFieldEditCoordinator);
   private formStateService = inject(FormStateService);
   private host = inject(ElementRef<HTMLElement>);
+  private readonly agentRegistration = RegisterAgentComponent(RecordFormAgent(this, () => this.agentFieldCaptions()));
+
+  private agentFieldCaptions(): string[] {
+    const entity = this.EffectiveEntityInfo;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) return [];
+    return VisibleFieldCaptions(this.host.nativeElement, name => {
+      const field = entity.Fields.find(f => f.Name === name);
+      if (!field || !entity.IsFieldReadableByUser(name, user) || !this.EffectiveRecord.IsFieldReadableByActiveUser(name)) {
+        return null;
+      }
+      return field.DisplayNameOrName;
+    });
+  }
+
   /** True once the user explicitly clicks a rail tab in this container session. */
   private userSelectedActiveGroup = false;
   /** Persisted active group restored from UserInfoEngine for saved records. */

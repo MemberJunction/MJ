@@ -7228,6 +7228,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.5
         version: link:../ui-components
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.5
         version: link:../../../UI/viewing-core
@@ -8508,6 +8511,9 @@ importers:
       '@memberjunction/ng-word-cloud':
         specifier: 6.3.0-edge.5
         version: link:../word-cloud
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.5
         version: link:../../../UI/viewing-core
@@ -10899,6 +10905,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.5
         version: link:../ui-components
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../UI/primitives-core
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -10933,6 +10942,9 @@ importers:
       '@angular/forms':
         specifier: ^21.2.22
         version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../UI/primitives-core
       angular-split:
         specifier: ^20.0.0
         version: 20.0.0(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
