@@ -45,6 +45,11 @@ describe('ScopedNotificationConfigResolver', () => {
     expect(resolver.Resolve(rows, TYPE, undefined, recipient).messaging).toEqual({ value: 'Deny', lockedOff: true });
   });
 
+  it('decides the Push channel (mobile/web push) like the other channels', () => {
+    const rows = [row({ Push: 'Allow' }), row({ PrimaryScopeRecordID: ROLE_UI, Push: 'Deny', IsLocked: true })];
+    expect(resolver.Resolve(rows, TYPE, undefined, recipient).push).toEqual({ value: 'Deny', lockedOff: true });
+  });
+
   it('says nothing when no row is in scope, so the type default stands', () => {
     const r = resolver.Resolve([row({ NotificationTypeID: OTHER_TYPE, Email: 'Deny' })], TYPE, undefined, recipient);
     expect(r.email).toEqual({ value: null, lockedOff: false });

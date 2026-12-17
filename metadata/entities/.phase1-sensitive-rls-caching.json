@@ -136,6 +136,15 @@
   },
   {
     "fields": {
+      "Name": "MJ: User Push Devices",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Push Devices"
+    }
+  },
+  {
+    "fields": {
       "Name": "MJ: User Routine Recipients",
       "AllowCaching": false
     },
