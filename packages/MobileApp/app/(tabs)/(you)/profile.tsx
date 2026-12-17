@@ -15,6 +15,7 @@ import {
     APPEARANCE_LABEL,
     CycleAppearance,
     SetDefaultAgent,
+    SetVoiceResponsesEnabled,
     type AppearanceMode,
 } from '@/data/preferences';
 import { IsBiometricAvailable } from '@/auth/biometric';
@@ -37,11 +38,11 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  *     the `@/data/preferences` helpers (`CycleAppearance`, `SetDefaultAgent`).
  *   - `useAgents()` populates the default-agent picker.
  *   - `useMJ()` provides `signOut` and `authMethod`.
- *   Note: the Push (P2.3) and Face ID (P2.4) toggles are now wired to their
- *   underlying device features — Face ID only enables when biometrics are
- *   available, and Push requests permission + (un)registers the device token on
- *   toggle. The Voice toggle still only persists its state; full dark rendering
- *   for the Appearance choice is likewise a later task.
+ *   Note: the Push (P2.3), Face ID (P2.4), and Voice responses toggles are wired
+ *   to their underlying device features — Face ID only enables when biometrics are
+ *   available, Push requests permission + (un)registers the device token on toggle,
+ *   and Voice responses controls live spoken agent audio output in LiveKit calls.
+ *   Full dark rendering for the Appearance choice is a separate task.
  * Interactions: open the default-agent picker ({@link AgentPicker}), cycle
  *   appearance, flip toggles, sign out (-> `/login`).
  * Mockup: `plans/mobile-app-react-native/html/profile.html`.
@@ -53,7 +54,8 @@ export default function ProfileScreen() {
     // Reactive preferences — writing the same key elsewhere re-renders this screen.
     const [appearanceRaw] = useMMKVString(PrefKeys.appearance, PrefsStorage);
     const [defaultAgentName] = useMMKVString(PrefKeys.defaultAgentName, PrefsStorage);
-    const [voiceOn, setVoiceOn] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const [voiceOnRaw] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const voiceOn = voiceOnRaw ?? true;
     const [pushOn, setPushOn] = useMMKVBoolean(PrefKeys.pushNotifications, PrefsStorage);
     const [faceIdOn, setFaceIdOn] = useMMKVBoolean(PrefKeys.faceIdLock, PrefsStorage);
 
@@ -151,8 +153,8 @@ export default function ProfileScreen() {
                         icon={<Icons.Mic size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Voice responses"
                         sub="Speak agent replies aloud"
-                        value={!!voiceOn}
-                        onToggle={() => setVoiceOn(!voiceOn)}
+                        value={voiceOn}
+                        onToggle={() => SetVoiceResponsesEnabled(!voiceOn)}
                     />
                     <ToggleRow
                         icon={<Icons.Plus size={16} color={Colors.ink2} strokeWidth={2} />}

@@ -46,6 +46,8 @@ const MJ_CORE_ENTITIES_STUB_PATTERNS = [
   /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactSynthesisEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactPreviewSnapshot\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactLockValidation\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/connectedAccountAccess\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/typedQuery\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/PromoteNoteToArtifact\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/MJThemeEntityExtended\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/approvals\.js$/,
@@ -74,8 +76,11 @@ const MJ_CORE_ENTITIES_STUB_PATTERNS = [
   /\/packages\/MJCoreEntities\/dist\/engines\/UserRoutineEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/interactive-forms\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/GeoDataEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/TypeTablesCache\.js$/,
   /\/packages\/MJCoreEntities\/dist\/generated\/queries\//,
+  // Server-only generated remote operation classes (never executed in MobileApp).
+  /\/packages\/MJCoreEntities\/dist\/generated\/remote_operations\.js$/,
 ];
 
 /**
@@ -98,19 +103,42 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/React\/runtime\/dist\/runtime\/react-root-manager\.js$/,
   /\/packages\/React\/runtime\/dist\/runtime\/component-hierarchy\.js$/,
   /\/packages\/UI\/viewing-core\/dist\//,
-  // Unsupported WebSocket+PCM16 realtime voice drivers (MobileApp explicitly declines
-  // all non-WebRTC providers in src/voice/rn-realtime-driver.ts).
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiEnterpriseRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiDuplexClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiAvatarOutput\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiVideoInput\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIVoiceRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenLabsRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/xaiRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/huggingFaceRealtimeClient\.js$/,
+  // Direct client-side realtime voice drivers, base clients, PCM audio, and test harnesses
+  // (MobileApp is LiveKit-only per ADR-2; all voice providers are bridged server-side).
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\//,
+  /\/packages\/AI\/RealtimeClient\/dist\/generic\//,
+  /\/packages\/AI\/RealtimeClient\/dist\/audio\//,
+  /\/packages\/AI\/RealtimeClient\/dist\/testing\//,
+  // Browser-only MSE/WebCodecs/DOM media decoders & preview controllers unused in React Native.
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/decoders\//,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/videoFrameDecoderRegistry\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/videoPlayout\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/videoSourceArbiter\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/greenRoomMedia\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/channelVideoSource\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/localMediaController\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/media\/mediaPreview\.js$/,
+  // Desktop/web-only LiveKitRoomCore preview, ICS scheduling, and gallery helpers (MobileApp uses
+  // LiveKitRoomController, captions, topic-registry, and meet-agent-behavior directly).
+  /\/packages\/LiveKitRoomCore\/dist\/livekit-preview-room-controller\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/livekit-preview-effects\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/livekit-preview\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meeting-schedule-draft\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meeting-embed-card\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meeting-ics\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meeting-dial-in\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meeting-timestamp-format\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meeting-whiteboard-association\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/meet-overlay-coordinator\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/gallery-tile-sorter\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/audio-meter\.js$/,
+  /\/packages\/LiveKitRoomCore\/dist\/fake-livekit-room-sdk\.js$/,
+  // Browser-only LiveKit WASM/Canvas processors and web React hooks (MobileApp drives LiveKit
+  // through L0 LiveKitRoomController + @livekit/react-native AudioSession & VideoTrack directly).
+  /\/node_modules\/@livekit\/krisp-noise-filter\//,
+  /\/node_modules\/@livekit\/track-processors\//,
+  /\/node_modules\/@livekit\/components-react\//,
+  /\/node_modules\/@livekit\/components-core\//,
   // Server-only AI provider base classes & server realtime relay engines unused on mobile.
   /\/packages\/AI\/Core\/dist\/generic\/baseLLM\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/baseEmbeddings\.js$/,
@@ -123,6 +151,10 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/AI\/Core\/dist\/generic\/baseRealtime\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/baseRealtimeChannelServer\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/realtimeProxyRegistry\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/realtimeSessionResumption\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/realtimeConversationMemory\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/realtimeVideoOutput\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/fmp4Reader\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/errorAnalyzer\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/openAICompatibleTools\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/thinkingStreamExtractor\.js$/,
@@ -138,6 +170,7 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/AI\/CorePlus\/dist\/conversation-routing-decision\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/doc-citation-bridge\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/FieldSuggestionAutoApplyPolicy\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/realtime-cards\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/workflow-budget\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/task-graph\//,
   /\/packages\/AI\/Vectors\//,
@@ -146,6 +179,10 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   // Server-only RunQuery SQL template filter implementations inside MJCore
   // (compositeFilterSQL.js and fieldSecuritySQLGate.js MUST remain intact for GraphQLDataProvider & FLS).
   /\/packages\/MJCore\/dist\/generic\/runQuerySQLFilterImplementations\.js$/,
+  // Server-only PostgreSQL SQL-rewriting and index-catalog helpers inside SQLDialect.
+  /\/packages\/SQLDialect\/dist\/postgresqlAutoQuote\.js$/,
+  /\/packages\/SQLDialect\/dist\/postgresqlRestarLayeredOuter\.js$/,
+  /\/packages\/SQLDialect\/dist\/indexCatalog\.js$/,
 ];
 
 function toPosix(filePath) {
@@ -163,6 +200,18 @@ function toPosix(filePath) {
 function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
   if (moduleName === '@google/genai' || moduleName.startsWith('@google/genai/')) {
     return GOOGLE_GENAI_STUB;
+  }
+  if (
+    moduleName === '@livekit/krisp-noise-filter' ||
+    moduleName.startsWith('@livekit/krisp-noise-filter/') ||
+    moduleName === '@livekit/track-processors' ||
+    moduleName.startsWith('@livekit/track-processors/') ||
+    moduleName === '@livekit/components-react' ||
+    moduleName.startsWith('@livekit/components-react/') ||
+    moduleName === '@livekit/components-core' ||
+    moduleName.startsWith('@livekit/components-core/')
+  ) {
+    return EMPTY_MODULE_STUB;
   }
   if (moduleName === 'date-fns' || moduleName.startsWith('date-fns/')) {
     return DATE_FNS_STUB;

@@ -58,6 +58,12 @@ export const Icons = {
     /** Broadcast tower — the realtime-session card, matching the web's `fa-tower-broadcast`. */
     Broadcast: (p: IconProps) => (<D {...p}><Circle cx={12} cy={9} r={2} /><Path d="M12 11v10" /><Path d="M8.5 5.5a5 5 0 0 0 0 7M15.5 5.5a5 5 0 0 1 0 7" /><Path d="M5.5 2.5a9 9 0 0 0 0 13M18.5 2.5a9 9 0 0 1 0 13" /></D>),
     Mic: (p: IconProps) => (<D {...p}><Path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" /><Path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" /></D>),
+    MicOff: (p: IconProps) => (<D {...p}><Path d="M1 1l22 22M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6" /><Path d="M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4M8 23h8" /></D>),
+    Volume2: (p: IconProps) => (<D {...p}><Path d="M11 5L6 9H2v6h4l5 4V5z" /><Path d="M15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" /></D>),
+    VolumeX: (p: IconProps) => (<D {...p}><Path d="M11 5L6 9H2v6h4l5 4V5z" /><Path d="M23 9l-6 6M17 9l6 6" /></D>),
+    Phone: (p: IconProps) => (<D {...p}><Path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z" /></D>),
+    Video: (p: IconProps) => (<D {...p}><Path d="M23 7l-7 5 7 5V7z" /><Rect x={1} y={5} width={15} height={14} rx={2} /></D>),
+    Users: (p: IconProps) => (<D {...p}><Path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" /><Circle cx={9} cy={7} r={4} /><Path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" /></D>),
     Send: (p: IconProps) => (<D {...p}><Path d="M22 2L11 13" /><Path d="M22 2l-7 20-4-9-9-4 20-7z" /></D>),
     Pin: (p: IconProps) => {
         const { size = 22, color = '#0d0d10' } = p;

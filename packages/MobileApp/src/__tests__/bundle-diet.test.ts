@@ -177,12 +177,26 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 '/repo/packages/MJCoreEntities/dist/engines/UserInfoEngine.js',
             ),
         ).toBeNull();
+        // Direct client-side realtime drivers and browser-only LiveKit processors MUST be stubbed
+        // in the LiveKit-only Hermes bundle (ADR-2 / ADR-3).
         expect(
             bundleDiet.ResolveMobileBundleDietStub(
                 './drivers/openAILiveClient.js',
                 '/repo/packages/AI/RealtimeClient/dist/drivers/openAILiveClient.js',
             ),
-        ).toBeNull();
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './drivers/openAIRealtimeClient.js',
+                '/repo/packages/AI/RealtimeClient/dist/drivers/openAIRealtimeClient.js',
+            ),
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(bundleDiet.ResolveMobileBundleDietStub('@livekit/krisp-noise-filter', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
+        expect(bundleDiet.ResolveMobileBundleDietStub('@livekit/track-processors', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
     });
 
     it('lodash-shim implements every utility @memberjunction/global relies on', () => {

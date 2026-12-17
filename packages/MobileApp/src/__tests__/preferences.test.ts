@@ -8,6 +8,8 @@ import {
     SetDefaultAgent,
     GetDefaultAgentId,
     GetDefaultAgentName,
+    GetVoiceResponsesEnabled,
+    SetVoiceResponsesEnabled,
 } from '@/data/preferences';
 
 // PrefsStorage is the in-memory MMKV stub from setup.ts; reset between tests.
@@ -69,6 +71,22 @@ describe('preferences (MMKV-backed)', () => {
             SetDefaultAgent('agent-456', 'Research');
             expect(GetDefaultAgentId()).toBe('agent-456');
             expect(GetDefaultAgentName()).toBe('Research');
+        });
+    });
+
+    describe('voiceResponses', () => {
+        it('defaults to enabled (true) when unset', () => {
+            expect(GetVoiceResponsesEnabled()).toBe(true);
+        });
+
+        it('persists false and true values through PrefKeys.voiceResponses', () => {
+            SetVoiceResponsesEnabled(false);
+            expect(GetVoiceResponsesEnabled()).toBe(false);
+            expect(PrefsStorage.getBoolean(PrefKeys.voiceResponses)).toBe(false);
+
+            SetVoiceResponsesEnabled(true);
+            expect(GetVoiceResponsesEnabled()).toBe(true);
+            expect(PrefsStorage.getBoolean(PrefKeys.voiceResponses)).toBe(true);
         });
     });
 });

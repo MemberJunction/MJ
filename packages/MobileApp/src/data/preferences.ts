@@ -69,3 +69,17 @@ export function GetDefaultAgentName(): string | undefined {
 export function GetDefaultAgentId(): string | undefined {
   return PrefsStorage.getString(PrefKeys.defaultAgentId);
 }
+
+/**
+ * Read whether spoken agent voice responses are enabled (`pref.voiceResponses`).
+ * Defaults to `true` when unset so new voice sessions speak agent replies aloud until muted.
+ */
+export function GetVoiceResponsesEnabled(): boolean {
+  const stored = PrefsStorage.getBoolean(PrefKeys.voiceResponses);
+  return stored === undefined ? true : stored;
+}
+
+/** Persist whether spoken agent voice responses are enabled (`pref.voiceResponses`). */
+export function SetVoiceResponsesEnabled(enabled: boolean): void {
+  PrefsStorage.set(PrefKeys.voiceResponses, enabled);
+}
