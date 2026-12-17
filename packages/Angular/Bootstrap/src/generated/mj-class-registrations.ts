@@ -96,7 +96,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (649 classes)
+// @memberjunction/core-entities (650 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -549,6 +549,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -870,7 +871,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (89 classes)
+// @memberjunction/ng-core-entity-forms (93 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -910,6 +911,8 @@ import {
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -927,6 +930,8 @@ import {
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
@@ -1012,7 +1017,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (143 classes)
+// @memberjunction/ng-dashboards (147 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1037,6 +1042,7 @@ import {
     ArchiveConfigResourceComponent,
     ArchiveRunsResourceComponent,
     AutotaggingPipelineResourceComponent,
+    BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
@@ -1110,6 +1116,7 @@ import {
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
+    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
@@ -1124,6 +1131,7 @@ import {
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SettingsExplorerComponent,
+    SplitTestsResourceComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
@@ -1152,6 +1160,7 @@ import {
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
+    VisitorsResourceComponent,
     VisualizeResourceComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
@@ -1709,6 +1718,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1792,11 +1802,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureRequestLogEntity,
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
-    MJSplitTestAssignmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSplitTestAssignmentEntity,
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
@@ -1996,11 +2006,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AgentRunsSessionsPanel,
     AgentTypeStudioPanel,
     BrandKitAssetsPanelComponent,
-    BrandKitGenerationPolicyPanelComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    BrandKitGenerationPolicyPanelComponent,
     CompanyHeaderPanel,
     CompanyOverviewPanel,
     ContentItemHierarchyPanel,
@@ -2022,6 +2032,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -2039,6 +2051,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
@@ -2125,6 +2139,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArchiveConfigResourceComponent,
     ArchiveRunsResourceComponent,
     AutotaggingPipelineResourceComponent,
+    BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
@@ -2195,16 +2210,17 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PSModelsResourceComponent,
     PSPipelineBindingsPanel,
     PSPredictionsResourceComponent,
-    PSProtocolVersionsPanel,
-    PSStudioResourceComponent,
-    PSUnitVersionsPanel,
-    PermissionsAuditLogResourceComponent,
-    PermissionsResourceAccessResourceComponent,
-    PermissionsUserAccessResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    PSProtocolVersionsPanel,
+    PSStudioResourceComponent,
+    PSUnitVersionsPanel,
+    PagesResourceComponent,
+    PermissionsAuditLogResourceComponent,
+    PermissionsResourceAccessResourceComponent,
+    PermissionsUserAccessResourceComponent,
     PipelinesComponent,
     PromptManagementComponent,
     QueryBrowserResourceComponent,
@@ -2216,6 +2232,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SettingsExplorerComponent,
+    SplitTestsResourceComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
@@ -2244,6 +2261,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
+    VisitorsResourceComponent,
     VisualizeResourceComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
@@ -2278,7 +2296,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1057;
+export const CLASS_REGISTRATIONS_COUNT = 1066;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -873,6 +873,21 @@ describe('MJTourVersionEntityServer — immutability & delete guards', () => {
 
         const saved = await version.Save();
         expect(saved).toBe(false);
+
+        // Mutating ContentHash alone on a saved version must also be blocked in Save()
+        const version2 = new MJTourVersionEntityServer(TOUR_VERSION_INFO, provider);
+        version2.ContextCurrentUser = user;
+        version2.NewRecord();
+        version2.ID = '55555555-5555-4555-8555-555555555556';
+        version2.TourID = '33333333-3333-4333-8333-333333333333';
+        version2.VersionNumber = 2;
+        version2.Definition = '{}';
+        version2.ContentHash = 'original-hash';
+        version2.PublishedAt = new Date();
+        expect(await version2.Save()).toBe(true);
+        expect(version2.IsSaved).toBe(true);
+        version2.ContentHash = 'tampered-hash';
+        expect(await version2.Save()).toBe(false);
     });
 
     it('rejects Delete() when referenced by Tour.CurrentVersionID or TourRun.TourVersionID', async () => {
@@ -1045,7 +1060,7 @@ describe('ToursRecordEventsServerOperation — guest JWT claim enforcement & anc
         expect(forbiddenRes.ResultCode).toBe('FORBIDDEN');
     });
 
-    it('auto-pauses active triggers when AnchorResolution === Failed crosses threshold', async () => {
+    it('auto-pauses active triggers only when AnchorResolution === Failed crosses threshold across multiple distinct principals', async () => {
         const tourId = '12121212-1212-4121-8121-121212121212';
         const versionId = '34343434-3434-4343-8343-343434343434';
         const tour = new MJTourEntity(TOUR_INFO, provider);
@@ -1059,24 +1074,28 @@ describe('ToursRecordEventsServerOperation — guest JWT claim enforcement & anc
         );
         provider.Triggers.push(trigger);
 
-        // Seed 4 prior failed steps so the 5th crosses ANCHOR_MISS_MIN_SAMPLES (5)
-        const existingRun = new MJTourRunEntity(TOUR_RUN_INFO, provider);
-        existingRun.SetMany(
+        const user1 = makeUser({ ID: '11111111-1111-4111-8111-111111111111' });
+        const user2 = makeUser({ ID: '22222222-2222-4222-8222-222222222222' });
+        const user3 = makeUser({ ID: '33333333-3333-4333-8333-333333333333' });
+
+        // Single user spamming 5 failed steps must NOT globally pause triggers
+        const singleUserRun = new MJTourRunEntity(TOUR_RUN_INFO, provider);
+        singleUserRun.SetMany(
             {
                 ID: '78787878-7878-4787-8787-787878787878',
-                UserID: '11111111-1111-4111-8111-111111111111',
+                UserID: user1.ID,
                 TourID: tourId,
                 TourVersionID: versionId,
             },
             true,
         );
-        provider.Runs.push(existingRun);
+        provider.Runs.push(singleUserRun);
         for (let i = 0; i < 4; i++) {
             const rs = new MJTourRunStepEntity(TOUR_RUN_STEP_INFO, provider);
             rs.SetMany(
                 {
                     ID: `rs-${i}`,
-                    TourRunID: existingRun.ID,
+                    TourRunID: singleUserRun.ID,
                     StepKey: 's1',
                     Sequence: i,
                     AnchorResolution: 'Failed',
@@ -1087,12 +1106,11 @@ describe('ToursRecordEventsServerOperation — guest JWT claim enforcement & anc
             provider.RunSteps.push(rs);
         }
 
-        const user = makeUser();
-        const res = await op.ExecuteServer(
+        const singleUserRes = await op.ExecuteServer(
             {
                 Events: [
                     {
-                        RunClientId: 'r1',
+                        RunClientId: 'r-single',
                         TourKey: 'core.broken',
                         EventType: 'StepCompleted',
                         CurrentStepKey: 's1',
@@ -1103,7 +1121,48 @@ describe('ToursRecordEventsServerOperation — guest JWT claim enforcement & anc
                     },
                 ],
             },
-            { provider, user, emitProgress: () => undefined },
+            { provider, user: user1, emitProgress: () => undefined },
+        );
+        expect(singleUserRes.Success).toBe(true);
+        expect(singleUserRes.Output?.AutoPausedTourKeys).toBeUndefined();
+        expect(provider.Triggers[0].Status).toBe('Active');
+
+        // Failures from a 2nd and 3rd distinct principal cross ANCHOR_MISS_MIN_DISTINCT_PRINCIPALS (3)
+        await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: 'r-user2',
+                        TourKey: 'core.broken',
+                        EventType: 'StepCompleted',
+                        CurrentStepKey: 's1',
+                        StepSequence: 1,
+                        StepOutcome: 'Anchor Missing',
+                        AnchorResolution: 'Failed',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user: user2, emitProgress: () => undefined },
+        );
+        expect(provider.Triggers[0].Status).toBe('Active');
+
+        const res = await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: 'r-user3',
+                        TourKey: 'core.broken',
+                        EventType: 'StepCompleted',
+                        CurrentStepKey: 's1',
+                        StepSequence: 1,
+                        StepOutcome: 'Anchor Missing',
+                        AnchorResolution: 'Failed',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user: user3, emitProgress: () => undefined },
         );
 
         expect(res.Success).toBe(true);
@@ -1164,6 +1223,86 @@ describe('ToursRecordEventsServerOperation — guest JWT claim enforcement & anc
         );
         expect(hijackRes.Success).toBe(false);
         expect(hijackRes.ResultCode).toBe('FORBIDDEN');
+
+        // Authenticated non-guest users must also be blocked from hijacking unclaimed guest runs (UserID === null)
+        const guestRunId = '46464646-4646-4464-8464-464646464646';
+        const guestRun = new MJTourRunEntity(TOUR_RUN_INFO, provider);
+        guestRun.SetMany(
+            {
+                ID: guestRunId,
+                UserID: null,
+                VisitorKey: 'vk-guest-1',
+                SurfaceID: '57575757-5757-4575-8575-575757575757',
+                TourID: tourId,
+                TourVersionID: versionId,
+                Status: 'In Progress',
+            },
+            true,
+        );
+        provider.Runs.push(guestRun);
+
+        const guestHijackRes = await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: guestRunId,
+                        TourKey: 'core.progress',
+                        EventType: 'RunDismissed',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user: userB, emitProgress: () => undefined },
+        );
+        expect(guestHijackRes.Success).toBe(false);
+        expect(guestHijackRes.ResultCode).toBe('FORBIDDEN');
+    });
+
+    it('rejects foreign TourVersionId UUIDs and falls back to the tour own CurrentVersionID, and caps event batches', async () => {
+        const tourId = '15151515-1515-4151-8151-151515151515';
+        const validVersionId = '26262626-2626-4262-8262-262626262626';
+        const foreignVersionId = '37373737-3737-4373-8373-373737373737';
+        const tour = new MJTourEntity(TOUR_INFO, provider);
+        tour.SetMany({ ID: tourId, TourKey: 'core.vercheck', CurrentVersionID: validVersionId, Status: 'Active' }, true);
+        provider.Tours.push(tour);
+
+        const foreignVersion = new MJTourVersionEntity(TOUR_VERSION_INFO, provider);
+        foreignVersion.SetMany(
+            { ID: foreignVersionId, TourID: '99999999-9999-4999-8999-999999999999', VersionNumber: 1, Definition: '{}' },
+            true,
+        );
+        provider.Versions.push(foreignVersion);
+
+        const user = makeUser({ ID: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' });
+        const res = await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: 'run-ver-check',
+                        TourKey: 'core.vercheck',
+                        TourVersionId: foreignVersionId,
+                        EventType: 'RunStarted',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user, emitProgress: () => undefined },
+        );
+        expect(res.Success).toBe(true);
+        expect(provider.Runs[0].TourVersionID).toBe(validVersionId);
+
+        // Batches exceeding MAX_RECORD_EVENTS_BATCH (100) are rejected
+        const oversizedEvents = Array.from({ length: 101 }, () => ({
+            TourKey: 'core.vercheck',
+            EventType: 'StepEntered' as const,
+            Timestamp: new Date().toISOString(),
+        }));
+        const oversizedRes = await op.ExecuteServer(
+            { Events: oversizedEvents },
+            { provider, user, emitProgress: () => undefined },
+        );
+        expect(oversizedRes.Success).toBe(false);
+        expect(oversizedRes.ResultCode).toBe('INVALID_INPUT');
     });
 
     it('rejects synthetic non-UUID TourVersionId labels and auto-snapshots v1 for freshly synced tours', async () => {

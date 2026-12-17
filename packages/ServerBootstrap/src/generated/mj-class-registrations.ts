@@ -342,7 +342,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (649 classes)
+// @memberjunction/core-entities (650 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -795,6 +795,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -2360,12 +2361,13 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (24 classes)
+// @memberjunction/server (30 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
@@ -2378,14 +2380,19 @@ import {
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
+    CreatePageFromBriefAction,
+    EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
+    GetPageMetricsAction,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
+    PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
+    WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
 // @memberjunction/diagnostics-server (14 classes)
@@ -3023,6 +3030,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -3032,11 +3040,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
-    MJQueryCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJQueryCategoryEntity,
     MJQueryDependencyEntity,
     MJQueryEntity,
     MJQueryEntityEntity,
@@ -3236,11 +3244,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
     MJAIModelEntityExtended,
-    MJAIPromptCategoryEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJAIPromptCategoryEntityExtended,
     MJAIPromptEntityExtended,
     MJAIPromptRunEntityExtended,
     MJEntityDocumentEntityExtended,
@@ -3440,11 +3448,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
-    CreateQuickBooksJournalEntryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CreateQuickBooksJournalEntryAction,
     GetAccountBalancesAction,
     GetBudgetAction,
     GetBusinessCentralAccountBalancesAction,
@@ -3644,11 +3652,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TasksStepHandler,
     TeamsChatSurface,
     TextToolLibrary,
-    WhileStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
     DefaultRuntimeActionBridgeBuilder,
@@ -3848,11 +3856,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
-    MJListDetailEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
@@ -4052,11 +4060,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
-    DeleteDirectoryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
     DirectoryExistsAction,
@@ -4256,16 +4264,17 @@ const CLASS_REGISTRATIONS_8: any[] = [
     WorkQueueGetSubscriptionStatsServerOperation,
     WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
-    WorkQueueReplayDeadLetterServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
@@ -4278,14 +4287,19 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
+    CreatePageFromBriefAction,
+    EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
+    GetPageMetricsAction,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
+    PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
+    WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
@@ -4322,7 +4336,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1841;
+export const CLASS_REGISTRATIONS_COUNT = 1848;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -392,10 +392,10 @@
                         <button
                           type="button"
                           class="ts-surface-chip"
-                          [class.ts-surface-chip--selected]="SelectedTourAssignedSurfaceIDs.has(surface.ID.toLowerCase())"
+                          [class.ts-surface-chip--selected]="SelectedTourAssignedSurfaceIDs.Has(surface.ID)"
                           (click)="ToggleTourSurfaceAssignment(surface)">
                           <i
-                            [class]="SelectedTourAssignedSurfaceIDs.has(surface.ID.toLowerCase()) ? 'fa-solid fa-square-check' : 'fa-regular fa-square'"
+                            [class]="SelectedTourAssignedSurfaceIDs.Has(surface.ID) ? 'fa-solid fa-square-check' : 'fa-regular fa-square'"
                             aria-hidden="true"></i>
                           <span>{{ surface.Name }} ({{ surface.SurfaceType }})</span>
                         </button>
