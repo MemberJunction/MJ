@@ -10,6 +10,15 @@
       <span class="perception-chip__summary">{{ Summary }}</span>
     </button>
 
+    @if (Sharing) {
+      <button type="button" mjButton Variant="danger" Size="sm" class="perception-chip__stop"
+              data-mj-tab-control-exclude
+              (click)="StopShareRequested.emit()">
+        <i class="fa-solid fa-stop" aria-hidden="true"></i>
+        Stop sharing
+      </button>
+    }
+
     @if (Expanded) {
       <div class="perception-chip__panel" role="group" aria-label="What the agent can see">
         <p class="perception-chip__hint">

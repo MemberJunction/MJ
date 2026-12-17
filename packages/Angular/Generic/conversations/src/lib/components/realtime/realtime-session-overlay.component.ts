@@ -1205,8 +1205,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     }, { injector: this.injector });
   }
 
-  /** The composer's Stop sharing. */
+  /** Stop sharing from the source chip, minimized preview or composer. */
   public OnStopShareRequested(): void {
+    this.TabControl.Revoke();
     this.realtime.StopScreenShare();
     this.ControlInvoked.emit('share');
   }

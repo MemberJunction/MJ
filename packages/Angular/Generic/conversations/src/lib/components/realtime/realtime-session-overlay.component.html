@@ -167,6 +167,7 @@
       }
       <div class="call-controls" #callControls>
         @if (!Ui.surfaceOnly && !IsReviewing) {
+          @let visibleSources = VisibleVideoSources;
           @if (minimizedShare) {
             <div class="share-preview-bar" role="group" aria-label="Screen sharing">
               <i class="fa-solid fa-display" aria-hidden="true"></i>
@@ -187,8 +188,10 @@
                       (click)="SetSharePreviewMinimized(false)">
                 <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
               </button>
-              <button type="button" mjButton Size="sm" Variant="danger" AriaLabel="Stop sharing" title="Stop sharing"
-                      (click)="OnStopShareRequested()">Stop sharing</button>
+              @if (!visibleSources.length) {
+                <button type="button" mjButton Size="sm" Variant="danger" AriaLabel="Stop sharing" title="Stop sharing"
+                        (click)="OnStopShareRequested()">Stop sharing</button>
+              }
             </div>
           }
           @if (CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && control
@@ -212,7 +215,9 @@
           }
           <!-- "Agent can see": what the agent is looking at, with a switch per source. Shown while the user
                captures camera/screen (or when [ShowPerceptionChip]="true"). -->
-          <mj-realtime-perception-chip [Sources]="VisibleVideoSources"
+          <mj-realtime-perception-chip [Sources]="visibleSources"
+                                       [Sharing]="Sharing"
+                                       (StopShareRequested)="OnStopShareRequested()"
                                        (SourceToggled)="OnVideoSourceToggled($event)"
                                        (SourcePicked)="OnVideoSourcePicked($event)">
           </mj-realtime-perception-chip>

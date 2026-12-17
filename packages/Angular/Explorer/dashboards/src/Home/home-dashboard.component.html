@@ -678,6 +678,7 @@
             [ShowEditButton]="false"
             [ShowCardGridPropertiesButton]="!IsShowingSelectedHomeDashboard || IsEditingSelectedHomeDashboard"
             [HideFloatingBarOnMobile]="true"
+            (LayoutReady)="OnHomeDashboardLayoutReady()"
             (DashboardSaved)="OnHomeViewerDashboardSaved($event)"
             (NavigationRequested)="OnHomeCardGridNavigationRequested($event)"
             (PanelInteraction)="OnHomeCardGridPanelInteraction($event)"

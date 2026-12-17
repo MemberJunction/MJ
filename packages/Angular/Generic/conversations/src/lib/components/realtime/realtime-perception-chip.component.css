@@ -6,7 +6,20 @@
   position: relative;
   display: flex;
   justify-content: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   padding: 8px 22px 0;
+}
+
+.perception-chip__trigger {
+  max-width: 100%;
+}
+
+.perception-chip__summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .perception-chip__trigger i {

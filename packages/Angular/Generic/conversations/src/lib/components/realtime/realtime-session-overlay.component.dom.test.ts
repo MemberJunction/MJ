@@ -822,6 +822,32 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(query(f, '.tab-control, .tab-control-floating')).toBeNull();
     });
 
+    it('stops screen capture and revokes control from the chip even while the agent sees the camera', async () => {
+      const camera = emptyStream('camera');
+      const { f, control, calls, captures$, sources$ } = await renderWithCapture(new RealtimeScreenShareChannel(), {
+        Camera: { Status: 'on', Stream: camera },
+        Screen: { Status: 'on', Stream: emptyStream('tab'), Surface: 'tab' },
+      });
+      const cameraSource: VideoSourceState = {
+        SourceID: 'capture:camera', Label: 'Camera', Kind: 'camera', Enabled: true, Active: true, FramesSent: 1,
+      };
+      sources$.next([cameraSource, {
+        SourceID: 'capture:screen', Label: 'Shared screen', Kind: 'screen', Enabled: true, Active: false, FramesSent: 0,
+      }]);
+      control.State$.next({ Available: true, Enabled: true, Message: 'Agent control is on.' });
+      await settle();
+      expect(query(f, '.perception-chip__trigger')?.textContent).toContain('Agent sees: Camera');
+      expect(query(f, '.perception-chip__panel')).toBeNull();
+      click(f, '.perception-chip__stop');
+      expect(control.Revoke).toHaveBeenCalledOnce();
+      expect(calls).toEqual(['StopScreenShare']);
+      captures$.next({ ...REALTIME_CAPTURES_OFF, Camera: { Status: 'on', Stream: camera } });
+      sources$.next([cameraSource]);
+      await settle();
+      expect(query(f, '.perception-chip__stop')).toBeNull();
+      expect(query(f, '.perception-chip__trigger')?.textContent).toContain('Camera');
+    });
+
     it('hides the checkbox without a host and names the surface the host allows', async () => {
       const { f, control } = await renderWithCapture(new RealtimeScreenShareChannel(), {
         ...REALTIME_CAPTURES_OFF, Screen: { Status: 'on', Stream: emptyStream('tab'), Surface: 'tab' },

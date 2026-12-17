@@ -44,6 +44,12 @@ export class RealtimePerceptionChipComponent {
   /** The video sources the agent can or could see. The chip is hidden while this is empty. */
   @Input() Sources: readonly VideoSourceState[] = [];
 
+  /** A screen capture is running or starting, even when the agent is viewing another source. */
+  @Input() Sharing = false;
+
+  /** End capture entirely, independent of the per-source visibility switches. */
+  @Output() StopShareRequested = new EventEmitter<void>();
+
   /** Raised when the user switches a source on or off. */
   @Output() SourceToggled = new EventEmitter<RealtimePerceptionToggle>();
 
