@@ -524,21 +524,6 @@
             <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
                 @if (IsEmbeddedInAdmin) {
                     <div class="telemetry-toolbar">
-                        <div class="telemetry-toolbar__left">
-                            <span class="telemetry-toolbar__label">Ring Buffer Window:</span>
-                            <div class="obs-seg-group" role="group" aria-label="Ring buffer window">
-                                @for (win of TimeWindows; track win) {
-                                    <button
-                                        type="button"
-                                        class="obs-seg-btn"
-                                        [class.active]="TimeWindow === win"
-                                        [attr.aria-pressed]="TimeWindow === win"
-                                        (click)="OnTimeWindowChange(win)">
-                                        {{ win }}
-                                    </button>
-                                }
-                            </div>
-                        </div>
                         <div class="telemetry-toolbar__right">
                             @if (OtelStatus?.enabled) {
                                 <mj-badge Tone="success" Variant="subtle" Size="sm" Pill Dot>
@@ -549,17 +534,6 @@
                                     OTLP Spine Local-Only (Disabled)
                                 </mj-badge>
                             }
-                            <button
-                                type="button"
-                                mjButton
-                                variant="secondary"
-                                size="sm"
-                                [disabled]="IsLoading || IsRefreshing"
-                                (click)="RefreshAll()"
-                                aria-label="Refresh telemetry"
-                                title="Refresh telemetry">
-                                <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
-                            </button>
                         </div>
                     </div>
                 }

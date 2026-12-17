@@ -230,14 +230,35 @@ export class HealthObservatoryComponent
 
     private persistUserPreferences(): void {
         try {
-            const prefs: UserObservatoryPreferences = {
-                activeTab: this.ActiveTab,
-                checkMode: this.CheckMode,
-                timeWindow: this.TimeWindow,
-                selectedCategory: this.SelectedCategory,
-                autoRefreshIntervalSeconds: this.AutoRefreshIntervalSeconds,
-                appFilter: this.AppFilter,
-            };
+            let existing: Partial<UserObservatoryPreferences> = {};
+            const raw = UserInfoEngine.Instance.GetSetting(SETTING_KEY_PREFERENCES);
+            if (raw) {
+                try {
+                    existing = JSON.parse(raw) as Partial<UserObservatoryPreferences>;
+                } catch {
+                    existing = {};
+                }
+            }
+            // When embedded in Admin, Probes and Telemetry run as separate keep-alive instances
+            // sharing this preference key; merge only the fields owned by the active tab so one
+            // instance never overwrites the other's saved filter or window.
+            const prefs: UserObservatoryPreferences = this.IsEmbeddedInAdmin
+                ? {
+                    activeTab: existing.activeTab ?? this.ActiveTab,
+                    checkMode: this.ActiveTab === 'probes' ? this.CheckMode : (existing.checkMode ?? this.CheckMode),
+                    timeWindow: this.ActiveTab === 'probes' ? (existing.timeWindow ?? this.TimeWindow) : this.TimeWindow,
+                    selectedCategory: this.ActiveTab === 'probes' ? (existing.selectedCategory ?? this.SelectedCategory) : this.SelectedCategory,
+                    autoRefreshIntervalSeconds: this.AutoRefreshIntervalSeconds,
+                    appFilter: this.ActiveTab === 'probes' ? this.AppFilter : (existing.appFilter ?? ''),
+                }
+                : {
+                    activeTab: this.ActiveTab,
+                    checkMode: this.CheckMode,
+                    timeWindow: this.TimeWindow,
+                    selectedCategory: this.SelectedCategory,
+                    autoRefreshIntervalSeconds: this.AutoRefreshIntervalSeconds,
+                    appFilter: this.AppFilter,
+                };
             UserInfoEngine.Instance.SetSettingDebounced(
                 SETTING_KEY_PREFERENCES,
                 JSON.stringify(prefs),
@@ -397,9 +418,10 @@ export class HealthObservatoryComponent
     }
 
     public async FetchHealthReport(forceRefresh = false): Promise<void> {
+        const effectiveAppFilter = this.ActiveTab === 'probes' ? this.AppFilter : '';
         this.HealthReport = await this.observatoryService.RunHealthCheck(
             this.CheckMode,
-            this.AppFilter,
+            effectiveAppFilter,
             forceRefresh,
         );
     }

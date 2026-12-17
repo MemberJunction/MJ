@@ -526,7 +526,8 @@ export class ResourceResolver implements Resolve<void> {
       );
 
       if (!navItem) {
-        const moved = FindMovedNavItem(app.Name, navItemName);
+        const incomingSection = typeof route.queryParams?.['section'] === 'string' ? route.queryParams['section'] : undefined;
+        const moved = FindMovedNavItem(app.Name, navItemName, undefined, incomingSection);
         if (moved) {
           const movedApp = applications.find(a =>
             a.Name.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase() ||

@@ -115,7 +115,7 @@
                                 <div class="ua-bar-row">
                                     <div class="ua-bar-row__top">
                                         <span class="ua-bar-row__label">{{ item.Name }}</span>
-                                        <span class="ua-bar-row__meta">{{ item.TotalOpens }} opens &middot; {{ item.UniqueUsers }} users</span>
+                                        <span class="ua-bar-row__meta">{{ item.UniqueUsers }} {{ item.UniqueUsers === 1 ? 'user' : 'users' }} ({{ WindowDays }}d) &middot; {{ item.LifetimeOpens }} lifetime</span>
                                     </div>
                                     <div class="ua-bar-track">
                                         <div class="ua-bar-fill" [style.width.%]="BarWidthPct(item.TotalOpens, MaxDashboardOpens)"></div>
@@ -146,7 +146,7 @@
                                 <div class="ua-bar-row">
                                     <div class="ua-bar-row__top">
                                         <span class="ua-bar-row__label">{{ item.Name }}</span>
-                                        <span class="ua-bar-row__meta">{{ item.TotalOpens }} opens &middot; {{ item.UniqueUsers }} users</span>
+                                        <span class="ua-bar-row__meta">{{ item.UniqueUsers }} {{ item.UniqueUsers === 1 ? 'user' : 'users' }} ({{ WindowDays }}d) &middot; {{ item.LifetimeOpens }} lifetime</span>
                                     </div>
                                     <div class="ua-bar-track">
                                         <div class="ua-bar-fill ua-bar-fill--teal" [style.width.%]="BarWidthPct(item.TotalOpens, MaxCollectionOpens)"></div>

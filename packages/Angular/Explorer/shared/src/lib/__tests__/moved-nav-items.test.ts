@@ -646,7 +646,7 @@ describe('Admin redesign moved nav items and retargetTab resource updates', () =
     expect(updated?.configuration['driverClass']).toBeUndefined();
   });
 
-  it('routes old Data & Schema links for database-designer and queries to their respective destinations instead of ERD', async () => {
+  it('routes old Data & Schema links for database-designer, queries, and query-browser to their respective destinations instead of ERD', async () => {
     const dbDesigner = await ResolveMovedNavItem('Admin', 'Data & Schema', [ADMIN_APP, DATA_EXPLORER_WITH_ERD], MOVED_NAV_ITEMS, 'database-designer');
     expect(dbDesigner?.Move.ToApplication).toBe('Admin');
     expect(dbDesigner?.Move.ToNavItem).toBe('System & Dev');
@@ -655,5 +655,9 @@ describe('Admin redesign moved nav items and retargetTab resource updates', () =
     const queries = await ResolveMovedNavItem('Admin', 'Data & Schema', [ADMIN_APP, DATA_EXPLORER_WITH_ERD], MOVED_NAV_ITEMS, 'queries');
     expect(queries?.Move.ToApplication).toBe('Data Explorer');
     expect(queries?.Move.ToNavItem).toBe('Queries');
+
+    const queryBrowser = await ResolveMovedNavItem('Admin', 'Data & Schema', [ADMIN_APP, DATA_EXPLORER_WITH_ERD], MOVED_NAV_ITEMS, 'query-browser');
+    expect(queryBrowser?.Move.ToApplication).toBe('Data Explorer');
+    expect(queryBrowser?.Move.ToNavItem).toBe('Queries');
   });
 });

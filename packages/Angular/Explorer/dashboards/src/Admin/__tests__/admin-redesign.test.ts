@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { AdminUsageAnalyticsService } from '../services/admin-usage-analytics.service';
+import { describe, expect, it, vi } from 'vitest';
+import { EntityPermissionType, IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
+import { AdminUsageAnalyticsService, InspectViewerReadScope } from '../services/admin-usage-analytics.service';
 
 const REPO_ROOT = resolve(__dirname, '../../../../../../..');
 const ADMIN_DIR = resolve(__dirname, '..');
@@ -22,8 +23,8 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
                 { ID: 'u3', Name: 'Dormant User', Email: 'dormant@example.com', IsActive: true },
             ],
             audits: [
-                { ID: 'a1', UserID: 'u1', User: 'Elena Rostova', AuditLogType: 'Session Established', Status: 'Complete', Details: '{}', __mj_CreatedAt: hoursAgo(2) },
-                { ID: 'a2', UserID: 'u2', User: 'Marcus Vance', AuditLogType: 'User Login', Status: 'Complete', Details: '{}', __mj_CreatedAt: daysAgo(4) },
+                { ID: 'a1', UserID: 'u1', User: 'Elena Rostova', AuditLogType: 'Session Established', Status: 'Success', Details: '{}', __mj_CreatedAt: hoursAgo(2) },
+                { ID: 'a2', UserID: 'u2', User: 'Marcus Vance', AuditLogType: 'User Login', Status: 'Success', Details: '{}', __mj_CreatedAt: daysAgo(4) },
                 { ID: 'a3', UserID: 'u2', User: 'Marcus Vance', AuditLogType: 'User Login', Status: 'Failed', Details: '{"ip":"192.0.2.1"}', __mj_CreatedAt: hoursAgo(1) },
             ],
             recLogs: [
@@ -111,8 +112,8 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
             ],
             audits: [], // No logins in the 7-day window
             lastLoginAudits: [
-                { ID: 'll1', UserID: 'u1', AuditLogType: 'Session Established', Status: 'Complete', __mj_CreatedAt: daysAgo(10) },
-                { ID: 'll2', UserID: 'u2', AuditLogType: 'Session Established', Status: 'Complete', __mj_CreatedAt: daysAgo(45) },
+                { ID: 'll1', UserID: 'u1', AuditLogType: 'Session Established', Status: 'Success', __mj_CreatedAt: daysAgo(10) },
+                { ID: 'll2', UserID: 'u2', AuditLogType: 'Session Established', Status: 'Success', __mj_CreatedAt: daysAgo(45) },
             ],
             recLogs: [],
             convs: [],
@@ -138,10 +139,10 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
             now,
             users: [{ ID: 'u1', Name: 'Admin', Email: 'admin@example.com', IsActive: true }],
             audits: [
-                { ID: 'a1', UserID: 'u1', AuditLogType: 'Diagnostics Session Started', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
-                { ID: 'a2', UserID: 'u1', AuditLogType: 'Diagnostics Session Stopped', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
-                { ID: 'a3', UserID: 'u1', AuditLogType: 'Session Established', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
-                { ID: 'a4', UserID: 'u1', AuditLogType: 'Login Failed', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a1', UserID: 'u1', AuditLogType: 'Diagnostics Session Started', Status: 'Success', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a2', UserID: 'u1', AuditLogType: 'Diagnostics Session Stopped', Status: 'Success', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a3', UserID: 'u1', AuditLogType: 'Session Established', Status: 'Success', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a4', UserID: 'u1', AuditLogType: 'Login Failed', Status: 'Failed', __mj_CreatedAt: now.toISOString() },
             ],
             recLogs: [],
             convs: [],
@@ -179,6 +180,74 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
         expect(snap.Sources.PromptRuns.Truncated).toBe(true);
         expect(snap.Sources.PromptRuns.ScopedToViewer).toBe(true);
         expect(snap.AnySourceTruncated).toBe(true);
+    });
+
+    it('queries MJ: Audit Logs last-login rows with Status = Success (matching the DB CHECK constraint)', async () => {
+        const svc = new AdminUsageAnalyticsService();
+        const captured: RunViewParams[] = [];
+        const provider: IRunViewProvider = {
+            RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0, StartTime: new Date(), EndTime: new Date(), UserViewRunID: '', ErrorMessage: '' })),
+            RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> => {
+                captured.push(...params);
+                return params.map(() => ({
+                    Success: true,
+                    Results: [],
+                    TotalRowCount: 0,
+                    RowCount: 0,
+                    StartTime: new Date(),
+                    EndTime: new Date(),
+                    UserViewRunID: '',
+                    ErrorMessage: '',
+                }));
+            }),
+        };
+
+        await svc.LoadSnapshot(30, provider, true);
+
+        const lastLoginQuery = captured.find(
+            (p) => p.EntityName === 'MJ: Audit Logs' && typeof p.ExtraFilter === 'string' && p.ExtraFilter.includes('Session Established'),
+        );
+        expect(lastLoginQuery).toBeDefined();
+        expect(lastLoginQuery?.ExtraFilter).toContain("Status = 'Success'");
+        expect(lastLoginQuery?.ExtraFilter).not.toContain("Status = 'Complete'");
+    });
+});
+
+describe('InspectViewerReadScope', () => {
+    function makeProvider(canRead: boolean, exemptFromRls: boolean): IMetadataProvider {
+        const fakeEntity = {
+            Name: 'MJ: Conversations',
+            GetUserPermisions: vi.fn(() => ({ CanRead: canRead })),
+            UserExemptFromRowLevelSecurity: vi.fn((_user: unknown, type: EntityPermissionType) => {
+                expect(type).toBe(EntityPermissionType.Read);
+                return exemptFromRls;
+            }),
+        };
+        return {
+            CurrentUser: { ID: 'u-viewer', Name: 'Viewer' },
+            Entities: [fakeEntity],
+        } as unknown as IMetadataProvider;
+    }
+
+    it('returns canRead false and scopedToViewer true when user cannot read the entity', () => {
+        expect(InspectViewerReadScope(makeProvider(false, false), 'MJ: Conversations')).toEqual({
+            canRead: false,
+            scopedToViewer: true,
+        });
+    });
+
+    it('returns scopedToViewer true when entity read is filtered by Row-Level Security', () => {
+        expect(InspectViewerReadScope(makeProvider(true, false), 'MJ: Conversations')).toEqual({
+            canRead: true,
+            scopedToViewer: true,
+        });
+    });
+
+    it('returns scopedToViewer false when user is exempt from Row-Level Security on Read', () => {
+        expect(InspectViewerReadScope(makeProvider(true, true), 'MJ: Conversations')).toEqual({
+            canRead: true,
+            scopedToViewer: false,
+        });
     });
 });
 

@@ -1,5 +1,5 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { BaseEntity, RunView, TransactionGroupBase } from '@memberjunction/core';
 import { MJApplicationRoleEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
@@ -91,11 +91,16 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
 
   get FilteredApplicationGroups(): ApplicationGroup[] {
     const q = this.SearchQuery.trim().toLowerCase();
+    const pendingDeleteAppIds = this._pendingDeletes.length > 0
+      ? new UUIDSet(this._pendingDeletes.map(d => d.ApplicationID))
+      : null;
     return this.ApplicationGroups.filter(g => {
-      // Keep an expanded or edited application visible while the user is modifying its roles
+      // Keep an application with unsaved role edits visible while the user is modifying it
       // so adding/removing the last role under a policy filter does not vanish mid-edit.
-      const isActivelyEdited = g.Expanded || g.Roles.some(r => r.IsDirty || r.IsNew);
-      if (!isActivelyEdited) {
+      const hasUnsavedEdits =
+        g.Roles.some(r => r.IsDirty || r.IsNew) ||
+        (pendingDeleteAppIds?.Has(g.ApplicationID) ?? false);
+      if (!hasUnsavedEdits) {
         if (this.AccessFilter === 'restricted' && g.Roles.length === 0) return false;
         if (this.AccessFilter === 'open' && g.Roles.length > 0) return false;
       }

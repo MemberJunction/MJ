@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Subject } from 'rxjs';
-import { IMetadataProvider, IRunViewProvider, Metadata, RunView } from '@memberjunction/core';
+import { EntityPermissionType, IMetadataProvider, IRunViewProvider, Metadata, RunView } from '@memberjunction/core';
 
 export type UsageWindowDays = 7 | 30 | 90;
 
@@ -218,7 +218,7 @@ function defaultSourceStatus(rowCount: number, maxRows: number): UsageSourceStat
  * Inspects entity metadata to determine whether the signed-in user lacks read access
  * or only holds Row-Level Security filtered read access on the given entity.
  */
-function inspectViewerReadScope(
+export function InspectViewerReadScope(
     md: IMetadataProvider | null | undefined,
     entityName: string,
 ): { canRead: boolean; scopedToViewer: boolean } {
@@ -232,17 +232,8 @@ function inspectViewerReadScope(
         if (!perms?.CanRead) {
             return { canRead: false, scopedToViewer: true };
         }
-        const userRoleIds = new Set(
-            (user.UserRoles ?? []).map((ur) => (ur.RoleID ?? '').toLowerCase()).filter(Boolean),
-        );
-        const allowReadPerms = (entity.Permissions ?? []).filter(
-            (p) => p.CanRead && !p.IsDeny && userRoleIds.has((p.RoleID ?? '').toLowerCase()),
-        );
-        if (allowReadPerms.length === 0) {
-            return { canRead: true, scopedToViewer: false };
-        }
-        const hasUnrestrictedRead = allowReadPerms.some((p) => !p.ReadRLSFilterID);
-        return { canRead: true, scopedToViewer: !hasUnrestrictedRead };
+        const exemptFromRls = entity.UserExemptFromRowLevelSecurity(user, EntityPermissionType.Read);
+        return { canRead: true, scopedToViewer: !exemptFromRls };
     } catch {
         return { canRead: true, scopedToViewer: false };
     }
@@ -295,8 +286,8 @@ export class AdminUsageAnalyticsService {
         const cutoff = new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000);
         const cutoffIso = cutoff.toISOString();
 
-        const convScope = inspectViewerReadScope(md, 'MJ: Conversations');
-        const promptRunScope = inspectViewerReadScope(md, 'MJ: AI Prompt Runs');
+        const convScope = InspectViewerReadScope(md, 'MJ: Conversations');
+        const promptRunScope = InspectViewerReadScope(md, 'MJ: AI Prompt Runs');
 
         const [usersRes, auditRes, lastLoginRes, recLogRes, convRes, aiRes, errRes, dashRes, colRes] = await rv.RunViews([
             {
@@ -317,7 +308,7 @@ export class AdminUsageAnalyticsService {
             {
                 EntityName: 'MJ: Audit Logs',
                 Fields: ['ID', 'UserID', 'AuditLogType', 'Status', '__mj_CreatedAt'],
-                ExtraFilter: `AuditLogType IN ('Session Established', 'User Login', 'Login') AND Status = 'Complete'`,
+                ExtraFilter: `AuditLogType IN ('Session Established', 'User Login', 'Login') AND Status = 'Success'`,
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 2000,
                 ResultType: 'simple',
@@ -499,7 +490,7 @@ export class AdminUsageAnalyticsService {
             const dt = toDate(a.__mj_CreatedAt);
             const uid = a.UserID?.toLowerCase() ?? null;
             const typeName = a.AuditLogType ?? '';
-            const status = a.Status ?? 'Complete';
+            const status = a.Status ?? 'Success';
             if (uid && dt && isLoginSuccessAuditType(typeName) && !isFailedStatus(status)) {
                 const prev = lastLoginByUser.get(uid);
                 if (!prev || dt.getTime() > prev.getTime()) {
@@ -511,7 +502,7 @@ export class AdminUsageAnalyticsService {
         for (const a of audits) {
             const dt = toDate(a.__mj_CreatedAt);
             const typeName = a.AuditLogType ?? 'Event';
-            const status = a.Status ?? 'Complete';
+            const status = a.Status ?? 'Success';
             const uid = a.UserID?.toLowerCase() ?? null;
 
             auditEntries.push({

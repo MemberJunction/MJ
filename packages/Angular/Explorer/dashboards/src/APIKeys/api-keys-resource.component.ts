@@ -251,7 +251,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     private handleFilterByStatusTool(params: Record<string, unknown>): { Success: boolean; ErrorMessage?: string } {
         const v = ValidateEnumParam(params?.['filter'], APIKeysResourceComponent.API_KEYS_FILTERS, 'filter');
         if (!v.ok) return v.result;
-        this.MainTab = 'keys';
+        if (this.MainTab !== 'keys') {
+            this.SwitchTab('keys');
+        }
         this.ShowListView(v.value);
         this.publishAgentContext();
         return { Success: true };
@@ -261,7 +263,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         const v = ValidateStringParam(params?.['searchText'], 'searchText');
         if (!v.ok) return v.result;
         // Ensure the list view is active so the list component (and its search box) exists.
-        this.MainTab = 'keys';
+        if (this.MainTab !== 'keys') {
+            this.SwitchTab('keys');
+        }
         this.ShowListView(this.ListFilter);
         this.cdr.detectChanges();
         if (this.KeyListComponent) {

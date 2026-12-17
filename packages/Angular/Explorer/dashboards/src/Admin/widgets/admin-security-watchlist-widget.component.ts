@@ -155,72 +155,83 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
     }
 
     private buildSignals(snap: AdminUsageSnapshot, health: InstanceHealthReportModel | null): WatchlistSignal[] {
-        const out: WatchlistSignal[] = [];
-        const alertProbe = health?.signals.find((s) => s.status === 'RED' || s.status === 'YELLOW');
-        if (alertProbe) {
-            out.push({
-                Id: `probe-${alertProbe.code}`,
-                Title: alertProbe.title,
-                Detail: alertProbe.summary,
-                Badge: alertProbe.status,
-                Tone: alertProbe.status === 'RED' ? 'error' : 'warning',
-                TargetNav: 'System & Dev',
-                TargetSection: 'observatory',
-            });
-        }
-
-        if (!snap.Sources.AuditLogs.Ok) {
-            out.push({
-                Id: 'failed-logins',
-                Title: 'Audit Log Status Unavailable',
-                Detail: snap.Sources.AuditLogs.UnavailableReason || 'Unable to read MJ: Audit Logs',
-                Badge: 'UNAVAILABLE',
-                Tone: 'warning',
-                TargetNav: 'Analytics & Audit',
-                TargetSection: 'audit',
-            });
-        } else {
-            const capNote = snap.Sources.AuditLogs.Truncated ? ` (capped at latest ${snap.Sources.AuditLogs.MaxRows.toLocaleString()} rows)` : '';
-            out.push({
-                Id: 'failed-logins',
-                Title: snap.FailedLogins > 0 ? `${snap.FailedLogins} Failed Login${snap.FailedLogins === 1 ? '' : 's'}` : 'Zero Failed Logins',
-                Detail: `Checked MJ: Audit Logs over the last ${snap.WindowDays} days${capNote}`,
-                Badge: snap.FailedLogins > 0 ? 'FAILED' : 'CLEAR',
-                Tone: snap.FailedLogins > 0 ? 'error' : 'success',
-                TargetNav: 'Analytics & Audit',
-                TargetSection: 'audit',
-            });
-        }
-
-        if (health) {
-            out.push({
-                Id: 'probes-passing',
-                Title: `${health.summaryCounts.green} of ${health.signals.length} Core Probes Passing`,
-                Detail: `Evaluated in ${health.totalDurationMs.toFixed(1)}ms · Click to open Health & Probes`,
-                Badge: health.summaryCounts.red > 0 ? 'RED' : health.summaryCounts.yellow > 0 ? 'YELLOW' : 'GREEN',
-                Tone: health.summaryCounts.red > 0 ? 'error' : health.summaryCounts.yellow > 0 ? 'warning' : 'success',
-                TargetNav: 'System & Dev',
-                TargetSection: 'observatory',
-            });
-        }
-
-        const topDash = snap.TopDashboards[0];
-        out.push({
-            Id: 'usage-highlight',
-            Title: topDash
-                ? `Top Content: ${topDash.Name}`
-                : `${snap.DormantMembers} Dormant Active Seat${snap.DormantMembers === 1 ? '' : 's'}`,
-            Detail: topDash
-                ? `${topDash.TotalOpens} opens by ${topDash.UniqueUsers} user${topDash.UniqueUsers === 1 ? '' : 's'}`
-                : 'Active users with no recorded login in 30+ days',
-            Badge: 'USAGE',
-            Tone: 'info',
-            TargetNav: 'Analytics & Audit',
-            TargetSection: topDash ? 'content' : 'users',
-        });
-
-        return out;
+        return BuildWatchlistSignals(snap, health);
     }
+}
+
+/**
+ * Builds watchlist signals from an Admin usage snapshot and optional live health report.
+ * Surfaces `UNAVAILABLE` whenever `MJ: Audit Logs` could not be read instead of `CLEAR`.
+ */
+export function BuildWatchlistSignals(
+    snap: AdminUsageSnapshot,
+    health: InstanceHealthReportModel | null,
+): WatchlistSignal[] {
+    const out: WatchlistSignal[] = [];
+    const alertProbe = health?.signals.find((s) => s.status === 'RED' || s.status === 'YELLOW');
+    if (alertProbe) {
+        out.push({
+            Id: `probe-${alertProbe.code}`,
+            Title: alertProbe.title,
+            Detail: alertProbe.summary,
+            Badge: alertProbe.status,
+            Tone: alertProbe.status === 'RED' ? 'error' : 'warning',
+            TargetNav: 'System & Dev',
+            TargetSection: 'observatory',
+        });
+    }
+
+    if (!snap.Sources.AuditLogs.Ok) {
+        out.push({
+            Id: 'failed-logins',
+            Title: 'Audit Log Status Unavailable',
+            Detail: snap.Sources.AuditLogs.UnavailableReason || 'Unable to read MJ: Audit Logs',
+            Badge: 'UNAVAILABLE',
+            Tone: 'warning',
+            TargetNav: 'Analytics & Audit',
+            TargetSection: 'audit',
+        });
+    } else {
+        const capNote = snap.Sources.AuditLogs.Truncated ? ` (capped at latest ${snap.Sources.AuditLogs.MaxRows.toLocaleString()} rows)` : '';
+        out.push({
+            Id: 'failed-logins',
+            Title: snap.FailedLogins > 0 ? `${snap.FailedLogins} Failed Login${snap.FailedLogins === 1 ? '' : 's'}` : 'Zero Failed Logins',
+            Detail: `Checked MJ: Audit Logs over the last ${snap.WindowDays} days${capNote}`,
+            Badge: snap.FailedLogins > 0 ? 'FAILED' : 'CLEAR',
+            Tone: snap.FailedLogins > 0 ? 'error' : 'success',
+            TargetNav: 'Analytics & Audit',
+            TargetSection: 'audit',
+        });
+    }
+
+    if (health) {
+        out.push({
+            Id: 'probes-passing',
+            Title: `${health.summaryCounts.green} of ${health.signals.length} Core Probes Passing`,
+            Detail: `Evaluated in ${health.totalDurationMs.toFixed(1)}ms · Click to open Health & Probes`,
+            Badge: health.summaryCounts.red > 0 ? 'RED' : health.summaryCounts.yellow > 0 ? 'YELLOW' : 'GREEN',
+            Tone: health.summaryCounts.red > 0 ? 'error' : health.summaryCounts.yellow > 0 ? 'warning' : 'success',
+            TargetNav: 'System & Dev',
+            TargetSection: 'observatory',
+        });
+    }
+
+    const topDash = snap.TopDashboards[0];
+    out.push({
+        Id: 'usage-highlight',
+        Title: topDash
+            ? `Top Content: ${topDash.Name}`
+            : `${snap.DormantMembers} Dormant Active Seat${snap.DormantMembers === 1 ? '' : 's'}`,
+        Detail: topDash
+            ? `${topDash.UniqueUsers} active user${topDash.UniqueUsers === 1 ? '' : 's'} (${snap.WindowDays}d) · ${topDash.LifetimeOpens} lifetime opens`
+            : 'Active users with no recorded login in 30+ days',
+        Badge: 'USAGE',
+        Tone: 'info',
+        TargetNav: 'Analytics & Audit',
+        TargetSection: topDash ? 'content' : 'users',
+    });
+
+    return out;
 }
 
 /** Retains `AdminSecurityWatchlistWidgetComponent` against bundler tree-shaking. */

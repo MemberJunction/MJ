@@ -281,15 +281,19 @@ describe('ApplicationRolesResourceComponent saving (DOM)', () => {
         expect(component.HasUnsavedChanges).toBe(false);
     });
 
-    it('keeps an expanded application visible while editing roles under an active policy filter', async () => {
+    it('keeps an edited application visible under an active policy filter, without letting an unedited expanded app bypass the filter', async () => {
         const { fixture, component } = await render(false);
         active = fixture;
-        component.SetAccessFilter('open');
         const sales = group(component, 'Sales');
         component.OnGroupExpandedChange(sales, true);
-        addRole(component, 'Sales', EDITOR_ROLE.ID);
 
-        // Even though Sales now has a role, it remains visible while expanded/edited under 'open' filter.
+        // Merely expanding an unedited open app must NOT keep it visible under the 'restricted' filter.
+        component.SetAccessFilter('restricted');
+        expect(component.FilteredApplicationGroups.some(g => g.ApplicationID === sales.ApplicationID)).toBe(false);
+
+        // Adding a role while viewing 'open' keeps the edited app visible so the user can finish configuring or save.
+        component.SetAccessFilter('open');
+        addRole(component, 'Sales', EDITOR_ROLE.ID);
         expect(component.FilteredApplicationGroups.some(g => g.ApplicationID === sales.ApplicationID)).toBe(true);
     });
 });
