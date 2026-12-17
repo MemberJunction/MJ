@@ -128,16 +128,18 @@ import { MJButtonDirective } from '@memberjunction/ng-ui-components';
         align-items: center;
         gap: 6px;
         padding: 4px 10px;
-        border: 1px solid var(--mj-border-default);
+        /* A host that places the trigger on a dark scrim (the room's top bar) re-tints it via --lk-diag-toggle-*. */
+        border: 1px solid var(--lk-diag-toggle-border, var(--mj-border-default));
         border-radius: var(--mj-radius-full);
-        background: var(--mj-bg-surface-card);
-        color: var(--mj-text-secondary);
+        background: var(--lk-diag-toggle-bg, var(--mj-bg-surface-card));
+        color: var(--lk-diag-toggle-text, var(--mj-text-secondary));
         font-size: 0.75rem;
+        white-space: nowrap;
         cursor: pointer;
       }
       .lk-diag__toggle:hover {
-        background: var(--mj-bg-surface-hover);
-        color: var(--mj-text-primary);
+        background: var(--lk-diag-toggle-bg-hover, var(--mj-bg-surface-hover));
+        color: var(--lk-diag-toggle-text-hover, var(--mj-text-primary));
       }
       .lk-diag__toggle:focus-visible {
         outline: none;
