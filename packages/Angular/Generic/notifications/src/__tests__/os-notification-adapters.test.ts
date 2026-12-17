@@ -12,6 +12,7 @@ import {
     DesktopPreloadNotificationsApi,
     DetectDesktopNotificationsBridge,
     ElectronOSNotificationAdapter,
+    FormatConversationNotificationTag,
     UnsupportedOSNotificationAdapter,
 } from '../lib/os-notification-adapters';
 
@@ -189,6 +190,69 @@ describe('OS Notification Host Adapters', () => {
                 ErrorMessage: 'IPC unavailable',
             });
         });
+
+        it('delivers payloads with Route or relative Url on Electron without tripping DesktopIpcRouter mj:// validation', async () => {
+            let capturedHandler: ((payload: JsonValue | undefined) => void) | null = null;
+            const strictBridge: DesktopPreloadNotificationsApi = {
+                Show: vi.fn(async (ipcPayload: JsonObject) => {
+                    const clickUrl = ipcPayload['ClickDeepLinkUrl'];
+                    if (clickUrl !== undefined && (typeof clickUrl !== 'string' || !clickUrl.startsWith('mj://'))) {
+                        throw new Error('Invalid IPC payload: "ClickDeepLinkUrl" must be a valid mj:// deep link.');
+                    }
+                    const actions = ipcPayload['Actions'];
+                    if (Array.isArray(actions)) {
+                        for (const item of actions) {
+                            if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+                                const actionUrl = (item as JsonObject)['DeepLinkUrl'];
+                                if (actionUrl !== undefined && (typeof actionUrl !== 'string' || !actionUrl.startsWith('mj://'))) {
+                                    throw new Error('Invalid IPC payload: "Actions[i].DeepLinkUrl" must be a valid mj:// link.');
+                                }
+                            }
+                        }
+                    }
+                }),
+                SetBadgeCount: vi.fn().mockResolvedValue(undefined),
+                OnActionClicked: vi.fn((listener) => {
+                    capturedHandler = listener;
+                    return () => undefined;
+                }),
+            };
+            const adapter = new ElectronOSNotificationAdapter(strictBridge);
+            const clicks: OSNotificationClickEvent[] = [];
+            const unsub = adapter.OnClick((event) => clicks.push(event));
+
+            const routeRes = await adapter.Show({
+                Id: 'n-route',
+                Title: 'Briefing Ready',
+                Body: 'Morning summary completed.',
+                Tag: 'brief-1',
+                DeepLink: { Route: '/app/chat/conv-9' },
+                Actions: [{ Id: 'open', Title: 'Open', DeepLink: { Route: '/app/routines/r-1' } }],
+            });
+            expect(routeRes).toEqual({ Delivered: true, NotificationId: 'n-route' });
+
+            const relUrlRes = await adapter.Show({
+                Id: 'n-rel',
+                Title: 'Routine Ready',
+                Body: 'Run completed.',
+                Tag: 'routine-1',
+                DeepLink: { Url: '/app/routines/r-1' },
+            });
+            expect(relUrlRes).toEqual({ Delivered: true, NotificationId: 'n-rel' });
+
+            // Click correlation still restores cached Route deep link when IPC omits ClickDeepLinkUrl
+            capturedHandler!({ Tag: 'brief-1' });
+            expect(clicks).toHaveLength(1);
+            expect(clicks[0].DeepLink).toEqual({ Route: '/app/chat/conv-9' });
+
+            // Dismiss cleans up cached payload by Id even when Tag differs
+            await adapter.Dismiss('n-rel');
+            capturedHandler!({ Tag: 'routine-1' });
+            expect(clicks).toHaveLength(2);
+            expect(clicks[1].Payload.Title).toBe('Notification');
+
+            unsub();
+        });
     });
 
     describe('BrowserOSNotificationAdapter', () => {
@@ -351,6 +415,74 @@ describe('OS Notification Host Adapters', () => {
 
             const res = await adapter.Show({ Id: 'n-denied', Title: 'Denied', Body: 'Blocked' });
             expect(res).toEqual({ Delivered: false, SuppressedReason: 'permission-denied' });
+        });
+
+        it('dismisses an active notification by payload.Id even when payload.Tag differs', async () => {
+            const closeSpy = vi.fn();
+            class FakeNotification {
+                public static permission: NotificationPermission = 'granted';
+                public onclick: (() => void) | null = null;
+                public onclose: (() => void) | null = null;
+                public close = closeSpy;
+                constructor(public title: string, public options?: NotificationOptions) {}
+            }
+            const doc = createMockDocument({ Notification: FakeNotification });
+            const adapter = new BrowserOSNotificationAdapter(doc);
+
+            await adapter.Show({ Id: 'notif-123', Title: 'Alert', Body: 'Body', Tag: 'notification:notif-123' });
+            await adapter.Dismiss('notif-123');
+            expect(closeSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('dismisses browser and Service Worker notifications by normalized conversation tag regardless of UUID case', async () => {
+            const closeDirect = vi.fn();
+            const closeSw = vi.fn();
+            class FakeNotification {
+                public static permission: NotificationPermission = 'granted';
+                public onclick: (() => void) | null = null;
+                public onclose: (() => void) | null = null;
+                public close = closeDirect;
+                constructor(public title: string, public options?: NotificationOptions) {}
+            }
+
+            const swNotification = {
+                tag: 'notification:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                data: {
+                    NotificationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    Data: { conversationId: '33333333-3333-4333-8333-333333333333' },
+                },
+                close: closeSw,
+            };
+
+            const doc = createMockDocument({
+                Notification: FakeNotification,
+                navigator: {
+                    serviceWorker: {
+                        getRegistration: vi.fn().mockResolvedValue({
+                            active: {},
+                            showNotification: vi.fn().mockResolvedValue(undefined),
+                            getNotifications: vi.fn().mockResolvedValue([swNotification]),
+                        }),
+                    },
+                },
+            });
+
+            const directDoc = createMockDocument({ Notification: FakeNotification });
+            const directAdapter = new BrowserOSNotificationAdapter(directDoc);
+            await directAdapter.Show({
+                Id: 'notif-conv-1',
+                Title: 'Reply',
+                Body: 'New message',
+                Tag: FormatConversationNotificationTag('33333333-3333-4333-8333-333333333333'),
+                Data: { conversationId: '33333333-3333-4333-8333-333333333333' },
+            });
+            // Dismiss with uppercase SQL Server UUID formatted via FormatConversationNotificationTag
+            await directAdapter.Dismiss(FormatConversationNotificationTag('33333333-3333-4333-8333-333333333333'.toUpperCase()));
+            expect(closeDirect).toHaveBeenCalledTimes(1);
+
+            const swAdapter = new BrowserOSNotificationAdapter(doc);
+            await swAdapter.Dismiss(FormatConversationNotificationTag('33333333-3333-4333-8333-333333333333'.toUpperCase()));
+            expect(closeSw).toHaveBeenCalledTimes(1);
         });
     });
 });

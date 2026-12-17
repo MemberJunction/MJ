@@ -1,3 +1,4 @@
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     IOSNotificationHostAdapter,
     IsOSNotificationDeepLink,
@@ -55,6 +56,29 @@ interface ServiceWorkerClickMessage {
     actionId?: string;
     deepLink?: RuntimeValue;
     payload?: RuntimeValue;
+}
+
+interface TrackedBrowserNotification {
+    readonly id: string;
+    readonly tag?: string;
+    readonly conversationId?: string;
+    readonly instance: Notification;
+}
+
+const CONVERSATION_TAG_PREFIX = 'conversation:';
+const DESKTOP_SINGLE_SEGMENT_DEEP_LINK_KINDS: ReadonlySet<string> = new Set([
+    'chat',
+    'dashboard',
+    'approval',
+    'notetaker',
+]);
+
+/**
+ * Produces the canonical case-normalized OS notification tag for a conversation ID
+ * (consistent across SQL Server uppercase UUIDs and PostgreSQL lowercase UUIDs).
+ */
+export function FormatConversationNotificationTag(conversationId: string): string {
+    return `${CONVERSATION_TAG_PREFIX}${NormalizeUUID(conversationId)}`;
 }
 
 /**
@@ -177,10 +201,16 @@ export class ElectronOSNotificationAdapter implements IOSNotificationHostAdapter
     }
 
     public async Dismiss(idOrTag: string): Promise<void> {
-        if (!idOrTag) {
+        const trimmed = idOrTag?.trim();
+        if (!trimmed) {
             return;
         }
-        this.payloadCache.delete(idOrTag);
+        for (const [key, cached] of this.payloadCache.entries()) {
+            const conversationId = readConversationIdFromPayload(cached);
+            if (matchesDismissKey(trimmed, { id: cached.Id, tag: cached.Tag ?? key, conversationId })) {
+                this.payloadCache.delete(key);
+            }
+        }
     }
 
     public async SetBadgeCount(count: number): Promise<void> {
@@ -288,7 +318,7 @@ export class ElectronOSNotificationAdapter implements IOSNotificationHostAdapter
 export class BrowserOSNotificationAdapter implements IOSNotificationHostAdapter {
     public readonly HostKind: OSNotificationHostKind = 'browser';
     private readonly listeners = new Set<OSNotificationClickListener>();
-    private readonly activeNotifications = new Map<string, Notification>();
+    private readonly activeNotifications = new Set<TrackedBrowserNotification>();
     private swMessageHandler: ((event: MessageEvent<ServiceWorkerClickMessage>) => void) | null = null;
 
     constructor(private readonly doc: Document) {}
@@ -342,21 +372,25 @@ export class BrowserOSNotificationAdapter implements IOSNotificationHostAdapter 
     }
 
     public async Dismiss(idOrTag: string): Promise<void> {
-        if (!idOrTag) {
+        const trimmed = idOrTag?.trim();
+        if (!trimmed) {
             return;
         }
-        const active = this.activeNotifications.get(idOrTag);
-        if (active) {
-            active.close();
-            this.activeNotifications.delete(idOrTag);
+        for (const entry of [...this.activeNotifications]) {
+            if (matchesDismissKey(trimmed, entry)) {
+                this.activeNotifications.delete(entry);
+                entry.instance.close();
+            }
         }
 
         const swRegistration = await this.getActiveServiceWorkerRegistration();
         if (swRegistration && typeof swRegistration.getNotifications === 'function') {
             try {
-                const notifications = await swRegistration.getNotifications({ tag: idOrTag });
+                const notifications = await swRegistration.getNotifications();
                 for (const item of notifications) {
-                    item.close();
+                    if (matchesServiceWorkerNotification(item, trimmed)) {
+                        item.close();
+                    }
                 }
             } catch {
                 // Ignore SW notification lookup failures during best-effort dismiss.
@@ -430,22 +464,32 @@ export class BrowserOSNotificationAdapter implements IOSNotificationHostAdapter 
         try {
             const options = this.buildBrowserNotificationOptions(payload, false);
             const instance = new win.Notification(payload.Title, options);
-            const trackKey = payload.Tag ?? payload.Id;
-            this.activeNotifications.set(trackKey, instance);
+            const entry: TrackedBrowserNotification = {
+                id: payload.Id,
+                tag: payload.Tag,
+                conversationId: readConversationIdFromPayload(payload),
+                instance,
+            };
+            if (entry.tag) {
+                for (const existing of [...this.activeNotifications]) {
+                    if (existing.tag === entry.tag) {
+                        this.activeNotifications.delete(existing);
+                    }
+                }
+            }
+            this.activeNotifications.add(entry);
 
             instance.onclick = () => {
                 win.focus?.();
                 instance.close();
-                this.activeNotifications.delete(trackKey);
+                this.activeNotifications.delete(entry);
                 this.emitClick({
                     Payload: payload,
                     ...(payload.DeepLink ? { DeepLink: payload.DeepLink } : {}),
                 });
             };
             instance.onclose = () => {
-                if (this.activeNotifications.get(trackKey) === instance) {
-                    this.activeNotifications.delete(trackKey);
-                }
+                this.activeNotifications.delete(entry);
             };
 
             return {
@@ -558,7 +602,7 @@ function serializeDesktopPayload(payload: OSNotificationPayload): JsonObject {
     if (payload.Urgent !== undefined) {
         serialized['Urgent'] = payload.Urgent;
     }
-    const clickDeepLink = payload.DeepLink?.Url ?? payload.DeepLink?.Route;
+    const clickDeepLink = resolveDesktopMjDeepLinkUrl(payload.DeepLink, payload.Data);
     if (clickDeepLink) {
         serialized['ClickDeepLinkUrl'] = clickDeepLink;
     }
@@ -568,7 +612,7 @@ function serializeDesktopPayload(payload: OSNotificationPayload): JsonObject {
                 Label: action.Title,
                 ActionId: action.Id,
             };
-            const actionUrl = action.DeepLink?.Url ?? action.DeepLink?.Route;
+            const actionUrl = resolveDesktopMjDeepLinkUrl(action.DeepLink);
             if (actionUrl) {
                 actionObj['DeepLinkUrl'] = actionUrl;
             }
@@ -576,6 +620,136 @@ function serializeDesktopPayload(payload: OSNotificationPayload): JsonObject {
         });
     }
     return serialized;
+}
+
+/**
+ * Resolves a canonical `mj://` deep-link URL acceptable to `@memberjunction/desktop-app`'s
+ * strict `DesktopIpcRouter` (`ParseMjDeepLink`), returning `undefined` for non-`mj://` routes
+ * or relative/HTTP URLs so Electron IPC never rejects valid cross-platform notifications.
+ */
+function resolveDesktopMjDeepLinkUrl(
+    deepLink: OSNotificationDeepLink | undefined,
+    data?: JsonObject
+): string | undefined {
+    if (deepLink?.Url && isValidDesktopMjDeepLink(deepLink.Url)) {
+        return deepLink.Url.trim();
+    }
+    if (deepLink?.EntityName && deepLink.ResourceRecordId) {
+        const candidate = `mj://record/${encodeURIComponent(deepLink.EntityName.trim())}/${encodeURIComponent(deepLink.ResourceRecordId.trim())}`;
+        if (isValidDesktopMjDeepLink(candidate)) {
+            return candidate;
+        }
+    }
+    if (!deepLink?.Route && !deepLink?.Url) {
+        const conversationId = readConversationIdFromObject(deepLink?.Config) ?? readConversationIdFromObject(data);
+        if (conversationId) {
+            const candidate = `mj://chat/${encodeURIComponent(conversationId)}`;
+            if (isValidDesktopMjDeepLink(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return undefined;
+}
+
+function isValidDesktopMjDeepLink(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.includes('..') || /%2e/i.test(trimmed)) {
+        return false;
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'mj:') {
+        return false;
+    }
+    const kind = parsed.hostname.toLowerCase();
+    const segments: string[] = [];
+    for (const rawSegment of parsed.pathname.split('/')) {
+        if (!rawSegment) {
+            continue;
+        }
+        try {
+            const decoded = decodeURIComponent(rawSegment).trim();
+            if (!decoded || decoded.includes('..') || decoded.includes('\0')) {
+                return false;
+            }
+            segments.push(decoded);
+        } catch {
+            return false;
+        }
+    }
+    if (kind === 'record') {
+        return segments.length === 2;
+    }
+    return DESKTOP_SINGLE_SEGMENT_DEEP_LINK_KINDS.has(kind) && segments.length === 1;
+}
+
+interface DismissCandidate {
+    readonly id?: string;
+    readonly tag?: string;
+    readonly conversationId?: string;
+}
+
+function matchesDismissKey(targetKey: string, candidate: DismissCandidate): boolean {
+    const targetLower = targetKey.toLowerCase();
+    const targetConversationId = targetLower.startsWith(CONVERSATION_TAG_PREFIX)
+        ? targetKey.slice(CONVERSATION_TAG_PREFIX.length).trim()
+        : targetKey;
+
+    if (candidate.id && (candidate.id === targetKey || UUIDsEqual(candidate.id, targetKey))) {
+        return true;
+    }
+    if (candidate.tag) {
+        if (candidate.tag === targetKey || candidate.tag.toLowerCase() === targetLower) {
+            return true;
+        }
+        if (
+            candidate.tag.toLowerCase().startsWith(CONVERSATION_TAG_PREFIX) &&
+            UUIDsEqual(candidate.tag.slice(CONVERSATION_TAG_PREFIX.length), targetConversationId)
+        ) {
+            return true;
+        }
+    }
+    if (candidate.conversationId && UUIDsEqual(candidate.conversationId, targetConversationId)) {
+        return true;
+    }
+    return false;
+}
+
+function matchesServiceWorkerNotification(notification: Notification, targetKey: string): boolean {
+    const rawData = isJsonObject(notification.data as JsonValue | undefined)
+        ? (notification.data as JsonObject)
+        : null;
+    const nestedPayload = rawData && isJsonObject(rawData['Payload']) ? rawData['Payload'] : null;
+    const nestedData = rawData && isJsonObject(rawData['Data']) ? rawData['Data'] : null;
+    const payloadData = nestedPayload && isJsonObject(nestedPayload['Data']) ? nestedPayload['Data'] : null;
+
+    const id = (rawData ? readNonEmptyString(rawData, 'NotificationId') : undefined)
+        ?? (nestedPayload ? readNonEmptyString(nestedPayload, 'Id') : undefined);
+    const tag = (typeof notification.tag === 'string' && notification.tag.trim().length > 0
+        ? notification.tag.trim()
+        : undefined)
+        ?? (nestedPayload ? readNonEmptyString(nestedPayload, 'Tag') : undefined);
+    const conversationId = readConversationIdFromObject(nestedData ?? undefined)
+        ?? readConversationIdFromObject(payloadData ?? undefined)
+        ?? readConversationIdFromObject(rawData ?? undefined);
+
+    return matchesDismissKey(targetKey, { id, tag, conversationId });
+}
+
+function readConversationIdFromPayload(payload: OSNotificationPayload): string | undefined {
+    return readConversationIdFromObject(payload.Data) ?? readConversationIdFromObject(payload.DeepLink?.Config);
+}
+
+function readConversationIdFromObject(obj: JsonObject | undefined): string | undefined {
+    if (!obj) {
+        return undefined;
+    }
+    return readNonEmptyString(obj, 'conversationId') ?? readNonEmptyString(obj, 'ConversationID');
 }
 
 function parseServiceWorkerClickEvent(message: ServiceWorkerClickMessage): OSNotificationClickEvent | null {

@@ -12,6 +12,7 @@ import {
 } from '@memberjunction/interactive-component-types';
 import { BehaviorSubject, merge, Observable, Subject, Subscription } from 'rxjs';
 import { map, shareReplay } from 'rxjs/operators';
+import { FormatConversationNotificationTag } from './os-notification-adapters';
 import { OSNotificationService } from './os-notification.service';
 
 /**
@@ -415,10 +416,13 @@ export class MJNotificationService {
       ? candidateDeepLink
       : undefined;
 
+    const resourceType = this.readStringField(resourceConfig, 'type')?.toLowerCase() ?? '';
     const id = notificationId ?? `push-${Date.now()}`;
-    const tag = notificationId
-      ? `notification:${NormalizeUUID(notificationId)}`
-      : (conversationId ? `conversation:${NormalizeUUID(conversationId)}` : id);
+    const tag = conversationId && resourceType !== 'userroutine'
+      ? FormatConversationNotificationTag(conversationId)
+      : (notificationId
+        ? `notification:${NormalizeUUID(notificationId)}`
+        : (conversationId ? FormatConversationNotificationTag(conversationId) : id));
 
     return {
       Id: id,

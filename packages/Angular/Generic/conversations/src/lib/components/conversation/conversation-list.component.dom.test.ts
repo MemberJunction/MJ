@@ -3,6 +3,7 @@ import { Component, Input, Output, EventEmitter } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MJDialogService } from '@memberjunction/ng-ui-components';
+import { FormatConversationNotificationTag, OSNotificationService } from '@memberjunction/ng-notifications';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJConversationEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
@@ -286,5 +287,32 @@ describe('ConversationListComponent (DOM) — section header style isolation', (
     expect(titleStyles.color).not.toBe('rgb(30, 41, 59)');
     expect(chevronStyles.fontSize).toBe('10px');
     expect(chevronStyles.color).not.toBe('rgb(0, 118, 182)');
+  });
+
+  it('dismisses conversation OS notifications using the normalized conversation tag on SelectConversation', () => {
+    const dismissSpy = vi.fn().mockResolvedValue(undefined);
+    const upperConvId = '33333333-3333-4333-8333-333333333333'.toUpperCase();
+    const targetConv = conv(upperConvId, 'Upper UUID Conversation');
+
+    const f = renderComponentFixture(ConversationListComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
+      providers: [
+        { provide: DialogService, useValue: {} },
+        { provide: ActiveTasksService, useValue: {} },
+        { provide: MJDialogService, useValue: {} },
+        { provide: OSNotificationService, useValue: { Dismiss: dismissSpy } },
+      ],
+      inputs: { environmentId: 'env1', currentUser },
+      setup: (c) => {
+        c.pinnedConversations = [];
+        c.ungroupedConversations = [targetConv];
+        c.unpinnedConversations = [targetConv];
+      },
+    });
+
+    f.componentInstance.SelectConversation(targetConv);
+    expect(dismissSpy).toHaveBeenCalledWith(FormatConversationNotificationTag(upperConvId));
+    expect(dismissSpy).toHaveBeenCalledWith('conversation:33333333-3333-4333-8333-333333333333');
   });
 });

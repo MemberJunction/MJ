@@ -17,6 +17,7 @@ import type {
     OSNotificationPermission,
 } from '@memberjunction/interactive-component-types';
 import { MJNotificationService } from '../lib/notifications.service';
+import { FormatConversationNotificationTag } from '../lib/os-notification-adapters';
 import { OS_NOTIFICATION_HOST_ADAPTER, OSNotificationService } from '../lib/os-notification.service';
 
 interface FakeAdapterHarness {
@@ -393,6 +394,9 @@ describe('OSNotificationService', () => {
         expect(harness.shownPayloads).toHaveLength(1);
         expect(harness.shownPayloads[0].Title).toBe('Background Alert');
         expect(harness.shownPayloads[0].Body).toBe('Alex Rivera mentioned you');
+        expect(harness.shownPayloads[0].Tag).toBe(
+            FormatConversationNotificationTag('33333333-3333-4333-8333-333333333333')
+        );
         expect(harness.shownPayloads[0].Data).toMatchObject({
             notificationId: '22222222-2222-4222-8222-222222222222',
             conversationId: '33333333-3333-4333-8333-333333333333',
@@ -400,6 +404,69 @@ describe('OSNotificationService', () => {
 
         // Cleanup pending Subject if any
         new Subject<void>().complete();
+        service.ngOnDestroy();
+    });
+
+    it('unsubscribes and recreates PushSubscription when the VAPID applicationServerKey rotates', async () => {
+        const harness = createFakeAdapter('granted');
+        const env = createDocumentWithFocus(false, true);
+
+        const oldKeyBytes = new Uint8Array([1, 2, 3, 4]).buffer;
+        const unsubscribeSpy = vi.fn().mockResolvedValue(true);
+        const staleSubscription = {
+            endpoint: 'https://push.example.test/sub/stale',
+            options: { applicationServerKey: oldKeyBytes },
+            unsubscribe: unsubscribeSpy,
+            toJSON: () => ({ endpoint: 'https://push.example.test/sub/stale' }),
+        };
+        const freshSubscription = {
+            endpoint: 'https://push.example.test/sub/fresh',
+            toJSON: () => ({
+                endpoint: 'https://push.example.test/sub/fresh',
+                keys: { p256dh: 'fresh-p256', auth: 'fresh-auth' },
+            }),
+        };
+        const subscribeSpy = vi.fn().mockResolvedValue(freshSubscription);
+
+        Object.defineProperty(env.doc.defaultView!, 'navigator', {
+            value: {
+                serviceWorker: {
+                    getRegistration: vi.fn().mockResolvedValue({
+                        pushManager: {
+                            getSubscription: vi.fn().mockResolvedValue(staleSubscription),
+                            subscribe: subscribeSpy,
+                        },
+                    }),
+                },
+            },
+            configurable: true,
+        });
+
+        const fakeDeviceRecord: Record<string, unknown> = {
+            ID: 'device-row-2',
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const fakeProvider = {
+            CurrentUser: { ID: 'user-222' },
+            GetEntityObject: vi.fn().mockResolvedValue(fakeDeviceRecord),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as RunView);
+
+        const { service } = createService(harness, env.doc);
+        const newVapidKey = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U';
+        const result = await service.SubscribeWebPush(newVapidKey, { Provider: fakeProvider });
+
+        expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+        expect(subscribeSpy).toHaveBeenCalledTimes(1);
+        expect(result).toEqual({
+            Success: true,
+            Endpoint: 'https://push.example.test/sub/fresh',
+            DeviceId: 'device-row-2',
+        });
+
         service.ngOnDestroy();
     });
 });

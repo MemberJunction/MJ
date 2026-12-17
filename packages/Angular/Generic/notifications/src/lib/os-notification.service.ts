@@ -328,10 +328,15 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
                 return { Success: false, ErrorMessage: 'No active Service Worker with PushManager found.' };
             }
 
-            const existing = await registration.pushManager.getSubscription();
+            const expectedKeyBytes = decodeBase64UrlToUint8Array(trimmedKey);
+            let existing = await registration.pushManager.getSubscription();
+            if (existing && !isMatchingApplicationServerKey(existing.options?.applicationServerKey, expectedKeyBytes)) {
+                await existing.unsubscribe();
+                existing = null;
+            }
             const subscription = existing ?? await registration.pushManager.subscribe({
                 userVisibleOnly: true,
-                applicationServerKey: decodeBase64UrlToUint8Array(trimmedKey),
+                applicationServerKey: expectedKeyBytes,
             });
 
             return await this.saveWebPushSubscription(subscription, options);
@@ -493,6 +498,32 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
             this.cleanupDomListeners.push(() => doc.removeEventListener('visibilitychange', onRefresh));
         }
     }
+}
+
+function isMatchingApplicationServerKey(
+    existingKey: ArrayBuffer | ArrayBufferView | null | undefined,
+    expectedBytes: Uint8Array
+): boolean {
+    if (!existingKey) {
+        return true;
+    }
+    const existingBytes = existingKey instanceof ArrayBuffer
+        ? new Uint8Array(existingKey)
+        : ArrayBuffer.isView(existingKey)
+            ? new Uint8Array(existingKey.buffer, existingKey.byteOffset, existingKey.byteLength)
+            : null;
+    if (!existingBytes) {
+        return true;
+    }
+    if (existingBytes.length !== expectedBytes.length) {
+        return false;
+    }
+    for (let i = 0; i < expectedBytes.length; i++) {
+        if (existingBytes[i] !== expectedBytes[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function decodeBase64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {

@@ -151,7 +151,7 @@ describe('Web Push Service Worker Handlers', () => {
     });
 
     describe('HandleServiceWorkerNotificationClickEvent', () => {
-        it('closes notification, focuses existing same-origin client, posts click message, and navigates', async () => {
+        it('closes notification, focuses existing same-origin SPA client, and posts click message without hard-navigating', async () => {
             const focus = vi.fn().mockResolvedValue(undefined);
             const navigate = vi.fn().mockResolvedValue(undefined);
             const postMessage = vi.fn();
@@ -202,8 +202,61 @@ describe('Web Push Service Worker Handlers', () => {
                     deepLink: { Route: '/app/chat/conv-55?msg=9' },
                 })
             );
-            expect(navigate).toHaveBeenCalledWith('/app/chat/conv-55?msg=9');
+            expect(navigate).not.toHaveBeenCalled();
             expect(openWindow).not.toHaveBeenCalled();
+        });
+
+        it('does not hard-navigate an open SPA client to "/" when clicking an mj:// deep-link notification', async () => {
+            const navigate = vi.fn().mockResolvedValue(undefined);
+            const postMessage = vi.fn();
+            const existingClient: MJWindowClientLike = {
+                url: 'https://portal.northstar-demo.example/app/home',
+                focused: false,
+                focus: vi.fn().mockResolvedValue(undefined),
+                navigate,
+                postMessage,
+            };
+            const { scope } = createMockScope([existingClient]);
+            await HandleServiceWorkerNotificationClickEvent(scope, {
+                notification: {
+                    close: vi.fn(),
+                    data: { NotificationId: 'n-88', DeepLink: { Url: 'mj://chat/conv-88' } },
+                },
+                waitUntil: vi.fn(),
+            });
+            expect(postMessage).toHaveBeenCalledTimes(1);
+            expect(navigate).not.toHaveBeenCalled();
+        });
+
+        it('uses navigate() fallback only when client lacks postMessage and URL resolves to a safe same-origin path', async () => {
+            const navigate = vi.fn().mockResolvedValue(undefined);
+            const legacyClient: MJWindowClientLike = {
+                url: 'https://portal.northstar-demo.example/app/home',
+                focused: true,
+                focus: vi.fn().mockResolvedValue(undefined),
+                navigate,
+            };
+            const { scope } = createMockScope([legacyClient]);
+
+            // Rejected non-HTTP scheme (mj://) must NOT navigate legacy client to "/"
+            await HandleServiceWorkerNotificationClickEvent(scope, {
+                notification: {
+                    close: vi.fn(),
+                    data: { NotificationId: 'n-mj', DeepLink: { Url: 'mj://chat/conv-88' } },
+                },
+                waitUntil: vi.fn(),
+            });
+            expect(navigate).not.toHaveBeenCalled();
+
+            // Safe relative path navigates when postMessage is unavailable
+            await HandleServiceWorkerNotificationClickEvent(scope, {
+                notification: {
+                    close: vi.fn(),
+                    data: { NotificationId: 'n-rel', DeepLink: { Route: '/app/chat/conv-55' } },
+                },
+                waitUntil: vi.fn(),
+            });
+            expect(navigate).toHaveBeenCalledWith('/app/chat/conv-55');
         });
 
         it('opens a new window at validated target URL when no same-origin client window is open', async () => {

@@ -13,7 +13,7 @@ import {
 import { MJDialogService } from '@memberjunction/ng-ui-components';
 import { DialogService } from '../../services/dialog.service';
 import { ConfirmInheritFolderAccess, ConfirmMoveIntoFolder } from '../../utils/folder-move';
-import { OSNotificationService } from '@memberjunction/ng-notifications';
+import { FormatConversationNotificationTag, OSNotificationService } from '@memberjunction/ng-notifications';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -2800,7 +2800,7 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   SelectConversation(conversation: MJConversationEntity): void {
     this.ConversationSelected.emit(conversation.ID);
     // Dismiss any OS notification associated with this conversation when opened
-    void this.osNotificationService?.Dismiss(conversation.ID);
+    void this.osNotificationService?.Dismiss(FormatConversationNotificationTag(conversation.ID));
   }
 
   async CreateNewConversation(): Promise<void> {

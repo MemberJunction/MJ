@@ -164,15 +164,22 @@ export function ResolveSafeServiceWorkerTargetUrl(
     rawUrl: string | undefined,
     origin: string | undefined
 ): string {
+    return resolveSafeHttpTargetUrlOrNull(rawUrl, origin) ?? DEFAULT_TARGET_PATH;
+}
+
+function resolveSafeHttpTargetUrlOrNull(
+    rawUrl: string | undefined,
+    origin: string | undefined
+): string | null {
     if (!rawUrl || typeof rawUrl !== 'string') {
-        return DEFAULT_TARGET_PATH;
+        return null;
     }
     const trimmed = rawUrl.trim();
     if (!trimmed || ASCII_CONTROL_PATTERN.test(trimmed)) {
-        return DEFAULT_TARGET_PATH;
+        return null;
     }
     if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.startsWith('\\')) {
-        return DEFAULT_TARGET_PATH;
+        return null;
     }
     if (trimmed.startsWith('/')) {
         return trimmed;
@@ -181,7 +188,7 @@ export function ResolveSafeServiceWorkerTargetUrl(
         return `/${trimmed}`;
     }
     if (!origin) {
-        return DEFAULT_TARGET_PATH;
+        return null;
     }
     try {
         const resolved = new URL(trimmed);
@@ -189,9 +196,9 @@ export function ResolveSafeServiceWorkerTargetUrl(
             return `${resolved.pathname}${resolved.search}${resolved.hash}`;
         }
     } catch {
-        return DEFAULT_TARGET_PATH;
+        return null;
     }
-    return DEFAULT_TARGET_PATH;
+    return null;
 }
 
 /**
@@ -256,26 +263,31 @@ export async function HandleServiceWorkerNotificationClickEvent(
     const rawTargetUrl = resolvedDeepLink?.Url
         ?? resolvedDeepLink?.Route
         ?? readString(rawData, 'Url', 'url');
-    const targetUrl = ResolveSafeServiceWorkerTargetUrl(rawTargetUrl, origin);
+    const safeNavTarget = resolveSafeHttpTargetUrlOrNull(rawTargetUrl, origin);
+    const targetUrl = safeNavTarget ?? DEFAULT_TARGET_PATH;
 
     const clients = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const sameOriginClient = selectBestWindowClient(clients, origin);
 
     if (sameOriginClient) {
         await sameOriginClient.focus();
-        const clickMessage: JsonObject = {
-            type: 'mj:os-notification-click',
-            ...(readString(rawData, 'NotificationId') ? { notificationId: readString(rawData, 'NotificationId')! } : {}),
-            ...(actionId ? { actionId } : {}),
-            ...(resolvedDeepLink ? { deepLink: serializeDeepLinkToJson(resolvedDeepLink) } : {}),
-            ...(rawData && IsJsonObject(rawData['Payload']) ? { payload: rawData['Payload'] } : {}),
-        };
-        sameOriginClient.postMessage?.(clickMessage);
+        if (typeof sameOriginClient.postMessage === 'function') {
+            const notificationId = readString(rawData, 'NotificationId');
+            const clickMessage: JsonObject = {
+                type: 'mj:os-notification-click',
+                ...(notificationId ? { notificationId } : {}),
+                ...(actionId ? { actionId } : {}),
+                ...(resolvedDeepLink ? { deepLink: serializeDeepLinkToJson(resolvedDeepLink) } : {}),
+                ...(rawData && IsJsonObject(rawData['Payload']) ? { payload: rawData['Payload'] } : {}),
+            };
+            sameOriginClient.postMessage(clickMessage);
+            return true;
+        }
 
-        if (rawTargetUrl && typeof sameOriginClient.navigate === 'function') {
-            const fullTarget = origin ? `${origin}${targetUrl}` : targetUrl;
+        if (safeNavTarget && typeof sameOriginClient.navigate === 'function') {
+            const fullTarget = origin ? `${origin}${safeNavTarget}` : safeNavTarget;
             if (sameOriginClient.url !== fullTarget) {
-                await sameOriginClient.navigate(targetUrl);
+                await sameOriginClient.navigate(safeNavTarget);
             }
         }
         return true;

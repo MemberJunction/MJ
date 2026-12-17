@@ -368,7 +368,8 @@ export async function HandlePushNotificationToastClick(
  * 1. Structured push metadata in `DeepLink.Config` / `Payload.Data` via {@link HandlePushNotificationToastClick}.
  * 2. Direct entity record (`DeepLink.EntityName` + `DeepLink.ResourceRecordId`).
  * 3. Resource type + record (`DeepLink.ResourceTypeId` + `DeepLink.ResourceRecordId`).
- * 4. Structured `mj://` deep-link URL (`mj://chat/:id`, `mj://dashboard/:id`, `mj://record/:entity/:id`).
+ * 4. Structured URL (`DeepLink.Url`: `mj://...`, relative path, or same-origin HTTP(S) URL).
+ * 5. In-app route (`DeepLink.Route`: `/chat?...`, `/app/...`, `/resource/...`, etc.).
  */
 export async function NavigateToOSNotificationDeepLink(
   event: OSNotificationClickEvent,
@@ -396,8 +397,12 @@ export async function NavigateToOSNotificationDeepLink(
     return openResourceByDeepLink(deepLink, deps);
   }
 
-  if (deepLink.Url) {
-    return openStructuredUrlDeepLink(deepLink.Url, deps);
+  if (deepLink.Url && await openStructuredUrlDeepLink(deepLink.Url, deps)) {
+    return true;
+  }
+
+  if (deepLink.Route) {
+    return openRelativeRouteDeepLink(deepLink.Route, deps);
   }
 
   return false;
@@ -468,14 +473,85 @@ function openResourceByDeepLink(
   return false;
 }
 
+const DEEP_LINK_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+const DEEP_LINK_SCHEME_PATTERN = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+
+function hasUnsafeDeepLinkText(trimmed: string): boolean {
+  return (
+    !trimmed ||
+    DEEP_LINK_CONTROL_CHAR_PATTERN.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    /%2e/i.test(trimmed)
+  );
+}
+
+function decodeSafePathSegments(pathname: string): string[] | null {
+  const segments: string[] = [];
+  for (const raw of pathname.split('/')) {
+    if (!raw) {
+      continue;
+    }
+    try {
+      const decoded = decodeURIComponent(raw).trim();
+      if (!decoded || decoded.includes('..') || decoded.includes('\0')) {
+        return null;
+      }
+      segments.push(decoded);
+    } catch {
+      return null;
+    }
+  }
+  return segments;
+}
+
 async function openStructuredUrlDeepLink(
   rawUrl: string,
   deps: NotificationNavigationDeps
 ): Promise<boolean> {
   const trimmed = rawUrl.trim();
-  if (!trimmed.toLowerCase().startsWith('mj://')) {
+  if (hasUnsafeDeepLinkText(trimmed)) {
     return false;
   }
+  if (trimmed.toLowerCase().startsWith('mj://')) {
+    return openMjSchemeDeepLink(trimmed, deps);
+  }
+  if (trimmed.startsWith('/') || !DEEP_LINK_SCHEME_PATTERN.test(trimmed)) {
+    return openRelativeRouteDeepLink(trimmed, deps);
+  }
+  if (/^https?:\/\/\S/i.test(trimmed)) {
+    return openSameOriginHttpDeepLink(trimmed, deps);
+  }
+  return false;
+}
+
+async function openSameOriginHttpDeepLink(
+  trimmed: string,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const currentOrigin = typeof globalThis.location?.origin === 'string'
+    ? globalThis.location.origin
+    : '';
+  if (!currentOrigin) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === currentOrigin) {
+      return openRelativeRouteDeepLink(`${parsed.pathname}${parsed.search}`, deps);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function openMjSchemeDeepLink(
+  trimmed: string,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -483,41 +559,217 @@ async function openStructuredUrlDeepLink(
     return false;
   }
   const kind = parsed.hostname.toLowerCase();
-  const segments = parsed.pathname
-    .split('/')
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment).trim();
-      } catch {
-        return '';
-      }
-    })
-    .filter((segment) => segment.length > 0 && !segment.includes('..'));
-
-  if (kind === 'chat' && segments.length === 1) {
-    const chatApp = deps.AppManager.GetAppByName('Chat');
-    if (!chatApp) {
-      return false;
-    }
-    await deps.NavigationService.OpenNavItemByName(
-      'Conversations',
-      { conversationId: segments[0] },
-      chatApp.ID,
-      { queryParams: { conversationId: segments[0] } }
-    );
-    return true;
+  const segments = decodeSafePathSegments(parsed.pathname);
+  if (!segments) {
+    return false;
   }
 
+  if (kind === 'chat' && segments.length === 1) {
+    return openChatConversation(segments[0], parsed.searchParams, deps);
+  }
   if (kind === 'dashboard' && segments.length === 1) {
     deps.NavigationService.OpenDashboard(segments[0], 'Dashboard');
     return true;
   }
-
   if (kind === 'record' && segments.length === 2) {
     return openEntityRecordByDeepLink(segments[0], segments[1], deps);
   }
-
+  if (kind === 'approval' && segments.length === 1) {
+    return openApprovalRequest(segments[0], deps);
+  }
   return false;
+}
+
+async function openRelativeRouteDeepLink(
+  rawRoute: string,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const trimmed = rawRoute.trim();
+  if (hasUnsafeDeepLinkText(trimmed) || DEEP_LINK_SCHEME_PATTERN.test(trimmed)) {
+    return false;
+  }
+  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized, 'https://mj-local.invalid');
+  } catch {
+    return false;
+  }
+  const segments = decodeSafePathSegments(parsed.pathname);
+  if (!segments || segments.length === 0) {
+    return false;
+  }
+
+  const head = segments[0].toLowerCase();
+  if (head === 'chat' || head === 'conversations') {
+    return openChatRouteSegments(segments.slice(1), parsed.searchParams, deps);
+  }
+  if (head === 'resource') {
+    return openResourceRouteSegments(segments.slice(1), parsed.searchParams, deps);
+  }
+  if (head === 'app') {
+    return openAppRouteSegments(segments.slice(1), parsed.searchParams, deps);
+  }
+  return openDomainShorthandRoute(segments, parsed.searchParams, deps);
+}
+
+async function openAppRouteSegments(
+  segments: string[],
+  searchParams: URLSearchParams,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  if (segments.length === 0) {
+    return false;
+  }
+  const section = segments[0].toLowerCase();
+  if (section === 'chat' || section === 'conversations') {
+    return openChatRouteSegments(segments.slice(1), searchParams, deps);
+  }
+  if (await openDomainShorthandRoute(segments, searchParams, deps)) {
+    return true;
+  }
+  const app = deps.AppManager.GetAppByPath?.(segments[0]) ?? deps.AppManager.GetAppByName(segments[0]);
+  if (!app || segments.length < 2) {
+    return false;
+  }
+  const queryParams = readSearchParamsRecord(searchParams);
+  const options = Object.keys(queryParams).length > 0 ? { queryParams } : undefined;
+  await deps.NavigationService.OpenNavItemByName(segments[1], queryParams, app.ID, options);
+  return true;
+}
+
+async function openDomainShorthandRoute(
+  segments: string[],
+  searchParams: URLSearchParams,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const section = segments[0].toLowerCase();
+  if ((section === 'dashboard' || section === 'dashboards') && segments.length === 2) {
+    deps.NavigationService.OpenDashboard(segments[1], 'Dashboard');
+    return true;
+  }
+  if ((section === 'view' || section === 'views' || section === 'user-view' || section === 'user-views') && segments.length === 2) {
+    deps.NavigationService.OpenView(segments[1], 'View');
+    return true;
+  }
+  if ((section === 'routine' || section === 'routines') && segments.length === 2) {
+    return openRoutineById(segments[1], deps);
+  }
+  if ((section === 'approval' || section === 'approvals') && segments.length === 2) {
+    return openApprovalRequest(segments[1], deps);
+  }
+  if ((section === 'record' || section === 'records') && segments.length === 3) {
+    return openEntityRecordByDeepLink(segments[1], segments[2], deps);
+  }
+  if ((section === 'record' || section === 'records') && segments.length === 2) {
+    const entityName = searchParams.get('Entity') ?? searchParams.get('entity');
+    if (entityName) {
+      return openEntityRecordByDeepLink(entityName, segments[1], deps);
+    }
+  }
+  return false;
+}
+
+async function openResourceRouteSegments(
+  segments: string[],
+  searchParams: URLSearchParams,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  if (segments.length < 2) {
+    return false;
+  }
+  const routeSegment = segments[0].toLowerCase();
+  const recordId = segments[1];
+  if (routeSegment === 'record' || routeSegment === 'records') {
+    const entityName = searchParams.get('Entity') ?? searchParams.get('entity');
+    return entityName ? openEntityRecordByDeepLink(entityName, recordId, deps) : false;
+  }
+  if (routeSegment === 'dashboard' || routeSegment === 'dashboards') {
+    deps.NavigationService.OpenDashboard(recordId, 'Dashboard');
+    return true;
+  }
+  if (routeSegment === 'view' || routeSegment === 'views' || routeSegment === 'user-view' || routeSegment === 'user-views') {
+    deps.NavigationService.OpenView(recordId, 'View');
+    return true;
+  }
+  if ((routeSegment === 'query' || routeSegment === 'queries') && typeof deps.NavigationService.OpenQuery === 'function') {
+    deps.NavigationService.OpenQuery(recordId, 'Query');
+    return true;
+  }
+  if ((routeSegment === 'artifact' || routeSegment === 'artifacts') && typeof deps.NavigationService.OpenArtifact === 'function') {
+    deps.NavigationService.OpenArtifact(recordId);
+    return true;
+  }
+  return false;
+}
+
+async function openChatRouteSegments(
+  rest: string[],
+  searchParams: URLSearchParams,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const queryConversationId = searchParams.get('conversationId')?.trim() ?? '';
+  const pathConversationId = rest.length === 1 && rest[0].toLowerCase() !== 'conversations'
+    ? rest[0]
+    : '';
+  const conversationId = queryConversationId || pathConversationId;
+  if (!conversationId) {
+    return false;
+  }
+  return openChatConversation(conversationId, searchParams, deps);
+}
+
+async function openChatConversation(
+  conversationId: string,
+  searchParams: URLSearchParams,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const chatApp = deps.AppManager.GetAppByName('Chat') ?? deps.AppManager.GetAppByPath?.('chat');
+  if (!chatApp) {
+    return false;
+  }
+  const navConfig: Record<string, string> = { conversationId };
+  for (const param of ['messageId', 'artifactId', 'versionNumber', 'taskId']) {
+    const value = searchParams.get(param)?.trim();
+    if (value) {
+      navConfig[param] = value;
+    }
+  }
+  await deps.NavigationService.OpenNavItemByName('Conversations', navConfig, chatApp.ID, {
+    queryParams: { ...navConfig },
+  });
+  return true;
+}
+
+async function openRoutineById(routineId: string, deps: NotificationNavigationDeps): Promise<boolean> {
+  const routinesApp = deps.AppManager.GetAppByName('Routines') ?? deps.AppManager.GetAppByPath?.('routines');
+  if (!routinesApp) {
+    return false;
+  }
+  await deps.NavigationService.OpenNavItemByName('My Routines', { routine: routineId }, routinesApp.ID);
+  return true;
+}
+
+async function openApprovalRequest(requestId: string, deps: NotificationNavigationDeps): Promise<boolean> {
+  const aiApp = deps.AppManager.GetAppByName('AI') ?? deps.AppManager.GetAppByPath?.('ai');
+  if (aiApp) {
+    await deps.NavigationService.OpenNavItemByName('Agent Requests', { requestId }, aiApp.ID);
+    return true;
+  }
+  const chatApp = deps.AppManager.GetAppByName('Chat') ?? deps.AppManager.GetAppByPath?.('chat');
+  if (chatApp) {
+    await deps.NavigationService.OpenNavItemByName('Conversations', { requestId }, chatApp.ID);
+    return true;
+  }
+  return false;
+}
+
+function readSearchParamsRecord(searchParams: URLSearchParams): Record<string, string> {
+  const result: Record<string, string> = {};
+  searchParams.forEach((value, key) => {
+    result[key] = value;
+  });
+  return result;
 }
 
 function navigateToMeetRoom(notification: MJUserNotificationEntity, deps: NotificationNavigationDeps): boolean {

@@ -318,4 +318,120 @@ describe('notification-action.helpers', () => {
     );
     expect(unsafeHandled).toBe(false);
   });
+
+  it('routes DeepLink.Route chat paths through NavigationService', async () => {
+    const openNavItemByName = vi.fn().mockResolvedValue(undefined);
+    const handled = await NavigateToOSNotificationDeepLink(
+      {
+        Payload: { Id: 'os-route', Title: 'Reply', Body: 'Done' },
+        DeepLink: { Route: '/chat?conversationId=conv-99' },
+      },
+      {
+        SharedService: { ResourceTypeByID: vi.fn() } as unknown as SharedService,
+        NavigationService: { OpenNavItemByName: openNavItemByName } as unknown as NavigationService,
+        AppManager: { GetAppByName: (n: string) => (n === 'Chat' ? { ID: 'chat-1' } : null) } as unknown as ApplicationManager,
+      }
+    );
+    expect(handled).toBe(true);
+    expect(openNavItemByName).toHaveBeenCalledWith(
+      'Conversations',
+      { conversationId: 'conv-99' },
+      'chat-1',
+      { queryParams: { conversationId: 'conv-99' } }
+    );
+  });
+
+  it('routes DeepLink.Route and relative DeepLink.Url across /app/*, /resource/*, and rejects cross-origin URLs', async () => {
+    const openEntityRecord = vi.fn();
+    const openDashboard = vi.fn();
+    const openView = vi.fn();
+    const openNavItemByName = vi.fn().mockResolvedValue(undefined);
+    const entityInfo = new EntityInfo({
+      Name: 'Accounts',
+      Status: 'Active',
+      Fields: [{ Name: 'AccountKey', Type: 'uniqueidentifier', IsPrimaryKey: true, Status: 'Active' }],
+    });
+    const deps = {
+      SharedService: { ResourceTypeByID: vi.fn() } as unknown as SharedService,
+      NavigationService: {
+        OpenEntityRecord: openEntityRecord,
+        OpenDashboard: openDashboard,
+        OpenView: openView,
+        OpenNavItemByName: openNavItemByName,
+      } as unknown as NavigationService,
+      AppManager: {
+        GetAppByName: (name: string) => {
+          if (name === 'Chat') return { ID: 'chat-app-1' };
+          if (name === 'Routines') return { ID: 'routines-app-1' };
+          if (name === 'AI') return { ID: 'ai-app-1' };
+          return null;
+        },
+        GetAppByPath: () => null,
+        GetActiveApp: () => null,
+      } as unknown as ApplicationManager,
+      Provider: {
+        EntityByName: (name: string) => (name === 'Accounts' ? entityInfo : undefined),
+      } as unknown as IMetadataProvider,
+    };
+
+    // Route: /app/chat/:id
+    expect(
+      await NavigateToOSNotificationDeepLink(
+        { Payload: { Id: 'r-1', Title: 'T', Body: 'B' }, DeepLink: { Route: '/app/chat/conv-9' } },
+        deps
+      )
+    ).toBe(true);
+    expect(openNavItemByName).toHaveBeenLastCalledWith(
+      'Conversations',
+      { conversationId: 'conv-9' },
+      'chat-app-1',
+      { queryParams: { conversationId: 'conv-9' } }
+    );
+
+    // Relative Url: /app/routines/:id
+    expect(
+      await NavigateToOSNotificationDeepLink(
+        { Payload: { Id: 'r-2', Title: 'T', Body: 'B' }, DeepLink: { Url: '/app/routines/rtn-42' } },
+        deps
+      )
+    ).toBe(true);
+    expect(openNavItemByName).toHaveBeenLastCalledWith('My Routines', { routine: 'rtn-42' }, 'routines-app-1');
+
+    // Route: /resource/records/:id?Entity=Accounts
+    expect(
+      await NavigateToOSNotificationDeepLink(
+        { Payload: { Id: 'r-3', Title: 'T', Body: 'B' }, DeepLink: { Route: '/resource/records/acc-5?Entity=Accounts' } },
+        deps
+      )
+    ).toBe(true);
+    expect(openEntityRecord).toHaveBeenCalledWith(
+      'Accounts',
+      expect.objectContaining({ KeyValuePairs: [{ FieldName: 'AccountKey', Value: 'acc-5' }] })
+    );
+
+    // Route: /app/dashboards/:id and mj://approval/:id
+    expect(
+      await NavigateToOSNotificationDeepLink(
+        { Payload: { Id: 'r-4', Title: 'T', Body: 'B' }, DeepLink: { Route: '/app/dashboards/dash-8' } },
+        deps
+      )
+    ).toBe(true);
+    expect(openDashboard).toHaveBeenCalledWith('dash-8', 'Dashboard');
+
+    expect(
+      await NavigateToOSNotificationDeepLink(
+        { Payload: { Id: 'r-5', Title: 'T', Body: 'B' }, DeepLink: { Url: 'mj://approval/req-7' } },
+        deps
+      )
+    ).toBe(true);
+    expect(openNavItemByName).toHaveBeenLastCalledWith('Agent Requests', { requestId: 'req-7' }, 'ai-app-1');
+
+    // Cross-origin HTTP URL rejected fail-closed
+    expect(
+      await NavigateToOSNotificationDeepLink(
+        { Payload: { Id: 'r-6', Title: 'T', Body: 'B' }, DeepLink: { Url: 'https://evil.example/app/chat/conv-9' } },
+        deps
+      )
+    ).toBe(false);
+  });
 });
