@@ -237,8 +237,12 @@ describe('Metro stub & barrel top-level import safety guard', () => {
             expect(workflow).toContain(requiredPath);
         }
 
-        // Turbo cache write secrets must NOT be exposed at job-level env
-        expect(workflow).not.toMatch(/^\s{4}env:\n(?:\s{6}[^\n]+\n)*\s{6}TURBO_TOKEN:/m);
+        // Turbo cache write secrets are required at job-level env by turbo-remote-cache-coverage,
+        // so ensure every TURBO_TOKEN reference is strictly gated off on pull_request events.
+        const tokenLines = workflow.split('\n').filter((line) => /^\s*TURBO_TOKEN:/.test(line));
+        for (const line of tokenLines) {
+            expect(line).toMatch(/github\.event_name\s*!=\s*'pull_request'/);
+        }
 
         // Maestro installation must pin version + verify SHA-256 instead of curl | bash
         expect(workflow).not.toMatch(/curl[^\n]*\|\s*bash/);
