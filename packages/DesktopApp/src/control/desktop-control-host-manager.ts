@@ -452,6 +452,10 @@ export class DesktopControlHostManager {
         reason: ControlLeaseTransitionReason = 'user-stop'
     ): Promise<DesktopControlStateSnapshot> {
         const revoked = this.leaseManager.RevokeLease(reason);
+        if (reason === 'session-ended') {
+            this.screenShareActive = false;
+            this.sharedDisplayBounds = null;
+        }
         this.stopActiveSafetyGuards();
         await this.syncOverlayWindows();
         if (revoked) {
@@ -925,7 +929,7 @@ export class DesktopControlHostManager {
             borderWin.Show();
         }
 
-        if (snapshot.ActiveLease) {
+        if (snapshot.ActiveLease && snapshot.OverlayState !== 'off') {
             const hudWin = await this.ensureControlHudWindow();
             hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
             hudWin.Show();

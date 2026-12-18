@@ -356,6 +356,8 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     const sessionId = active ? this.session.CurrentAgentSessionId : null;
     if (this.wasActive && (!active || (this.lastSessionId && sessionId !== this.lastSessionId))) {
+      this.screenShareActive = false;
+      void bridge.SetScreenShareState(false).catch(() => {});
       void bridge.Stop('session-ended').catch(() => {});
     }
     if (screenOn !== this.screenShareActive) {
@@ -511,6 +513,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
           StepsExecuted: goalResult.StepsExecuted,
           ModelName: goalResult.ModelName,
           Summary: goalResult.Summary,
+          ...(!goalResult.Success ? { ErrorMessage: goalResult.Summary } : {}),
           ...(goalResult.LastActiveWindow ? { LastActiveWindow: goalResult.LastActiveWindow } : {}),
           Steps: goalResult.Steps,
         };

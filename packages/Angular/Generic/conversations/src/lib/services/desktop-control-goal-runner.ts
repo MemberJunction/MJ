@@ -11,7 +11,7 @@
  */
 
 const DEFAULT_PLANNER_MODELS: readonly string[] = ['Gemini 4 Hydrogen'];
-const DEFAULT_MAX_STEPS = 12; // Bounded autonomous step budget per voice-delegated goal
+const DEFAULT_MAX_STEPS = 8; // Bounded autonomous step budget per voice-delegated goal for responsive voice turn-around
 const HARD_MAX_STEPS = 25; // Upper safety cap on steps per single run_goal call
 const MAX_HISTORY_ITEMS = 8; // Keep prompt compact with most recent executed steps
 const MAX_SCREENSHOT_DIMENSION = 1280; // Logical width/height cap for fast, cheap vision inference
@@ -267,6 +267,7 @@ export async function RunDesktopControlGoal(
     const outcome = await options.Bridge.ExecuteAction(payload);
     const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
     const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
+    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${action.action} (${detail}): ${action.summary}`);
     history.push(`Step ${step}: ${action.action} (${detail}) — ${action.summary}`);
     if (!ok && (outcome['ErrorCode'] === 'lease_paused' || outcome['ErrorCode'] === 'mouse_takeover_paused')) {
       return {
