@@ -43,6 +43,19 @@ describe('FindUnmarkedBases', () => {
     expect(unmarkedIn({ 'a.ts': BASE, 'b.ts': `factory.${method}(BaseJob, key);` })).toEqual(['BaseJob']);
   });
 
+  it.each([
+    ['@RegisterClass(BaseJob, "Nightly")\nexport class Nightly extends BaseJob { Execute() {} }'],
+    ['MJGlobal.Instance.ClassFactory.Register(BaseJob, Nightly, "Nightly");'],
+  ])('finds a base only its subclasses name, because the call passes it in a variable: %s', (source) => {
+    expect(unmarkedIn({ 'a.ts': BASE, 'b.ts': source, 'c.ts': 'factory.TryCreateInstance(this.DriverBaseClass, key);' })).toEqual(['BaseJob']);
+  });
+
+  it('finds an abstract class that inherits its abstract member, since the marker is not inherited', () => {
+    const files = (body) => ({ 'a.ts': `@RequiresSubclass()\n${BASE}`, 'b.ts': `export abstract class AppJob extends BaseJob { ${body} }`, 'c.ts': 'f.CreateInstance(AppJob, key);' });
+    expect(unmarkedIn(files(''))).toEqual(['AppJob']);
+    expect(unmarkedIn(files('public Execute(): void {}'))).toEqual([]);
+  });
+
   it('accepts a marked base', () => {
     expect(unmarkedIn({ 'a.ts': `@RequiresSubclass()\n${BASE}`, 'b.ts': CALL })).toEqual([]);
   });
@@ -73,11 +86,17 @@ describe('the command', () => {
   });
 
   it('passes on a base that is in the baseline', () => {
-    expect(run({ 'a.ts': BASE, 'b.ts': CALL }, ['BaseJob']).status).toBe(0);
+    expect(run({ 'a.ts': BASE, 'b.ts': CALL }, ['a.ts#BaseJob']).status).toBe(0);
+  });
+
+  it('does not let a baseline entry excuse a class of the same name in another file', () => {
+    const r = run({ 'a.ts': BASE, 'new/b.ts': BASE, 'c.ts': CALL }, ['a.ts#BaseJob']);
+    expect(r.status).toBe(1);
+    expect(r.output).toContain('new/b.ts:1');
   });
 
   it('fails on a baseline entry that is no longer needed, so the list can only shrink', () => {
-    const r = run({ 'a.ts': `@RequiresSubclass()\n${BASE}`, 'b.ts': CALL }, ['BaseJob']);
+    const r = run({ 'a.ts': `@RequiresSubclass()\n${BASE}`, 'b.ts': CALL }, ['a.ts#BaseJob']);
     expect(r.status).toBe(1);
     expect(r.output).toContain('Remove it');
   });

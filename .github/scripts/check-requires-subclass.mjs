@@ -7,8 +7,11 @@
  * is a hollow object: every `if (!instance)` guard after the call is dead code, and the first call to an
  * abstract member fails as "x is not a function", after the caller has taken locks or written rows.
  *
- * So every abstract class with abstract members that is passed to CreateInstance / TryCreateInstance (or
- * the Async forms) by name must carry one of these decorators:
+ * So every abstract class that leaves abstract members without a body, its own or inherited, and that the
+ * factory knows, must carry one of these decorators. The factory knows a class that is passed by name to
+ * CreateInstance / TryCreateInstance (or the Async forms), or that subclasses are registered against with
+ * @RegisterClass or ClassFactory.Register. The second form matters because a call can hold the base in a
+ * variable. The markers are not inherited, so an abstract subclass needs its own.
  *
  *   @RequiresSubclass()            a missing key is an error: CreateInstance throws and names the key
  *   @OptionalKeyedSpecialization() falling back to the base is intended
@@ -17,7 +20,8 @@
  * mark one of those, check its callers: some rely on getting an object back, and have to move to
  * TryCreateInstance first. A baseline entry that is no longer needed fails the gate, so the list shrinks.
  *
- * Classes are matched by name, because the scan has no type information.
+ * Classes are matched by name, because the scan has no type information. Baseline entries also carry the
+ * file (`path#Class`), so an entry does not excuse a new class of the same name somewhere else.
  *
  * Usage:
  *   node check-requires-subclass.mjs                    # scan packages/
@@ -26,7 +30,7 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
@@ -36,7 +40,12 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', 'generat
 const FACTORY_METHODS = new Set(['CreateInstance', 'CreateInstanceAsync', 'TryCreateInstance', 'TryCreateInstanceAsync']);
 const MARKERS = new Set(['RequiresSubclass', 'OptionalKeyedSpecialization']);
 
+const REGISTER_DECORATORS = new Set(['RegisterClass', 'RegisterClassEx']);
+
 const hasModifier = (node, kind) => (node.modifiers ?? []).some((m) => m.kind === kind);
+
+const memberNames = (node, isAbstract) =>
+  node.members.filter((m) => m.name && hasModifier(m, ts.SyntaxKind.AbstractKeyword) === isAbstract).map((m) => m.name.getText());
 
 /** Name of a decorator: `@Foo()` and `@Foo` both give `Foo`. */
 function decoratorName(decorator) {
@@ -44,9 +53,26 @@ function decoratorName(decorator) {
   return ts.isIdentifier(e) ? e.text : null;
 }
 
+/** The class a call makes known to the factory as a base, or null. `@RegisterClass(Base, key)` is a call too. */
+function factoryBase(call) {
+  const [first] = call.arguments;
+  if (!first || !ts.isIdentifier(first)) return null;
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) return REGISTER_DECORATORS.has(callee.text) ? first.text : null;
+  if (!ts.isPropertyAccessExpression(callee)) return null;
+  const registers = callee.name.text === 'Register' && /ClassFactory$/.test(callee.expression.getText());
+  return registers || FACTORY_METHODS.has(callee.name.text) ? first.text : null;
+}
+
+/** Name of the class a class extends, when it is a plain identifier. */
+function parentName(node) {
+  const parent = node.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+  return parent && ts.isIdentifier(parent) ? parent.text : null;
+}
+
 /**
- * The abstract classes one file declares (`{ name, line, abstractMembers, marked }`) and the class names it
- * passes to a ClassFactory method.
+ * The abstract classes one file declares (`{ name, line, parent, abstractMembers, concreteMembers, marked }`)
+ * and the names of the bases it makes known to the factory.
  */
 export function ScanSource(sourceText, fileName = 'file.ts') {
   const sf = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -57,16 +83,14 @@ export function ScanSource(sourceText, fileName = 'file.ts') {
       classes.push({
         name: node.name.text,
         line: ts.getLineAndCharacterOfPosition(sf, node.name.getStart()).line + 1,
-        abstractMembers: node.members.filter((m) => hasModifier(m, ts.SyntaxKind.AbstractKeyword)).length,
+        parent: parentName(node),
+        abstractMembers: memberNames(node, true),
+        concreteMembers: memberNames(node, false),
         marked: (ts.getDecorators(node) ?? []).some((d) => MARKERS.has(decoratorName(d))),
       });
     }
-    if (
-      ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-      FACTORY_METHODS.has(node.expression.name.text) && node.arguments.length > 0 && ts.isIdentifier(node.arguments[0])
-    ) {
-      resolved.push(node.arguments[0].text);
-    }
+    const base = ts.isCallExpression(node) ? factoryBase(node) : null;
+    if (base) resolved.push(base);
     ts.forEachChild(node, visit);
   };
   visit(sf);
@@ -85,22 +109,37 @@ function sourceFiles(dir, out = []) {
   return out;
 }
 
-/** Every unmarked abstract class under `root` that the factory resolves: `{ name, file, line }`, by name. */
+/** Whether an abstract class leaves a member without a body: one of its own, or one an ancestor declares. */
+function isHollow(cls, byName) {
+  const implemented = new Set();
+  const seen = new Set();
+  for (let c = cls; c && !seen.has(c); c = byName.get(c.parent)) {
+    seen.add(c);
+    if (c.abstractMembers.some((m) => !implemented.has(m))) return true;
+    c.concreteMembers.forEach((m) => implemented.add(m));
+  }
+  return false;
+}
+
+/** Every unmarked hollow class under `root` that the factory knows: `{ key, name, file, line }`, by key. */
 export function FindUnmarkedBases(root) {
-  const candidates = [];
+  const classes = [];
   const resolved = new Set();
   const files = sourceFiles(root);
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
     // Parsing is the slow part, and most files have neither.
-    if (!/\babstract\s+class\b|CreateInstance/.test(text)) continue;
+    if (!/\babstract\s+class\b|CreateInstance|RegisterClass|ClassFactory/.test(text)) continue;
     const scan = ScanSource(text, file);
     scan.resolved.forEach((name) => resolved.add(name));
-    for (const c of scan.classes) {
-      if (c.abstractMembers > 0 && !c.marked) candidates.push({ name: c.name, file: relative(root, file), line: c.line });
-    }
+    const path = relative(root, file).split(sep).join('/');
+    classes.push(...scan.classes.map((c) => ({ ...c, file: path, key: `${path}#${c.name}` })));
   }
-  return { scanned: files.length, unmarked: candidates.filter((c) => resolved.has(c.name)).sort((a, b) => a.name.localeCompare(b.name)) };
+  const byName = new Map(classes.map((c) => [c.name, c]));
+  const unmarked = classes
+    .filter((c) => !c.marked && resolved.has(c.name) && isHollow(c, byName))
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return { scanned: files.length, unmarked };
 }
 
 function argument(name, fallback) {
@@ -116,12 +155,12 @@ function main() {
     console.error(`check-requires-subclass: no source files under ${root}`);
     process.exit(1);
   }
-  const names = new Set(unmarked.map((u) => u.name));
-  const added = unmarked.filter((u) => !baseline.has(u.name));
+  const names = new Set(unmarked.map((u) => u.key));
+  const added = unmarked.filter((u) => !baseline.has(u.key));
   const stale = [...baseline].filter((name) => !names.has(name));
 
   for (const u of added) {
-    console.error(`${u.file}:${u.line}  ${u.name} is abstract and resolved by the ClassFactory, but has no @RequiresSubclass()`);
+    console.error(`${u.file}:${u.line}  ${u.name} is abstract and a ClassFactory base, but has no @RequiresSubclass()`);
   }
   if (added.length > 0) {
     console.error(
