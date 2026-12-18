@@ -1,4 +1,3 @@
-import { SimpleChange } from '@angular/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, IRemoteOperationProvider, RunViewParams } from '@memberjunction/core';
 import type {
@@ -74,7 +73,7 @@ describe('CommsSendTestModalComponent DOM', () => {
 
     const comp = fixture.componentInstance;
     comp.Open = true;
-    await comp.ngOnChanges({ Open: new SimpleChange(false, true, false) });
+    await fixture.whenStable();
     fixture.detectChanges();
 
     expect(comp.ToAddress).toBe('admin@example.com');
@@ -141,7 +140,7 @@ describe('CommsSendTestModalComponent DOM', () => {
     });
     const comp = fixture.componentInstance;
     comp.Open = true;
-    await comp.ngOnChanges({ Open: new SimpleChange(false, true, false) });
+    await fixture.whenStable();
     comp.CheckComplianceGate = true;
     await comp.Execute('Send');
     fixture.detectChanges();

@@ -466,11 +466,11 @@ interface WebhookIngressViewModel {
               </div>
 
               <div class="governance-modal-footer">
-                <button mjButton variant="secondary" size="sm" (click)="CloseGovernanceModal()" [disabled]="IsSavingGovernance">
-                  Cancel
-                </button>
-                <button mjButton variant="primary" size="sm" (click)="SaveGovernanceConfig()" [disabled]="IsSavingGovernance">
+                <button type="button" mjButton variant="primary" size="sm" (click)="SaveGovernanceConfig()" [disabled]="IsSavingGovernance">
                   <i class="fa-solid fa-floppy-disk"></i> {{IsSavingGovernance ? 'Saving...' : 'Save Governance Settings'}}
+                </button>
+                <button type="button" mjButton variant="secondary" size="sm" (click)="CloseGovernanceModal()" [disabled]="IsSavingGovernance">
+                  Cancel
                 </button>
               </div>
             </div>

@@ -4,7 +4,7 @@ import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { DomainDNSRecord } from '@memberjunction/communication-types';
 import type {
@@ -45,7 +45,7 @@ const DNS_TYPE_OPTIONS: ReadonlyArray<DomainDNSRecord['Type']> = [
 @Component({
   selector: 'mj-comms-sending-domains-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, AgGridAngular],
+  imports: [FormsModule, MJButtonDirective, MJConfirmDialogComponent, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -453,40 +453,25 @@ const DNS_TYPE_OPTIONS: ReadonlyArray<DomainDNSRecord['Type']> = [
       </div>
     }
 
-    @if (PendingRevokeDomain) {
-      <div class="comms-modal-backdrop" (click)="CancelRevokeDomain()">
-        <div class="comms-modal" (click)="$event.stopPropagation()">
-          <div class="comms-modal-header">
-            <i class="fa-solid fa-triangle-exclamation"></i>
-            <h3>Revoke Sending Domain</h3>
-          </div>
-          <div class="comms-modal-body">
-            <p>
-              Revoking <strong>{{ PendingRevokeDomain.Domain }}</strong> removes its domain authentication
-              registration from the provider (if linked) and marks the domain <strong>Revoked</strong>.
-            </p>
-            <p>
-              Senders bound to providers with <em>Require Verified Domain</em> enabled will not be able to send from this domain until re-verified.
-            </p>
-          </div>
-          <div class="comms-modal-footer">
-            <button
-              type="button"
-              mjButton
-              variant="danger"
-              size="sm"
-              [disabled]="IsBusy(PendingRevokeDomain.ID)"
-              (click)="ConfirmRevokeDomain()"
-            >
-              {{ IsBusy(PendingRevokeDomain.ID) ? 'Revoking…' : 'Revoke Domain' }}
-            </button>
-            <button type="button" mjButton variant="flat" size="sm" (click)="CancelRevokeDomain()">
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>
-    }
+    <mj-confirm-dialog
+      [Visible]="!!PendingRevokeDomain"
+      [Processing]="PendingRevokeDomain ? IsBusy(PendingRevokeDomain.ID) : false"
+      Type="danger"
+      Title="Revoke Sending Domain"
+      ConfirmText="Revoke Domain"
+      CancelText="Cancel"
+      (Confirmed)="ConfirmRevokeDomain()"
+      (Cancelled)="CancelRevokeDomain()">
+      @if (PendingRevokeDomain) {
+        <p>
+          Revoking <strong>{{ PendingRevokeDomain.Domain }}</strong> removes its domain authentication
+          registration from the provider (if linked) and marks the domain <strong>Revoked</strong>.
+        </p>
+        <p>
+          Senders bound to providers with <em>Require Verified Domain</em> enabled will not be able to send from this domain until re-verified.
+        </p>
+      }
+    </mj-confirm-dialog>
   `,
 })
 export class CommsSendingDomainsTabComponent extends BaseAngularComponent implements OnInit {

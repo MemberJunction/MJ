@@ -4,7 +4,7 @@ import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 import type {
   MJCommunicationConsentAuditLogEntity,
   MJCommunicationEndpointEntity,
@@ -25,7 +25,7 @@ import {
 @Component({
   selector: 'mj-comms-endpoints-suppressions-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, AgGridAngular],
+  imports: [FormsModule, MJButtonDirective, MJConfirmDialogComponent, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -138,7 +138,7 @@ import {
                 Open Form
               </button>
               @if (SelectedSuppression.Status === 'Active') {
-                <button mjButton variant="danger" size="sm" (click)="RevokeSuppression(SelectedSuppression)">
+                <button type="button" mjButton variant="danger" size="sm" [disabled]="Busy" (click)="RequestRevokeSuppression(SelectedSuppression)">
                   Revoke Suppression
                 </button>
               }
@@ -169,44 +169,48 @@ import {
       </div>
     }
 
-    @if (ShowEraseModal && SelectedEndpoint && ErasePreview) {
-      <div class="comms-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="erase-pii-title">
-        <div class="comms-modal">
-          <div class="comms-modal-header">
-            <i class="fa-solid fa-triangle-exclamation"></i>
-            <h3 id="erase-pii-title">Confirm GDPR Endpoint PII Erasure</h3>
-          </div>
-          <div class="comms-modal-body">
-            <div class="comms-danger-callout">
-              This action permanently scrubs personally identifiable information for
-              <strong>{{ SelectedEndpoint.NormalizedValue || SelectedEndpoint.ValueHash }}</strong>
-              and marks the endpoint as <strong>Erased</strong>. Its SHA-256 hash and suppressions are preserved so re-imports remain suppressed.
-            </div>
-            <div>Dry-run impact preview:</div>
-            <ul class="comms-impact-list">
-              <li>
-                <strong>{{ ErasePreview.ScrubbedLogs ?? 0 }}</strong> Communication Log rows (<code>RecipientAddress</code> / payload values will be scrubbed)
-              </li>
-              <li>
-                <strong>{{ ErasePreview.ScrubbedActivities ?? 0 }}</strong> Communication Activity rows (IP, User-Agent, and raw payload will be scrubbed)
-              </li>
-              <li>
-                <strong>{{ ErasePreview.ScrubbedAuditLogs ?? 0 }}</strong> Consent Audit Log rows (append-only compliance log — preserved)
-              </li>
-            </ul>
-          </div>
-          <div class="comms-modal-footer">
-            <button mjButton variant="danger" size="sm" [disabled]="Busy" (click)="ConfirmEraseEndpointPII()">
-              <i class="fa-solid fa-eraser"></i>
-              {{ Busy ? 'Scrubbing…' : 'Scrub PII Now' }}
-            </button>
-            <button mjButton variant="outline" size="sm" [disabled]="Busy" (click)="CancelEraseModal()">
-              Cancel
-            </button>
-          </div>
+    <mj-confirm-dialog
+      [Visible]="ShowEraseModal && !!SelectedEndpoint && !!ErasePreview"
+      [Processing]="Busy"
+      Type="danger"
+      Title="Confirm GDPR Endpoint PII Erasure"
+      ConfirmText="Scrub PII Now"
+      CancelText="Cancel"
+      (Confirmed)="ConfirmEraseEndpointPII()"
+      (Cancelled)="CancelEraseModal()">
+      @if (SelectedEndpoint && ErasePreview) {
+        <div class="comms-danger-callout">
+          This action permanently scrubs personally identifiable information for
+          <strong>{{ SelectedEndpoint.NormalizedValue || SelectedEndpoint.ValueHash }}</strong>
+          and marks the endpoint as <strong>Erased</strong>. Its SHA-256 hash and suppressions are preserved so re-imports remain suppressed.
         </div>
-      </div>
-    }
+        <div>Dry-run impact preview:</div>
+        <ul class="comms-impact-list">
+          <li>
+            <strong>{{ ErasePreview.ScrubbedLogs ?? 0 }}</strong> Communication Log rows (<code>RecipientAddress</code> / payload values will be scrubbed)
+          </li>
+          <li>
+            <strong>{{ ErasePreview.ScrubbedActivities ?? 0 }}</strong> Communication Activity rows (IP, User-Agent, and raw payload will be scrubbed)
+          </li>
+          <li>
+            <strong>{{ ErasePreview.ScrubbedAuditLogs ?? 0 }}</strong> Consent Audit Log rows (append-only compliance log — preserved)
+          </li>
+        </ul>
+      }
+    </mj-confirm-dialog>
+
+    <mj-confirm-dialog
+      [Visible]="!!PendingRevokeSuppression"
+      [Processing]="Busy"
+      Type="warning"
+      Title="Revoke Suppression"
+      Message="Revoking this suppression immediately re-enables outbound messages to this endpoint."
+      [DetailMessage]="PendingRevokeSuppression ? 'Reason: ' + PendingRevokeSuppression.Reason : ''"
+      ConfirmText="Revoke Suppression"
+      CancelText="Cancel"
+      (Confirmed)="ConfirmRevokeSuppression()"
+      (Cancelled)="CancelRevokeSuppression()">
+    </mj-confirm-dialog>
   `,
 })
 export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent {
@@ -226,6 +230,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
   public SelectedSuppression: MJCommunicationSuppressionEntity | null = null;
   public ShowEraseModal = false;
   public ErasePreview: CommsEraseEndpointPIIOpOutput | null = null;
+  public PendingRevokeSuppression: MJCommunicationSuppressionEntity | null = null;
 
   public readonly GridTheme = CommsGridTheme();
   public readonly GridOptions: GridOptions = {
@@ -372,6 +377,23 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       this.Busy = false;
       this.cdr.markForCheck();
     }
+  }
+
+  public RequestRevokeSuppression(supp: MJCommunicationSuppressionEntity): void {
+    this.PendingRevokeSuppression = supp;
+    this.cdr.markForCheck();
+  }
+
+  public CancelRevokeSuppression(): void {
+    this.PendingRevokeSuppression = null;
+    this.cdr.markForCheck();
+  }
+
+  public async ConfirmRevokeSuppression(): Promise<void> {
+    const supp = this.PendingRevokeSuppression;
+    if (!supp) return;
+    this.PendingRevokeSuppression = null;
+    await this.RevokeSuppression(supp);
   }
 
   public async RevokeSuppression(supp: MJCommunicationSuppressionEntity): Promise<void> {

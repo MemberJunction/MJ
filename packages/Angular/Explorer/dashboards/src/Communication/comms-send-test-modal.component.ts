@@ -4,9 +4,7 @@ import {
   Component,
   EventEmitter,
   Input,
-  OnChanges,
   Output,
-  SimpleChanges,
   inject,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -330,9 +328,6 @@ const TEST_MESSAGE_CLASS_OPTIONS: ReadonlyArray<NonNullable<CommsSendTestMessage
               </button>
             </div>
             <div class="test-footer-right">
-              <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()">
-                Close
-              </button>
               <button
                 type="button"
                 mjButton
@@ -342,6 +337,9 @@ const TEST_MESSAGE_CLASS_OPTIONS: ReadonlyArray<NonNullable<CommsSendTestMessage
                 (click)="Execute('Send')"
               >
                 <i class="fa-solid fa-paper-plane"></i> {{ BusyMode === 'Send' ? 'Sending…' : 'Send Test Email' }}
+              </button>
+              <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()">
+                Close
               </button>
             </div>
           </div>
@@ -605,18 +603,30 @@ const TEST_MESSAGE_CLASS_OPTIONS: ReadonlyArray<NonNullable<CommsSendTestMessage
       overflow-y: auto;
     }
     .test-preview-html {
-      padding: 0.875rem;
-      color: var(--mj-text-primary);
-      font-size: 0.875rem;
-      max-height: 240px;
-      overflow-y: auto;
+      display: block;
+      width: 100%;
+      min-height: 220px;
+      border: none;
+      background: var(--mj-bg-surface);
     }
   `],
 })
-export class CommsSendTestModalComponent extends BaseAngularComponent implements OnChanges {
+export class CommsSendTestModalComponent extends BaseAngularComponent {
   public readonly MessageClassOptions = TEST_MESSAGE_CLASS_OPTIONS;
 
-  @Input() public Open = false;
+  private _open = false;
+
+  @Input()
+  public set Open(value: boolean) {
+    const wasOpen = this._open;
+    this._open = value;
+    if (value && !wasOpen) {
+      void this.onModalOpened();
+    }
+  }
+  public get Open(): boolean {
+    return this._open;
+  }
   @Input() public Title = 'Send Test Email';
   @Input() public InitialProviderId: string | null = null;
   @Input() public InitialCredentialId: string | null = null;
@@ -694,14 +704,12 @@ export class CommsSendTestModalComponent extends BaseAngularComponent implements
     }
   }
 
-  public async ngOnChanges(changes: SimpleChanges): Promise<void> {
-    if (changes['Open'] && this.Open) {
-      this.ErrorMessage = '';
-      this.LastResult = null;
-      await this.ensureMetadataLoaded();
-      this.applyInitialValues();
-      this.cdr.markForCheck();
-    }
+  private async onModalOpened(): Promise<void> {
+    this.ErrorMessage = '';
+    this.LastResult = null;
+    await this.ensureMetadataLoaded();
+    this.applyInitialValues();
+    this.cdr.markForCheck();
   }
 
   public OnClose(): void {
