@@ -242,4 +242,75 @@ describe('SendToAudienceAction', () => {
     expect(preview[0].To).not.toContain('maya.lin');
     expect(preview[1].To).toBe('***0199');
   });
+
+  it('rejects malformed Credentials JSON instead of silently falling back to default credentials', async () => {
+    const params = makeParams({
+      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+      RecipientField: 'Email',
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+      Credentials: '{not-valid-json',
+    });
+
+    const res = await action.Run(params);
+
+    expect(res.Success).toBe(false);
+    expect(res.ResultCode).toBe('INVALID_PARAMETER');
+    expect(mockState.sendToAudienceCalls).toHaveLength(0);
+  });
+
+  it('rejects invalid ExcludeSources and AdditionalFields elements', async () => {
+    const badExclude = makeParams({
+      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+      ExcludeSources: JSON.stringify([{ notAKind: true }]),
+      RecipientField: 'Email',
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+    });
+    expect((await action.Run(badExclude)).ResultCode).toBe('INVALID_PARAMETER');
+
+    const badFields = makeParams({
+      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+      AdditionalFields: JSON.stringify(['Email', '']),
+      RecipientField: 'Email',
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+    });
+    expect((await action.Run(badFields)).ResultCode).toBe('INVALID_PARAMETER');
+  });
+
+  it('fails loudly when TemplateID fails to load or has no active content', async () => {
+    mockState.runViewResults.set('MJ: Template Contents', {
+      Success: false,
+      Results: [],
+      ErrorMessage: 'Template store unavailable',
+    });
+    const dbErrParams = makeParams({
+      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+      RecipientField: 'Email',
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+      TemplateID: 'tpl-missing',
+    });
+    const dbErrRes = await action.Run(dbErrParams);
+    expect(dbErrRes.Success).toBe(false);
+    expect(dbErrRes.Message).toContain('Template store unavailable');
+    expect(mockState.sendToAudienceCalls).toHaveLength(0);
+
+    mockState.runViewResults.set('MJ: Template Contents', {
+      Success: true,
+      Results: [{ ID: 'tc-1', Type: 'HTML', TemplateText: '<p>Old</p>', IsActive: false }],
+    });
+    const emptyParams = makeParams({
+      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+      RecipientField: 'Email',
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+      TemplateID: 'tpl-inactive',
+    });
+    const emptyRes = await action.Run(emptyParams);
+    expect(emptyRes.Success).toBe(false);
+    expect(emptyRes.ResultCode).toBe('INVALID_PARAMETER');
+    expect(mockState.sendToAudienceCalls).toHaveLength(0);
+  });
 });

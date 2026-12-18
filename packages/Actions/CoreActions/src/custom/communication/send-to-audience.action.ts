@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import {
   SendToAudience,
@@ -53,6 +53,7 @@ interface TemplateContentRow {
   ID: string;
   TemplateText: string | null;
   Type: string | null;
+  IsActive?: boolean | number | null;
 }
 
 /**
@@ -109,25 +110,31 @@ export class SendToAudienceAction extends BaseAction {
     const excludeRaw = this.getStr(params, 'ExcludeSources');
     let excludeSources: AudienceSource[] | undefined;
     if (excludeRaw) {
-      const parsedExclude = this.parseJson<AudienceSource[]>(excludeRaw);
-      if (!Array.isArray(parsedExclude)) {
+      const parsedExclude = this.parseJson<unknown[]>(excludeRaw);
+      if (
+        !Array.isArray(parsedExclude) ||
+        !parsedExclude.every((el) => el !== null && typeof el === 'object' && 'kind' in el)
+      ) {
         return {
           Error: this.invalid('ExcludeSources', "'ExcludeSources' must be a JSON array of AudienceSource objects"),
         };
       }
-      excludeSources = parsedExclude;
+      excludeSources = parsedExclude as AudienceSource[];
     }
 
     const additionalFieldsRaw = this.getStr(params, 'AdditionalFields');
     let additionalFields: string[] | undefined;
     if (additionalFieldsRaw) {
-      const parsedFields = this.parseJson<string[]>(additionalFieldsRaw);
-      if (!Array.isArray(parsedFields)) {
+      const parsedFields = this.parseJson<unknown[]>(additionalFieldsRaw);
+      if (
+        !Array.isArray(parsedFields) ||
+        !parsedFields.every((el) => typeof el === 'string' && el.trim().length > 0)
+      ) {
         return {
-          Error: this.invalid('AdditionalFields', "'AdditionalFields' must be a JSON array of field names"),
+          Error: this.invalid('AdditionalFields', "'AdditionalFields' must be a JSON array of non-empty field names"),
         };
       }
-      additionalFields = parsedFields;
+      additionalFields = parsedFields as string[];
     }
 
     const recipientField = this.getStr(params, 'RecipientField');
@@ -189,7 +196,16 @@ export class SendToAudienceAction extends BaseAction {
     }
 
     const credentialsRaw = this.getStr(params, 'Credentials');
-    const credentials = credentialsRaw ? this.parseJson<ProviderCredentialsBase>(credentialsRaw) : undefined;
+    let credentials: ProviderCredentialsBase | undefined;
+    if (credentialsRaw) {
+      const parsedCredentials = this.parseJson<unknown>(credentialsRaw);
+      if (!parsedCredentials || typeof parsedCredentials !== 'object' || Array.isArray(parsedCredentials)) {
+        return {
+          Error: this.invalid('Credentials', "'Credentials' must be a valid JSON object"),
+        };
+      }
+      credentials = parsedCredentials as ProviderCredentialsBase;
+    }
 
     return {
       Inputs: {
@@ -260,7 +276,11 @@ export class SendToAudienceAction extends BaseAction {
       return { Error: this.missing('ChannelID') };
     }
 
-    const payload = await this.buildEnvelopePayload(inputs, params.Provider, params.ContextUser);
+    const payloadRes = await this.buildEnvelopePayload(inputs, params.Provider, params.ContextUser);
+    if ('Error' in payloadRes) {
+      return payloadRes;
+    }
+    const payload = payloadRes.Payload;
     const envelope: SendingEnvelope = {
       ...(inputs.SenderID ? { SenderID: inputs.SenderID } : {}),
       ...(inputs.PreferenceID ? { PreferenceID: inputs.PreferenceID } : {}),
@@ -314,7 +334,9 @@ export class SendToAudienceAction extends BaseAction {
         },
         contextUser,
       );
-      if (pmtRes.Success && pmtRes.Results.length > 0 && pmtRes.Results[0].CommunicationBaseMessageTypeID) {
+      if (!pmtRes.Success) {
+        LogError(`[SendToAudienceAction] Failed resolving ProviderMessageType '${inputs.ProviderMessageTypeName}': ${pmtRes.ErrorMessage ?? 'unknown error'}`);
+      } else if (pmtRes.Results.length > 0 && pmtRes.Results[0].CommunicationBaseMessageTypeID) {
         return pmtRes.Results[0].CommunicationBaseMessageTypeID;
       }
     }
@@ -328,52 +350,73 @@ export class SendToAudienceAction extends BaseAction {
       },
       contextUser,
     );
-    return baseRes.Success && baseRes.Results.length > 0 ? baseRes.Results[0].ID : undefined;
+    if (!baseRes.Success) {
+      LogError(`[SendToAudienceAction] Failed resolving default Email channel: ${baseRes.ErrorMessage ?? 'unknown error'}`);
+      return undefined;
+    }
+    return baseRes.Results.length > 0 ? baseRes.Results[0].ID : undefined;
   }
 
   private async buildEnvelopePayload(
     inputs: ParsedSendInputs,
     provider: IMetadataProvider | undefined,
     contextUser: UserInfo,
-  ): Promise<MessagePayload> {
+  ): Promise<{ Payload: MessagePayload } | { Error: ActionResultSimple }> {
     let body = inputs.Body;
     let htmlBody = inputs.HTMLBody;
 
     if (inputs.TemplateID && body === undefined && htmlBody === undefined) {
       const mdProvider = provider ?? Metadata.Provider;
-      if (mdProvider) {
-        const rv = RunView.FromMetadataProvider(mdProvider);
-        const contentRes = await rv.RunView<TemplateContentRow>(
-          {
-            EntityName: 'MJ: Template Contents',
-            ExtraFilter: `TemplateID='${EscapeSQLString(inputs.TemplateID)}' AND IsActive = 1`,
-            OrderBy: 'Priority ASC',
-            Fields: ['ID', 'TemplateText', 'Type'],
-            ResultType: 'simple',
+      if (!mdProvider) {
+        return { Error: this.invalid('TemplateID', 'Cannot load template content: no metadata provider available') };
+      }
+      const rv = RunView.FromMetadataProvider(mdProvider);
+      const contentRes = await rv.RunView<TemplateContentRow>(
+        {
+          EntityName: 'MJ: Template Contents',
+          ExtraFilter: `TemplateID='${EscapeSQLString(inputs.TemplateID)}'`,
+          OrderBy: 'Priority ASC',
+          Fields: ['ID', 'TemplateText', 'Type', 'IsActive'],
+          ResultType: 'simple',
+        },
+        contextUser,
+      );
+      if (!contentRes.Success) {
+        return {
+          Error: {
+            Success: false,
+            ResultCode: 'UNEXPECTED_ERROR',
+            Message: `Failed loading template '${inputs.TemplateID}': ${contentRes.ErrorMessage ?? 'unknown error'}`,
           },
-          contextUser,
-        );
-        if (contentRes.Success && contentRes.Results.length > 0) {
-          for (const row of contentRes.Results) {
-            if (!row.TemplateText) continue;
-            const typeName = (row.Type ?? '').toLowerCase();
-            if (typeName.includes('html') && htmlBody === undefined) {
-              htmlBody = row.TemplateText;
-            } else if (body === undefined) {
-              body = row.TemplateText;
-            }
-          }
-          if (body === undefined && htmlBody === undefined) {
-            body = contentRes.Results[0].TemplateText ?? undefined;
-          }
+        };
+      }
+      const activeRows = (contentRes.Results ?? []).filter(
+        (row) => row.IsActive !== false && row.IsActive !== 0 && Boolean(row.TemplateText),
+      );
+      if (activeRows.length === 0) {
+        return {
+          Error: this.invalid('TemplateID', `Template '${inputs.TemplateID}' has no active content`),
+        };
+      }
+      for (const row of activeRows) {
+        const typeName = (row.Type ?? '').toLowerCase();
+        if (typeName.includes('html') && htmlBody === undefined) {
+          htmlBody = row.TemplateText ?? undefined;
+        } else if (body === undefined) {
+          body = row.TemplateText ?? undefined;
         }
+      }
+      if (body === undefined && htmlBody === undefined) {
+        body = activeRows[0].TemplateText ?? undefined;
       }
     }
 
     return {
-      ...(inputs.Subject !== undefined ? { Subject: inputs.Subject } : {}),
-      ...(body !== undefined ? { Body: body } : {}),
-      ...(htmlBody !== undefined ? { HTMLBody: htmlBody } : {}),
+      Payload: {
+        ...(inputs.Subject !== undefined ? { Subject: inputs.Subject } : {}),
+        ...(body !== undefined ? { Body: body } : {}),
+        ...(htmlBody !== undefined ? { HTMLBody: htmlBody } : {}),
+      },
     };
   }
 
