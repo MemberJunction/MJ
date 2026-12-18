@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import { LogError } from '@memberjunction/core';
 import { MJScheduledJobRunEntity } from '@memberjunction/core-entities';
@@ -75,6 +75,13 @@ export class ExecuteScheduledJobNowAction extends BaseJobAction {
 
             const engine = SchedulingEngine.Instance;
             await engine.Config(false, params.ContextUser, params.Provider);
+            // The job was just read from the database. A migration or an Open App install writes jobs and job
+            // types without a cache event, so the engine may not have loaded them yet.
+            const isLoaded = engine.ScheduledJobs.some(j => UUIDsEqual(j.ID, job.ID))
+                && engine.ScheduledJobTypes.some(t => UUIDsEqual(t.ID, job.JobTypeID));
+            if (!isLoaded) {
+                await engine.Config(true, params.ContextUser, params.Provider);
+            }
 
             // Before the Wait branch: a background start only logs the engine's refusal, so the caller would
             // be told the job had started when nothing ran (#7922).

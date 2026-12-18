@@ -12,8 +12,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const executeScheduledJob = vi.fn();
 const engineConfig = vi.fn();
 const missingDriverReason = vi.fn();
+/** What the engine has in memory. */
+const loaded = { ScheduledJobs: [] as Array<{ ID: string }>, ScheduledJobTypes: [] as Array<{ ID: string }> };
 
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/global')>()),
     RegisterClass: () => (_target: Function) => {},
 }));
 
@@ -24,7 +27,7 @@ vi.mock('@memberjunction/actions', () => ({
 vi.mock('@memberjunction/scheduling-engine', () => ({
     SchedulingEngine: {
         get Instance() {
-            return { Config: engineConfig, ExecuteScheduledJob: executeScheduledJob, MissingDriverReason: missingDriverReason };
+            return { Config: engineConfig, ExecuteScheduledJob: executeScheduledJob, MissingDriverReason: missingDriverReason, ...loaded };
         },
     },
 }));
@@ -44,7 +47,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 import { ExecuteScheduledJobNowAction } from '../ExecuteJobNowAction';
 import type { RunActionParams } from '@memberjunction/actions-base';
 
-type JobStub = { ID: string; Name: string; Status: string };
+type JobStub = { ID: string; Name: string; Status: string; JobTypeID: string };
 
 /** Drives the action while stubbing the one thing it inherits: loading the job row. */
 class TestableAction extends ExecuteScheduledJobNowAction {
@@ -59,7 +62,7 @@ class TestableAction extends ExecuteScheduledJobNowAction {
     }
 }
 
-const activeJob: JobStub = { ID: 'job-1', Name: 'Nightly sync', Status: 'Active' };
+const activeJob: JobStub = { ID: 'job-1', Name: 'Nightly sync', Status: 'Active', JobTypeID: 'type-1' };
 
 const params = (over: Array<{ Name: string; Value: unknown; Type?: string }> = []): RunActionParams => ({
     Params: [{ Name: 'JobID', Value: 'job-1', Type: 'Input' }, ...over],
@@ -74,6 +77,8 @@ const outputs = (p: RunActionParams) =>
 beforeEach(() => {
     vi.clearAllMocks();
     engineConfig.mockResolvedValue(undefined);
+    loaded.ScheduledJobs = [{ ID: 'JOB-1' }];
+    loaded.ScheduledJobTypes = [{ ID: 'TYPE-1' }];
     missingDriverReason.mockReturnValue(null);
     executeScheduledJob.mockResolvedValue(completedRun);
 });
@@ -96,7 +101,21 @@ describe('it actually runs the job', () => {
 
     it('configures the engine before asking it to run anything', async () => {
         await new TestableAction(activeJob).Run(params());
-        expect(engineConfig).toHaveBeenCalled();
+        expect(engineConfig).toHaveBeenCalledTimes(1);
+        expect(engineConfig.mock.calls[0][0]).toBe(false);
+    });
+
+    it.each(['ScheduledJobs', 'ScheduledJobTypes'] as const)('reloads the engine when the job is newer than its %s, and runs it', async (list) => {
+        // A migration or an Open App install writes these rows without a cache event.
+        const rows = loaded[list];
+        loaded[list] = [];
+        missingDriverReason.mockImplementation(() => (loaded.ScheduledJobTypes.length ? null : 'Job type type-1 is not loaded'));
+        engineConfig.mockImplementation(async (force: boolean) => {
+            if (force) loaded[list] = rows;
+        });
+        const result = await new TestableAction(activeJob).Run(params());
+        expect(engineConfig).toHaveBeenLastCalledWith(true, expect.anything(), undefined);
+        expect(result.ResultCode).toBe('SUCCESS');
     });
 });
 

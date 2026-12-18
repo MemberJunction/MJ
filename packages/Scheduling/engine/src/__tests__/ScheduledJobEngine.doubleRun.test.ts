@@ -127,6 +127,7 @@ const sim = vi.hoisted(() => {
     }
 
     const fakeProvider = {
+        GetEntityObject: async (): Promise<RunEntity> => newRun(),
         MJCoreSchemaName: '__mj',
         get PlatformKey() {
             return state.platformKey;
@@ -298,11 +299,7 @@ vi.mock('@memberjunction/core', () => ({
             RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
         },
     },
-    Metadata: class {
-        async GetEntityObject(): Promise<RunEntity> {
-            return sim.newRun();
-        }
-    },
+    Metadata: class {},
     IMetadataProvider: class {},
     LocalCacheManager: { Instance: { IsInitialized: false } },
     LogError: vi.fn(),

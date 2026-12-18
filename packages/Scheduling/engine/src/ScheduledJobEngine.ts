@@ -8,7 +8,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { Subscription } from 'rxjs';
 import {
     UserInfo,
-    Metadata,
     IMetadataProvider,
     LogError,
     LogStatusEx,
@@ -1460,7 +1459,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<MJScheduledJobRunEntity> {
-        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
+        const md = provider ?? this.Base.ProviderToUse;
         const run = await md.GetEntityObject<MJScheduledJobRunEntity>(
             'MJ: Scheduled Job Runs',
             contextUser
@@ -2423,7 +2422,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 continue;
             }
             try {
-                await this.recordMissingDriver(job, reason, contextUser);
+                await this.recordMissingDriver(job, reason, contextUser, evalTime);
             } catch (error) {
                 this.logError(`Could not record that the driver of "${job.Name}" is missing; the next tick tries again`, error);
             }
@@ -2450,25 +2449,39 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     /**
      * Record one job's missing driver, unless some server already handled the occurrence. Done under the
      * job's lock, so of several servers without the driver only one writes, and none does while a server
-     * that has it is running the job.
+     * that has it is running the job. The notification goes out after the lock is released: the saved run
+     * already stops a second record, and a slow mail server must not keep the job from a server that can
+     * run it.
      * @private
      */
-    private async recordMissingDriver(job: MJScheduledJobEntity, reason: string, contextUser: UserInfo): Promise<void> {
+    private async recordMissingDriver(
+        job: MJScheduledJobEntity,
+        reason: string,
+        contextUser: UserInfo,
+        evalTime: Date
+    ): Promise<void> {
         const occurrence = ToEpochMs(job.NextRunAt);
         if (this.missingDriverSettled.Get(job.ID) === occurrence) {
             return;
         }
-        const lock = await this.tryAcquireLock(job.ID);
+        // Refused when the database's NextRunAt has moved past the occurrence this process has in memory,
+        // so a stale server does not lock a job that another one runs.
+        const dueBefore = new Date(occurrence + SchedulingEngine.DUE_TOLERANCE_MS);
+        const lock = await this.tryAcquireLock(job.ID, null, dueBefore);
         if (!lock.acquired) {
             return;
         }
+        let run: MJScheduledJobRunEntity | null = null;
         try {
             if (await this.isOccurrenceUnhandled(job, contextUser)) {
-                await this.createMissingDriverRun(job, reason, contextUser);
+                run = await this.createMissingDriverRun(job, reason, contextUser, evalTime);
             }
             this.missingDriverSettled.Set(job.ID, occurrence);
         } finally {
             await this.releaseLockIfTokenMatches(job.ID, lock.token!);
+        }
+        if (run) {
+            await this.notifyMissingDriver(job, run, contextUser);
         }
     }
 
@@ -2514,19 +2527,33 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
-     * Write the failed run that shows a missing driver in the job's history, and notify as for any
-     * failed run. Not counted in the job's statistics, like a queue record: nothing was executed.
+     * Write the failed run that shows a missing driver in the job's history. Not counted in the job's
+     * statistics, like a queue record: nothing was executed.
      * @private
      */
-    private async createMissingDriverRun(job: MJScheduledJobEntity, reason: string, contextUser: UserInfo): Promise<void> {
+    private async createMissingDriverRun(
+        job: MJScheduledJobEntity,
+        reason: string,
+        contextUser: UserInfo,
+        evalTime: Date
+    ): Promise<MJScheduledJobRunEntity> {
+        const windowClosed = job.EndAt !== null && evalTime.getTime() > ToEpochMs(job.EndAt);
+        const outlook = windowClosed
+            ? `The job's EndAt has passed, so it will not run.`
+            : `The job stays due and runs once a server that has the driver is up.`;
         const message = `Not run: no server has run this job since it came due at ` +
-            `${new Date(ToEpochMs(job.NextRunAt)).toISOString()}. ${reason} The job stays due and runs once a ` +
-            `server that has the driver is up.`;
+            `${new Date(ToEpochMs(job.NextRunAt)).toISOString()}. ${reason} ${outlook}`;
         const run = await this.newTerminalRun(job, contextUser, 'Failed', message);
         if (!await run.Save()) {
             throw new Error(`Saving the failed run failed: ${run.LatestResult?.CompleteMessage ?? 'unknown'}`);
         }
         this.logError(`Job "${job.Name}": ${message}`);
+        return run;
+    }
+
+    /** Send the job's failure notification for a run that {@link createMissingDriverRun} wrote. */
+    private async notifyMissingDriver(job: MJScheduledJobEntity, run: MJScheduledJobRunEntity, contextUser: UserInfo): Promise<void> {
+        const message = run.ErrorMessage ?? '';
         await this.sendNotificationsIfNeeded(job, run, contextUser, { Success: false, ErrorMessage: message }, () => ({
             Subject: `Scheduled Job Not Run: ${job.Name}`,
             Body: `The scheduled job "${job.Name}" could not run.\n\nError: ${message}`,
@@ -2590,7 +2617,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         message: string,
         provider?: IMetadataProvider
     ): Promise<MJScheduledJobRunEntity> {
-        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
+        const md = provider ?? this.Base.ProviderToUse;
         const run = await md.GetEntityObject<MJScheduledJobRunEntity>(
             'MJ: Scheduled Job Runs',
             contextUser

@@ -68,8 +68,9 @@ const sim = vi.hoisted(() => {
     const jobRows = new Map<string, JobRow>();
     const runRows = new Map<string, RunRow>();
     const acquiredLocks: string[] = [];
+    const grantedLocks: string[] = [];
     const errors: string[] = [];
-    const notifications: Array<{ RecipientUserID?: string | null; Content: { Subject: string; Body: string }; Channels: string[] }> = [];
+    const notifications: Array<{ RecipientUserID?: string | null; Content: { Subject: string; Body: string }; Channels: string[]; JobLocked?: boolean }> = [];
     let runSeq = 0;
 
     async function executeSproc(sproc: string, params: unknown[]): Promise<Array<Record<string, unknown>>> {
@@ -77,11 +78,14 @@ const sim = vi.hoisted(() => {
         switch (sproc) {
             case 'spAcquireScheduledJobLock': {
                 acquiredLocks.push(String(params[0]));
-                if (!row || (row.LockToken && row.ExpectedCompletionAt && row.ExpectedCompletionAt > new Date())) {
+                const dueBefore = params[4] as Date | null;
+                const notDue = dueBefore && !(row?.NextRunAt && row.NextRunAt <= dueBefore);
+                if (!row || notDue || (row.LockToken && row.ExpectedCompletionAt && row.ExpectedCompletionAt > new Date())) {
                     return [{ Acquired: 0 }];
                 }
                 row.LockToken = String(params[1]);
                 row.ExpectedCompletionAt = params[3] as Date;
+                grantedLocks.push(row.ID);
                 return [{ Acquired: 1 }];
             }
             case 'spReleaseScheduledJobLockIfTokenMatches': {
@@ -149,9 +153,10 @@ const sim = vi.hoisted(() => {
         Dialect: { ProcedureCallSyntax: (_schema: string, name: string) => `EXEC ${name}` },
         ExecuteSQL: (_sql: string, params: unknown[], options: { description?: string }) =>
             executeSproc(options?.description ?? '', params),
+        GetEntityObject: async (): Promise<RunEntity> => newRun(),
     };
 
-    return { jobRows, runRows, acquiredLocks, errors, notifications, newRun, runView, provider };
+    return { jobRows, runRows, acquiredLocks, grantedLocks, errors, notifications, newRun, runView, provider };
 });
 
 vi.mock('@memberjunction/core', () => ({
@@ -177,8 +182,9 @@ vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo { ID = 'user-1'; },
     IMetadataProvider: class {},
     Metadata: class {
+        // The process-global provider. The engine owns one, so it must never come here.
         async GetEntityObject(): Promise<RunEntity> {
-            return sim.newRun();
+            throw new Error('the engine asked the global provider instead of its own');
         }
     },
     RunView: class {
@@ -205,7 +211,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 vi.mock('../NotificationManager', () => ({
     NotificationManager: {
         SendScheduledJobNotification: async (params: (typeof sim.notifications)[number]): Promise<boolean> => {
-            sim.notifications.push(params);
+            sim.notifications.push({ ...params, JobLocked: [...sim.jobRows.values()].some(r => r.LockToken !== null) });
             return true;
         },
     },
@@ -326,6 +332,7 @@ beforeEach(() => {
     sim.jobRows.clear();
     sim.runRows.clear();
     sim.acquiredLocks.length = 0;
+    sim.grantedLocks.length = 0;
     sim.errors.length = 0;
     sim.notifications.length = 0;
     base._scheduledJobs = [];
@@ -469,7 +476,9 @@ describe('the signal that a driver is missing', () => {
         await tick(engine, 12 * HOUR, HOUR);
         expect(runsOf(id)).toMatchObject([{ Status: 'Failed', Success: false, ErrorMessage: expect.stringContaining(driverClass) }]);
         expect(runsOf(id)[0].CompletedAt).not.toBeNull();
-        expect(sim.notifications).toMatchObject([{ RecipientUserID: 'owner-1', Channels: ['InApp'] }]);
+        expect(runsOf(id)[0].ErrorMessage).toContain('stays due');
+        // Sent after the lock is released: a slow mail server must not keep the job from a server that can run it.
+        expect(sim.notifications).toMatchObject([{ RecipientUserID: 'owner-1', Channels: ['InApp'], JobLocked: false }]);
         expect(row(id)).toMatchObject({ NextRunAt: due, LockToken: null });
 
         // The driver arrives at last: the job runs, with nobody having to touch it.
@@ -492,6 +501,8 @@ describe('the signal that a driver is missing', () => {
         row(id).NextRunAt = new Date(NOW.getTime() + 24 * HOUR); // advanced in the database only
         await tick(startProcess(), 8 * HOUR, HOUR);
         expect(runsOf(id)).toEqual([]);
+        // Not even locked: that would shut out the server that does run it.
+        expect(sim.grantedLocks).toEqual([]);
     });
 
     it('is not recorded while another server is running the job', async () => {
@@ -507,6 +518,8 @@ describe('the signal that a driver is missing', () => {
         const { id } = seedJob({ EndAt: new Date(NOW.getTime() + MINUTE) });
         await tick(startProcess(), 10 * MINUTE, 5 * MINUTE);
         expect(runsOf(id)).toMatchObject([{ Status: 'Failed' }]);
+        expect(runsOf(id)[0].ErrorMessage).toContain('will not run');
+        expect(runsOf(id)[0].ErrorMessage).not.toContain('stays due');
         expect(row(id).Status).toBe('Expired');
     });
 });

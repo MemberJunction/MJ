@@ -55,26 +55,7 @@ vi.mock('@memberjunction/core', () => {
                 RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
             },
         },
-        // Class mock so it survives vi.clearAllMocks(). GetEntityObject returns
-        // a fresh entity-like object each call.
-        Metadata: class MockMetadata {
-            async GetEntityObject(): Promise<Record<string, unknown>> {
-                return {
-                    ScheduledJobID: '',
-                    ExecutedByUserID: '',
-                    Status: 'Running',
-                    StartedAt: null,
-                    CompletedAt: null,
-                    QueuedAt: null,
-                    Success: false,
-                    ErrorMessage: null,
-                    Save: async () => true,
-                    Load: async () => true,
-                    LatestResult: { CompleteMessage: '' },
-                    ID: 'run-from-md-' + Math.random().toString(36).slice(2)
-                };
-            }
-        },
+        Metadata: class {},
         IMetadataProvider: class {},
         LogError: (...args: unknown[]) => logErrorMock(...args),
         LogStatusEx: (entry: { message: string }) => logStatusMock(entry?.message ?? ''),
@@ -219,6 +200,23 @@ vi.mock('@memberjunction/scheduling-engine-base', () => {
         // Provider acts as both an IMetadataProvider and (after cast) a DatabaseProviderBase.
         // The engine accesses .MJCoreSchemaName and .ExecuteSQL on it.
         ProviderToUse: {
+            // A plain method, so it survives vi.clearAllMocks(): a fresh entity-like object each call.
+            async GetEntityObject(): Promise<Record<string, unknown>> {
+                return {
+                    ScheduledJobID: '',
+                    ExecutedByUserID: '',
+                    Status: 'Running',
+                    StartedAt: null,
+                    CompletedAt: null,
+                    QueuedAt: null,
+                    Success: false,
+                    ErrorMessage: null,
+                    Save: async () => true,
+                    Load: async () => true,
+                    LatestResult: { CompleteMessage: '' },
+                    ID: 'run-from-md-' + Math.random().toString(36).slice(2)
+                };
+            },
             MJCoreSchemaName: '__mj',
             // PlatformKey + Dialect feed ScheduledJobEngine.buildLockSprocCall, which
             // builds the dialect-appropriate sproc call. Mimic the SQL Server dialect
