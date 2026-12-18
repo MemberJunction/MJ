@@ -86,6 +86,7 @@ function createMockRealtimeService(): RealtimeSessionService {
         Captures$: new BehaviorSubject(REALTIME_CAPTURES_OFF).asObservable(),
         CaptureOffers$: new BehaviorSubject(REALTIME_CAPTURE_OFFERS_NONE).asObservable(),
         Microphone$: new BehaviorSubject(REALTIME_MICROPHONE_NONE).asObservable(),
+        MicrophoneMuted$: new BehaviorSubject(false).asObservable(),
         AvatarNotice$: new BehaviorSubject(null).asObservable(),
         get IsActive(): boolean {
             return false;

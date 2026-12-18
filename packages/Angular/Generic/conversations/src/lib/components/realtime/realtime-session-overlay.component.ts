@@ -30,7 +30,8 @@ import {
   type RealtimeMicrophoneState,
   type INotetakerAudioTap,
 } from '@memberjunction/realtime-runtime';
-import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
@@ -38,7 +39,6 @@ import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTur
 import { RealtimeSessionState } from './realtime-session-state';
 import { RealtimeAgentBannerComponent } from './realtime-agent-banner.component';
 import { RealtimeSessionThreadComponent } from './realtime-session-thread.component';
-import { RealtimeChannelStripComponent } from './realtime-channel-strip.component';
 import { RealtimePerceptionChipComponent, RealtimePerceptionToggle } from './realtime-perception-chip.component';
 import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
@@ -208,7 +208,6 @@ export interface RealtimeAvatarCaption {
     RealtimeAgentOrbComponent,
     RealtimeCameraCheckCardComponent,
     RealtimeSessionThreadComponent,
-    RealtimeChannelStripComponent,
     RealtimePerceptionChipComponent,
     RealtimeComposerComponent,
     RealtimeSurfaceTabsComponent,
@@ -225,6 +224,7 @@ export interface RealtimeAvatarCaption {
     RemoteBrowserSurfaceComponent,
     MJStorageMediaPlayerComponent,
     MJAlertComponent,
+    MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective,
     MJButtonDirective
   ],
   templateUrl: './realtime-session-overlay.component.html',
@@ -356,7 +356,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   set ShowCaptionsControl(value: boolean | undefined) { this.setUiInput('showCaptionsControl', value); }
   get ShowCaptionsControl(): boolean | undefined { return this._uiInputs.showCaptionsControl; }
 
-  /** Show the density picker inside the gear menu. Default `true`. */
+  /** @deprecated The call has one layout and the gear offers no densities; this no longer has any effect. */
   @Input()
   set ShowDensityPicker(value: boolean | undefined) { this.setUiInput('showDensityPicker', value); }
   get ShowDensityPicker(): boolean | undefined { return this._uiInputs.showDensityPicker; }
@@ -379,7 +379,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   set ShowSurfacePanel(value: boolean | undefined) { this.setUiInput('showSurfacePanel', value); }
   get ShowSurfacePanel(): boolean | undefined { return this._uiInputs.showSurfacePanel; }
 
-  /** Show the channel strip (active interactive channels). Default `true`. */
+  /**
+   * @deprecated The channel strip was removed (the surface panel's tabs list the live channels); this no longer has
+   * any effect.
+   */
   @Input()
   set ShowChannels(value: boolean | undefined) { this.setUiInput('showChannels', value); }
   get ShowChannels(): boolean | undefined { return this._uiInputs.showChannels; }
@@ -546,7 +549,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Emitted when the mic mute is toggled; payload is the new muted state. */
   @Output() MuteChanged = new EventEmitter<boolean>();
 
-  /** Emitted when the interface density changes. */
+  /** @deprecated The gear offers no densities, so this never emits. */
   @Output() DensityChanged = new EventEmitter<RealtimeUxDensity>();
 
   /** Emitted (px) when the user finishes resizing the surface panel. */
@@ -561,6 +564,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
   private realtime = inject(RealtimeSessionService);
+  /** Only the floating chat host uses the single-header call layout. */
+  @Input() FloatingCall = false;
+  public readonly FloatingHost = inject(FLOATING_CALL_HOST, { optional: true });
+  public SmallOrb = false;
+  public PreviewOpened = false;
+
   public readonly TabControl = inject(RealtimeTabControlService);
   private cdr = inject(ChangeDetectorRef);
 
@@ -1006,9 +1015,15 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.realtime.VideoSources$.subscribe(sources => { this.VideoSources = sources; this.cdr.markForCheck(); }),
       // The camera and screen share, and which of them the call offers: the composer's Camera and Share follow both.
       this.realtime.Captures$.subscribe(states => this.onCapturesChanged(states)),
-      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.cdr.markForCheck(); }),
+      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.recomputeUi(); }),
       // The call's microphone and the ones it can move to: the composer's device menu lists them.
       this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
+      // The minimized call bar can change mute while this panel is hidden or unmounted.
+      this.realtime.MicrophoneMuted$.subscribe(muted => {
+        this.Muted = muted;
+        this.FocusPillMuted = muted;
+        this.cdr.markForCheck();
+      }),
       // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
       // ends its share.
       this.sharePanelRegistry.PanelsFor$(this.hostRef.nativeElement).subscribe(panels => {
@@ -1198,15 +1213,20 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public SetSharePreviewMinimized(minimized: boolean): void {
     const share = this.ScreenSharePip;
     if (!share) return;
-    share.Model.PreviewMinimized = minimized;
+    if (this.FloatingCall) {
+      this.PreviewOpened = !minimized;
+    } else {
+      share.Model.PreviewMinimized = minimized;
+    }
     afterNextRender(() => {
       const host: HTMLElement = this.hostRef.nativeElement;
       host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
     }, { injector: this.injector });
   }
 
-  /** The composer's Stop sharing. */
+  /** Stop sharing from the source chip, minimized preview or composer. */
   public OnStopShareRequested(): void {
+    this.TabControl.Revoke();
     this.realtime.StopScreenShare();
     this.ControlInvoked.emit('share');
   }
@@ -1234,6 +1254,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** The captures changed: the composer follows them, and a share that is over no longer holds its panel. */
   private onCapturesChanged(states: RealtimeCaptureStates): void {
+    if (states.Screen.Status !== 'on') this.PreviewOpened = false;
     this.CaptureStates = states;
     if (!isCapturing(states.Screen)) {
       this.sharedPanelKey = null;
@@ -1400,7 +1421,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * inputs layered ON TOP, so a dedicated `@Input()` always wins over its bag entry.
    */
   private get mergedUiInputs(): RealtimeUiInputs {
-    return { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    const inputs = { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    return this.realtime?.SupportsTextInput === false ? { ...inputs, allowTyping: false } : inputs;
   }
 
   /**
@@ -1769,18 +1791,11 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * Whether the active-channels strip renders: the resolved {@link Ui.showChannelStrip}, which
-   * honours the host's `[ShowChannels]` input (false hard-disables the strip), needs an active
-   * channel and console chrome, and hides it in channel-focus mode. The strip component itself
-   * self-hides when no channels are active, so this stays decluttered.
+   * @deprecated The overlay no longer renders the active-channels strip: the surface panel's tabs list the same
+   * channels. Always `false`.
    */
   public get ChannelStripVisible(): boolean {
-    // Reads the RESOLVED Ui.showChannelStrip flag — which already ANDs the host's
-    // [ShowChannels] input, an active channel, console chrome, and the no-focus rule.
-    // In orb/compact chrome it is false, so the overlay never shows the "CHANNELS · Voice"
-    // strip (the lean Calm-Orb surface). The strip component itself still self-hides when
-    // no channels are active, keeping the console decluttered too.
-    return this._ui.showChannelStrip;
+    return false;
   }
 
   /**
@@ -2030,6 +2045,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
+   * @deprecated The gear no longer offers densities and nothing in the overlay calls this; kept for hosts that do.
    * The gear popover picked an interface density — apply + persist + emit. `Simple` IS the
    * "pure audio" surface (the standalone headphones control was folded into the gear here): it
    * returns to the orb-only view AND makes it stick across refresh/next call, so picking it also
@@ -2062,7 +2078,11 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** App-bar Minimize: hide the call view (CSS) — the call stays fully live. */
   public OnMinimize(): void {
-    this.realtime.SetMinimized(true);
+    if (this.FloatingCall && this.FloatingHost) {
+      this.FloatingHost.Collapse();
+    } else {
+      this.realtime.SetMinimized(true);
+    }
     this.Minimized.emit();
     this.ControlInvoked.emit('minimize');
   }
@@ -2090,8 +2110,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Short first-person status line for the pure-audio hero. */
   public HeroStateLabel(state: RealtimeConnectionState): string {
     switch (state) {
-      case 'speaking': return `${this.AgentName} is speaking…`;
-      case 'thinking': return `${this.AgentName} is working…`;
+      case 'speaking': return this.FloatingCall ? 'Speaking' : `${this.AgentName} is speaking…`;
+      case 'thinking': return this.FloatingCall ? 'Working' : `${this.AgentName} is working…`;
       case 'listening': return 'Listening';
       case 'connecting': return 'Connecting…';
       case 'error': return this.CallEndLabel ?? 'Connection error';
@@ -3063,15 +3083,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * The composer dock toggled the mic. Syncs the overlay's single {@link Muted} source (and
-   * the focus pill) and surfaces the {@link MuteChanged} / {@link ControlInvoked} outputs.
+   * Report the local action to the host. The session publishes mute state to all controls.
    */
   public OnComposerMuteChanged(muted: boolean): void {
-    if (muted !== this.Muted) {
-      this.Muted = muted;
-      this.FocusPillMuted = muted;
-      this.cdr.markForCheck();
-    }
     this.MuteChanged.emit(muted);
     this.ControlInvoked.emit('mute');
   }
@@ -3120,11 +3134,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * {@link ControlInvoked}.
    */
   public ToggleMute(): void {
-    this.Muted = this.realtime.ToggleMute();
-    this.FocusPillMuted = this.Muted;
-    this.MuteChanged.emit(this.Muted);
-    this.ControlInvoked.emit('mute');
-    this.cdr.markForCheck();
+    this.OnComposerMuteChanged(this.realtime.ToggleMute());
   }
 
   /**

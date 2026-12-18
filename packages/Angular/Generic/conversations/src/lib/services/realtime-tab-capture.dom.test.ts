@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of } from 'rxjs';
 import { REALTIME_CAPTURE_SOURCE_IDS } from '@memberjunction/realtime-runtime';
+import { BrowserRealtimeMediaHost } from './browser-realtime-media-host';
 import { RealtimeSessionService } from './realtime-session.service';
 import { BrowserTabControlHost, MJ_SHARED_SURFACE_CONTROL_HOST, RealtimeTabControlService } from './realtime-tab-control.service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,13 +76,20 @@ describe('Browser tab capture identity', () => {
         expect(IsCurrentTabTrack(capture.Track)).toBe(true);
     });
 
+    it('requires actual browser picker support to offer a share', () => {
+        const host = new BrowserRealtimeMediaHost();
+        expect(host.SupportsCapture('screen')).toBe(true);
+        vi.stubGlobal('navigator', { mediaDevices: {} });
+        expect(host.SupportsCapture('screen')).toBe(false);
+    });
+
     it('rejects a programmatic checkbox click even while control is available for the current tab', async () => {
         const capture = await share();
         vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
         const session = {
             Active$: of(true),
             Captures$: of({ Camera: { Status: 'off' }, Screen: { Status: 'on', Surface: 'tab', Stream: capture.Stream } }),
-            VideoSources$: of([{ SourceID: REALTIME_CAPTURE_SOURCE_IDS.screen, Active: true, Enabled: true }]),
+            VideoSources$: of([{ SourceID: REALTIME_CAPTURE_SOURCE_IDS.screen, Active: true, Enabled: true, FramesSent: 1 }]),
             CurrentAgentSessionId: 'active-call',
             RegisterAppClientTools: vi.fn(),
             UnregisterAppClientTools: vi.fn(),

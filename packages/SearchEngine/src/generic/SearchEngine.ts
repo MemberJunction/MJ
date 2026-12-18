@@ -1510,14 +1510,14 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             diagnostics.push('Graph lane is using legacy ScopeConfig.graphNames fallback; migrate to MJ: Search Scope Graphs rows (D8).');
         }
         const rawScopeConfigForExplain = this.parseJson(scope.ScopeConfig);
-        if (HasDynamicGraphScopingConfig(rawScopeConfigForExplain)) {
+        const { GraphIdDimension: explainDimName, TenantScopedGraphs: explainTenantScoped } =
+            ReadDynamicGraphConfig(rawScopeConfigForExplain);
+        if (explainDimName.length > 0 || explainTenantScoped) {
             if (scope.IsGlobal) {
                 diagnostics.push(
                     'Dynamic graph scoping keys (graphIdDimension / tenantScopedGraphs) have no effect on a global scope (IsGlobal = true) because global scopes run unconstrained; configure a non-global scope to narrow graph lanes.',
                 );
             } else {
-                const { GraphIdDimension: explainDimName, TenantScopedGraphs: explainTenantScoped } =
-                    ReadDynamicGraphConfig(rawScopeConfigForExplain);
                 if (explainDimName.length > 0 && !this.isServerDerivedGraphDimension(scope, explainDimName)) {
                     diagnostics.push(
                         `Graph lane refused: ScopeConfig.graphIdDimension ("${explainDimName}") must be declared with trust: "ServerDerived" (or restricts: true) in SearchContextConfig so callers cannot spoof graph IDs.`,

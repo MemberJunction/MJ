@@ -1,6 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
     GranteeType,
@@ -431,43 +428,5 @@ describe('GraphPermissionProvider pluggable ClassFactory seam', () => {
         );
 
         expect(() => GetGraphPermissionProvider()).toThrow(/does not extend GraphPermissionProvider/);
-    });
-
-    it('source guard: production packages never instantiate `new GraphPermissionProvider(` directly outside GraphPermissionProvider.ts', () => {
-        const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../');
-        const packagesRoot = path.join(repoRoot, 'packages');
-        const violations: string[] = [];
-
-        const scanDir = (dir: string): void => {
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                if (
-                    entry.name === 'node_modules' ||
-                    entry.name === 'dist' ||
-                    entry.name === '__tests__' ||
-                    entry.name === 'integration-test-suite'
-                ) {
-                    continue;
-                }
-                const fullPath = path.join(dir, entry.name);
-                if (entry.isDirectory()) {
-                    scanDir(fullPath);
-                } else if (
-                    entry.isFile() &&
-                    entry.name.endsWith('.ts') &&
-                    !entry.name.endsWith('.test.ts') &&
-                    !entry.name.endsWith('.spec.ts') &&
-                    !entry.name.endsWith('.d.ts') &&
-                    entry.name !== 'GraphPermissionProvider.ts'
-                ) {
-                    const content = fs.readFileSync(fullPath, 'utf8');
-                    if (content.includes('new GraphPermissionProvider(')) {
-                        violations.push(path.relative(repoRoot, fullPath));
-                    }
-                }
-            }
-        };
-
-        scanDir(packagesRoot);
-        expect(violations).toEqual([]);
     });
 });

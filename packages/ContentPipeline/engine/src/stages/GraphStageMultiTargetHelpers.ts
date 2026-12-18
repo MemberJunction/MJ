@@ -10,6 +10,7 @@ import { LogError } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { GetGraphPermissionProvider } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { MultiPassGraphExtractor, ResolveGraphExtractionPasses } from './MultiPassGraphExtractor.js';
 import {
     BaseConceptSynthesizer,
     ContentSourceGraphOverlayConfig,
@@ -217,6 +218,17 @@ export function MediaSkipTagForSection(section: GraphExtractionSectionInput): st
 
 /** Resolves the model-backed extractor for `overlayConfig` (legacy `'Deterministic'` maps to `'ManagedPrompt'`). */
 export function ResolveGraphModelExtractor(
+    overlayConfig: ResolvedGraphOverlayConfig,
+    configuration: StageContext['Configuration'],
+    sourceConfig?: StageContext['Configuration'],
+    typeConfig?: StageContext['Configuration'],
+): IGraphModelExtractor | null {
+    const extractor = resolveSingleGraphModelExtractor(overlayConfig, configuration);
+    const passes = ResolveGraphExtractionPasses(typeConfig, sourceConfig, configuration);
+    return extractor && passes > 1 ? new MultiPassGraphExtractor(extractor, passes) : extractor;
+}
+
+function resolveSingleGraphModelExtractor(
     overlayConfig: ResolvedGraphOverlayConfig,
     configuration: StageContext['Configuration'],
 ): IGraphModelExtractor | null {

@@ -235,7 +235,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (641 classes)
+// @memberjunction/core-entities (642 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -830,6 +830,7 @@ import {
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -1614,7 +1615,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (235 classes)
+// @memberjunction/core-actions (237 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1701,6 +1702,7 @@ import {
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
+    GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
@@ -1786,6 +1788,7 @@ import {
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
+    ReadDocumentSectionAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -2638,6 +2641,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -2772,11 +2776,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetQuizResultsAction,
     GetUserEnrollmentsAction,
     OnboardLearnerAction,
-    SSOLoginAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    SSOLoginAction,
     UpdateUserAction,
     UpdateUserProgressAction,
     BufferCreatePostAction,
@@ -2976,11 +2980,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
-    ChatStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
@@ -3180,11 +3184,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
-    MJGraphEdgeProviderEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
     MJGraphExtractionEvaluationItemEntityServer,
@@ -3345,6 +3349,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
+    GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
@@ -3383,12 +3388,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
-    GitHubSubmitPullRequestReviewAction,
-    GoogleCustomSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubSubmitPullRequestReviewAction,
+    GoogleCustomSearchAction,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
@@ -3434,6 +3439,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
+    ReadDocumentSectionAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -3588,7 +3594,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1581;
+export const CLASS_REGISTRATIONS_COUNT = 1584;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

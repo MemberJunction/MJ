@@ -85,6 +85,8 @@ export interface SectionLoopInputs {
     SkippedOverLimitCount: number;
     LastSkipReason: string | null;
     readonly ConceptMatchMinScoreOverride?: number;
+    readonly TypeConfig?: StageContext['Configuration'];
+    readonly SourceConfig?: StageContext['Configuration'];
 }
 
 type PreparedSectionOutcome =
@@ -491,6 +493,8 @@ async function commitPreparedSection(
                 ...(loop.ConceptMatchMinScoreOverride !== undefined
                     ? { ConceptMatchMinScoreOverride: loop.ConceptMatchMinScoreOverride }
                     : {}),
+                TypeConfig: loop.TypeConfig,
+                SourceConfig: loop.SourceConfig,
                 LegacyInMemoryConcepts: loop.LegacyInMemoryConcepts,
             },
         );

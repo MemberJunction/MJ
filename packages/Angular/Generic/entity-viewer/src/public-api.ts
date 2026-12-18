@@ -10,6 +10,7 @@ export * from './module';
 
 // Types and Interfaces
 export * from './lib/types';
+export { ApplyViewerAgentSort } from './lib/agent/viewer-sort';
 export * from './lib/entity-record-detail-panel/record-drawer-driver';
 
 // Components

@@ -844,8 +844,8 @@ describe('App-layer role-RLS skip fail-closed gates (positive proof & opt-in sub
         expect(provider.ExecutedSQL[0]).toContain(`"Name" = 'ApiKeyAllowed'`);
         uiUser.APIKeyRowFilters = [];
 
-        // 3. Fail closed when predicate is trivial ('1 = 1', '((1 = 1))', 'TRUE')
-        for (const trivial of ['1 = 1', '(( 1 = 1 ))', 'TRUE', '0 = 0']) {
+        // 3. Fail closed when predicate is a placeholder allow-all literal ('1 = 1', '((1 = 1))', 'TRUE', '0 = 0', '1')
+        for (const trivial of ['1 = 1', '(( 1 = 1 ))', 'TRUE', '0 = 0', '1']) {
             provider.ExecutedSQL = [];
             const trivialParams = AttachServerSecurityPredicate(
                 { EntityName: 'MJ: Graphs', ResultType: 'simple' },
@@ -890,5 +890,54 @@ describe('App-layer role-RLS skip fail-closed gates (positive proof & opt-in sub
         const { provider: nativeProvider, uiUser: nativeUser } = makeGraphFixture(true);
         await nativeProvider.InternalRunView(replacedParams, nativeUser);
         expect(nativeProvider.ExecutedSQL[0]).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+
+        // 8. SubsumesRoleFilter: true (WITHOUT ReplacesAppLayerRoleFilter) MUST still keep the stock role filter
+        //    when native DB RLS is off OR when native RLS rollout is disabled for the entity (no regression).
+        const subsumesOnlyParams = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Graphs', ResultType: 'simple' },
+            HOST_PREDICATE,
+            {
+                SubsumesRoleFilter: true,
+                SubsumedRoleFilterIDs: [STOCK_GRAPH_FILTER_ID],
+            },
+        );
+        provider.ExecutedSQL = [];
+        await provider.InternalRunView(subsumesOnlyParams, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+
+        // Stamping ON + healthy report, but rollout Mode='sensitive' excludes MJ: Graphs -> SubsumesRoleFilter keeps stock filter
+        provider.EnableRLSSessionStamping = true;
+        provider.RLSEnforcementRolloutConfig = { Mode: 'sensitive', Entities: [] };
+        provider.SetLastHealthReportForTest(makeHealthyReport());
+        provider.ExecutedSQL = [];
+        await provider.InternalRunView(subsumesOnlyParams, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+
+        // 9. Unscoped anonymous magic-link caller MUST retain fail-closed `(1=0)` even under ReplacesAppLayerRoleFilter
+        const { provider: anonProvider, graphEntity: anonGraphEntity, uiUser: anonUser } = makeGraphFixture(false);
+        anonUser.IsMagicLinkAnonymous = true;
+        anonProvider.ExecutedSQL = [];
+        await anonProvider.InternalRunView(replacedParams, anonUser);
+        expect(anonProvider.ExecutedSQL[0]).toContain('1=0');
+        const anonCacheWhere = await anonProvider.BuildCacheCheckWhere(replacedParams, anonGraphEntity, anonUser);
+        expect(anonCacheWhere).toContain('1=0');
+
+        // 10. Entries-only symbol without matching predicate string MUST fail closed (never drop stock filter without WHERE SQL)
+        const entriesOnlyParams: RunViewParams & Record<symbol, unknown> = {
+            EntityName: 'MJ: Graphs',
+            ResultType: 'simple',
+            [Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATE_ENTRIES__')]: [
+                {
+                    SQL: HOST_PREDICATE,
+                    SubsumesRoleFilter: false,
+                    ReplacesAppLayerRoleFilter: true,
+                    SubsumedRoleFilterIDs: [STOCK_GRAPH_FILTER_ID],
+                },
+            ],
+        };
+        anonUser.IsMagicLinkAnonymous = false;
+        anonProvider.ExecutedSQL = [];
+        await anonProvider.InternalRunView(entriesOnlyParams, anonUser);
+        expect(anonProvider.ExecutedSQL[0]).toContain(`"Name" = 'StockGraphPermissionOnly'`);
     });
 });

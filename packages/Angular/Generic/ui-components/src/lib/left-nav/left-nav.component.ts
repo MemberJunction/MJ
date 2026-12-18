@@ -177,7 +177,7 @@ export interface MJLeftNavSection {
 
       @for (section of Sections; track $index) {
         @if (section.label) {
-          <div class="mj-left-nav__section-label">{{ section.label }}</div>
+          <div class="mj-left-nav__section-label" [class.mj-left-nav__section-label--first]="$first && Collapsible">{{ section.label }}</div>
         }
         @for (item of section.items; track item.id) {
           <!-- hasExpandable goes false while icons-only, collapsing each section to its TOP-LEVEL
@@ -217,7 +217,22 @@ export interface MJLeftNavSection {
          only reserve a chevron-column placeholder when a sibling actually
          shows a chevron. -->
     <ng-template #itemTpl let-item="item" let-depth="depth" let-hasExpandable="hasExpandable">
-      @if (item.children !== undefined && hasExpandable) {
+      @if (TreeStyle === 'accordion' && hasExpandable && item.children && item.children.length > 0) {
+        <!-- Accordion sidebar dropdown: flush-left item with right-aligned down/up chevron,
+             and compact indented sub-items directly below when expanded. -->
+        <ng-container
+          *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: true }">
+        </ng-container>
+        @if (IsExpanded(item.id)) {
+          <div class="mj-left-nav__submenu" [id]="SubmenuId(item)">
+            @for (child of item.children; track child.id) {
+              <ng-container
+                *ngTemplateOutlet="itemBtn; context: { item: child, isSubItem: true, showAccordionCaret: false }">
+              </ng-container>
+            }
+          </div>
+        }
+      } @else if (TreeStyle === 'tree' && item.children !== undefined && hasExpandable) {
         <!-- Tree row: chevron (when this node has children) or placeholder
              (when a sibling has children but this leaf needs alignment). -->
         <div
@@ -239,7 +254,7 @@ export interface MJLeftNavSection {
             <span class="mj-left-nav__chevron-placeholder" aria-hidden="true"></span>
           }
           <ng-container
-            *ngTemplateOutlet="itemBtn; context: { item: item }">
+            *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: false }">
           </ng-container>
         </div>
 
@@ -255,20 +270,24 @@ export interface MJLeftNavSection {
              section is actually expandable — render the button directly with
              no chevron column reserved. -->
         <ng-container
-          *ngTemplateOutlet="itemBtn; context: { item: item }">
+          *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: false }">
         </ng-container>
       }
     </ng-template>
 
-    <!-- Item button — shared by both flat and tree rendering paths -->
-    <ng-template #itemBtn let-item="item">
+    <!-- Item button — shared by flat, tree, and accordion rendering paths -->
+    <ng-template #itemBtn let-item="item" let-isSubItem="isSubItem" let-showAccordionCaret="showAccordionCaret">
       <button
         type="button"
         class="mj-left-nav__item"
         [class.mj-left-nav__item--active]="IsItemActive(item)"
+        [class.mj-left-nav__item--sub]="isSubItem"
+        [class.mj-left-nav__item--branch-open]="showAccordionCaret && IsExpanded(item.id)"
         [class.mj-left-nav__item--disabled]="item.disabled"
         [disabled]="item.disabled"
         [attr.aria-current]="AriaCurrentFor(item)"
+        [attr.aria-expanded]="showAccordionCaret ? IsExpanded(item.id) : null"
+        [attr.aria-controls]="showAccordionCaret ? SubmenuId(item) : null"
         [attr.title]="EffectiveIconOnly ? ItemTooltip(item) : null"
         [attr.aria-label]="EffectiveIconOnly ? ItemTooltip(item) : null"
         (click)="OnItemClick(item)">
@@ -283,12 +302,18 @@ export interface MJLeftNavSection {
         }
         <span class="mj-left-nav__text">
           <span class="mj-left-nav__label">{{ item.label }}</span>
-          @if (item.description) {
+          @if (item.description && !isSubItem) {
             <span class="mj-left-nav__description">{{ item.description }}</span>
           }
         </span>
         @if (item.badge != null) {
           <span class="mj-left-nav__badge">{{ item.badge }}</span>
+        }
+        @if (showAccordionCaret && !EffectiveIconOnly) {
+          <i class="fa-solid mj-left-nav__accordion-caret"
+             [class.fa-chevron-up]="IsExpanded(item.id)"
+             [class.fa-chevron-down]="!IsExpanded(item.id)"
+             aria-hidden="true"></i>
         }
       </button>
     </ng-template>
@@ -469,6 +494,58 @@ export interface MJLeftNavSection {
       display: inline-block;
     }
 
+    /* ── Accordion dropdown rendering (TreeStyle="accordion") ─────────────── */
+    .mj-left-nav__accordion-caret {
+      margin-left: auto;
+      padding-left: 6px;
+      font-size: 11px;
+      color: var(--mj-text-muted);
+      align-self: center;
+      flex-shrink: 0;
+      transition: color 0.15s ease;
+    }
+
+    .mj-left-nav__item:hover .mj-left-nav__accordion-caret,
+    .mj-left-nav__item--branch-open .mj-left-nav__accordion-caret {
+      color: var(--mj-text-primary);
+    }
+
+    .mj-left-nav__submenu {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin: 2px 0 6px 18px;
+      padding-left: 10px;
+      border-left: 1px solid var(--mj-border-subtle);
+    }
+
+    .mj-left-nav__item--sub {
+      padding: 6px 10px;
+      gap: 8px;
+      border-radius: 6px;
+      align-items: center;
+    }
+
+    .mj-left-nav__item--sub .mj-left-nav__icon {
+      font-size: 12px;
+      width: 15px;
+      margin-top: 0;
+      opacity: 0.8;
+    }
+
+    .mj-left-nav__item--sub.mj-left-nav__item--active .mj-left-nav__icon {
+      opacity: 1;
+    }
+
+    .mj-left-nav__item--sub .mj-left-nav__label {
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .mj-left-nav__item--sub.mj-left-nav__item--active .mj-left-nav__label {
+      font-weight: 600;
+    }
+
     /* ── Desktop collapse (opt-in via [Collapsible]) ──────────────────────────
        The toggle chip + the icons-only collapsed presentation. DESKTOP ONLY: below 701px the rail
        is the off-canvas drawer, which is already dismissable — collapsing it would be nonsense —
@@ -560,7 +637,7 @@ export interface MJLeftNavSection {
       background: var(--mj-brand-primary);
     }
 
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       .mj-left-nav__collapse-toggle,
       .mj-left-nav__collapse-divider,
       .mj-left-nav__resize-handle {
@@ -568,7 +645,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    @media (min-width: 701px) {
+    @media (min-width: 769px) {
       /* ITEM labels are HIDDEN VISUALLY, NOT REMOVED. display:none would drop them from the
          accessibility tree too, leaving every rail button unnamed — an icon-only rail a screen
          reader cannot read. This keeps the name and only takes the pixels. (The tooltips/aria the
@@ -614,6 +691,17 @@ export interface MJLeftNavSection {
         background: var(--mj-border-default);
       }
 
+      /* When the collapse row already renders a divider at the top of the rail, suppress
+         the first section's collapsed bar so two horizontal lines never stack at the top. */
+      :host(.mj-left-nav-host--collapsed) .mj-left-nav__section-label--first {
+        height: 0;
+        padding: 0;
+        margin: 0;
+      }
+      :host(.mj-left-nav-host--collapsed) .mj-left-nav__section-label--first::after {
+        display: none;
+      }
+
       /* No row edge exists in the narrow rail, so the badge docks on the icon's top-right corner
          (the activity-bar idiom) as a compact attention count — presence = action needed. The
          centred icon itself never moves. */
@@ -642,7 +730,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    /* ── Mobile drawer pattern (≤700px) ──────────────────────────────────────
+    /* ── Mobile drawer pattern (≤768px) ──────────────────────────────────────
        Desktop shows the rail inline. On mobile the rail would otherwise eat the
        top of the screen, so we hide it off-canvas and surface a compact section
        switcher in its place. Tapping the switcher slides the full rail in from
@@ -657,7 +745,7 @@ export interface MJLeftNavSection {
       display: none;
     }
 
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       /* Host collapses to the switcher's footprint; the rail goes out of flow. */
       :host {
         width: 100% !important;
@@ -788,7 +876,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    @media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+    @media (max-width: 768px) and (prefers-reduced-motion: reduce) {
       .mj-left-nav,
       .mj-left-nav__scrim {
         transition: none;
@@ -938,7 +1026,7 @@ export class MJLeftNavComponent implements OnDestroy {
 
   private readonly mediaQuery: MediaQueryList | null =
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 700px)')
+      ? window.matchMedia('(max-width: 768px)')
       : null;
 
   // matchMedia 'change' fires OUTSIDE Angular's zone, so re-enter before flipping state the
@@ -1217,6 +1305,14 @@ export class MJLeftNavComponent implements OnDestroy {
   @Input() ExpandedIds: string[] = [];
 
   /**
+   * Visual presentation for items with `children`:
+   * - `'tree'` (default): left-side expand chevron with depth indentation (file/suite trees).
+   * - `'accordion'`: flush-left parent items with a right-aligned down/up chevron and compact
+   *   indented submenu items directly below when expanded.
+   */
+  @Input() TreeStyle: 'tree' | 'accordion' = 'tree';
+
+  /**
    * Emitted when a non-disabled item is clicked.
    */
   @Output() ItemClicked = new EventEmitter<MJLeftNavItem>();
@@ -1257,9 +1353,21 @@ export class MJLeftNavComponent implements OnDestroy {
 
   OnItemClick(item: MJLeftNavItem): void {
     if (item.disabled) return;
+    if (this.TreeStyle === 'accordion' && this.ShowTreeStructure && item.children && item.children.length > 0) {
+      // Accordion parents expand/collapse in place, keep the mobile drawer open, and follow
+      // the ItemToggled contract so all consumers can manage ExpandedIds uniformly.
+      this.ItemToggled.emit(item);
+      return;
+    }
     // Selecting a leaf dismisses the mobile drawer; harmless on desktop.
     this.MobileNavOpen = false;
     this.ItemClicked.emit(item);
+  }
+
+  /** Stable DOM id for an accordion parent's submenu, referenced by aria-controls. */
+  public SubmenuId(item: MJLeftNavItem): string {
+    const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+    return `${this.NavRegionId}-submenu-${safeId}`;
   }
 
   OnItemToggle(event: Event, item: MJLeftNavItem): void {

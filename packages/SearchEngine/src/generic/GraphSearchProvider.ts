@@ -199,7 +199,10 @@ export class GraphSearchProvider extends BaseSearchProvider {
      * Multi-tenant narrowing:
      * - `ScopeConfig.graphIdDimension` (e.g. `'EntitledGraphIDs'`): reads graph IDs from
      *   `SearchContext.SecondaryScopes[dimension]`. Fails closed (`[]`) when missing/empty; when
-     *   governed `Graphs` rows exist, intersects (narrowing only).
+     *   governed `Graphs` rows exist, intersects (narrowing only). Note: `SearchEngine` enforces
+     *   that the named dimension is declared `trust: 'ServerDerived'` / `restricts: true` in
+     *   `SearchContextConfig`; direct in-process callers of `GraphSearchProvider` must supply
+     *   trusted context.
      * - `ScopeConfig.tenantScopedGraphs === true`: resolves active graphs whose `ScopeRecordID`
      *   matches `SearchContext.PrimaryScopeRecordID` (and `ScopeEntityID` when `PrimaryScopeEntityID`
      *   is set), optionally including unscoped global graphs when `includeGlobalGraphs === true`.

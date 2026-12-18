@@ -248,6 +248,8 @@ jobs:
             .github/workflows/build.yml
             .github/workflows/release-test.yml
             .github/workflows/publish.yml
+            .github/workflows/desktop-release.yml
+            .github/workflows/mobile-ci.yml
           PATHS
           # Glob -> anchored ERE: escape regex metacharacters, then `**` -> `.*` and `*` -> `[^/]*`.
           RE="$(sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' \
@@ -479,6 +481,10 @@ jobs:
       - name: RunawayGuard limits-literals guard
         if: ${{ !cancelled() }}
         run: node .github/scripts/sweep-limits-literals.mjs --check-standards
+
+      - name: GraphPermissionProvider ClassFactory seam guard
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/check-graph-permission-provider-seam.mjs
 
       # Dynamic-replace guard (#3171): `.replace(search, replacement)` expands
       # $$, $&, $` and $' when `replacement` is a STRING, so any '$' in runtime

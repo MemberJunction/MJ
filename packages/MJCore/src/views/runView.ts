@@ -1136,13 +1136,22 @@ export interface ServerSecurityPredicateOptions {
      * native DB RLS is NOT enabled for the entity (e.g., a host multi-tenant/entitlement hook
      * replacing stock `[__mj].[GraphPermission]` filters).
      *
-     * `GenericDatabaseProvider` enforces all of the following before skipping the app-layer role
-     * clause (and NEVER skips API-key row filters or materialized-target filters):
-     * - The attached SQL predicate must be non-empty and non-trivial (rejects `'1 = 1'`, `'true'`, etc.).
-     * - {@link SubsumedRoleFilterIDs} must be non-empty and cover every active `ReadRLSFilter` on
-     *   the caller's granting roles (custom role filters always fail closed).
-     * - Native DB RLS must NOT be enabled on the entity (an app-layer predicate cannot override a
-     *   database `SECURITY POLICY`).
+     * Scope & invariants enforced by `GenericDatabaseProvider` (and NEVER skips API-key row
+     * filters or materialized-target filters):
+     * - **Applies to `RunView` and `RunViews` only:** single-record `Load`, related-row loads,
+     *   and `CheckRecordRLS` do not receive `RunViewParams` predicates and continue to evaluate
+     *   stock role RLS unless native DB RLS is verified active; hosts relying on a `PreRunView`
+     *   predicate for isolation also need their own guard on single-record reads.
+     * - **Anonymous magic-link protection:** unscoped anonymous magic-link callers
+     *   (`IsUnscopedAnonymousMagicLinkUser`) always fail closed and never skip the role layer.
+     * - **Placeholder guard:** rejects empty SQL and literal allow-all placeholders (`1 = 1`,
+     *   `0 = 0`, `true`, `1`, ignoring outer balanced parentheses and whitespace) to catch
+     *   accidental no-op placeholders; the host hook remains responsible for authoring a
+     *   semantically restrictive predicate.
+     * - **Allow-list coverage:** {@link SubsumedRoleFilterIDs} must be non-empty and cover every
+     *   active `ReadRLSFilter` on the caller's granting roles (custom role filters fail closed).
+     * - **Native DB RLS off:** native DB RLS must NOT be enabled on the entity (an app-layer
+     *   predicate cannot override a database `SECURITY POLICY`).
      */
     readonly ReplacesAppLayerRoleFilter?: boolean;
     /**

@@ -10,9 +10,19 @@
 import { ClientToolResult } from './AgentClientTypes';
 
 /**
+ * Host-supplied execution policy for a local invocation. Never populated from model arguments.
+ * Handlers that perform writes must honor ReadOnly.
+ */
+export interface ClientToolInvocationContext {
+    ReadOnly: boolean;
+    AgentRunID?: string;
+    TimeoutMs?: number;
+}
+
+/**
  * Handler function type for client-side tools.
  */
-export type ClientToolHandler = (params: Record<string, unknown>) => Promise<ClientToolResult>;
+export type ClientToolHandler = (params: Record<string, unknown>, context?: ClientToolInvocationContext) => Promise<ClientToolResult>;
 
 /**
  * Definition of a client-side tool that can be registered and invoked by agents.
@@ -29,7 +39,7 @@ export interface ClientToolDefinition {
 }
 
 /** Default timeout for tool execution in milliseconds */
-const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 
 /**
  * Registry for client-side tools that agents can invoke.
@@ -90,7 +100,8 @@ export class ClientToolRegistry {
     public async Execute(
         name: string,
         params: Record<string, unknown>,
-        timeoutMs: number = DEFAULT_TOOL_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_TOOL_TIMEOUT_MS,
+        context?: ClientToolInvocationContext
     ): Promise<ClientToolResult> {
         const tool = this.tools.get(name);
         if (!tool) {
@@ -100,38 +111,35 @@ export class ClientToolRegistry {
             };
         }
 
-        return this.executeWithTimeout(tool.Handler, params, timeoutMs);
+        return this.executeWithTimeout(tool.Handler, params, timeoutMs, context);
     }
 
     /**
      * Execute a tool handler with timeout protection.
      */
-    private executeWithTimeout(
+    private async executeWithTimeout(
         handler: ClientToolHandler,
         params: Record<string, unknown>,
-        timeoutMs: number
+        timeoutMs: number,
+        context?: ClientToolInvocationContext
     ): Promise<ClientToolResult> {
-        return new Promise<ClientToolResult>((resolve) => {
-            const timer = setTimeout(() => {
-                resolve({
-                    Success: false,
-                    ErrorMessage: `Client tool execution timed out after ${timeoutMs}ms`,
-                });
-            }, timeoutMs);
-
-            handler(params)
-                .then((result) => {
-                    clearTimeout(timer);
-                    resolve(result);
-                })
-                .catch((error: unknown) => {
-                    clearTimeout(timer);
-                    const message = error instanceof Error ? error.message : String(error);
-                    resolve({
-                        Success: false,
-                        ErrorMessage: `Client tool execution failed: ${message}`,
-                    });
-                });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<ClientToolResult>(resolve => {
+            timer = setTimeout(() => resolve({
+                Success: false,
+                ErrorMessage: `Client tool execution timed out after ${timeoutMs}ms`,
+            }), timeoutMs);
         });
+        try {
+            // Run synchronously up to the handler's first await so a replacement cannot slip
+            // between the session's registration check and invocation.
+            const execution = context ? handler(params, context) : handler(params);
+            return await Promise.race([execution, timeout]);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { Success: false, ErrorMessage: `Client tool execution failed: ${message}` };
+        } finally {
+            clearTimeout(timer);
+        }
     }
 }

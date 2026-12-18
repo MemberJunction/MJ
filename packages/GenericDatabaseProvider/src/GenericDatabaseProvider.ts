@@ -45,6 +45,7 @@ import {
     GetServerSecurityPredicates,
     GetServerSecurityPredicateEntries,
     GetServerSecuritySessionScope,
+    IsUnscopedAnonymousMagicLinkUser,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -1529,12 +1530,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         // Path 2: Trusted app-layer replacement (`ReplacesAppLayerRoleFilter: true`) — requires a real
-        // (non-trivial) SQL predicate, allow-listed role filters, and native DB RLS OFF on this entity.
-        const replacingEntries = entries.filter(
-            (e) => e.ReplacesAppLayerRoleFilter && !this.isTrivialAllowAllSqlPredicate(e.SQL),
-        );
-        if (replacingEntries.length > 0 && !nativeRlsRolloutEnabled) {
-            return this.allUserReadFiltersCoveredByEntries(entityInfo, user, replacingEntries);
+        // (non-placeholder) SQL predicate present in the active WHERE predicate list, allow-listed
+        // role filters, native DB RLS OFF on this entity, and never bypasses unscoped anonymous
+        // magic-link fail-closed `(1=0)` protection.
+        if (!nativeRlsRolloutEnabled && !IsUnscopedAnonymousMagicLinkUser(user)) {
+            const attachedPredicateSql = new Set(GetServerSecurityPredicates(params));
+            const replacingEntries = entries.filter(
+                (e) =>
+                    e.ReplacesAppLayerRoleFilter &&
+                    attachedPredicateSql.has(e.SQL) &&
+                    !this.isTrivialAllowAllSqlPredicate(e.SQL),
+            );
+            if (replacingEntries.length > 0) {
+                return this.allUserReadFiltersCoveredByEntries(entityInfo, user, replacingEntries);
+            }
         }
 
         return false;

@@ -1,0 +1,34 @@
+<div class="watchlist-widget">
+    <div class="watchlist-widget__subrow">
+        <span class="watchlist-widget__sub">Live probes &amp; recent audit alerts requiring attention</span>
+        @if (IsAuthorized) {
+            <button type="button" class="watchlist-widget__link" (click)="OpenAll()">
+                View All <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
+    </div>
+
+    @if (ErrorMessage) {
+        <p class="watchlist-widget__error">{{ ErrorMessage }}</p>
+    } @else if (Signals.length > 0) {
+        <div class="watchlist-widget__list">
+            @for (sig of Signals; track sig.Id) {
+                <button
+                    type="button"
+                    class="watchlist-item"
+                    [class]="'watchlist-item--' + sig.Tone"
+                    (click)="OpenSignal(sig)">
+                    <div class="watchlist-item__text">
+                        <span class="watchlist-item__title">{{ sig.Title }}</span>
+                        <span class="watchlist-item__detail">{{ sig.Detail }}</span>
+                    </div>
+                    <span class="watchlist-item__badge" [class]="'watchlist-item__badge--' + sig.Tone">
+                        {{ sig.Badge }}
+                    </span>
+                </button>
+            }
+        </div>
+    } @else {
+        <p class="watchlist-widget__muted">Loading watchlist signals...</p>
+    }
+</div>

@@ -1,0 +1,42 @@
+<div class="adoption-widget">
+    <div class="adoption-widget__subrow">
+        <span class="adoption-widget__sub">Persistent SQL history (Last {{ EffectiveWindowDays }} days)</span>
+        <div class="adoption-widget__legend">
+            <span class="adoption-widget__legend-item">
+                <span class="adoption-widget__swatch adoption-widget__swatch--dau"></span> DAU
+            </span>
+            <span class="adoption-widget__legend-item">
+                <span class="adoption-widget__swatch adoption-widget__swatch--sessions"></span> Sessions
+            </span>
+        </div>
+    </div>
+
+    @if (ErrorMessage) {
+        <p class="adoption-widget__error">{{ ErrorMessage }}</p>
+    } @else if (Snapshot) {
+        <div class="adoption-widget__chart-wrap">
+            <svg class="adoption-widget__svg" viewBox="0 0 590 184" preserveAspectRatio="none" role="img" aria-label="Daily Active Users and Sessions line chart">
+                @for (tick of YTicks; track tick.value) {
+                    <line x1="34" [attr.y1]="tick.y" x2="574" [attr.y2]="tick.y" class="adoption-widget__gridline" />
+                    <text x="28" [attr.y]="tick.y + 4" text-anchor="end" class="adoption-widget__axis-text">{{ tick.value }}</text>
+                }
+
+                @if (SessionsAreaPath) {
+                    <path [attr.d]="SessionsAreaPath" class="adoption-widget__area-sessions" />
+                    <path [attr.d]="SessionsLinePath" class="adoption-widget__line-sessions" />
+                }
+
+                @if (DauAreaPath) {
+                    <path [attr.d]="DauAreaPath" class="adoption-widget__area-dau" />
+                    <path [attr.d]="DauLinePath" class="adoption-widget__line-dau" />
+                }
+
+                @for (xt of XTicks; track xt.label) {
+                    <text [attr.x]="xt.x" y="176" text-anchor="middle" class="adoption-widget__axis-text">{{ xt.label }}</text>
+                }
+            </svg>
+        </div>
+    } @else {
+        <p class="adoption-widget__muted">Loading adoption metrics...</p>
+    }
+</div>

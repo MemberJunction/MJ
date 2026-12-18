@@ -43,27 +43,13 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJ_PRE_SHELL_GUARD, PreShellGuard } from './pre-shell-guard';
 import { MJLoginSlotDirective, type MJLoginSlotName } from './login-slot.directive';
 import type { MJLoginCard, MJLoginLayout } from './login-screen.types';
-/** Owner key of Explorer's always-available client tools in the realtime ContextTool registry. */
-const REALTIME_GLOBAL_TOOL_OWNER = 'explorer.global';
-
-/** Owner key of the active surface's client tools in the realtime ContextTool registry (replaced on every surface change, cleared on an app switch). */
-const REALTIME_SURFACE_TOOL_OWNER = 'explorer.surface';
-
+import { ExplorerClientTools } from './explorer-client-tools';
+import type { ClientToolDefinition } from '@memberjunction/ai-agent-client';
+export { WithoutMedia } from './explorer-client-tools';
 import { CarryAdditionalContext, SurfaceContextTracker } from './app-context-snapshot';
 import { IsStandaloneRoute } from './standalone-routes';
-
-/**
- * A surface tool result without its images (`Media`), for the realtime session: a voice model reads a
- * tool result as text, and gets images as video frames instead. A copy keeps every other key, such as
- * `Success`, `Data` and `ErrorMessage`. A result without `Media`, and a value that is not an object,
- * come back as they are.
- */
-export function WithoutMedia(result: unknown): unknown {
-  if (typeof result !== 'object' || result === null || Array.isArray(result) || !Object.hasOwn(result, 'Media')) {
-    return result;
-  }
-  return Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'Media'));
-}
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
+import { BuildComponentUITool } from './component-ui-tool';
 
 @Component({
   standalone: false,
@@ -402,6 +388,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   private destroy$ = new Subject<void>();
   private readonly sharedService = inject(SharedService, { optional: true });
+  private readonly componentDirectory = inject(AgentComponentDirectory);
 
   constructor(
     private router: Router,
@@ -435,6 +422,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     // the shell's loading screen paint branded on a cold load, instead of waiting for workspace
     // bootstrap to re-emit the overlay (which is a session Blob and does not survive a reload).
     this.themeService.RestorePersistedBrandOverlay();
+    this.browserTools = new ExplorerClientTools(this.agentClient, this.realtimeSession);
     this.registerClientTools();
   }
 
@@ -809,6 +797,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     this.appManager.ActiveApp
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => {
+        this.componentDirectory.Invalidate();
         this.clearStaleSurfaceTools();
         void this.updateAppContext();
       });
@@ -865,6 +854,8 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   ngOnDestroy() {
+    this.browserTools.Dispose();
+    this.componentDirectory.Invalidate();
     this.connectivityService.Stop();
     this.destroy$.next();
     this.destroy$.complete();
@@ -1067,51 +1058,11 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
     // Register/update client tools
     if (update.AgentClientTools !== undefined) {
-      // Unregister any previously registered dashboard tools
-      if (this.activeDashboardToolNames.length > 0) {
-        for (const toolName of this.activeDashboardToolNames) {
-          this.agentClient.UnregisterTool(toolName);
-        }
-      }
-
-      // Register the new tools
-      this.activeDashboardToolNames = update.AgentClientTools.map(t => t.Name);
-      for (const tool of update.AgentClientTools) {
-        this.agentClient.RegisterTool({
-          Name: tool.Name,
-          Description: tool.Description,
-          ParameterSchema: tool.ParameterSchema,
-          Handler: tool.Handler as (params: Record<string, unknown>) => Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>,
-        });
-      }
-
-      // Mirror the surface tools into the realtime session so the co-agent's ContextTool proxy can
-      // execute them client-side. They are registered under THEIR OWN owner key, so this replaces only
-      // the surface's tools — the always-available globals (NavigateToApp, NavigateToRecord, …) live
-      // under another owner and stay put, with no merge to forget — and an empty set clears just the surface.
       this.activeDashboardToolsAppId = this.appManager.GetActiveApp()?.ID ?? null;
-      this.realtimeSession.RegisterAppClientTools(
-        update.AgentClientTools.map(t => ({
-          Name: t.Name,
-          Handler: async (params: Record<string, unknown>) => WithoutMedia(await t.Handler(params)),
-          Description: t.Description,
-          InputSchema: t.ParameterSchema,
-        })),
-        REALTIME_SURFACE_TOOL_OWNER
-      );
-
-      // PERSIST the active surface's capability manifest (names + schemas, no handlers) so EVERY
-      // snapshot (re)build merges it on top of the globals — not just this immediate update. Without
-      // persisting it, a snapshot rebuilt on a later app/nav change (or one that ran BEFORE the
-      // surface registered its tools) resets Capabilities.Tools to globals-only, and the agent loses
-      // the surface's tools even though their handlers are still registered — so it can't call them
-      // and falls back to a global tool with an invented arg. This is the "continually pass available
-      // client tools" half of client-context delivery.
-      this.activeDashboardToolManifest = update.AgentClientTools.map(t => ({
-        Name: t.Name,
-        Description: t.Description,
-        InputSchema: t.ParameterSchema,
-      }));
+      // Existing dashboard definitions use a wider result type for legacy tools.
+      this.browserTools.ReplaceSurface(update.AgentClientTools.map(tool => ({
+        ...tool, Handler: tool.Handler as ClientToolDefinition['Handler'],
+      })));
       if (this.AppContextSnapshot) {
         this.AppContextSnapshot = {
           ...this.AppContextSnapshot,
@@ -1130,6 +1081,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    * surface's report sets it. Returns true when the context changed.
    */
   private trackSurfaceContext(update: AgentContextUpdate): boolean {
+    if (update.Lifecycle) this.componentDirectory.Invalidate();
     if (update.Lifecycle === 'Detached') {
       return this.activeSurfaceContext.Detach(update.Caller);
     }
@@ -1141,13 +1093,12 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   /**
    * The context the attached surface reported through SetAgentContext, kept so every snapshot
-   * (re)build carries it while that surface's tab is attached, as activeDashboardToolManifest
+   * (re)build carries it while that surface's tab is attached, as the browser tool manifest
    * keeps its tools. Cleared when the tab is detached, restored when it is reattached.
    */
   private readonly activeSurfaceContext = new SurfaceContextTracker();
 
-  /** Names of currently registered dashboard-specific tools (for cleanup on switch) */
-  private activeDashboardToolNames: string[] = [];
+  private readonly browserTools: ExplorerClientTools;
 
   /** The app that was active when the current surface registered its tools — the key to telling a
    *  surface's tools from a previous app's once the user switches apps. */
@@ -1164,48 +1115,14 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    */
   private clearStaleSurfaceTools(): void {
     const activeAppId = this.appManager.GetActiveApp()?.ID ?? null;
-    const hasSurfaceTools = this.activeDashboardToolNames.length > 0 || this.activeDashboardToolManifest.length > 0;
-    if (!hasSurfaceTools || this.activeDashboardToolsAppId === activeAppId) {
-      return;
-    }
-    for (const toolName of this.activeDashboardToolNames) {
-      this.agentClient.UnregisterTool(toolName);
-    }
-    this.activeDashboardToolNames = [];
-    this.activeDashboardToolManifest = [];
+    if (UUIDsEqual(this.activeDashboardToolsAppId, activeAppId)) return;
+    this.browserTools.ReplaceSurface([]);
     this.activeDashboardToolsAppId = null;
-    this.realtimeSession.UnregisterAppClientTools(REALTIME_SURFACE_TOOL_OWNER);
   }
 
-  /** Capability manifest (names + schemas) of the active surface's tools, persisted so it can be
-   *  merged into every snapshot (re)build — see handleAgentContextUpdate for why. */
-  private activeDashboardToolManifest: ClientToolMetadata[] = [];
-
-  /** The full client-tool manifest the agent should see: always-available globals + the active
-   *  surface's persisted tools. Used by every AppContextSnapshot build so the surface tools are
-   *  never dropped when the snapshot is rebuilt (the bug this fixes). NOTE: a known follow-up is
-   *  that on cross-app navigation the prior app's surface tools can linger until the new surface
-   *  registers — the proper place to clear/re-register per the tab lifecycle is the
-   *  ComponentCacheManager (it already caches each component's AgentClientTools for that purpose). */
   private get currentToolManifest(): ClientToolMetadata[] {
-    return [...this.globalToolManifest, ...this.activeDashboardToolManifest];
+    return this.browserTools.Manifest;
   }
-
-  /** Register Explorer-specific client tool handlers with the AgentClientService */
-  /**
-   * Global client tools (Name + Handler), captured so the REALTIME co-agent's `ContextTool` can
-   * execute them too — not just the async chat agent. Merged with the active surface's tools in
-   * {@link handleAgentContextUpdate}. Without this, the realtime ContextTool can't perform
-   * NavigateToApp / NavigateToRecord / etc. and the co-agent falls back to (failing) delegation.
-   */
-  private globalAgentTools: Array<{ Name: string; Handler: (params: Record<string, unknown>) => Promise<unknown> | unknown }> = [];
-
-  /**
-   * Catalog (name + description + schema, no handlers) of the global tools, merged into
-   * {@link AppContextSnapshot}.Capabilities.Tools so the realtime context note tells the co-agent
-   * HOW to call NavigateToApp/NavigateToRecord/etc. (their params) — not just that they exist.
-   */
-  private globalToolManifest: ClientToolMetadata[] = [];
 
   /**
    * Case-insensitive parameter lookup across candidate keys. The realtime co-agent calls tools via
@@ -1246,20 +1163,12 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private registerClientTools(): void {
-    // Register each global tool on BOTH the async agent-client AND capture it for the realtime
-    // session (one set of handlers, both agents) + the streamed capability manifest (schemas).
-    this.globalAgentTools = [];
-    this.globalToolManifest = [];
-    const register = (tool: {
-      Name: string;
-      Description: string;
-      ParameterSchema: Record<string, unknown>;
-      Handler: (params: Record<string, unknown>) => Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>;
-    }): void => {
-      this.agentClient.RegisterTool(tool);
-      this.globalAgentTools.push({ Name: tool.Name, Handler: tool.Handler });
-      this.globalToolManifest.push({ Name: tool.Name, Description: tool.Description, InputSchema: tool.ParameterSchema });
-    };
+    const definitions: ClientToolDefinition[] = [];
+    const register = (tool: ClientToolDefinition) => definitions.push(tool);
+    // Only the application's own workspace participates. Chat chrome, detached tabs and
+    // separate embedded Explorer instances must never become targets of the same command.
+    this.componentDirectory.RestrictTo(host => !!host.closest('mj-shell[data-mj-tab-control-root]'));
+    register(BuildComponentUITool(this.componentDirectory));
     register({
       Name: 'NavigateToRecord',
       Description: 'Open ONE specific, existing entity record by its primary key (the record\'s ID). ' +
@@ -1437,9 +1346,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       }
     });
 
-    // Make the global tools available to the realtime co-agent's ContextTool from the start, under their
-    // own owner key (handleAgentContextUpdate registers the active surface's tools under another).
-    this.realtimeSession.RegisterAppClientTools(this.globalAgentTools, REALTIME_GLOBAL_TOOL_OWNER);
+    this.browserTools.Install(definitions);
   }
 
   /**

@@ -194,7 +194,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMeetingWaitingRoomEntries', sectionName: 'Meeting Waiting Room Entries', isExpanded: false },
             { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false },
-            { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false }
+            { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false },
+            { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false }
         ]);
     }
 }

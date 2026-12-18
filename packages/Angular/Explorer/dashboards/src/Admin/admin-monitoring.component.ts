@@ -18,6 +18,7 @@ export class AdminMonitoringComponent extends BaseAdminContainerComponent {
     public readonly ContainerTitle = 'Monitoring';
     public readonly ContainerIcon = 'fa-solid fa-stethoscope';
     public readonly ContainerSubtitle = 'System health and query execution logs';
+    public override readonly RequiredAuthorizationName = 'Admin: System & Dev';
 
     // Communication Monitor intentionally NOT included here — outbound delivery
     // monitoring belongs in the Communications app, not in the Admin app.

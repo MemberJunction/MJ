@@ -1,5 +1,6 @@
 import {
     IRealtimeMediaHost,
+    type RealtimeCaptureKind,
     IRealtimeSessionRecorder,
 } from '@memberjunction/realtime-runtime';
 import {
@@ -20,6 +21,11 @@ import { RequestBrowserShare } from './realtime-tab-capture';
  * upload, teardown — lives in `@memberjunction/realtime-runtime` and is identical on every host.
  */
 export class BrowserRealtimeMediaHost implements IRealtimeMediaHost {
+    public SupportsCapture(kind: RealtimeCaptureKind): boolean {
+        const devices = globalThis.navigator?.mediaDevices;
+        return typeof (kind === 'screen' ? devices?.getDisplayMedia : devices?.getUserMedia) === 'function';
+    }
+
     /**
      * Requests the microphone through the standard Web API, which surfaces the browser's own
      * permission prompt. A denial rejects, and the runtime treats that as a failed session start.

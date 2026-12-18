@@ -59,7 +59,7 @@ import {
             </mj-page-body>
         </mj-page-layout>
     `,
-    styles: [`:host { display: block; height: 100%; width: 100%; }`],
+    styles: [`:host { display: block; height: 100%; width: 100%; min-width: 0; } @media (max-width: 768px) { :host { overflow-x: hidden; } }`],
 })
 export class ArchiveRunsResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.archiving.runs.prefs.v1';

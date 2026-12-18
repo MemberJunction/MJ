@@ -535,6 +535,7 @@ import type {
   MJUserNotificationPreferenceEntityType,
   MJUserNotificationTypeEntityType,
   MJUserNotificationEntityType,
+  MJUserPushDeviceEntityType,
   MJUserRecordLogEntityType,
   MJUserRoleEntityType,
   MJUserRoutineRecipientEntityType,
@@ -40117,6 +40118,8 @@ export interface MJApplicationEntity_IDefaultNavItem {
     DriverClass?: string | null;
     /** Whether this is the default tab when the app opens */
     isDefault?: boolean;
+    /** Optional MJ: Authorizations name required to display this nav item */
+    AuthorizationName?: string | null;
 }
 
 /**
@@ -60314,6 +60317,39 @@ export class MJContentItemChunkEntity extends BaseEntity<MJContentItemChunkEntit
     }
 
     /**
+    * * Field Name: SummaryStatus
+    * * Display Name: Summary Status
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Complete
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Skipped
+    * * Description: Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk.
+    */
+    get SummaryStatus(): 'Complete' | 'Failed' | 'Pending' | 'Processing' | 'Skipped' | null {
+        return this.Get('SummaryStatus');
+    }
+    set SummaryStatus(value: 'Complete' | 'Failed' | 'Pending' | 'Processing' | 'Skipped' | null) {
+        this.Set('SummaryStatus', value);
+    }
+
+    /**
+    * * Field Name: LastSummarizedAt
+    * * Display Name: Last Summarized At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated.
+    */
+    get LastSummarizedAt(): Date | null {
+        return this.Get('LastSummarizedAt');
+    }
+    set LastSummarizedAt(value: Date | null) {
+        this.Set('LastSummarizedAt', value);
+    }
+
+    /**
     * * Field Name: ContentItem
     * * Display Name: Content Item Name
     * * SQL Data Type: nvarchar(250)
@@ -62766,6 +62802,13 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      */
     GraphOverlay?: MJContentSourceEntity_IContentSourceGraphOverlayConfig;
     /**
+     * Optional Section Summary configuration for the Content Pipeline `SectionSummary` stage
+     * (`@RegisterClass(BasePipelineStage, 'SectionSummary')`). Opt-in: when `Enabled` is true,
+     * `SegmentStage` sets `SummaryStatus = 'Pending'` on headed chunks so the Section Summary
+     * process writes a short summary onto each section's first chunk (`Description`).
+     */
+    SectionSummaries?: MJContentSourceEntity_IContentSourceSectionSummaryConfig;
+    /**
      * Optional artifact indexing for a push-only (`Upload`) source. When set, the Content Pipeline's
      * `ArtifactGraphIndexer` pushes the latest version of every artifact of these types into this
      * source as it is saved, one Content Item per artifact, linked to the `MJ: Artifacts` record
@@ -62773,6 +62816,27 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      * the documents into a graph.
      */
     Artifacts?: MJContentSourceEntity_IContentSourceArtifactsConfiguration;
+}
+
+/**
+ * Per-source Section Summary configuration for the Content Pipeline `SectionSummary` stage.
+ * Opt-in (`Enabled: true`), with pluggable `BaseSectionSummarizer` driver selection.
+ */
+export interface MJContentSourceEntity_IContentSourceSectionSummaryConfig {
+    /** Enable section summarization for headed chunks produced from this source. Default false. */
+    Enabled?: boolean;
+    /** ClassFactory key of the `BaseSectionSummarizer` driver. Default 'ManagedPrompt'. */
+    SummarizerKey?: string;
+    /** `MJ: AI Prompts` name used by the default `ManagedPrompt` summarizer. Default 'Content Section Summary'. */
+    PromptName?: string;
+    /** Optional `MJ: AI Configurations` ID selecting the model tier for summarization. */
+    AIConfigurationID?: string | null;
+    /** Sections shorter than this many characters are skipped without a model call. Default 400. */
+    MinSectionCharacters?: number;
+    /** Maximum section text characters handed to the summarizer. Default 12000. */
+    MaxInputCharacters?: number;
+    /** Target word budget for each generated summary. Default 60. */
+    MaxWords?: number;
 }
 
 /**
@@ -134882,6 +134946,23 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     }
 
     /**
+    * * Field Name: Push
+    * * Display Name: Push
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Push channel (mobile/web push notification): Allow, Deny, or NULL to leave it to the next row.
+    */
+    get Push(): 'Allow' | 'Deny' | null {
+        return this.Get('Push');
+    }
+    set Push(value: 'Allow' | 'Deny' | null) {
+        this.Set('Push', value);
+    }
+
+    /**
     * * Field Name: NotificationType
     * * Display Name: Notification Type Name
     * * SQL Data Type: nvarchar(100)
@@ -151473,6 +151554,19 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: PushEnabled
+    * * Display Name: Push Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for mobile/web push notifications (Push channel) (NULL = use default).
+    */
+    get PushEnabled(): boolean | null {
+        return this.Get('PushEnabled');
+    }
+    set PushEnabled(value: boolean | null) {
+        this.Set('PushEnabled', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -151726,6 +151820,20 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     }
 
     /**
+    * * Field Name: DefaultPush
+    * * Display Name: Default Push
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether mobile/web push notifications (Push channel) are enabled by default for this type.
+    */
+    get DefaultPush(): boolean {
+        return this.Get('DefaultPush');
+    }
+    set DefaultPush(value: boolean) {
+        this.Set('DefaultPush', value);
+    }
+
+    /**
     * * Field Name: EmailTemplate
     * * Display Name: Email Template Name
     * * SQL Data Type: nvarchar(255)
@@ -151952,6 +152060,251 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     */
     get NotificationType(): string | null {
         return this.Get('NotificationType');
+    }
+}
+
+
+/**
+ * MJ: User Push Devices - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserPushDevice
+ * * Base View: vwUserPushDevices
+ * * @description Registered mobile, web, or desktop push notification device endpoints owned by a MemberJunction user.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Push Devices')
+export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityType> {
+    /**
+    * Loads the MJ: User Push Devices record from the database
+    * @param ID: string - primary key value to load the MJ: User Push Devices record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserPushDeviceEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: Platform
+    * * Display Name: Platform
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Android
+    *   * Desktop
+    *   * Web
+    *   * iOS
+    * * Description: Client operating system or runtime platform for this push device (iOS, Android, Web, or Desktop).
+    */
+    get Platform(): 'Android' | 'Desktop' | 'Web' | 'iOS' {
+        return this.Get('Platform');
+    }
+    set Platform(value: 'Android' | 'Desktop' | 'Web' | 'iOS') {
+        this.Set('Platform', value);
+    }
+
+    /**
+    * * Field Name: Provider
+    * * Display Name: Provider
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Expo
+    * * Value List Type: List
+    * * Possible Values 
+    *   * APNs
+    *   * Expo
+    *   * FCM
+    *   * WebPush
+    * * Description: Push transport provider that accepts DeviceToken (Expo, WebPush, APNs, or FCM).
+    */
+    get Provider(): 'APNs' | 'Expo' | 'FCM' | 'WebPush' {
+        return this.Get('Provider');
+    }
+    set Provider(value: 'APNs' | 'Expo' | 'FCM' | 'WebPush') {
+        this.Set('Provider', value);
+    }
+
+    /**
+    * * Field Name: DeviceToken
+    * * Display Name: Device Token
+    * * SQL Data Type: nvarchar(400)
+    * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).
+    */
+    get DeviceToken(): string {
+        return this.Get('DeviceToken');
+    }
+    set DeviceToken(value: string) {
+        this.Set('DeviceToken', value);
+    }
+
+    /**
+    * * Field Name: SubscriptionData
+    * * Display Name: Subscription Data
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload for providers requiring structured subscription credentials beyond DeviceToken (such as Web Push p256dh/auth keys).
+    */
+    get SubscriptionData(): string | null {
+        return this.Get('SubscriptionData');
+    }
+    set SubscriptionData(value: string | null) {
+        this.Set('SubscriptionData', value);
+    }
+
+    /**
+    * * Field Name: InstallationID
+    * * Display Name: Installation ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional stable per-installation identifier allowing token refreshes to update the same logical device row.
+    */
+    get InstallationID(): string | null {
+        return this.Get('InstallationID');
+    }
+    set InstallationID(value: string | null) {
+        this.Set('InstallationID', value);
+    }
+
+    /**
+    * * Field Name: DeviceName
+    * * Display Name: Device Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional human-readable device label displayed in user notification settings.
+    */
+    get DeviceName(): string | null {
+        return this.Get('DeviceName');
+    }
+    set DeviceName(value: string | null) {
+        this.Set('DeviceName', value);
+    }
+
+    /**
+    * * Field Name: AppSlug
+    * * Display Name: App Slug
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional white-label application slug associating this device registration with a specific client app.
+    */
+    get AppSlug(): string | null {
+        return this.Get('AppSlug');
+    }
+    set AppSlug(value: string | null) {
+        this.Set('AppSlug', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this device is eligible to receive push notifications. Automatically set to 0 when the provider reports DeviceNotRegistered.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: LastSeenAt
+    * * Display Name: Last Seen At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this device last registered or refreshed its push token.
+    */
+    get LastSeenAt(): Date {
+        return this.Get('LastSeenAt');
+    }
+    set LastSeenAt(value: Date) {
+        this.Set('LastSeenAt', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Most recent push delivery error reported for this device, such as DeviceNotRegistered.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: LastErrorAt
+    * * Display Name: Last Error At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent push delivery error recorded in LastError.
+    */
+    get LastErrorAt(): Date | null {
+        return this.Get('LastErrorAt');
+    }
+    set LastErrorAt(value: Date | null) {
+        this.Set('LastErrorAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
     }
 }
 
