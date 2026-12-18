@@ -94,6 +94,9 @@ const provider = {
     async RunViews(params: RunViewParams[]) {
         return params.map(() => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }));
     },
+    async BeginTransaction() { return; },
+    async CommitTransaction() { return; },
+    async RollbackTransaction() { return; },
 };
 
 const context = {

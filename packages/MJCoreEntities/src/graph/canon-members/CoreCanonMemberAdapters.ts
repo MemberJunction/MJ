@@ -163,7 +163,7 @@ export class QueryCanonMemberAdapter extends BaseCanonMemberAdapter {
     }
 
     public override get RequiredFields(): readonly string[] {
-        return ['ID', 'Name', 'Status', 'ApprovedFingerprint', 'ApprovedAt', 'ApprovedByUserID', 'SQL', 'UsesTemplate', 'ExternalDataSourceID'];
+        return ['ID', 'Name', 'Status', 'ApprovedFingerprint', 'ApprovedAt', 'ApprovedByUserID', 'SQL', 'UsesTemplate', 'ExternalDataSourceID', 'SecurityMode'];
     }
 
     public override async Evaluate(record: CanonMemberRecord, ctx?: CanonMemberEvaluationContext): Promise<CanonMemberEvaluation> {
@@ -225,6 +225,7 @@ function extractQueryFields(record: CanonMemberRecord): {
                 SQL: record.SQL,
                 UsesTemplate: record.UsesTemplate,
                 ExternalDataSourceID: record.ExternalDataSourceID,
+                SecurityMode: record.SecurityMode,
             },
         };
     }
@@ -243,6 +244,7 @@ function extractQueryFields(record: CanonMemberRecord): {
             SQL: readString(record, 'SQL'),
             UsesTemplate: record['UsesTemplate'] == null ? null : readBoolean(record, 'UsesTemplate'),
             ExternalDataSourceID: readString(record, 'ExternalDataSourceID'),
+            SecurityMode: readString(record, 'SecurityMode') === 'Definer' ? 'Definer' : 'Invoker',
         },
     };
 }

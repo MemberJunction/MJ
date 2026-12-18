@@ -954,6 +954,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     pgConfigData.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     pgConfigData.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfigData.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    pgConfigData.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries ?? 5;
     pgConfigData.RLSEnforcementRolloutConfig = {
       Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
       EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
@@ -1200,6 +1201,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    config.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries ?? 5;
     config.RLSEnforcementRolloutConfig = {
       Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
       EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
@@ -1475,6 +1477,14 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       // (ProviderBase/BaseEntity will read these via GetDataHooks())
       RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
       RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
+      // Only register query hooks when overridden so middlewares using the default pass-through
+      // never defeat zero-hook fast paths or RunQueriesWithCacheCheck 'current' responses.
+      if (mw.PreRunQuery !== BaseServerMiddleware.prototype.PreRunQuery) {
+          RegisterDataHook('PreRunQuery', mw.PreRunQuery.bind(mw));
+      }
+      if (mw.PostRunQuery !== BaseServerMiddleware.prototype.PostRunQuery) {
+          RegisterDataHook('PostRunQuery', mw.PostRunQuery.bind(mw));
+      }
       RegisterDataHook('PreSave', mw.PreSave.bind(mw));
   }
   RegisterArtifactPostRunViewProtectedEntities();

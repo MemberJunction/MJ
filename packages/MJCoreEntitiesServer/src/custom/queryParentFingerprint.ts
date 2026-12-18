@@ -10,7 +10,12 @@
  */
 import { LogError, ProviderType, ServerOperationScopeManager } from '@memberjunction/core';
 import type { IEntityDataProvider, IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
-import { CANON_RECORD_APPROVED_FINGERPRINT_OPERATION, IsApprovedFingerprintMissing } from '@memberjunction/core-entities';
+import {
+    CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
+    IsApprovedFingerprintMissing,
+    QUERY_DEFINER_CHILD_WRITE_REFUSAL,
+    UserCanApproveQueries,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import { MJQueryEntityServer } from './MJQueryEntityServer.server';
 import { AssertStoredColumnsPresent, StoredRowReadUser } from './approvalStamp';
@@ -24,6 +29,8 @@ export interface ParentFingerprintRecording {
     readonly Done: boolean;
     /** Why a needed recording was not done. */
     readonly Reason?: string;
+    /** When set, the child edit was directly refused (e.g. non-approver editing a Definer query's child rows). */
+    readonly DirectRefusal?: string;
 }
 
 /**
@@ -40,6 +47,9 @@ export function MustRefuseChildEdit(recording: ParentFingerprintRecording): bool
 
 /** The refusal a child save or delete gets when its parent's approved definition could not be recorded first. */
 export function QueryChildEditRefusal(recording: ParentFingerprintRecording): Error {
+    if (recording.DirectRefusal) {
+        return new Error(recording.DirectRefusal);
+    }
     return new Error(
         `This change to a query's dialect or parameter rows was refused and nothing was written: the parent query is ` +
         `Approved with no fingerprint on record, and its approved definition could not be recorded before the change ` +
@@ -103,7 +113,17 @@ export async function RecordParentFingerprintsBeforeChildEditAsync(
     let needed = false;
     for (const queryID of pending) {
         try {
-            if (!await parentNeedsRecordingAsync(provider, queryID, user)) {
+            const state = await readParentApprovalStateAsync(provider, queryID, user);
+            if (!state) {
+                continue;
+            }
+            if (
+                state.IsDefiner &&
+                (!fallbackUser || !UserCanApproveQueries(fallbackUser, provider))
+            ) {
+                return { Needed: true, Done: false, DirectRefusal: QUERY_DEFINER_CHILD_WRITE_REFUSAL };
+            }
+            if (!state.NeedsRecording) {
                 continue;
             }
             needed = true;
@@ -134,16 +154,20 @@ function pendingQueryIDs(queryIDs: ReadonlyArray<string | null | undefined>): st
 }
 
 /**
- * Whether the stored parent is Approved with no fingerprint on record. Throws when it cannot be read
- * in full. A query that does not exist on this connection has no approval to protect.
+ * Reads the stored parent query's approval and security mode in a single query.
+ * Throws when the required approval columns cannot be read in full.
  */
-async function parentNeedsRecordingAsync(provider: RecordingProvider, queryID: string, user: UserInfo): Promise<boolean> {
-    const fields = ['Status', 'ApprovedFingerprint'];
-    const read = await provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null }>(
+async function readParentApprovalStateAsync(
+    provider: RecordingProvider,
+    queryID: string,
+    user: UserInfo,
+): Promise<{ NeedsRecording: boolean; IsDefiner: boolean } | null> {
+    const requiredFields = ['Status', 'ApprovedFingerprint'];
+    const read = await provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null; SecurityMode?: string | null }>(
         {
             EntityName: 'MJ: Queries',
             ExtraFilter: `ID='${EscapeSQLString(queryID)}'`,
-            Fields: fields,
+            Fields: [...requiredFields, 'SecurityMode'],
             ResultType: 'simple',
             BypassCache: true,
         },
@@ -153,11 +177,15 @@ async function parentNeedsRecordingAsync(provider: RecordingProvider, queryID: s
         throw new Error(`the stored approval of query ${queryID} could not be read: ${read.ErrorMessage || 'unknown error'}`);
     }
     if (!read.Results?.length) {
-        return false;
+        return null;
     }
     const row = read.Results[0];
-    AssertStoredColumnsPresent(row, fields, `approval of query ${queryID}`);
-    return row.Status === 'Approved' && IsApprovedFingerprintMissing(row.ApprovedFingerprint);
+    AssertStoredColumnsPresent(row, requiredFields, `approval of query ${queryID}`);
+    const isDefiner = typeof row.SecurityMode === 'string' && row.SecurityMode.trim().toLowerCase() === 'definer';
+    return {
+        NeedsRecording: row.Status === 'Approved' && IsApprovedFingerprintMissing(row.ApprovedFingerprint),
+        IsDefiner: isDefiner,
+    };
 }
 
 /**
@@ -185,7 +213,7 @@ async function recordParentAsync(provider: RecordingProvider, queryID: string, u
             }
         },
     );
-    if (await parentNeedsRecordingAsync(provider, queryID, user)) {
+    if ((await readParentApprovalStateAsync(provider, queryID, user))?.NeedsRecording) {
         throw new Error(`the fingerprint of query ${queryID} is still not on record after recording it${detail}`);
     }
 }

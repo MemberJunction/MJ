@@ -16,7 +16,7 @@
 import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
-import type { RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
+import type { RunViewParams, RunQueryParams, UserInfo, BaseEntity, RunViewResult, RunQueryResult } from '@memberjunction/core';
 
 /**
  * What the server hands each middleware at startup.
@@ -150,6 +150,26 @@ export abstract class BaseServerMiddleware {
      * a new result; never mutate rows in place.
      */
     PostRunView(params: RunViewParams, results: RunViewResult, contextUser: UserInfo | undefined): RunViewResult | Promise<RunViewResult> {
+        return results;
+    }
+
+    /**
+     * Hook that runs before a RunQuery / RunQueries / RunQueriesWithCacheCheck operation.
+     * Can validate caller/tenant access, strip privileged parameters, or stamp `params.ServerParameters`
+     * before cache lookup and SQL execution. Throw to refuse the query.
+     */
+    PreRunQuery(params: RunQueryParams, contextUser: UserInfo | undefined): RunQueryParams | Promise<RunQueryParams> {
+        return params;
+    }
+
+    /**
+     * Hook that runs after a RunQuery / RunQueries / RunQueriesWithCacheCheck operation completes.
+     * Can mask, filter, or audit query results before returning to the caller.
+     *
+     * ⚠️ On cache hits, `results.Results` and its rows may be FROZEN shared cache state —
+     * never mutate rows in place; return a new result or reassign `results.Results` with copies.
+     */
+    PostRunQuery(params: RunQueryParams, results: RunQueryResult, contextUser: UserInfo | undefined): RunQueryResult | Promise<RunQueryResult> {
         return results;
     }
 

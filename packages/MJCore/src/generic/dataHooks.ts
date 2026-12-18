@@ -10,8 +10,9 @@
  */
 
 import { GetGlobalObjectStore, GlobalObjectStore } from '@memberjunction/global';
-import type { IMetadataProvider, RunViewResult } from './interfaces';
+import type { IMetadataProvider, RunViewResult, RunQueryResult } from './interfaces';
 import type { RunViewParams } from '../views/runView';
+import type { RunQueryParams } from './runQuery';
 import type { UserInfo } from './securityInfo';
 import type { BaseEntity } from './baseEntity';
 
@@ -41,6 +42,35 @@ export type PostRunViewHook = (
   contextUser: UserInfo | undefined,
   provider?: IMetadataProvider
 ) => RunViewResult | Promise<RunViewResult>;
+
+/**
+ * Hook that runs before a RunQuery operation (including batched `RunQueries` and
+ * `RunQueriesWithCacheCheck`). Can validate tenant/caller access, strip privileged
+ * parameters, or populate `params.ServerParameters` before cache lookup and execution.
+ * Return the (possibly modified) params to continue, or throw to abort.
+ */
+export type PreRunQueryHook = (
+  params: RunQueryParams,
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
+) => RunQueryParams | Promise<RunQueryParams>;
+
+/**
+ * Hook that runs after a RunQuery operation completes (including cache hits, batched
+ * `RunQueries`, and `RunQueriesWithCacheCheck`). Can mask, filter, or audit results
+ * before they are returned to the caller.
+ *
+ * ⚠️ On cache hits, `results.Results` and its rows may be FROZEN shared cache state
+ * (LocalCacheManager freeze-on-write) — writing into a row throws `TypeError`. To modify,
+ * build copies and either reassign `results.Results = results.Results.map(r => ({ ...r }))`
+ * or return a new result; never mutate rows in place.
+ */
+export type PostRunQueryHook = (
+  params: RunQueryParams,
+  results: RunQueryResult,
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
+) => RunQueryResult | Promise<RunQueryResult>;
 
 /**
  * Hook that runs before a Save operation on a BaseEntity.
@@ -76,7 +106,7 @@ export type PreDeleteHook = (
 ) => boolean | string | Promise<boolean | string>;
 
 /** Well-known hook names used by the data hooks system */
-export type HookName = 'PreRunView' | 'PostRunView' | 'PreSave' | 'PostSave' | 'PreDelete';
+export type HookName = 'PreRunView' | 'PostRunView' | 'PreRunQuery' | 'PostRunQuery' | 'PreSave' | 'PostSave' | 'PreDelete';
 
 const DATA_HOOKS_KEY = '__mj_dataHooks';
 const POST_RUNVIEW_PROTECTED_ENTITIES_KEY = '__mj_postRunViewProtectedEntities';

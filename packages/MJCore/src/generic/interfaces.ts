@@ -88,6 +88,13 @@ export class ProviderConfigDataBase<D = any> {
     public LoadQueryMetadata?: boolean;
 
     /**
+     * Maximum number of saved queries executed concurrently within a single `RunQueries`
+     * or `RunQueriesWithCacheCheck` batch on a server-side database provider. Defaults to 5
+     * when omitted to prevent a single multi-query batch from bursting the SQL connection pool.
+     */
+    public MaxConcurrentBatchQueries?: number;
+
+    /**
      * Constructor for ProviderConfigDataBase
      * @param data 
      * @param MJCoreSchemaName 

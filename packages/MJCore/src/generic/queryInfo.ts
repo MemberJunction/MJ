@@ -146,6 +146,10 @@ export class QueryInfo extends BaseInfo implements IQueryInfoBase {
      */
     public Status: 'Pending' | 'Approved' | 'Rejected' | 'Expired' = null
     /**
+     * Execution security context for this query (`'Invoker'` default or `'Definer'` opt-in).
+     */
+    public SecurityMode: 'Invoker' | 'Definer' = 'Invoker'
+    /**
      * Value indicating the quality of the query, higher values mean better quality
      */
     public QualityRank: number = null

@@ -29,7 +29,7 @@ import { Metadata } from "./metadata";
 import { RunView, RunViewParams, GetServerSecurityPredicates, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
-import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook, PreRunQueryHook, PostRunQueryHook } from "./dataHooks";
 import { TransformSimpleObjectToEntityObject } from "./util";
 import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
@@ -3739,6 +3739,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // Shallow-clone for symmetry with RunView — pipeline must never mutate caller objects
         params = { ...params };
 
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const executionUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : (contextUser != null
+                ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser, false)?.User ?? undefined)
+                : undefined);
+        const contextEvaluationUser = serverSideExecution ? executionUser : (executionUser ?? contextUser);
+        const effectiveRunUser = serverSideExecution ? executionUser : contextUser;
+
+        // Run registered PreRunQuery hooks BEFORE cache lookup and execution so hooks can
+        // enforce tenant/caller access, strip privileged parameters, or populate
+        // `params.ServerParameters` (which feeds the cache fingerprint and template render).
+        params = await this.RunPreRunQueryHooks(params, effectiveRunUser);
+
         // ── CacheLocal: the RunQuery result cache (RunQueryCache category) ──
         // Engages ONLY on explicit opt-in. Saved queries only (QueryID/QueryName) —
         // ad-hoc SQL is never cached. Semantics per RunQueryParams JSDoc:
@@ -3769,13 +3783,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             && LocalCacheManager.Instance.IsInitialized;
         let queryFingerprint: string | undefined;
         let queryDefinition: QueryDefinitionSignature | undefined;
-        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
-        const executionUser = serverSideExecution
-            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
-            : (contextUser != null
-                ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser, false)?.User ?? undefined)
-                : undefined);
-        const contextEvaluationUser = serverSideExecution ? executionUser : (executionUser ?? contextUser);
         if (queryCacheEngaged) {
             // Resolve + authorize ONCE, BEFORE fingerprinting (B45/B46 seam). The resolved
             // category feeds the fingerprint below, and the same result drives the permission
@@ -3864,7 +3871,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             // check ValidateQueryForExecution applies on the miss path, so a
                             // hit is never easier to read than a miss.
                             if (queryAuth.authorized) {
-                                return serveFromSlot();
+                                const hit = serveFromSlot();
+                                await this.ApplyPostRunQueryHooksToCacheHit(params, hit, effectiveRunUser);
+                                return hit;
                             }
                             LogStatusEx({ message: `RunQuery cache: user '${executionUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
                         } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, executionUser.ID)) {
@@ -3878,7 +3887,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             // The first version of this gate failed closed on unresolvable
                             // metadata, which silently disabled TTL caching for every
                             // runtime-created query — caught by Q2/Q5/Q10 going red.
-                            return serveFromSlot();
+                            const hit = serveFromSlot();
+                            await this.ApplyPostRunQueryHooksToCacheHit(params, hit, effectiveRunUser);
+                            return hit;
                         } else {
                             LogStatusEx({ message: `RunQuery cache: '${params.QueryID ?? params.QueryName}' not in cached metadata and requester is not the slot's warmer — falling through to authorized execution.`, verboseOnly: true });
                         }
@@ -3906,7 +3917,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     const check = response.results?.[0];
                     if (response.success && check) {
                         if (check.status === 'current' && serveFromSlot) {
-                            return serveFromSlot();
+                            const hit = serveFromSlot();
+                            await this.ApplyPostRunQueryHooksToCacheHit(params, hit, effectiveRunUser);
+                            return hit;
                         }
                         if ((check.status === 'stale' || check.status === 'no_validation') && check.results) {
                             const freshRows = check.results as RunQueryResult['Results'];
@@ -3917,7 +3930,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                                 executionUser?.ID ?? contextUser?.ID,
                                 check.definitionHash ? { QueryID: check.queryId, Hash: check.definitionHash } : undefined
                             ).catch(e => LogError(`RunQuery cache rewrite failed: ${e}`));
-                            return {
+                            const freshResult: RunQueryResult = {
                                 QueryID: check.queryId ?? params.QueryID ?? '',
                                 QueryName: params.QueryName ?? '',
                                 Success: true,
@@ -3928,6 +3941,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                                 ErrorMessage: '',
                                 CacheKey: queryFingerprint
                             };
+                            await this.ApplyPostRunQueryHooksToCacheHit(params, freshResult, effectiveRunUser);
+                            return freshResult;
                         }
                         if (check.status === 'error') {
                             return {
@@ -3947,13 +3962,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
-        const effectiveRunUser = serverSideExecution ? executionUser : contextUser;
-
         // Pre-processing: telemetry, cache check
         const preResult = await this.PreRunQuery(params, effectiveRunUser);
 
         // Check for cached result - end telemetry with cache hit info
         if (preResult.cachedResult) {
+            await this.ApplyPostRunQueryHooksToCacheHit(params, preResult.cachedResult, effectiveRunUser);
             TelemetryManager.Instance.EndEvent(preResult.telemetryEventId, {
                 cacheHit: true,
                 cacheStatus: preResult.cacheStatus,
@@ -3965,12 +3979,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // Execute the internal implementation
         const result = await this.InternalRunQuery(params, effectiveRunUser);
 
-        // Post-processing: cache storage, telemetry end
-        await this.PostRunQuery(result, params, preResult, effectiveRunUser);
-
-        // Store in the RunQuery cache on success (fire-and-forget; TTL per CacheLocalTTL
-        // or the LocalCacheManager default). maxUpdatedAt is unknown for a plain run —
-        // the smart-validation path stamps it when the Query has CacheValidationSQL.
+        // Store in the RunQuery cache BEFORE PostRunQuery hooks run so per-caller masking
+        // hooks cannot mutate or contaminate shared cache rows (same contract as PostRunView).
         if (queryCacheEngaged && queryFingerprint && result.Success) {
             LocalCacheManager.Instance.SetRunQueryResult(
                 queryFingerprint, result.QueryName, result.Results,
@@ -3978,6 +3988,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition
             ).catch(e => LogError(`RunQuery cache write failed: ${e}`));
         }
+
+        // Post-processing: PostRunQuery hooks, telemetry end
+        await this.PostRunQuery(result, params, preResult, effectiveRunUser);
 
         return result;
     }
@@ -3995,7 +4008,21 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const effectiveRunUser = serverSideExecution
             ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
             : contextUser;
-        return this.InternalExecuteQueryFromSpec(spec, effectiveRunUser);
+
+        const hookInput: RunQueryParams = {
+            SQL: spec.SQL,
+            Parameters: spec.Parameters ? { ...spec.Parameters } : undefined,
+            MaxRows: spec.MaxRows,
+        };
+        const hookedParams = await this.RunPreRunQueryHooks(hookInput, effectiveRunUser);
+        const effectiveSpec: QueryExecutionSpec = {
+            ...spec,
+            SQL: hookedParams.SQL ?? spec.SQL,
+            Parameters: hookedParams.Parameters,
+            MaxRows: hookedParams.MaxRows,
+        };
+        const result = await this.InternalExecuteQueryFromSpec(effectiveSpec, effectiveRunUser);
+        return this.RunPostRunQueryHooks(hookedParams, result, effectiveRunUser);
     }
 
     /**
@@ -4017,23 +4044,32 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
             : contextUser;
 
+        // Shallow-clone each item and run registered PreRunQuery hooks BEFORE batch cache/execution.
+        const hookedParams: RunQueryParams[] = new Array(params.length);
+        for (let i = 0; i < params.length; i++) {
+            hookedParams[i] = await this.RunPreRunQueryHooks({ ...params[i] }, effectiveRunUser);
+        }
+
         // Pre-processing for batch
-        const preResult = await this.PreRunQueries(params, effectiveRunUser);
+        const preResult = await this.PreRunQueries(hookedParams, effectiveRunUser);
 
         // Check for cached results - if all are cached, end telemetry and return early
         if (preResult.allCached && preResult.cachedResults) {
+            for (let i = 0; i < preResult.cachedResults.length; i++) {
+                await this.ApplyPostRunQueryHooksToCacheHit(hookedParams[i], preResult.cachedResults[i], effectiveRunUser);
+            }
             const totalResults = preResult.cachedResults.reduce((sum, r) => sum + (r.Results?.length ?? 0), 0);
             TelemetryManager.Instance.EndEvent(preResult.telemetryEventId, {
                 cacheHit: true,
                 allCached: true,
-                batchSize: params.length,
+                batchSize: hookedParams.length,
                 totalResultCount: totalResults
             });
             return preResult.cachedResults;
         }
 
         // Execute the internal implementation for non-cached items
-        const results = await this.InternalRunQueries(preResult.uncachedParams || params, effectiveRunUser);
+        const results = await this.InternalRunQueries(preResult.uncachedParams || hookedParams, effectiveRunUser);
 
         // Merge cached and fresh results if needed
         const finalResults = preResult.cachedResults
@@ -4041,7 +4077,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             : results;
 
         // Post-processing for batch
-        await this.PostRunQueries(finalResults, params, preResult, effectiveRunUser);
+        await this.PostRunQueries(finalResults, hookedParams, preResult, effectiveRunUser);
 
         return finalResults;
     }
@@ -6033,8 +6069,73 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
+     * Runs all registered PreRunQuery hooks against a single RunQueryParams,
+     * returning the (possibly mutated) params.
+     *
+     * Protected (not private) for the same reason as {@link RunPreRunViewHooks}:
+     * any subclass pipeline that executes saved queries without passing through
+     * `ProviderBase.RunQuery` / `RunQueries` — e.g. `RunQueriesWithCacheCheck` in
+     * `GenericDatabaseProvider` — MUST apply these hooks itself before query
+     * resolution, cache validation, or execution.
+     */
+    private static readonly _preRunQueryHookedParams = new WeakSet<RunQueryParams>();
+
+    /**
+     * True when `params` has already been produced by {@link RunPreRunQueryHooks} in this process
+     * (e.g. `ProviderBase.RunQuery` invoking `RunQueriesWithCacheCheck` on a `GenericDatabaseProvider`
+     * subclass with `TrustLocalCacheCompletely = false`), preventing double hook execution.
+     */
+    protected IsPreRunQueryHookApplied(params: RunQueryParams): boolean {
+        return ProviderBase._preRunQueryHookedParams.has(params);
+    }
+
+    protected async RunPreRunQueryHooks(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryParams> {
+        const hooks = GetDataHooks<PreRunQueryHook>('PreRunQuery');
+        for (const hook of hooks) {
+            params = await hook(params, contextUser, this);
+        }
+        // Always mark params (even when 0 PreRunQuery hooks are registered) so an in-process
+        // RunQueriesWithCacheCheck invocation from ProviderBase.RunQuery knows the caller
+        // will run PostRunQuery hooks on the returned result and avoids double-firing them.
+        ProviderBase._preRunQueryHookedParams.add(params);
+        return params;
+    }
+
+    /**
+     * Runs all registered PostRunQuery hooks against a single RunQueryResult,
+     * returning the (possibly mutated) result.
+     *
+     * Protected (not private) so subclass pipelines (`RunQueriesWithCacheCheck`)
+     * invoke the exact same output-hook seam as `RunQuery` / `RunQueries`.
+     */
+    protected async RunPostRunQueryHooks(params: RunQueryParams, result: RunQueryResult, contextUser?: UserInfo): Promise<RunQueryResult> {
+        const hooks = GetDataHooks<PostRunQueryHook>('PostRunQuery');
+        if (hooks.length === 0) {
+            return result;
+        }
+        for (const hook of hooks) {
+            result = await hook(params, result, contextUser, this);
+        }
+        return result;
+    }
+
+    /**
+     * Applies the PostRunQuery hook chain to a cached query result, copying any
+     * replacement onto the per-hit wrapper object without mutating frozen cache rows.
+     */
+    protected async ApplyPostRunQueryHooksToCacheHit(params: RunQueryParams, result: RunQueryResult, contextUser?: UserInfo): Promise<void> {
+        if (GetDataHooks<PostRunQueryHook>('PostRunQuery').length === 0) {
+            return;
+        }
+        const hooked = await this.RunPostRunQueryHooks(params, result, contextUser);
+        if (hooked && hooked !== result) {
+            Object.assign(result, hooked);
+        }
+    }
+
+    /**
      * Post-processing hook for RunQuery.
-     * Handles cache storage and telemetry end.
+     * Runs registered PostRunQuery hooks and ends telemetry.
      * @param result - The query result
      * @param params - The query parameters
      * @param preResult - The pre-processing result
@@ -6046,7 +6147,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         preResult: typeof this._preRunQueryResultType,
         contextUser?: UserInfo
     ): Promise<void> {
-        // Query caching is handled internally by the provider
+        const hooked = await this.RunPostRunQueryHooks(params, result, contextUser);
+        if (hooked && hooked !== result) {
+            Object.assign(result, hooked);
+        }
 
         // End telemetry tracking with cache miss info
         if (preResult.telemetryEventId) {
@@ -6061,7 +6165,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     /**
      * Post-processing hook for RunQueries (batch).
-     * Handles telemetry end.
+     * Runs registered PostRunQuery hooks on each item and ends telemetry.
      * @param results - Array of query results
      * @param params - Array of query parameters
      * @param preResult - The pre-processing result
@@ -6073,7 +6177,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         preResult: typeof this._preRunQueriesResultType,
         contextUser?: UserInfo
     ): Promise<void> {
-        // Query caching is handled internally by each query execution
+        if (GetDataHooks<PostRunQueryHook>('PostRunQuery').length > 0) {
+            for (let i = 0; i < results.length; i++) {
+                results[i] = await this.RunPostRunQueryHooks(params[i], results[i], contextUser);
+            }
+        }
 
         // End telemetry tracking with batch info
         if (preResult.telemetryEventId) {

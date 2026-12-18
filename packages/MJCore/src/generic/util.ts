@@ -404,6 +404,67 @@ export async function RunMaybeSerial<T>(
 }
 
 /**
+ * Runs an array of promise-returning task factories with a bounded number of
+ * tasks in flight at once, preserving input order in the returned array.
+ *
+ * Unlike `Promise.all(items.map(...))`, which launches every task immediately
+ * and can exhaust connection pools on large batches, `RunWithConcurrency` runs
+ * at most `maxConcurrency` tasks simultaneously. If any task rejects, no
+ * further queued tasks are started and the returned promise rejects with the
+ * first error after in-flight tasks settle.
+ *
+ * @param tasks - Factory functions that start each unit of work when invoked
+ * @param maxConcurrency - Maximum number of concurrent in-flight tasks (clamped to >= 1; `Infinity` runs all tasks concurrently; non-positive or `NaN` values clamp to 1)
+ * @returns Results in the same index order as `tasks`
+ */
+export async function RunWithConcurrency<T>(
+    tasks: ReadonlyArray<() => Promise<T>>,
+    maxConcurrency: number
+): Promise<T[]> {
+    if (tasks.length === 0) {
+        return [];
+    }
+    const limit = maxConcurrency === Infinity
+        ? tasks.length
+        : (Number.isFinite(maxConcurrency) && maxConcurrency >= 1
+            ? Math.min(Math.floor(maxConcurrency), tasks.length)
+            : 1);
+    const results = new Array<T>(tasks.length);
+    let nextIndex = 0;
+    let firstError: unknown = undefined;
+    let failed = false;
+
+    async function worker(): Promise<void> {
+        while (!failed) {
+            const currentIndex = nextIndex++;
+            if (currentIndex >= tasks.length) {
+                return;
+            }
+            try {
+                results[currentIndex] = await tasks[currentIndex]();
+            } catch (err) {
+                if (!failed) {
+                    failed = true;
+                    firstError = err;
+                }
+                return;
+            }
+        }
+    }
+
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < limit; i++) {
+        workers.push(worker());
+    }
+    await Promise.all(workers);
+
+    if (failed) {
+        throw firstError;
+    }
+    return results;
+}
+
+/**
  * The DBMS may store the default value for a column with extra parens, for example ((1)) or (getdate()) or (('Pending')) or (('Active')) and in addition for unicode characters
  * it may prefix the value with an N, for example N'Active'. This function will strip out the extra parens and the N prefix if it exists and return the actual default value
  * @param storedDefaultValue - The default value as stored in the DBMS 
