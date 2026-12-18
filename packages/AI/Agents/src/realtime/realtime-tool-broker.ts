@@ -46,6 +46,10 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
     `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
     `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
     `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
+    `If the user asks you to control or change something on their computer outside MemberJunction, check surfaceSnapshot.SessionActions ` +
+    `(via ContextTool get_workspace_state) for 'ControlDesktop' before saying you cannot. Only use 'ControlDesktop' when it is listed there: ` +
+    `start with { operation: "status" }, ask to share their screen if needed, request Accessibility permission if not granted, and call ` +
+    `request_control to show the user's consent dialog. ` +
     `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
     `through another route. If the outcome is uncertain, check the current state before retrying. `;
 

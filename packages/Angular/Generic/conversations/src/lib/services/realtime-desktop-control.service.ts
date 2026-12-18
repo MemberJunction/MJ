@@ -3,6 +3,15 @@ import { combineLatest, Subscription } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
 import { RealtimeSessionService } from './realtime-session.service';
 
+const DESKTOP_CONTROL_NOTE =
+  'This user is running inside the MemberJunction Desktop app, which supports opt-in OS desktop control. ' +
+  'Use ContextTool with action "ControlDesktop" and params { operation: ... }. ' +
+  'Never say you cannot control the desktop before calling ControlDesktop with { operation: "status" }. ' +
+  'To operate the computer: (1) call status, (2) if screenShareActive is false, open the ScreenShare channel so the user can share, ' +
+  '(3) if accessibilityGranted is false, call request_accessibility, (4) call request_control with level, durationMinutes, and a short reason ' +
+  'to open the consent dialog (only the user can approve it), and (5) once the lease is active, use click, double_click, drag, scroll, ' +
+  'move_mouse, type_text, key_press, get_active_window, get_accessibility_tree, or snapshot.';
+
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
 const DEFAULT_LEASE_DURATION_MS = 300_000; // Default 5-minute opt-in lease duration matching ADR-6 consent modal
@@ -156,9 +165,12 @@ export function ResolveDesktopControlBridge(win?: object | null): DesktopControl
 export class RealtimeDesktopControlService implements OnDestroy {
   private readonly bridge: DesktopControlBridgeLike | null;
   private readonly subscription: Subscription | null = null;
+  private readonly stateSubscription: Subscription | null = null;
   private registered = false;
+  private isListening = false;
   private screenShareActive = false;
   private lastSessionId: string | null = null;
+  private announcedSessionId: string | null = null;
   private wasActive = false;
 
   constructor(private readonly session: RealtimeSessionService) {
@@ -169,6 +181,12 @@ export class RealtimeDesktopControlService implements OnDestroy {
     this.subscription = combineLatest([this.session.Active$, this.session.Captures$]).subscribe(([active, captures]) => {
       this.onSessionState(active, captures.Screen.Status === 'on');
     });
+    this.stateSubscription = this.session.ConnectionState$.subscribe((state) => {
+      this.isListening = state === 'listening' || state === 'speaking' || state === 'thinking';
+      if (this.isListening) {
+        this.announceIfNeeded();
+      }
+    });
   }
 
   /** Whether the Electron desktop control bridge is available in this host. */
@@ -178,10 +196,23 @@ export class RealtimeDesktopControlService implements OnDestroy {
 
   public ngOnDestroy(): void {
     this.subscription?.unsubscribe();
+    this.stateSubscription?.unsubscribe();
     this.unregister();
     if (this.bridge && this.wasActive) {
       void this.bridge.Stop('session-ended').catch(() => {});
     }
+  }
+
+  private announceIfNeeded(): void {
+    if (!this.registered) {
+      return;
+    }
+    const key = this.session.CurrentAgentSessionId ?? '__active__';
+    if (this.announcedSessionId === key) {
+      return;
+    }
+    this.announcedSessionId = key;
+    this.session.SendContextNote(DESKTOP_CONTROL_NOTE, { StateKey: 'desktop-control' });
   }
 
   private onSessionState(active: boolean, screenOn: boolean): void {
@@ -196,10 +227,21 @@ export class RealtimeDesktopControlService implements OnDestroy {
     if (screenOn !== this.screenShareActive) {
       this.screenShareActive = screenOn;
       void bridge.SetScreenShareState(screenOn).catch(() => {});
+      if (screenOn && active && this.registered) {
+        this.session.SendContextNote(
+          'Screen sharing is now active. You may use ContextTool action "ControlDesktop" to check status, request control consent, and perform approved desktop actions.',
+          { StateKey: 'desktop-control-share' }
+        );
+      }
     }
     if (active && !this.registered) {
       this.register();
+      if (this.isListening) {
+        this.announceIfNeeded();
+      }
     } else if (!active && this.registered) {
+      this.isListening = false;
+      this.announcedSessionId = null;
       this.unregister();
     }
     this.wasActive = active;

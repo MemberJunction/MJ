@@ -11,10 +11,12 @@ import { RealtimeSessionService } from './realtime-session.service';
 interface FakeSessionHarness {
   Active$: BehaviorSubject<boolean>;
   Captures$: BehaviorSubject<{ Camera: { Status: 'off' | 'on' }; Screen: { Status: 'off' | 'on' } }>;
+  ConnectionState$: BehaviorSubject<string>;
   CurrentAgentSessionId: string | null;
   CurrentAgentName: string;
   RegisterAppClientTools: ReturnType<typeof vi.fn>;
   UnregisterAppClientTools: ReturnType<typeof vi.fn>;
+  SendContextNote: ReturnType<typeof vi.fn>;
   GetHandler: () => (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
@@ -29,10 +31,12 @@ function createFakeSession(): FakeSessionHarness {
       Camera: { Status: 'off' },
       Screen: { Status: 'off' },
     }),
+    ConnectionState$: new BehaviorSubject('connecting'),
     CurrentAgentSessionId: 'session-123',
     CurrentAgentName: 'Support Agent',
     RegisterAppClientTools: register,
     UnregisterAppClientTools: vi.fn(),
+    SendContextNote: vi.fn(),
     GetHandler: () => {
       if (!handler) throw new Error('Tool handler was not registered');
       return handler;
@@ -93,6 +97,12 @@ describe('RealtimeDesktopControlService', () => {
     expect(service.IsAvailable).toBe(true);
     session.Active$.next(true);
     expect(session.RegisterAppClientTools).toHaveBeenCalledTimes(1);
+    expect(session.SendContextNote).not.toHaveBeenCalled();
+    session.ConnectionState$.next('listening');
+    expect(session.SendContextNote).toHaveBeenCalledWith(
+      expect.stringContaining('ControlDesktop'),
+      { StateKey: 'desktop-control' }
+    );
     const call = session.GetHandler();
 
     // Status works before screen share starts

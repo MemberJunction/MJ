@@ -33,6 +33,7 @@ import {
 import { MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
 import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeDesktopControlService } from '../../services/realtime-desktop-control.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
 import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTurn } from '../../services/realtime-session-review.service';
@@ -571,6 +572,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public PreviewOpened = false;
 
   public readonly TabControl = inject(RealtimeTabControlService);
+  private readonly desktopControl = inject(RealtimeDesktopControlService);
   private cdr = inject(ChangeDetectorRef);
 
   /**
