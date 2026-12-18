@@ -109,7 +109,12 @@ export function AssertSafeAuthTokenTransportUrl(apiBaseUrl: string): void {
  * segment so `/auth/login-screen` and `/graphql` endpoints resolve predictably.
  */
 export function NormalizeApiBaseUrl(rawApiUrl: string): string {
-    const trimmed = rawApiUrl.trim().replace(/\/+$/, '');
+    const rawTrimmed = rawApiUrl.trim();
+    let trimEnd = rawTrimmed.length;
+    while (trimEnd > 0 && rawTrimmed[trimEnd - 1] === '/') {
+        trimEnd--;
+    }
+    const trimmed = rawTrimmed.slice(0, trimEnd);
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`API URL must use http:// or https:// (received "${rawApiUrl}").`);

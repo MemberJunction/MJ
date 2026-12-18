@@ -531,8 +531,16 @@ async function defaultAuthDiscoveryHttpClient(url: string): Promise<AuthHttpResp
     };
 }
 
+function stripTrailingChar(value: string, char: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === char) {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
 function buildExpectedPkceRedirectUri(rawScheme?: string): string {
-    const cleaned = typeof rawScheme === 'string' ? rawScheme.trim().toLowerCase().replace(/:+$/, '') : '';
+    const cleaned = typeof rawScheme === 'string' ? stripTrailingChar(rawScheme.trim().toLowerCase(), ':') : '';
     if (cleaned && VALID_PKCE_SCHEME_REGEX.test(cleaned)) {
         return `${cleaned}://auth/callback`;
     }

@@ -154,9 +154,16 @@ export function BuildDesktopApiBaseUrl(graphqlUrl: string): string {
     if (!trimmed) {
         return '';
     }
-    let normalized = trimmed.replace(/\/+$/, '');
+    const stripTrailingSlashes = (value: string): string => {
+        let end = value.length;
+        while (end > 0 && value[end - 1] === '/') {
+            end--;
+        }
+        return value.slice(0, end);
+    };
+    let normalized = stripTrailingSlashes(trimmed);
     if (normalized.toLowerCase().endsWith('/graphql')) {
-        normalized = normalized.slice(0, -'/graphql'.length).replace(/\/+$/, '');
+        normalized = stripTrailingSlashes(normalized.slice(0, -'/graphql'.length));
     }
     return normalized;
 }

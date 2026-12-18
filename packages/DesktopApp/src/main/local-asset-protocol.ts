@@ -325,7 +325,16 @@ export class LocalAssetProtocolHandler {
         }
         this.directoryTrustedRoots.add(resolvedRoot);
 
-        const prefix = (options.Prefix ?? '').replace(/^\/+|\/+$/g, '');
+        const rawPrefix = options.Prefix ?? '';
+        let prefixStart = 0;
+        let prefixEnd = rawPrefix.length;
+        while (prefixStart < prefixEnd && rawPrefix[prefixStart] === '/') {
+            prefixStart++;
+        }
+        while (prefixEnd > prefixStart && rawPrefix[prefixEnd - 1] === '/') {
+            prefixEnd--;
+        }
+        const prefix = rawPrefix.slice(prefixStart, prefixEnd);
         const algorithm = options.Algorithm ?? 'sha384';
         const targetHost = (options.Host ?? APP_SHELL_HOST).trim().toLowerCase();
         const files = await collectDirectoryFilesRecursive(resolvedRoot);

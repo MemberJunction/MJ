@@ -16,8 +16,16 @@ export const MJ_DEEP_LINK_SCHEME = 'mj' as const;
 
 const VALID_PROTOCOL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
 
+function stripTrailingColons(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === ':') {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
 function normalizeProtocolScheme(rawScheme?: string): string {
-    const cleaned = typeof rawScheme === 'string' ? rawScheme.trim().toLowerCase().replace(/:+$/, '') : '';
+    const cleaned = typeof rawScheme === 'string' ? stripTrailingColons(rawScheme.trim().toLowerCase()) : '';
     return cleaned && VALID_PROTOCOL_SCHEME_REGEX.test(cleaned) ? cleaned : MJ_DEEP_LINK_SCHEME;
 }
 
@@ -27,7 +35,7 @@ function resolveAllowedSchemes(allowedSchemes?: readonly string[]): readonly str
     }
     const normalized = new Set<string>();
     for (const scheme of allowedSchemes) {
-        const cleaned = typeof scheme === 'string' ? scheme.trim().toLowerCase().replace(/:+$/, '') : '';
+        const cleaned = typeof scheme === 'string' ? stripTrailingColons(scheme.trim().toLowerCase()) : '';
         if (cleaned && VALID_PROTOCOL_SCHEME_REGEX.test(cleaned)) {
             normalized.add(cleaned);
         }

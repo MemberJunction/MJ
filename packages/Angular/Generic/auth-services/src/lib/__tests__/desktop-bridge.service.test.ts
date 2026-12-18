@@ -25,6 +25,9 @@ import {
   DESKTOP_BRIDGE_WINDOW_KEY,
   DetectDesktopBridge,
   type DesktopBridgeAuthSession,
+  type DesktopBridgeAuthSessionChangedEvent,
+  type DesktopBridgePkceStartRequest,
+  type DesktopBridgeUpdateSnapshot,
   type DesktopPreloadBridgeContract,
 } from '../desktop-bridge.types';
 import { MJLocalDevProvider } from '../providers/mjexplorer-local-dev-provider.service';
@@ -60,11 +63,11 @@ function createFakeBridge() {
         storedSession = null;
       },
       HasSession: async () => storedSession !== null,
-      StartPkceLogin: async (req) => {
+      StartPkceLogin: async (req: DesktopBridgePkceStartRequest) => {
         startedPkceRequests.push({ ...req });
         return true;
       },
-      OnSessionChanged: (listener) => {
+      OnSessionChanged: (listener: (event: DesktopBridgeAuthSessionChangedEvent) => void) => {
         authSessionChangedListener = listener;
         return () => {
           authSessionChangedListener = null;
@@ -72,8 +75,8 @@ function createFakeBridge() {
       },
     }),
     Updates: Object.freeze({
-      GetSnapshot: async () => ({ status: 'idle', currentVersion: '6.3.0-edge.5', platform: 'desktop' }),
-      CheckForUpdates: async () => ({ status: 'idle', currentVersion: '6.3.0-edge.5', platform: 'desktop' }),
+      GetSnapshot: async (): Promise<DesktopBridgeUpdateSnapshot> => ({ status: 'idle', currentVersion: '6.3.0-edge.5', platform: 'desktop' }),
+      CheckForUpdates: async (): Promise<DesktopBridgeUpdateSnapshot> => ({ status: 'idle', currentVersion: '6.3.0-edge.5', platform: 'desktop' }),
       ApplyUpdate: async () => undefined,
       Subscribe: () => () => undefined,
     }),
@@ -103,7 +106,7 @@ function createFakeBridge() {
       PinDesktopWidget: async () => undefined,
       UnpinDesktopWidget: async () => undefined,
       EmitWidgetIntent: async () => undefined,
-      OnNavigate: (listener) => {
+      OnNavigate: (listener: (payload: Record<string, string | number | boolean | null | undefined>) => void) => {
         navigateListener = listener;
         return () => {
           navigateListener = null;

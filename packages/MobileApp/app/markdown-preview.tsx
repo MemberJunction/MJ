@@ -12,7 +12,7 @@ interface Agent { id: string; name: string; active: boolean; }
 
 function greet(agent: Agent): string {
   // return a friendly line
-  return \`Hello, \${agent.name}!\`;
+  return 'Hello, ' + agent.name + '!';
 }
 \`\`\`
 
@@ -68,7 +68,7 @@ continues here.
 
 \`\`\`typescript
 function greet(name: string): string {
-  return \`Hello, \${name}!\`;
+  return 'Hello, ' + name + '!';
 }
 \`\`\`
 
