@@ -5,7 +5,7 @@
  * description and the record snapshot carry the encrypted-value sentinel instead.
  */
 import { describe, it, expect } from 'vitest';
-import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { DatabaseProviderBase } from '../generic/databaseProviderBase';
 import { EntityInfo, UserInfo } from '../index';
 
@@ -74,6 +74,12 @@ describe('BuildRecordChangePayload and encrypted fields', () => {
         const payload = provider.TestBuildRecordChangePayload(null, { ID: 'r1', Name: 'Svc', AccessToken: OLD_MARKER }, entity, 'Delete', user)!;
         expect(payload.fullRecordJSON).not.toContain(OLD_MARKER);
         expect(JSON.parse(payload.fullRecordJSON).AccessToken).toBe(ENCRYPTED_SENTINEL);
+    });
+
+    it('keeps the stored ciphertext of an encrypted field in a delete snapshot', () => {
+        const ciphertext = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$ivdata$cipherdata$tagdata`;
+        const payload = provider.TestBuildRecordChangePayload(null, { ID: 'r1', Name: 'Svc', AccessToken: ciphertext }, entity, 'Delete', user)!;
+        expect(JSON.parse(payload.fullRecordJSON).AccessToken).toBe(ciphertext);
     });
 
     it('keeps the clear text of an encrypted field out of a create snapshot', () => {
