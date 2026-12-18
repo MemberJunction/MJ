@@ -47,8 +47,8 @@
       "ID": "1FD64151-159B-4E13-9E3B-C1B907FAC693"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:54.176Z",
-      "checksum": "6c0a180f38cb8f9ac6cd8f9fadbfd02ae44328fc58e872c7009c7d4083bd4f34"
+      "lastModified": "2026-12-18T03:12:47.687Z",
+      "checksum": "664c80e892ccd3d767851bf31669804b2e17beb683a29389b67e48f251d429fa"
     }
   },
   {
@@ -73,8 +73,8 @@
       "ID": "D2C3B086-B796-44A1-A86F-5A103BB54EA9"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:54.203Z",
-      "checksum": "7c4a264b42d0f4a1bd84731d7eb6db263bbc01fb011cde4293c808f0e720f7fe"
+      "lastModified": "2026-12-18T03:12:47.701Z",
+      "checksum": "9537eabac51345ef7154887b054ceab181876236762e9d2164e101dce87fa4d6"
     }
   },
   {
@@ -99,8 +99,8 @@
       "ID": "D0737DC6-22E7-4610-8231-206EB13820D0"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:54.229Z",
-      "checksum": "e7fafee807a879c150b20fde0405c724802e1e54033d3c9dda284d7d6ef6bf75"
+      "lastModified": "2026-12-18T03:12:47.711Z",
+      "checksum": "2f089172d5f39ebbdb7ec6f78176ca6f09999456074a06daee55fa7eac4b046c"
     }
   },
   {
@@ -153,6 +153,72 @@
     "sync": {
       "lastModified": "2026-11-24T20:27:54.282Z",
       "checksum": "8feddfab972aee8028ee16bab0d73cc8b3b2959831039aea133c0e564ca31844"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Erase Communications Endpoint PII",
+      "OperationKey": "Communications.EraseEndpointPII",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Previews (DryRun=true) or executes GDPR PII erasure for a CommunicationEndpoint via CommsActivityWorker.EraseEndpointPII, scrubbing log and activity PII while preserving append-only CommunicationConsentAuditLog rows.",
+      "InputTypeName": "CommsEraseEndpointPIIInput",
+      "InputTypeDefinition": "@file:types/comms-erase-endpoint-pii.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "CommsEraseEndpointPIIOutput",
+      "OutputTypeDefinition": "@file:types/comms-erase-endpoint-pii.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "91B5A651-F916-4151-A317-0ED0BDE207C9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Send Communications Test Message",
+      "OperationKey": "Communications.SendTestMessage",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Previews, dry-runs, or sends a single-recipient test message using a selected CommunicationSender, Provider, Credential, and optional MJ Template.",
+      "InputTypeName": "CommsSendTestMessageInput",
+      "InputTypeDefinition": "@file:types/comms-send-test-message.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "CommsSendTestMessageOutput",
+      "OutputTypeDefinition": "@file:types/comms-send-test-message.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "3E5447AC-CD10-4CE2-AD81-AD2319EDB8C6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inspect Communications Jurisdiction",
+      "OperationKey": "Communications.InspectJurisdiction",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Expands a jurisdiction through JurisdictionMembers via JurisdictionResolver and returns its transitive parent rollup, effective compliance regimes, active rule counts, and quiet-hours IANA timezones.",
+      "InputTypeName": "CommsInspectJurisdictionInput",
+      "InputTypeDefinition": "@file:types/comms-inspect-jurisdiction.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "CommsInspectJurisdictionOutput",
+      "OutputTypeDefinition": "@file:types/comms-inspect-jurisdiction.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "24F714C3-0EE3-4FBB-B7AB-E511308FD54E"
     }
   }
 ]

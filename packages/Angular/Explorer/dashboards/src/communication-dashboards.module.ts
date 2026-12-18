@@ -15,18 +15,20 @@ import { CommunicationProvidersResourceComponent } from './Communication/communi
 import { CommunicationRunsResourceComponent } from './Communication/communication-runs-resource.component';
 import { CommunicationTemplatesResourceComponent } from './Communication/communication-templates-resource.component';
 import { CommunicationsNewMessageResource } from './Communication/communication-new-message-resource.component';
+import { CommsSendTestModalComponent } from './Communication/comms-send-test-modal.component';
 import { CommunicationsAdminDashboardComponent } from './Communication/compliance/communications-admin-dashboard.component';
 import { CommunicationComplianceAdminResourceComponent } from './Communication/compliance/communication-compliance-admin-resource.component';
 import { CommsGateSimulatorTabComponent } from './Communication/compliance/comms-gate-simulator-tab.component';
 import { CommsSendersPermissionsTabComponent } from './Communication/compliance/comms-senders-permissions-tab.component';
 import { CommsRegimesJurisdictionsTabComponent } from './Communication/compliance/comms-regimes-jurisdictions-tab.component';
 import { CommsEndpointsSuppressionsTabComponent } from './Communication/compliance/comms-endpoints-suppressions-tab.component';
+import { CommsPrincipalPreferencesTabComponent } from './Communication/compliance/comms-principal-preferences-tab.component';
 import { CommsPoliciesPrincipalsTabComponent } from './Communication/compliance/comms-policies-principals-tab.component';
 import { CommsSendingDomainsTabComponent } from './Communication/compliance/comms-sending-domains-tab.component';
 
 /**
  * CommunicationDashboardsModule — Communication feature area: dashboard,
- * monitor, logs, providers, runs, templates, and V2 Compliance Admin.
+ * new message, monitor, logs, providers, runs, templates, and Compliance & Admin.
  */
 @NgModule({
   declarations: [
@@ -64,8 +66,10 @@ import { CommsSendingDomainsTabComponent } from './Communication/compliance/comm
     CommsSendersPermissionsTabComponent,
     CommsRegimesJurisdictionsTabComponent,
     CommsEndpointsSuppressionsTabComponent,
+    CommsPrincipalPreferencesTabComponent,
     CommsPoliciesPrincipalsTabComponent,
-    CommsSendingDomainsTabComponent
+    CommsSendingDomainsTabComponent,
+    CommsSendTestModalComponent
   ],
   exports: [
     CommunicationDashboardComponent,

@@ -1774,7 +1774,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (162 classes)
+// @memberjunction/core-entities-server (163 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1874,6 +1874,7 @@ import {
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -2313,7 +2314,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (34 classes)
+// @memberjunction/server (37 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2325,9 +2326,12 @@ import {
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
+    CommsEraseEndpointPIIServerOperation,
     CommsInboundWorkHandler,
+    CommsInspectJurisdictionServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
+    CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
@@ -3785,6 +3789,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -3811,11 +3816,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
-    MJRubricCriterionLevelEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
@@ -4015,11 +4020,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
-    GetFormContributionsForEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
     GetMeetingTranscriptAction,
@@ -4192,9 +4197,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
+    CommsEraseEndpointPIIServerOperation,
     CommsInboundWorkHandler,
+    CommsInspectJurisdictionServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
+    CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
@@ -4216,14 +4224,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
     WorkflowEnrollmentWorkHandler,
-    DiagnosticRetentionScheduledJobDriver,
-    DiagnosticsBuildBundleServerOperation,
-    DiagnosticsEnrolSenderServerOperation,
-    DiagnosticsGetBundlePreviewServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    DiagnosticRetentionScheduledJobDriver,
+    DiagnosticsBuildBundleServerOperation,
+    DiagnosticsEnrolSenderServerOperation,
+    DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
@@ -4256,7 +4264,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1812;
+export const CLASS_REGISTRATIONS_COUNT = 1816;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { CompositeKey, RunView, type EntityInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { ComplianceGateResult, MessageClass } from '@memberjunction/communication-types';
@@ -9,6 +11,11 @@ import {
   type CommsSimulateGateOpInput,
   type CommsSimulateGateOpOutput,
 } from './communications-admin.types';
+
+export interface PrincipalRecordSearchMatch {
+  RecordId: string;
+  DisplayName: string;
+}
 
 @Component({
   selector: 'mj-comms-gate-simulator-tab',
@@ -44,7 +51,12 @@ import {
 
           <div class="comms-field">
             <label for="sim-principal">Principal Type</label>
-            <select id="sim-principal" class="comms-select" [(ngModel)]="SelectedPrincipalId">
+            <select
+              id="sim-principal"
+              class="comms-select"
+              [(ngModel)]="SelectedPrincipalId"
+              (ngModelChange)="OnPrincipalChanged()"
+            >
               <option value="">(None)</option>
               @for (p of Metadata.Principals; track p.ID) {
                 <option [value]="p.ID">{{ p.Name }} ({{ p.Entity }})</option>
@@ -54,7 +66,48 @@ import {
 
           <div class="comms-field">
             <label for="sim-record-id">Principal Record ID (optional)</label>
-            <input id="sim-record-id" class="comms-input" type="text" [(ngModel)]="RecordId" placeholder="UUID of principal record" />
+            <input id="sim-record-id" class="comms-input" type="text" [(ngModel)]="RecordId" placeholder="UUID or compact key of principal record" />
+            @if (SelectedPrincipalEntityInfo) {
+              <div class="comms-record-search-box">
+                <div class="comms-actions-row">
+                  <input
+                    class="comms-input"
+                    style="flex: 1;"
+                    type="text"
+                    [(ngModel)]="RecordSearchText"
+                    [placeholder]="'Search ' + SelectedPrincipalEntityInfo.Name + ' records…'"
+                    (keyup.enter)="SearchPrincipalRecords()"
+                  />
+                  <button
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    [disabled]="IsSearchingRecords"
+                    (click)="SearchPrincipalRecords()"
+                  >
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    {{ IsSearchingRecords ? 'Searching…' : 'Search' }}
+                  </button>
+                </div>
+                @if (RecordSearchError) {
+                  <p class="comms-error-msg">{{ RecordSearchError }}</p>
+                }
+                @if (RecordSearchResults.length > 0) {
+                  <div class="comms-record-results">
+                    @for (match of RecordSearchResults; track match.RecordId) {
+                      <button
+                        type="button"
+                        class="comms-record-option"
+                        (click)="SelectPrincipalRecord(match.RecordId)"
+                      >
+                        <span>{{ match.DisplayName }}</span>
+                        <span class="comms-cell-mono">{{ match.RecordId }}</span>
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            }
           </div>
 
           <div class="comms-field">
@@ -117,6 +170,9 @@ import {
   `,
 })
 export class CommsGateSimulatorTabComponent extends BaseAngularComponent {
+  /** Maximum candidate records returned by the inline principal record picker. */
+  private static readonly MAX_RECORD_SEARCH_ROWS = 10;
+
   private readonly cdr = inject(ChangeDetectorRef);
   private _metadata: CommsAdminLoadedMetadata | null = null;
 
@@ -131,9 +187,22 @@ export class CommsGateSimulatorTabComponent extends BaseAngularComponent {
     return this._metadata;
   }
 
+  /** Optional jurisdiction pre-selected when jumping from the Jurisdictions inspector. */
+  @Input()
+  public set InitialRecipientJurisdictionId(value: string | null) {
+    if (value) {
+      this.RecipientJurisdictionId = value;
+      this.cdr.markForCheck();
+    }
+  }
+
   public SelectedSenderId = '';
   public SelectedPrincipalId = '';
   public RecordId = '';
+  public RecordSearchText = '';
+  public IsSearchingRecords = false;
+  public RecordSearchError = '';
+  public RecordSearchResults: PrincipalRecordSearchMatch[] = [];
   public SelectedPreferenceId = '';
   public MessageClass: MessageClass = 'Marketing';
   public RecipientJurisdictionId = '';
@@ -141,6 +210,71 @@ export class CommsGateSimulatorTabComponent extends BaseAngularComponent {
   public ErrorMessage = '';
   public DecisionResult: ComplianceGateResult | null = null;
   public DecisionJson = '';
+
+  public get SelectedPrincipalEntityInfo(): EntityInfo | null {
+    if (!this.SelectedPrincipalId || !this._metadata) return null;
+    const principal = this._metadata.Principals.find((p) => UUIDsEqual(p.ID, this.SelectedPrincipalId));
+    if (!principal) return null;
+    const entities = this.ProviderToUse?.Entities ?? [];
+    return entities.find((e) => UUIDsEqual(e.ID, principal.EntityID)) ?? null;
+  }
+
+  public OnPrincipalChanged(): void {
+    this.RecordSearchText = '';
+    this.RecordSearchError = '';
+    this.RecordSearchResults = [];
+    this.cdr.markForCheck();
+  }
+
+  public async SearchPrincipalRecords(): Promise<void> {
+    const entityInfo = this.SelectedPrincipalEntityInfo;
+    if (!entityInfo) return;
+
+    this.IsSearchingRecords = true;
+    this.RecordSearchError = '';
+    this.RecordSearchResults = [];
+    this.cdr.markForCheck();
+
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const res = await rv.RunView<Record<string, string | number | boolean | Date | null>>({
+        EntityName: entityInfo.Name,
+        UserSearchString: this.RecordSearchText.trim() || undefined,
+        MaxRows: CommsGateSimulatorTabComponent.MAX_RECORD_SEARCH_ROWS,
+        ResultType: 'simple',
+      });
+      if (!res.Success) {
+        throw new Error(res.ErrorMessage || `Failed to search ${entityInfo.Name} records.`);
+      }
+      this.RecordSearchResults = res.Results.map((row) => this.toSearchMatch(entityInfo, row));
+    } catch (err) {
+      this.RecordSearchError = err instanceof Error ? err.message : 'Record search failed.';
+    } finally {
+      this.IsSearchingRecords = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public SelectPrincipalRecord(recordId: string): void {
+    this.RecordId = recordId;
+    this.RecordSearchResults = [];
+    this.RecordSearchError = '';
+    this.cdr.markForCheck();
+  }
+
+  private toSearchMatch(
+    entityInfo: EntityInfo,
+    row: Record<string, string | number | boolean | Date | null>,
+  ): PrincipalRecordSearchMatch {
+    const key = CompositeKey.FromEntityRecord(entityInfo, row);
+    const compactId = key.ToCompactURLSegment();
+    const nameField = entityInfo.NameField?.Name;
+    const rawName = nameField ? row[nameField] : null;
+    const displayName = rawName !== null && rawName !== undefined && String(rawName).trim()
+      ? String(rawName)
+      : compactId;
+    return { RecordId: compactId, DisplayName: displayName };
+  }
 
   public async RunSimulation(): Promise<void> {
     if (!this._metadata || !this.SelectedSenderId) return;

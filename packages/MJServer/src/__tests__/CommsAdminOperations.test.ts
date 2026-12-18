@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AuthorizationInfo, AuthorizationRoleInfo, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
+import { TemplateEngineServer } from '@memberjunction/templates';
 import {
   CommsBlockEndpointServerOperation,
+  CommsCreateSendingDomainServerOperation,
+  CommsInspectJurisdictionServerOperation,
   CommsRevokeSuppressionServerOperation,
+  CommsSendTestMessageServerOperation,
   CommsVerifySendingDomainServerOperation,
+  VerifyDnsRecordsLive,
 } from '../operations/CommsAdminOperations.js';
 
 function makeUser(overrides: Partial<{ ID: string; Type: string; UserRoles: Array<{ RoleName: string; RoleID: string }> }> = {}): UserInfo {
@@ -219,5 +224,314 @@ describe('CommsAdminOperations', () => {
     expect(auditEntity.Action).toBe('Revoked');
     expect(endpointEntity.Status).toBe('Active');
     expect(endpointEntity.SoftBounceCount).toBe(0);
+  });
+
+  it('CommsCreateSendingDomain forwards provisioning options and preserves existing DMARC record', async () => {
+    const op = new CommsCreateSendingDomainServerOperation();
+    const existingDmarc = {
+      Type: 'TXT',
+      Purpose: 'DMARC',
+      Host: '_dmarc.example.com',
+      Value: 'v=DMARC1; p=quarantine;',
+      Validated: false,
+    };
+    const domainEntity = {
+      ID: 'dom-opt-1',
+      Domain: 'example.com',
+      CommunicationProviderID: 'prov-sg',
+      ProviderDomainID: null as string | null,
+      CredentialID: null,
+      Status: 'Pending',
+      DNSRecords: JSON.stringify([existingDmarc]),
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    const provider = makeProvider();
+    vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce({
+      Success: true,
+      Results: [domainEntity],
+    } as never);
+    Object.defineProperty(CommunicationEngine.Instance, 'Providers', {
+      configurable: true,
+      get: () => [{ ID: 'prov-sg', Name: 'SendGrid' }],
+    });
+    const createDomainAuth = vi.fn().mockResolvedValue({
+      Success: true,
+      ProviderDomainID: 'sg-99',
+      DNSRecords: [
+        { Type: 'CNAME', Purpose: 'DKIM', Host: 'mj1._domainkey.example.com', Value: 'mj1.wl.sendgrid.net', Validated: false },
+      ],
+    });
+    vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({
+      CreateDomainAuthentication: createDomainAuth,
+    } as never);
+
+    const res = await op.ExecuteServer(
+      {
+        DomainID: 'dom-opt-1',
+        Subdomain: 'em42',
+        AutomaticSecurity: false,
+        CustomDkimSelector: 'mj1',
+        CustomSpf: true,
+        Default: true,
+      },
+      { provider, user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+    );
+
+    expect(res.Success).toBe(true);
+    expect(res.Output?.Success).toBe(true);
+    expect(createDomainAuth).toHaveBeenCalledWith(
+      {
+        Domain: 'example.com',
+        Subdomain: 'em42',
+        AutomaticSecurity: false,
+        CustomDkimSelector: 'mj1',
+        CustomSpf: true,
+        Default: true,
+      },
+      undefined,
+    );
+    const saved = JSON.parse(domainEntity.DNSRecords) as Array<{ Purpose: string; Host: string }>;
+    expect(saved.map((r) => r.Purpose)).toEqual(['DKIM', 'DMARC']);
+  });
+
+  it('VerifyDnsRecordsLive validates TXT, CNAME, MX, and reports clear LastError on mismatch', async () => {
+    const adapter = {
+      resolveTxt: vi.fn(async (host: string) => {
+        if (host === '_dmarc.example.com') return [['v=DMARC1; p=reject;']];
+        throw new Error('queryTxt ENOTFOUND ' + host);
+      }),
+      resolveCname: vi.fn(async () => ['s1.domainkey.u123.wl.sendgrid.net.']),
+      resolveMx: vi.fn(async () => [{ exchange: 'mx.sendgrid.net.', priority: 10 }]),
+    };
+
+    const checked = await VerifyDnsRecordsLive(
+      [
+        { Type: 'TXT', Purpose: 'DMARC', Host: '_dmarc.example.com', Value: 'v=DMARC1; p=none;', Validated: false },
+        { Type: 'CNAME', Purpose: 'DKIM', Host: 's1._domainkey.example.com', Value: 's1.domainkey.u123.wl.sendgrid.net', Validated: false },
+        { Type: 'MX', Purpose: 'ReturnPath', Host: 'em1.example.com', Value: '10 mx.sendgrid.net', Validated: false },
+        { Type: 'TXT', Purpose: 'SPF', Host: 'missing.example.com', Value: 'v=spf1 ~all', Validated: false },
+      ],
+      adapter,
+    );
+
+    expect(checked[0]).toMatchObject({ Purpose: 'DMARC', Validated: true });
+    expect(checked[1]).toMatchObject({ Purpose: 'DKIM', Validated: true });
+    expect(checked[2]).toMatchObject({ Purpose: 'ReturnPath', Validated: true });
+    expect(checked[3]).toMatchObject({ Purpose: 'SPF', Validated: false });
+    expect(checked[3].LastError).toContain('ENOTFOUND');
+  });
+
+  it('CommsSendTestMessage rejects unauthorized users, invalid JSON, and supports Preview, DryRun, and Send', async () => {
+    const op = new CommsSendTestMessageServerOperation();
+    const provider = makeProvider([
+      { Name: 'Communications: Admin', Roles: [{ RoleID: 'role-dev', Type: 'Allow' }] },
+    ]);
+    const owner = makeUser({ ID: 'owner-1', Type: 'Owner' });
+    const ordinary = makeUser({ ID: 'user-2', Type: 'User', UserRoles: [{ RoleID: 'role-ui', RoleName: 'UI' }] });
+
+    // 1. Unauthorized user rejected
+    const unauth = await op.ExecuteServer(
+      { Mode: 'Preview', ToAddress: 'a@example.com', Subject: 'Hi', Body: 'Hello' },
+      { provider, user: ordinary, emitProgress: vi.fn() },
+    );
+    expect(unauth.Success).toBe(false);
+    expect(unauth.ErrorMessage).toContain('Communications: Admin');
+
+    // 2. Invalid TemplateDataJSON rejected
+    const badJson = await op.ExecuteServer(
+      { Mode: 'Preview', ToAddress: 'a@example.com', Subject: 'Hi', Body: 'Hello', TemplateDataJSON: '{not-json' },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(badJson.Success).toBe(true);
+    expect(badJson.Output?.Success).toBe(false);
+    expect(badJson.Output?.ErrorMessage).toContain('Invalid TemplateDataJSON');
+
+    // 3. Preview with HTML-only template
+    const mockMessageType = { ID: 'mt-email', Name: 'Email', Status: 'Active', CommunicationBaseMessageTypeID: 'chan-email' };
+    Object.defineProperty(CommunicationEngine.Instance, 'Providers', {
+      configurable: true,
+      get: () => [{
+        ID: 'prov-sg',
+        Name: 'SendGrid',
+        Status: 'Active',
+        SupportsSending: true,
+        DefaultCredentialID: null,
+        MessageTypes: [mockMessageType],
+      }],
+    });
+    vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue();
+    Object.defineProperty(TemplateEngineServer.Instance, 'Templates', {
+      configurable: true,
+      get: () => [{
+        ID: 'tpl-1',
+        Name: 'Welcome Email',
+        GetHighestPriorityContent: (type: string) => (type === 'HTML' ? { TemplateText: '<p>Hi {{FirstName}}</p>' } : undefined),
+      }],
+    });
+    const sendSingleSpy = vi.spyOn(CommunicationEngine.Instance, 'SendSingleMessage').mockResolvedValue({
+      Success: true,
+      Error: '',
+      DryRun: false,
+      ProviderMessageID: 'sg-msg-101',
+      CommunicationLogID: 'log-101',
+      Message: {
+        ProcessedSubject: 'Welcome Email',
+        ProcessedBody: '',
+        ProcessedHTMLBody: '<p>Hi Ada</p>',
+      } as never,
+    });
+
+    const previewRes = await op.ExecuteServer(
+      {
+        Mode: 'Preview',
+        ToAddress: 'ada@example.com',
+        FromAddress: 'noreply@example.com',
+        ProviderID: 'prov-sg',
+        TemplateID: 'tpl-1',
+        TemplateDataJSON: '{"FirstName":"Ada"}',
+      },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(previewRes.Success).toBe(true);
+    expect(previewRes.Output).toMatchObject({
+      Success: true,
+      Mode: 'Preview',
+      ProviderName: 'SendGrid',
+      RenderedSubject: 'Welcome Email',
+      RenderedHTMLBody: '<p>Hi Ada</p>',
+    });
+    // previewOnly argument (index 4) must be true
+    expect(sendSingleSpy.mock.calls[0][4]).toBe(true);
+
+    // 4. DryRun mode sets message.DryRun = true and returns CommunicationLogID
+    const dryRes = await op.ExecuteServer(
+      {
+        Mode: 'DryRun',
+        ToAddress: 'ada@example.com',
+        FromAddress: 'noreply@example.com',
+        ProviderID: 'prov-sg',
+        Subject: 'Dry Run Test',
+        Body: 'Testing dry run',
+      },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(dryRes.Output).toMatchObject({
+      Success: true,
+      Mode: 'DryRun',
+      DryRun: true,
+      CommunicationLogID: 'log-101',
+    });
+    expect(sendSingleSpy.mock.calls[1][2].DryRun).toBe(true);
+    expect(sendSingleSpy.mock.calls[1][4]).toBe(false);
+
+    // 5. Compliance block surfaced cleanly when CheckComplianceGate=true
+    sendSingleSpy.mockResolvedValueOnce({
+      Success: false,
+      Error: 'Recipient is suppressed (User Unsubscribe)',
+      CommunicationLogID: 'log-blocked-1',
+      Message: { ProcessedSubject: 'Promo', ProcessedBody: 'Hi', ProcessedHTMLBody: '' } as never,
+    });
+    const blockedRes = await op.ExecuteServer(
+      {
+        Mode: 'Send',
+        ToAddress: 'unsub@example.com',
+        FromAddress: 'noreply@example.com',
+        ProviderID: 'prov-sg',
+        Subject: 'Promo',
+        Body: 'Hi',
+        CheckComplianceGate: true,
+      },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(blockedRes.Output).toMatchObject({
+      Success: false,
+      ComplianceBlocked: true,
+      ComplianceReason: 'Recipient is suppressed (User Unsubscribe)',
+      CommunicationLogID: 'log-blocked-1',
+    });
+  });
+
+  it('CommsInspectJurisdiction expands transitive parents, effective regimes, active rule counts, and timezones', async () => {
+    const op = new CommsInspectJurisdictionServerOperation();
+    const provider = makeProvider([
+      { Name: 'Communications: Admin', Roles: [{ RoleID: 'role-dev', Type: 'Allow' }] },
+    ]);
+    const owner = makeUser({ ID: 'owner-1', Type: 'Owner' });
+    const ordinary = makeUser({ ID: 'user-2', Type: 'User', UserRoles: [{ RoleID: 'role-ui', RoleName: 'UI' }] });
+
+    const denied = await op.ExecuteServer(
+      { JurisdictionID: 'US-CA' },
+      { provider, user: ordinary, emitProgress: vi.fn() },
+    );
+    expect(denied.Success).toBe(false);
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockResolvedValueOnce([
+      {
+        Success: true,
+        Results: [
+          { ID: 'jur-us', Code: 'US', Name: 'United States', Type: 'Country', Status: 'Active' },
+          { ID: 'jur-ca', Code: 'US-CA', Name: 'California', Type: 'Subdivision', Status: 'Active' },
+        ],
+      },
+      {
+        Success: true,
+        Results: [{ ID: 'jm-1', GroupJurisdictionID: 'jur-us', MemberJurisdictionID: 'jur-ca' }],
+      },
+      { Success: true, Results: [] },
+      {
+        Success: true,
+        Results: [
+          { ID: 'reg-ccpa', Name: 'CCPA', Status: 'Disabled', AppliesBy: 'Recipient' },
+          { ID: 'reg-canspam', Name: 'CAN-SPAM', Status: 'Active', AppliesBy: 'Recipient or Sender' },
+        ],
+      },
+      {
+        Success: true,
+        Results: [
+          { ID: 'rj-1', CommunicationComplianceRegimeID: 'reg-ccpa', JurisdictionID: 'jur-ca' },
+          { ID: 'rj-2', CommunicationComplianceRegimeID: 'reg-canspam', JurisdictionID: 'jur-us' },
+        ],
+      },
+      {
+        Success: true,
+        Results: [
+          { ID: 'rr-1', CommunicationComplianceRegimeID: 'reg-canspam', Status: 'Active' },
+          { ID: 'rr-2', CommunicationComplianceRegimeID: 'reg-canspam', Status: 'Active' },
+          { ID: 'rr-3', CommunicationComplianceRegimeID: 'reg-canspam', Status: 'Disabled' },
+        ],
+      },
+    ] as never);
+
+    const res = await op.ExecuteServer(
+      { JurisdictionID: 'US-CA' },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+
+    expect(res.Success).toBe(true);
+    expect(res.Output).toMatchObject({
+      Success: true,
+      JurisdictionID: 'jur-ca',
+      Code: 'US-CA',
+      Name: 'California',
+      ExpandedJurisdictionIDs: ['jur-ca', 'jur-us'],
+      ExpandedJurisdictionCodes: ['US-CA', 'US'],
+      Timezones: ['America/Los_Angeles'],
+    });
+    expect(res.Output?.EffectiveRegimes).toEqual([
+      expect.objectContaining({
+        RegimeID: 'reg-ccpa',
+        RegimeName: 'CCPA',
+        IsDirect: true,
+        MatchedJurisdictionCode: 'US-CA',
+        ActiveRuleCount: 0,
+      }),
+      expect.objectContaining({
+        RegimeID: 'reg-canspam',
+        RegimeName: 'CAN-SPAM',
+        IsDirect: false,
+        MatchedJurisdictionCode: 'US',
+        ActiveRuleCount: 2,
+      }),
+    ]);
   });
 });

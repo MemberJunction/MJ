@@ -523,11 +523,12 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                             if (!(await log.Save())) {
                                 LogError(`Failed to save blocked CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                             }
-                            return { Success: false, Error: blockMsg, Message: processedMessage };
+                            return { Success: false, Error: blockMsg, Message: processedMessage, CommunicationLogID: log.ID };
                         }
                     }
 
                     const sendResult = await provider.SendSingleMessage(processedMessage, credentials);
+                    sendResult.CommunicationLogID = log.ID;
                     log.Status = sendResult.Success ? 'Complete' : 'Failed';
                     log.ProviderMessageID = sendResult.ProviderMessageID ?? log.ProviderMessageID;
                     log.ErrorMessage = sendResult.Error;

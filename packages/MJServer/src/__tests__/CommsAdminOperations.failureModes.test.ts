@@ -38,6 +38,9 @@ const state = vi.hoisted(() => ({
     throw new Error(`Credential not found: ${name}`);
   },
   credentialRequests: [] as Array<{ Name: string; ContextUser: object | undefined }>,
+  eraseWorkerCalls: [] as Array<{ EndpointIDOrAddress: string; ChannelID: string; User: object }>,
+  eraseWorkerResult: { Found: true, CommunicationEndpointID: 'ep-1', ScrubbedLogs: 14, ScrubbedActivities: 38, ScrubbedAuditLogs: 0 },
+  eraseWorkerError: null as Error | null,
 }));
 
 vi.mock('@memberjunction/core', async () => {
@@ -63,6 +66,15 @@ vi.mock('@memberjunction/communication-engine', async () => {
   const actual = await vi.importActual<typeof import('@memberjunction/communication-engine')>('@memberjunction/communication-engine');
   return {
     ...actual,
+    CommsActivityWorker: class MockCommsActivityWorker {
+      public async EraseEndpointPII(endpointIdOrAddress: string, channelID: string, user: object) {
+        state.eraseWorkerCalls.push({ EndpointIDOrAddress: endpointIdOrAddress, ChannelID: channelID, User: user });
+        if (state.eraseWorkerError) {
+          throw state.eraseWorkerError;
+        }
+        return state.eraseWorkerResult;
+      }
+    },
     CommunicationEngine: {
       Instance: {
         Config: async (_force: boolean, user: object, provider: object) => {
@@ -88,6 +100,7 @@ import {
   CommsBlockEndpointServerOperation,
   CommsCreateSendingDomainServerOperation,
   CommsDeleteSendingDomainServerOperation,
+  CommsEraseEndpointPIIServerOperation,
   CommsRevokeSuppressionServerOperation,
   CommsSimulateComplianceGateServerOperation,
   CommsVerifySendingDomainServerOperation,
@@ -159,6 +172,8 @@ const remove = (domainID: string, ...caller: Caller) => run(new CommsDeleteSendi
 const revoke = (suppressionID: string, ...caller: Caller) =>
   run(new CommsRevokeSuppressionServerOperation(), { SuppressionID: suppressionID }, callerOf(caller), provider);
 const block = (endpointID: string, ...caller: Caller) => run(new CommsBlockEndpointServerOperation(), { EndpointID: endpointID }, callerOf(caller), provider);
+const erase = (endpointID: string, dryRun?: boolean, ...caller: Caller) =>
+  run(new CommsEraseEndpointPIIServerOperation(), { EndpointID: endpointID, DryRun: dryRun }, callerOf(caller), provider);
 const simulate = (input: { SenderID: string; MessageClass: string; PrincipalID?: string; RecordID?: string }, ...caller: Caller) =>
   run(new CommsSimulateComplianceGateServerOperation(), input, callerOf(caller), provider);
 
@@ -202,6 +217,9 @@ beforeEach(() => {
   state.providerEntities = [{ ID: 'prov-sg', Name: 'SendGrid' }];
   state.credentials = [];
   state.credentialRequests = [];
+  state.eraseWorkerCalls = [];
+  state.eraseWorkerError = null;
+  state.eraseWorkerResult = { Found: true, CommunicationEndpointID: 'ep-1', ScrubbedLogs: 14, ScrubbedActivities: 38, ScrubbedAuditLogs: 0 };
   state.resolveCredential = (name: string) => {
     throw new Error(`Credential not found: ${name}`);
   };
@@ -218,6 +236,7 @@ describe('Communications admin operations: authorization', () => {
     ['Communications.DeleteSendingDomain', (u) => remove('dom-1', u)],
     ['Communications.RevokeSuppression', (u) => revoke('supp-1', u)],
     ['Communications.BlockEndpoint', (u) => block('ep-1', u)],
+    ['Communications.EraseEndpointPII', (u) => erase('ep-1', true, u)],
   ];
 
   function expectNothingTouched(): void {
@@ -1172,5 +1191,118 @@ describe('Communications.SimulateComplianceGate', () => {
     expect(views.CallsFor('MJ: Communication Suppressions')).toHaveLength(1);
     expect(res.Output?.Success ?? res.Success).toBe(false);
     expect(res.Output?.Decision).toBeUndefined();
+  });
+});
+
+// ─── Communications.EraseEndpointPII ─────────────────────────────────────────
+
+describe('Communications.EraseEndpointPII', () => {
+  function seedEndpoint(overrides: Partial<EndpointFields> = {}, behaviour: Partial<FakeEntityBehaviour> = {}) {
+    const endpoint = MakeFakeEntity<EndpointFields>(
+      {
+        ID: 'ep-1',
+        NormalizedValue: 'alex.rivera@example.com',
+        Status: 'Active',
+        SoftBounceCount: 2,
+        BaseMessageTypeID: 'chan-email',
+        ...overrides,
+      },
+      behaviour,
+    );
+    provider.Provide('MJ: Communication Endpoints', () => endpoint);
+    return endpoint;
+  }
+
+  it('rejects a blank EndpointID without reading anything', async () => {
+    const res = await erase('   ', true);
+
+    expect(res.Output).toEqual({ Success: false, ErrorMessage: 'EndpointID is required' });
+    expect(state.eraseWorkerCalls).toHaveLength(0);
+  });
+
+  it('returns Found=false when the endpoint does not exist', async () => {
+    seedEndpoint({}, { LoadSucceeds: false });
+
+    const res = await erase('ep-missing', true);
+
+    expect(res.Output).toEqual({
+      Success: true,
+      Found: false,
+      DryRun: true,
+      ScrubbedLogs: 0,
+      ScrubbedActivities: 0,
+      ScrubbedAuditLogs: 0,
+    });
+    expect(state.eraseWorkerCalls).toHaveLength(0);
+  });
+
+  it('counts scrubbable logs and activities in DryRun mode without invoking the worker', async () => {
+    seedEndpoint();
+    views.Serve('MJ: Communication Logs', [
+      { ID: 'l-1', RecipientAddress: 'alex.rivera@example.com', CorrelationData: null, DeferredPayload: null },
+      { ID: 'l-2', RecipientAddress: null, CorrelationData: '{"campaign":"q4"}', DeferredPayload: null },
+      { ID: 'l-3', RecipientAddress: null, CorrelationData: null, DeferredPayload: null },
+    ]);
+    views.Serve('MJ: Communication Activities', [
+      { ID: 'a-1', IPAddress: '10.0.0.1', UserAgent: null, RawPayload: null, CorrelationData: null },
+      { ID: 'a-2', IPAddress: null, UserAgent: null, RawPayload: null, CorrelationData: null },
+    ]);
+
+    const res = await erase('ep-1', true);
+
+    expect(res.Output).toEqual({
+      Success: true,
+      Found: true,
+      DryRun: true,
+      CommunicationEndpointID: 'ep-1',
+      ScrubbedLogs: 2,
+      ScrubbedActivities: 1,
+      ScrubbedAuditLogs: 0,
+    });
+    expect(state.eraseWorkerCalls).toHaveLength(0);
+  });
+
+  it('returns Success=false if dry-run impact counting fails to read logs', async () => {
+    seedEndpoint();
+    views.Fail('MJ: Communication Logs', 'Read permission denied');
+
+    const res = await erase('ep-1', true);
+
+    expect(res.Output?.Success).toBe(false);
+    expect(res.Output?.ErrorMessage).toContain('Read permission denied');
+  });
+
+  it('executes CommsActivityWorker.EraseEndpointPII when DryRun is false', async () => {
+    seedEndpoint();
+
+    const res = await erase('ep-1', false);
+
+    expect(res.Output).toEqual({
+      Success: true,
+      Found: true,
+      DryRun: false,
+      CommunicationEndpointID: 'ep-1',
+      ScrubbedLogs: 14,
+      ScrubbedActivities: 38,
+      ScrubbedAuditLogs: 0,
+    });
+    expect(state.eraseWorkerCalls).toHaveLength(1);
+    expect(state.eraseWorkerCalls[0]).toEqual({
+      EndpointIDOrAddress: 'ep-1',
+      ChannelID: 'chan-email',
+      User: DEVELOPER,
+    });
+  });
+
+  it('surfaces worker errors cleanly when erasure throws', async () => {
+    seedEndpoint();
+    state.eraseWorkerError = new Error('Erasure could not update endpoint ep-1: lock timeout');
+
+    const res = await erase('ep-1', false);
+
+    expect(res.Output).toEqual({
+      Success: false,
+      ErrorMessage: 'Erasure could not update endpoint ep-1: lock timeout',
+    });
   });
 });

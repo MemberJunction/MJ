@@ -1,15 +1,35 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
 import {
     ResourceData,
     MJCommunicationProviderEntity,
     MJCommunicationLogEntity,
     MJAIBridgeAgentIdentityEntity,
+    MJCredentialEntity,
+    MJCommunicationProviderEventEntity,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
+import {
+    EscapeSQLString,
+    GroupByUUID,
+    IndexByUUID,
+    RegisterClass,
+    UUIDMap,
+    UUIDsEqual,
+} from '@memberjunction/global';
+import {
+    BaseResourceComponent,
+    FlushPendingUserJsonSetting,
+    NavigationService,
+    ReadUserJsonSetting,
+    WriteUserJsonSettingDebounced,
+} from '@memberjunction/ng-shared';
 import { RunView, CompositeKey } from '@memberjunction/core';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
+type ProviderLogSummaryRow = Pick<MJCommunicationLogEntity, 'ID' | 'CommunicationProviderID' | 'Status'>;
+type ProviderCredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive' | 'CredentialType'>;
+type ProviderEventRow = Pick<MJCommunicationProviderEventEntity, 'ID' | 'CommunicationProviderID'>;
+type CredentialBindStatus = 'Active' | 'Inactive' | 'Unbound';
+type ComplianceTabTarget = 'senders' | 'domains';
 
 interface EnterpriseScopeOption {
     Value: ProviderEnterpriseScopeMode;
@@ -22,27 +42,42 @@ interface ProviderCardData {
     SentCount: number;
     SuccessRate: number;
     FailedCount: number;
+    EventCount24h: number;
+    CredentialStatus: CredentialBindStatus;
+    CredentialName: string | null;
     IconClass: string;
     LogoClass: string;
     ScopeLabel: string;
     ScopeBadgeClass: string;
+    DescriptionText: string;
+}
+
+interface WebhookIngressViewModel {
+    Provider: MJCommunicationProviderEntity;
+    ProviderKey: string;
+    WebhookRoute: string;
+    InboundRoute: string | null;
+    CredentialStatus: CredentialBindStatus;
+    BoundCredential: ProviderCredentialRow | null;
+    EventCount24h: number;
 }
 
 @RegisterClass(BaseResourceComponent, 'CommunicationProvidersResource')
 @Component({
-  standalone: false,
+    standalone: false,
     selector: 'mj-communication-providers-resource',
     template: `
     <mj-page-layout>
       <mj-page-header
         Title="Providers & Enterprise Mailbox Governance"
         Icon="fa-solid fa-server"
-        Subtitle="Manage messaging & calendar providers, enterprise mailbox scope boundaries, and dedicated Agent Utility Mailboxes">
+        Subtitle="Manage messaging & calendar providers, webhook ingress, enterprise mailbox scope boundaries, and dedicated Agent Utility Mailboxes">
         <div actions>
+          <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
           <button mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
             <i class="fa-solid fa-robot"></i> <span class="action-btn-label">Add Utility Mailbox</span>
           </button>
-          <button mjButton variant="primary" size="sm" (click)="addNewProvider()">
+          <button mjButton variant="primary" size="sm" (click)="AddNewProvider()">
             <i class="fa-solid fa-plus"></i> <span class="action-btn-label">Add Provider</span>
           </button>
         </div>
@@ -51,7 +86,7 @@ interface ProviderCardData {
       <mj-page-body>
       @if (isLoading) {
         <div class="loading-state">
-          <mj-loading text="Loading providers and mailbox governance..."></mj-loading>
+          <mj-loading text="Loading providers, credentials, and mailbox governance..."></mj-loading>
         </div>
       }
 
@@ -59,7 +94,7 @@ interface ProviderCardData {
         <!-- PROVIDERS GRID -->
         <div class="section-heading">
           <div class="section-heading-title">
-            <i class="fa-solid fa-plug"></i> Configured Communication & Calendar Providers
+            <i class="fa-solid fa-plug"></i> Configured Communication &amp; Calendar Providers
           </div>
           <div class="section-heading-sub">
             Enterprise credentials default to <strong>Utility Mailboxes Only</strong> so agents cannot read or send from arbitrary user inboxes unless explicitly scoped.
@@ -67,7 +102,7 @@ interface ProviderCardData {
         </div>
 
         <div class="providers-grid">
-          @for (card of providerCards; track card.Entity.ID) {
+          @for (card of ProviderCards; track card.Entity.ID) {
             <div class="provider-card" [class.disabled]="card.Entity.Status === 'Disabled'">
               <div class="provider-card-header">
                 <div class="provider-card-logo" [ngClass]="card.LogoClass">
@@ -75,7 +110,7 @@ interface ProviderCardData {
                 </div>
                 <div class="provider-card-title">
                   <div class="provider-card-name">{{card.Entity.Name}}</div>
-                  <div class="provider-card-desc">{{card.Entity.Description || 'No description'}}</div>
+                  <div class="provider-card-desc">{{card.DescriptionText}}</div>
                 </div>
                 <span class="provider-card-status" [ngClass]="card.Entity.Status.toLowerCase()">
                   {{card.Entity.Status}}
@@ -115,9 +150,24 @@ interface ProviderCardData {
                       <i class="fa-solid fa-check"></i> Reply
                     </span>
                   }
+                  @if (card.Entity.RequireVerifiedDomain) {
+                    <span class="capability-chip policy">
+                      <i class="fa-solid fa-certificate"></i> Verified Domain Required
+                    </span>
+                  }
+                  @if (card.Entity.DeliveryGuarantee) {
+                    <span class="capability-chip policy">
+                      <i class="fa-solid fa-shield-halved"></i> {{card.Entity.DeliveryGuarantee}}
+                    </span>
+                  }
+                  @if (card.Entity.AllowUserDelegatedOAuth) {
+                    <span class="capability-chip policy">
+                      <i class="fa-solid fa-key"></i> Delegated OAuth
+                    </span>
+                  }
                 </div>
 
-                <!-- ENTERPRISE GOVERNANCE SUMMARY BANNER -->
+                <!-- ENTERPRISE GOVERNANCE & CREDENTIAL SUMMARY BANNER -->
                 <div class="governance-banner">
                   <div class="governance-row">
                     <span class="governance-label"><i class="fa-solid fa-shield-halved"></i> Mailbox Scope</span>
@@ -127,11 +177,17 @@ interface ProviderCardData {
                     <span class="governance-label"><i class="fa-solid fa-globe"></i> Allowed Domains</span>
                     <span class="governance-domains">{{card.Entity.AllowedEmailDomains || 'All domains (unrestricted)'}}</span>
                   </div>
+                  <div class="governance-row">
+                    <span class="governance-label"><i class="fa-solid fa-key"></i> Default Credential</span>
+                    <span class="cred-pill" [ngClass]="card.CredentialStatus.toLowerCase()">
+                      {{card.CredentialName ? (card.CredentialName + ' · ' + card.CredentialStatus) : card.CredentialStatus}}
+                    </span>
+                  </div>
                 </div>
 
                 <div class="provider-card-stats">
                   <div class="provider-stat">
-                    <div class="provider-stat-value">{{card.SentCount}}</div>
+                    <div class="provider-stat-value">{{card.SentCount | number}}</div>
                     <div class="provider-stat-label">Sent (24h)</div>
                   </div>
                   <div class="provider-stat">
@@ -139,20 +195,28 @@ interface ProviderCardData {
                     <div class="provider-stat-label">Success</div>
                   </div>
                   <div class="provider-stat">
-                    <div class="provider-stat-value">{{card.FailedCount}}</div>
-                    <div class="provider-stat-label">Failed</div>
+                    <div class="provider-stat-value">{{card.EventCount24h | number}}</div>
+                    <div class="provider-stat-label">Events (24h)</div>
                   </div>
                 </div>
               </div>
               <div class="provider-card-footer">
-                <button (click)="OpenGovernanceModal(card.Entity)">
-                  <i class="fa-solid fa-shield-halved"></i> Enterprise Scope
+                @if (card.Entity.SupportsSending) {
+                  <button mjButton variant="flat" size="sm" (click)="OpenTestSendModal(card.Entity)">
+                    <i class="fa-solid fa-paper-plane"></i> Test Send
+                  </button>
+                }
+                <button mjButton variant="flat" size="sm" (click)="OpenWebhookIngressPanel(card.Entity)">
+                  <i class="fa-solid fa-tower-broadcast"></i> Webhooks
                 </button>
-                <button (click)="configureProvider(card.Entity)">
+                <button mjButton variant="flat" size="sm" (click)="OpenGovernanceModal(card.Entity)">
+                  <i class="fa-solid fa-shield-halved"></i> Scope
+                </button>
+                <button mjButton variant="flat" size="sm" (click)="ConfigureProvider(card.Entity)">
                   <i class="fa-solid fa-gear"></i> Record
                 </button>
-                <button (click)="viewProviderLogs(card.Entity)">
-                  <i class="fa-solid fa-chart-line"></i> Analytics
+                <button mjButton variant="flat" size="sm" (click)="ViewProviderLogs(card.Entity)">
+                  <i class="fa-solid fa-list-ul"></i> Logs
                 </button>
               </div>
             </div>
@@ -211,12 +275,116 @@ interface ProviderCardData {
                   </div>
                 </div>
                 <div class="utility-mailbox-footer">
-                  <button (click)="OpenAgentIdentity(identity)">
+                  <button mjButton variant="flat" size="sm" (click)="OpenAgentIdentity(identity)">
                     <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Identity Record
                   </button>
                 </div>
               </div>
             }
+          </div>
+        }
+
+        <!-- WEBHOOKS & INBOUND INGRESS MODAL -->
+        @if (ActiveWebhookIngress) {
+          <div class="governance-modal-backdrop" (click)="CloseWebhookIngressPanel()">
+            <div class="governance-modal" (click)="$event.stopPropagation()">
+              <div class="governance-modal-header">
+                <div>
+                  <div class="governance-modal-title">
+                    <i class="fa-solid fa-tower-broadcast"></i> Webhooks &amp; Inbound Ingress &mdash; {{ActiveWebhookIngress.Provider.Name}}
+                  </div>
+                  <div class="governance-modal-subtitle">
+                    Configure provider event webhooks, fail-closed inbound routes, and verify bound credential health.
+                  </div>
+                </div>
+                <button type="button" class="modal-close-btn" (click)="CloseWebhookIngressPanel()" aria-label="Close">
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
+              </div>
+
+              <div class="governance-modal-body">
+                <div class="ingress-status-grid">
+                  <div class="ingress-status-box">
+                    <span class="ingress-status-label">Bound Credential</span>
+                    <div class="ingress-status-val-row">
+                      <span class="cred-pill" [ngClass]="ActiveWebhookIngress.CredentialStatus.toLowerCase()">
+                        {{ActiveWebhookIngress.CredentialStatus}}
+                      </span>
+                      @if (ActiveWebhookIngress.BoundCredential) {
+                        <span class="ingress-cred-name">{{ActiveWebhookIngress.BoundCredential.Name}}</span>
+                      }
+                    </div>
+                    @if (ActiveWebhookIngress.BoundCredential?.CredentialType) {
+                      <span class="ingress-status-hint">{{ActiveWebhookIngress.BoundCredential?.CredentialType}}</span>
+                    } @else if (ActiveWebhookIngress.CredentialStatus === 'Unbound') {
+                      <span class="ingress-status-hint">Set DefaultCredentialID on the provider record to bind a credential.</span>
+                    }
+                  </div>
+
+                  <div class="ingress-status-box">
+                    <span class="ingress-status-label">24h Deduplication Ledger</span>
+                    <div class="ingress-ledger-count">{{ActiveWebhookIngress.EventCount24h | number}}</div>
+                    <span class="ingress-status-hint">Events recorded in MJ: Communication Provider Events</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Webhook Route Template (Delivery &amp; Engagement Events)</label>
+                  <div class="route-copy-row">
+                    <code class="route-code">{{ActiveWebhookIngress.WebhookRoute}}</code>
+                    <button
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      (click)="CopyRouteToClipboard(ActiveWebhookIngress.WebhookRoute, 'webhook')">
+                      <i [class]="CopiedRouteKey === 'webhook' ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>
+                      {{CopiedRouteKey === 'webhook' ? 'Copied' : 'Copy'}}
+                    </button>
+                  </div>
+                  <div class="form-hint">
+                    Prefix with your server's public MJAPI URL (respecting <code>MJAPI_BASE_PATH</code>) when registering in the provider console.
+                  </div>
+                </div>
+
+                @if (ActiveWebhookIngress.InboundRoute) {
+                  <div class="form-group">
+                    <label class="form-label">Inbound Route Template (Replies &amp; Incoming Messages)</label>
+                    <div class="route-copy-row">
+                      <code class="route-code">{{ActiveWebhookIngress.InboundRoute}}</code>
+                      <button
+                        mjButton
+                        variant="outline"
+                        size="sm"
+                        (click)="CopyRouteToClipboard(ActiveWebhookIngress.InboundRoute, 'inbound')">
+                        <i [class]="CopiedRouteKey === 'inbound' ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>
+                        {{CopiedRouteKey === 'inbound' ? 'Copied' : 'Copy'}}
+                      </button>
+                    </div>
+                    <div class="form-hint">
+                      Fail-closed ingress route authenticated via provider webhook signatures or client state verification.
+                    </div>
+                  </div>
+                }
+
+                <div class="ingress-quick-nav">
+                  <span class="ingress-quick-nav-label">Related Compliance Configuration</span>
+                  <div class="ingress-quick-nav-actions">
+                    <button mjButton variant="outline" size="sm" (click)="RequestComplianceTab('senders')">
+                      <i class="fa-solid fa-paper-plane"></i> Manage Senders
+                    </button>
+                    <button mjButton variant="outline" size="sm" (click)="RequestComplianceTab('domains')">
+                      <i class="fa-solid fa-globe"></i> Sending Domains
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="governance-modal-footer">
+                <button mjButton variant="secondary" size="sm" (click)="CloseWebhookIngressPanel()">
+                  Close
+                </button>
+              </div>
+            </div>
           </div>
         }
 
@@ -227,13 +395,13 @@ interface ProviderCardData {
               <div class="governance-modal-header">
                 <div>
                   <div class="governance-modal-title">
-                    <i class="fa-solid fa-shield-halved"></i> Enterprise Mailbox Governance — {{ActiveGovernanceProvider.Name}}
+                    <i class="fa-solid fa-shield-halved"></i> Enterprise Mailbox Governance &mdash; {{ActiveGovernanceProvider.Name}}
                   </div>
                   <div class="governance-modal-subtitle">
                     Configure which mailboxes and calendar scopes AI agents (including Chief of Staff) can access through this provider.
                   </div>
                 </div>
-                <button class="modal-close-btn" (click)="CloseGovernanceModal()">
+                <button type="button" class="modal-close-btn" (click)="CloseGovernanceModal()" aria-label="Close">
                   <i class="fa-solid fa-xmark"></i>
                 </button>
               </div>
@@ -276,11 +444,11 @@ interface ProviderCardData {
                   <div class="checkbox-row">
                     <label class="checkbox-item">
                       <input type="checkbox" [(ngModel)]="DraftSupportsCalendar" />
-                      <span><strong>Supports Calendar Events</strong> (<code>SupportsCalendar</code> — read/create/update/respond/cancel events)</span>
+                      <span><strong>Supports Calendar Events</strong> (<code>SupportsCalendar</code> &mdash; read/create/update/respond/cancel events)</span>
                     </label>
                     <label class="checkbox-item">
                       <input type="checkbox" [(ngModel)]="DraftSupportsFreeBusy" />
-                      <span><strong>Supports Free/Busy &amp; Meeting Time Finder</strong> (<code>SupportsFreeBusy</code> — schedule availability &amp; slot calculation)</span>
+                      <span><strong>Supports Free/Busy &amp; Meeting Time Finder</strong> (<code>SupportsFreeBusy</code> &mdash; schedule availability &amp; slot calculation)</span>
                     </label>
                   </div>
                 </div>
@@ -309,6 +477,15 @@ interface ProviderCardData {
           </div>
         }
       }
+
+      <mj-comms-send-test-modal
+        [Provider]="ProviderToUse"
+        [Open]="ShowTestSendModal"
+        [Title]="TestSendModalTitle"
+        [InitialProviderId]="TestSendProviderId"
+        [InitialCredentialId]="TestSendCredentialId"
+        (Closed)="CloseTestSendModal()">
+      </mj-comms-send-test-modal>
       </mj-page-body>
     </mj-page-layout>
     `,
@@ -343,7 +520,7 @@ interface ProviderCardData {
     /* GRID */
     .providers-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(370px, 1fr));
         gap: 16px;
     }
     .provider-card {
@@ -352,6 +529,8 @@ interface ProviderCardData {
         border-radius: 12px;
         overflow: hidden;
         transition: all 0.15s ease;
+        display: flex;
+        flex-direction: column;
     }
     .provider-card:hover {
         box-shadow: 0 2px 8px var(--mj-shadow-md);
@@ -371,6 +550,7 @@ interface ProviderCardData {
         display: flex; align-items: center; justify-content: center;
         font-size: 22px; flex-shrink: 0;
         background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
     }
     .provider-card-logo.sendgrid {
         background: color-mix(in srgb, var(--mj-brand-primary) 15%, var(--mj-bg-surface));
@@ -387,6 +567,10 @@ interface ProviderCardData {
     .provider-card-logo.msgraph {
         background: color-mix(in srgb, var(--mj-brand-primary) 15%, var(--mj-bg-surface));
         color: var(--mj-brand-primary);
+    }
+    .provider-card-logo.expo-push {
+        background: color-mix(in srgb, var(--mj-text-violet) 15%, var(--mj-bg-surface));
+        color: var(--mj-text-violet);
     }
 
     .provider-card-title { flex: 1; min-width: 0; }
@@ -415,7 +599,7 @@ interface ProviderCardData {
         color: var(--mj-text-muted);
     }
 
-    .provider-card-body { padding: 0 20px 16px; }
+    .provider-card-body { padding: 0 20px 16px; flex: 1; }
 
     .provider-capabilities {
         display: flex; flex-wrap: wrap;
@@ -429,6 +613,10 @@ interface ProviderCardData {
     .capability-chip.supported {
         background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
         color: var(--mj-status-success);
+    }
+    .capability-chip.policy {
+        background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
+        color: var(--mj-text-violet);
     }
     .capability-chip.unsupported {
         background: var(--mj-bg-surface-sunken);
@@ -491,6 +679,31 @@ interface ProviderCardData {
         color: var(--mj-status-warning);
     }
 
+    .cred-pill {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 8px;
+        text-transform: uppercase;
+        letter-spacing: 0.3px;
+        max-width: 220px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .cred-pill.active {
+        background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-success);
+    }
+    .cred-pill.inactive {
+        background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-error);
+    }
+    .cred-pill.unbound {
+        background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-warning);
+    }
+
     .provider-card-stats {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
@@ -511,23 +724,12 @@ interface ProviderCardData {
 
     .provider-card-footer {
         display: flex;
+        justify-content: space-between;
+        gap: 4px;
+        padding: 8px 12px;
         border-top: 1px solid var(--mj-border-default);
-    }
-    .provider-card-footer button {
-        flex: 1; padding: 12px 8px;
-        border: none; background: transparent;
-        font-size: 12px; font-weight: 600;
-        color: var(--mj-brand-primary);
-        cursor: pointer; transition: background 0.15s;
-        font-family: inherit;
-        display: flex; align-items: center;
-        justify-content: center; gap: 6px;
-    }
-    .provider-card-footer button:hover {
-        background: var(--mj-bg-surface-sunken);
-    }
-    .provider-card-footer button + button {
-        border-left: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        flex-wrap: wrap;
     }
 
     /* UTILITY MAILBOXES */
@@ -617,31 +819,17 @@ interface ProviderCardData {
         font-weight: 600;
     }
     .utility-mailbox-footer {
+        display: flex;
+        justify-content: center;
+        padding: 8px 12px;
         border-top: 1px solid var(--mj-border-default);
     }
-    .utility-mailbox-footer button {
-        width: 100%;
-        padding: 10px;
-        border: none;
-        background: transparent;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--mj-brand-primary);
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-    }
-    .utility-mailbox-footer button:hover {
-        background: var(--mj-bg-surface-sunken);
-    }
 
-    /* MODAL */
+    /* MODALS */
     .governance-modal-backdrop {
         position: fixed;
         inset: 0;
-        background: rgba(0, 0, 0, 0.5);
+        background: var(--mj-bg-overlay);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -653,7 +841,7 @@ interface ProviderCardData {
         border: 1px solid var(--mj-border-default);
         border-radius: 14px;
         width: 100%;
-        max-width: 640px;
+        max-width: 660px;
         box-shadow: 0 12px 32px var(--mj-shadow-lg);
         overflow: hidden;
     }
@@ -783,12 +971,99 @@ interface ProviderCardData {
         border-top: 1px solid var(--mj-border-default);
         background: var(--mj-bg-surface-sunken);
     }
+
+    /* WEBHOOK & INGRESS MODAL DETAILS */
+    .ingress-status-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+    }
+    .ingress-status-box {
+        background: var(--mj-bg-surface-sunken);
+        border: 1px solid var(--mj-border-default);
+        border-radius: 10px;
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .ingress-status-label {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: var(--mj-text-muted);
+    }
+    .ingress-status-val-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+    .ingress-cred-name {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--mj-text-primary);
+    }
+    .ingress-ledger-count {
+        font-size: 22px;
+        font-weight: 800;
+        color: var(--mj-text-primary);
+        line-height: 1.1;
+    }
+    .ingress-status-hint {
+        font-size: 11px;
+        color: var(--mj-text-muted);
+    }
+    .route-copy-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .route-code {
+        flex: 1;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-sunken);
+        border: 1px solid var(--mj-border-default);
+        color: var(--mj-text-primary);
+        font-size: 12px;
+        overflow-x: auto;
+        white-space: nowrap;
+    }
+    .ingress-quick-nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--mj-border-default);
+        flex-wrap: wrap;
+    }
+    .ingress-quick-nav-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--mj-text-secondary);
+    }
+    .ingress-quick-nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
   `]
 })
 export class CommunicationProvidersResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.communication.providers.prefs.v1';
+    private static readonly COPIED_BADGE_DURATION_MS = 2_000; // brief visual confirmation duration after copying a route
+
+    @Output() ViewProviderLogsRequested = new EventEmitter<string>();
+    @Output() NavigateToComplianceTab = new EventEmitter<ComplianceTabTarget>();
 
     private pendingProviderParam: string | null = null;
+    private credentials: ProviderCredentialRow[] = [];
+    private eventCountByProviderId = new UUIDMap<number>();
+    private copiedResetTimer: ReturnType<typeof setTimeout> | null = null;
+
     public isLoading = false;
     public ProviderCards: ProviderCardData[] = [];
     public AgentUtilityMailboxes: MJAIBridgeAgentIdentityEntity[] = [];
@@ -812,6 +1087,9 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     ];
 
     public ActiveGovernanceProvider: MJCommunicationProviderEntity | null = null;
+    public ActiveWebhookIngress: WebhookIngressViewModel | null = null;
+    public CopiedRouteKey: 'webhook' | 'inbound' | null = null;
+
     public DraftEnterpriseScopeMode: ProviderEnterpriseScopeMode = 'UtilityMailboxesOnly';
     public DraftAllowedEmailDomains = '';
     public DraftSupportsCalendar = false;
@@ -822,11 +1100,11 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     /** @deprecated Use {@link ProviderCards}. */
     public get providerCards(): ProviderCardData[] {
-      return this.ProviderCards;
+        return this.ProviderCards;
     }
     /** @deprecated Use {@link ProviderCards}. */
     public set providerCards(value: ProviderCardData[]) {
-      this.ProviderCards = value;
+        this.ProviderCards = value;
     }
 
     constructor(private cdr: ChangeDetectorRef, private navService: NavigationService) {
@@ -846,9 +1124,9 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
         const params = this.GetQueryParams();
         this.pendingProviderParam = params['providerId'] || prefs.LastProviderId || null;
         await this.loadData();
-        if (this.pendingProviderParam) {
-            const match = this.ProviderCards.find((c) => UUIDsEqual(c.Entity.ID, this.pendingProviderParam!));
-            if (match && params['providerId']) {
+        if (this.pendingProviderParam && params['providerId']) {
+            const match = this.findProviderCardById(this.pendingProviderParam);
+            if (match) {
                 this.OpenGovernanceModal(match.Entity);
             }
         }
@@ -856,6 +1134,10 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     ngOnDestroy(): void {
+        if (this.copiedResetTimer) {
+            clearTimeout(this.copiedResetTimer);
+            this.copiedResetTimer = null;
+        }
         void FlushPendingUserJsonSetting(CommunicationProvidersResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
@@ -868,7 +1150,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             }
             return;
         }
-        const match = this.ProviderCards.find((c) => UUIDsEqual(c.Entity.ID, providerId));
+        const match = this.findProviderCardById(providerId);
         if (match && !UUIDsEqual(this.ActiveGovernanceProvider?.ID, match.Entity.ID)) {
             this.OpenGovernanceModal(match.Entity);
         }
@@ -882,33 +1164,65 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const yesterday = new Date();
             yesterday.setDate(yesterday.getDate() - 1);
-            const yesterdayIso = yesterday.toISOString();
+            const yesterdayIso = EscapeSQLString(yesterday.toISOString());
 
-            const [providersResult, logsResult, identitiesResult] = await Promise.all([
-                rv.RunView<MJCommunicationProviderEntity>({
+            const [providersResult, logsResult, identitiesResult, credentialsResult, eventsResult] = await rv.RunViews([
+                {
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name ASC',
-                    ResultType: 'entity_object'
-                }),
-                rv.RunView<MJCommunicationLogEntity>({
+                    ResultType: 'entity_object',
+                },
+                {
                     EntityName: 'MJ: Communication Logs',
                     ExtraFilter: `MessageDate >= '${yesterdayIso}'`,
-                    ResultType: 'entity_object'
-                }),
-                rv.RunView<MJAIBridgeAgentIdentityEntity>({
+                    Fields: ['ID', 'CommunicationProviderID', 'Status'],
+                    ResultType: 'simple',
+                },
+                {
                     EntityName: 'MJ: AI Bridge Agent Identities',
                     ExtraFilter: `IdentityType = 'Email'`,
                     OrderBy: 'DisplayName ASC, IdentityValue ASC',
-                    ResultType: 'entity_object'
-                }),
+                    ResultType: 'entity_object',
+                },
+                {
+                    EntityName: 'MJ: Credentials',
+                    Fields: ['ID', 'Name', 'IsActive', 'CredentialType'],
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Communication Provider Events',
+                    ExtraFilter: `ReceivedAt >= '${yesterdayIso}'`,
+                    Fields: ['ID', 'CommunicationProviderID'],
+                    ResultType: 'simple',
+                },
             ]);
 
+            this.credentials = credentialsResult.Success ? (credentialsResult.Results as ProviderCredentialRow[]) : [];
+            const logs = logsResult.Success ? (logsResult.Results as ProviderLogSummaryRow[]) : [];
+            const events = eventsResult.Success ? (eventsResult.Results as ProviderEventRow[]) : [];
+
+            const logsByProvider = GroupByUUID(logs, (l) => l.CommunicationProviderID);
+            const eventsByProvider = GroupByUUID(events, (e) => e.CommunicationProviderID);
+            const credentialsById = IndexByUUID(this.credentials);
+
+            this.eventCountByProviderId.Clear();
+            for (const [providerId, providerEvents] of eventsByProvider) {
+                this.eventCountByProviderId.Set(providerId, providerEvents.length);
+            }
+
             if (providersResult.Success) {
-                const logs = logsResult.Success ? logsResult.Results : [];
-                this.ProviderCards = providersResult.Results.map(p => this.buildProviderCard(p, logs));
+                const providers = providersResult.Results as MJCommunicationProviderEntity[];
+                this.ProviderCards = providers.map((p) =>
+                    this.buildProviderCard(
+                        p,
+                        logsByProvider.Get(p.ID) ?? [],
+                        eventsByProvider.Get(p.ID)?.length ?? 0,
+                        credentialsById,
+                    ),
+                );
             }
             if (identitiesResult.Success) {
-                this.AgentUtilityMailboxes = identitiesResult.Results;
+                this.AgentUtilityMailboxes = identitiesResult.Results as MJAIBridgeAgentIdentityEntity[];
             }
         } catch (error) {
             console.error('Error loading providers:', error);
@@ -918,71 +1232,56 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
         }
     }
 
-    private buildProviderCard(provider: MJCommunicationProviderEntity, logs: MJCommunicationLogEntity[]): ProviderCardData {
-        const providerLogs = logs.filter(l => l.CommunicationProvider === provider.Name);
-        const sent = providerLogs.length;
-        const failed = providerLogs.filter(l => l.Status === 'Failed').length;
-        const rate = sent > 0 ? parseFloat(((sent - failed) / sent * 100).toFixed(1)) : 100;
+    public OpenWebhookIngressPanel(provider: MJCommunicationProviderEntity): void {
+        this.ActiveGovernanceProvider = null;
+        const providerKey = this.deriveProviderKey(provider.Name);
+        const credentialSegment = provider.DefaultCredentialID || '<credentialId>';
+        const boundCredential = provider.DefaultCredentialID
+            ? this.credentials.find((c) => UUIDsEqual(c.ID, provider.DefaultCredentialID)) ?? null
+            : null;
+        const showInbound = provider.SupportsReceiving || this.isEmailOrSmsProvider(provider.Name);
 
-        return {
-            Entity: provider,
-            SentCount: sent,
-            SuccessRate: rate,
-            FailedCount: failed,
-            IconClass: this.getProviderIcon(provider.Name),
-            LogoClass: this.getProviderLogoClass(provider.Name),
-            ScopeLabel: this.getScopeLabel(provider.EnterpriseScopeMode),
-            ScopeBadgeClass: this.getScopeBadgeClass(provider.EnterpriseScopeMode),
+        this.ActiveWebhookIngress = {
+            Provider: provider,
+            ProviderKey: providerKey,
+            WebhookRoute: `/comms/webhooks/${providerKey}/${credentialSegment}`,
+            InboundRoute: showInbound ? `/comms/inbound/${providerKey}/${credentialSegment}` : null,
+            CredentialStatus: this.resolveCredentialStatus(provider.DefaultCredentialID, boundCredential),
+            BoundCredential: boundCredential,
+            EventCount24h: this.eventCountByProviderId.Get(provider.ID) ?? 0,
         };
+        this.CopiedRouteKey = null;
+        this.cdr.detectChanges();
     }
 
-    private getScopeLabel(mode: ProviderEnterpriseScopeMode): string {
-        switch (mode) {
-            case 'UtilityMailboxesOnly':
-                return 'Utility Mailboxes Only';
-            case 'SecurityGroupScoped':
-                return 'Security Group Scoped';
-            case 'TenantWide':
-                return 'Tenant-Wide';
-            default:
-                return mode;
+    public CloseWebhookIngressPanel(): void {
+        this.ActiveWebhookIngress = null;
+        this.CopiedRouteKey = null;
+        this.cdr.detectChanges();
+    }
+
+    public CopyRouteToClipboard(route: string, key: 'webhook' | 'inbound'): void {
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            void navigator.clipboard.writeText(route);
         }
-    }
-
-    private getScopeBadgeClass(mode: ProviderEnterpriseScopeMode): string {
-        switch (mode) {
-            case 'UtilityMailboxesOnly':
-                return 'utility';
-            case 'SecurityGroupScoped':
-                return 'group';
-            case 'TenantWide':
-                return 'tenant';
-            default:
-                return 'utility';
+        this.CopiedRouteKey = key;
+        if (this.copiedResetTimer) {
+            clearTimeout(this.copiedResetTimer);
         }
+        this.copiedResetTimer = setTimeout(() => {
+            this.CopiedRouteKey = null;
+            this.cdr.detectChanges();
+        }, CommunicationProvidersResourceComponent.COPIED_BADGE_DURATION_MS);
+        this.cdr.detectChanges();
     }
 
-    private getProviderIcon(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'fa-solid fa-envelope';
-        if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
-        if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
-        if (n.includes('aws') || n.includes('ses')) return 'fa-brands fa-aws';
-        if (n.includes('slack')) return 'fa-brands fa-slack';
-        return 'fa-solid fa-server';
-    }
-
-    private getProviderLogoClass(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'sendgrid';
-        if (n.includes('twilio')) return 'twilio';
-        if (n.includes('gmail') || n.includes('google')) return 'gmail';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
-        return '';
+    public RequestComplianceTab(tab: ComplianceTabTarget): void {
+        this.CloseWebhookIngressPanel();
+        this.NavigateToComplianceTab.emit(tab);
     }
 
     public OpenGovernanceModal(provider: MJCommunicationProviderEntity): void {
+        this.ActiveWebhookIngress = null;
         this.ActiveGovernanceProvider = provider;
         WriteUserJsonSettingDebounced(CommunicationProvidersResourceComponent.PREFS_SETTING, { LastProviderId: provider.ID });
         this.UpdateQueryParams({ providerId: provider.ID });
@@ -1029,7 +1328,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
                 this.GovernanceSaveMessage = 'Enterprise governance and calendar capabilities saved.';
                 await this.loadData();
             } else {
-                const msg = this.ActiveGovernanceProvider.LatestResult?.Message || 'Failed to save provider settings.';
+                const msg = this.ActiveGovernanceProvider.LatestResult?.CompleteMessage || 'Failed to save provider settings.';
                 this.GovernanceSaveError = msg;
             }
         } catch (err) {
@@ -1041,23 +1340,21 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     public ConfigureProvider(provider: MJCommunicationProviderEntity): void {
-        const pk = new CompositeKey();
-        pk.LoadFromEntityInfoAndRecord(this.ProviderToUse.Entities.find(e => e.Name === 'MJ: Communication Providers')!, provider);
-        this.navService.OpenEntityRecord('MJ: Communication Providers', pk);
+        this.navService.OpenEntityRecord('MJ: Communication Providers', provider.PrimaryKey);
     }
 
     /** @deprecated Use {@link ConfigureProvider}. */
     public configureProvider(provider: MJCommunicationProviderEntity): void {
-      return this.ConfigureProvider(provider);
+        return this.ConfigureProvider(provider);
     }
 
     public ViewProviderLogs(provider: MJCommunicationProviderEntity): void {
-        console.log('View analytics for provider:', provider.Name);
+        this.ViewProviderLogsRequested.emit(provider.Name);
     }
 
     /** @deprecated Use {@link ViewProviderLogs}. */
     public viewProviderLogs(provider: MJCommunicationProviderEntity): void {
-      return this.ViewProviderLogs(provider);
+        return this.ViewProviderLogs(provider);
     }
 
     public AddNewProvider(): void {
@@ -1066,7 +1363,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     /** @deprecated Use {@link AddNewProvider}. */
     public addNewProvider(): void {
-      return this.AddNewProvider();
+        return this.AddNewProvider();
     }
 
     public AddNewAgentIdentity(): void {
@@ -1074,21 +1371,157 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     public OpenAgentIdentity(identity: MJAIBridgeAgentIdentityEntity): void {
-        const entityInfo = this.ProviderToUse.Entities.find(e => e.Name === 'MJ: AI Bridge Agent Identities');
-        if (!entityInfo) {
-            return;
-        }
-        const pk = new CompositeKey();
-        pk.LoadFromEntityInfoAndRecord(entityInfo, identity);
-        this.navService.OpenEntityRecord('MJ: AI Bridge Agent Identities', pk);
+        this.navService.OpenEntityRecord('MJ: AI Bridge Agent Identities', identity.PrimaryKey);
     }
 
-    async GetResourceDisplayName(data: ResourceData): Promise<string> {
+    async GetResourceDisplayName(_data: ResourceData): Promise<string> {
         return 'Providers';
     }
 
-    async GetResourceIconClass(data: ResourceData): Promise<string> {
+    async GetResourceIconClass(_data: ResourceData): Promise<string> {
         return 'fa-solid fa-server';
     }
-}
 
+    private findProviderCardById(id: string): ProviderCardData | undefined {
+        const byId = IndexByUUID(this.ProviderCards, (c) => c.Entity.ID);
+        return byId.Get(id);
+    }
+
+    private buildProviderCard(
+        provider: MJCommunicationProviderEntity,
+        providerLogs: ProviderLogSummaryRow[],
+        eventCount24h: number,
+        credentialsById: UUIDMap<ProviderCredentialRow>,
+    ): ProviderCardData {
+        const sent = providerLogs.length;
+        const failed = providerLogs.filter((l) => l.Status === 'Failed').length;
+        const rate = sent > 0 ? parseFloat((((sent - failed) / sent) * 100).toFixed(1)) : 100;
+        const boundCredential = provider.DefaultCredentialID ? credentialsById.Get(provider.DefaultCredentialID) ?? null : null;
+
+        return {
+            Entity: provider,
+            SentCount: sent,
+            SuccessRate: rate,
+            FailedCount: failed,
+            EventCount24h: eventCount24h,
+            CredentialStatus: this.resolveCredentialStatus(provider.DefaultCredentialID, boundCredential),
+            CredentialName: boundCredential?.Name ?? null,
+            IconClass: this.getProviderIcon(provider.Name),
+            LogoClass: this.getProviderLogoClass(provider.Name),
+            ScopeLabel: this.getScopeLabel(provider.EnterpriseScopeMode),
+            ScopeBadgeClass: this.getScopeBadgeClass(provider.EnterpriseScopeMode),
+            DescriptionText: provider.Description || this.getProviderDescriptionFallback(provider.Name),
+        };
+    }
+
+    private resolveCredentialStatus(
+        defaultCredentialId: string | null,
+        credential: ProviderCredentialRow | null,
+    ): CredentialBindStatus {
+        if (!defaultCredentialId || !credential) {
+            return 'Unbound';
+        }
+        return credential.IsActive ? 'Active' : 'Inactive';
+    }
+
+    private deriveProviderKey(name: string): string {
+        const n = (name || '').trim().toLowerCase();
+        if (n.includes('sendgrid')) return 'sendgrid';
+        if (n.includes('twilio')) return 'twilio';
+        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
+        if (n.includes('gmail') || n.includes('google')) return 'gmail';
+        if (n.includes('expo')) return 'expo';
+        return n.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'provider';
+    }
+
+    private isEmailOrSmsProvider(name: string): boolean {
+        const n = (name || '').toLowerCase();
+        return (
+            n.includes('sendgrid') ||
+            n.includes('twilio') ||
+            n.includes('gmail') ||
+            n.includes('google') ||
+            n.includes('microsoft') ||
+            n.includes('graph') ||
+            n.includes('outlook') ||
+            n.includes('ses') ||
+            n.includes('postmark') ||
+            n.includes('mail') ||
+            n.includes('sms')
+        );
+    }
+
+    private getProviderDescriptionFallback(name: string): string {
+        const n = (name || '').toLowerCase();
+        if (n.includes('expo')) {
+            return 'Mobile push notification delivery via Expo Push Service (iOS & Android)';
+        }
+        return 'No description';
+    }
+
+    private getScopeLabel(mode: ProviderEnterpriseScopeMode): string {
+        switch (mode) {
+            case 'UtilityMailboxesOnly':
+                return 'Utility Mailboxes Only';
+            case 'SecurityGroupScoped':
+                return 'Security Group Scoped';
+            case 'TenantWide':
+                return 'Tenant-Wide';
+            default:
+                return mode;
+        }
+    }
+
+    private getScopeBadgeClass(mode: ProviderEnterpriseScopeMode): string {
+        switch (mode) {
+            case 'UtilityMailboxesOnly':
+                return 'utility';
+            case 'SecurityGroupScoped':
+                return 'group';
+            case 'TenantWide':
+                return 'tenant';
+            default:
+                return 'utility';
+        }
+    }
+
+    private getProviderIcon(name: string): string {
+        const n = name.toLowerCase();
+        if (n.includes('sendgrid')) return 'fa-solid fa-envelope';
+        if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
+        if (n.includes('expo') || n.includes('push')) return 'fa-solid fa-mobile-screen-button';
+        if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
+        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
+        if (n.includes('aws') || n.includes('ses')) return 'fa-brands fa-aws';
+        if (n.includes('slack')) return 'fa-brands fa-slack';
+        return 'fa-solid fa-server';
+    }
+
+    public ShowTestSendModal = false;
+    public TestSendProviderId: string | null = null;
+    public TestSendCredentialId: string | null = null;
+    public TestSendModalTitle = 'Send Test Email';
+
+    public OpenTestSendModal(provider: MJCommunicationProviderEntity): void {
+        this.TestSendProviderId = provider.ID;
+        this.TestSendCredentialId = provider.DefaultCredentialID ?? null;
+        this.TestSendModalTitle = `Send Test Email — ${provider.Name}`;
+        this.ShowTestSendModal = true;
+        this.cdr.detectChanges();
+    }
+
+    public CloseTestSendModal(): void {
+        this.ShowTestSendModal = false;
+        this.cdr.detectChanges();
+    }
+
+    private getProviderLogoClass(name: string): string {
+        const n = name.toLowerCase();
+        if (n.includes('sendgrid')) return 'sendgrid';
+        if (n.includes('twilio')) return 'twilio';
+        if (n.includes('expo') || n.includes('push')) return 'expo-push';
+        if (n.includes('gmail') || n.includes('google')) return 'gmail';
+        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
+        return '';
+    }
+}

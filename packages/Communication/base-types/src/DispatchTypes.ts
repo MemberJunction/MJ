@@ -893,6 +893,23 @@ export interface CreateDomainAuthParams {
    * one.
    */
   Subdomain?: string;
+  /**
+   * Whether to use provider-managed automated security (CNAME DKIM rotation). Defaults to `true`
+   * when omitted. Set `false` for manual TXT DKIM + MX/SPF records when supported by the provider.
+   */
+  AutomaticSecurity?: boolean;
+  /**
+   * Optional custom DKIM selector (for example a 3-character alphanumeric selector on SendGrid).
+   */
+  CustomDkimSelector?: string;
+  /**
+   * Whether to configure custom SPF instead of automated SPF when supported by the provider.
+   */
+  CustomSpf?: boolean;
+  /**
+   * Whether to mark this authenticated domain as the provider's default sending domain.
+   */
+  Default?: boolean;
 }
 
 /** Result of registering a sending domain with a provider. */

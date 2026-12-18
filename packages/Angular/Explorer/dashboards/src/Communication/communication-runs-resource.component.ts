@@ -1,22 +1,82 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
-import { ResourceData, MJCommunicationRunEntity } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
-import { RunView } from '@memberjunction/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
+import { ResourceData, MJCommunicationRunEntity, MJCommunicationLogEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, GroupByUUID, RegisterClass, UUIDMap } from '@memberjunction/global';
+import {
+    BaseResourceComponent,
+    FlushPendingUserJsonSetting,
+    ReadUserJsonSetting,
+    WriteUserJsonSettingDebounced,
+} from '@memberjunction/ng-shared';
+import { CompositeKey, RunView } from '@memberjunction/core';
+import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
+
+type RunStatus = MJCommunicationRunEntity['Status'];
+type RunStatusFilter = '' | RunStatus;
+
+type RunTimelineRow = Pick<
+    MJCommunicationRunEntity,
+    | 'ID'
+    | 'UserID'
+    | 'Direction'
+    | 'Status'
+    | 'StartedAt'
+    | 'EndedAt'
+    | 'Comments'
+    | 'ErrorMessage'
+    | 'ChunkCount'
+    | 'DeliveryGuarantee'
+    | 'User'
+>;
+
+type RunLogSummaryRow = Pick<MJCommunicationLogEntity, 'ID' | 'CommunicationRunID' | 'Status'>;
+
+interface RunLogCounts {
+    Total: number;
+    Complete: number;
+    Failed: number;
+    Pending: number;
+}
+
+interface RunsSummary {
+    active: number;
+    completed: number;
+    successRate: number;
+}
+
+const VALID_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
+    'Complete',
+    'Failed',
+    'In-Progress',
+    'Pending',
+]);
+
 @RegisterClass(BaseResourceComponent, 'CommunicationRunsResource')
 @Component({
-  standalone: false,
+    standalone: false,
     selector: 'mj-communication-runs-resource',
     template: `
     <mj-page-layout>
       <mj-page-header
         Title="Runs"
         Icon="fa-solid fa-play-circle"
-        Subtitle="Bulk communication run history">
+        Subtitle="Bulk communication run history, chunk progress, and per-run outcomes">
         <div actions>
-          <button mjButton variant="secondary" size="sm" (click)="loadData()" [disabled]="isLoading" title="Refresh">
-            <i class="fa-solid fa-rotate" [class.spinning]="isLoading"></i> <span class="action-btn-label">Refresh</span>
-          </button>
+          <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+        </div>
+        <div toolbar>
+          <mj-filter-popover
+            Label="Filters"
+            Icon="fa-solid fa-filter"
+            [ActiveCount]="ActiveFilterCount"
+            [ShowClearAll]="ActiveFilterCount > 0"
+            (ClearAllRequested)="ResetFilters()">
+            <mj-filter-panel
+              [Fields]="FilterFields"
+              [Values]="FilterValues"
+              (ValuesChange)="OnFilterValuesChange($event)"
+              (Reset)="ResetFilters()">
+            </mj-filter-panel>
+          </mj-filter-popover>
         </div>
       </mj-page-header>
 
@@ -25,50 +85,113 @@ import { RunView } from '@memberjunction/core';
           <!-- SUMMARY STATS -->
           <div class="runs-summary">
             <div class="run-stat-card info">
-              <div class="run-stat-value">{{summary.active}}</div>
+              <div class="run-stat-value">{{Summary.active | number}}</div>
               <div class="run-stat-label">Active Runs</div>
             </div>
             <div class="run-stat-card success">
-              <div class="run-stat-value">{{summary.completed}}</div>
+              <div class="run-stat-value">{{Summary.completed | number}}</div>
               <div class="run-stat-label">Completed (24h)</div>
             </div>
             <div class="run-stat-card neutral">
-              <div class="run-stat-value">{{summary.successRate}}%</div>
+              <div class="run-stat-value">{{Summary.successRate}}%</div>
               <div class="run-stat-label">Success Rate</div>
             </div>
           </div>
-    
+
           <!-- TIMELINE -->
           <div class="run-timeline">
-            @for (run of runs; track run) {
+            @for (run of Runs; track run.ID) {
+              @let counts = GetRunCounts(run.ID);
               <div class="run-entry">
-                <div class="run-timeline-dot" [ngClass]="getRunDotClass(run.Status)"></div>
+                <div class="run-timeline-dot" [ngClass]="GetRunDotClass(run.Status)"></div>
                 <div class="run-entry-content">
                   <div class="run-entry-header">
-                    <span class="run-entry-title">Run #{{run.ID.substring(0, 8)}}</span>
-                    <span class="run-status-badge" [ngClass]="getStatusClass(run.Status)">
-                      {{run.Status}}
-                    </span>
+                    <div class="run-entry-title-group">
+                      <button
+                        type="button"
+                        class="run-entry-title-btn"
+                        (click)="OpenRunRecord(run)"
+                        title="Open communication run record">
+                        Run #{{run.ID.substring(0, 8)}}
+                      </button>
+                      <span class="run-status-badge" [ngClass]="GetStatusClass(run.Status)">
+                        {{run.Status}}
+                      </span>
+                      <span class="run-direction-badge" [ngClass]="run.Direction.toLowerCase()">
+                        <i [class]="run.Direction === 'Sending' ? 'fa-solid fa-arrow-up-right' : 'fa-solid fa-arrow-down-left'"></i>
+                        {{run.Direction}}
+                      </span>
+                      @if (run.DeliveryGuarantee) {
+                        <span class="run-guarantee-badge" title="Delivery guarantee">
+                          <i class="fa-solid fa-shield-halved"></i> {{run.DeliveryGuarantee}}
+                        </span>
+                      }
+                    </div>
+                    <button
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      (click)="RequestViewRunLogs(run)">
+                      View Run Logs <i class="fa-solid fa-arrow-right"></i>
+                    </button>
                   </div>
+
                   <div class="run-entry-meta">
                     <span><i class="fa-solid fa-user"></i> {{run.User || 'System'}}</span>
-                    <span><i class="fa-solid fa-clock"></i> {{run.StartedAt | date:'medium'}}</span>
+                    @if (run.StartedAt) {
+                      <span><i class="fa-solid fa-clock"></i> {{run.StartedAt | date:'medium'}}</span>
+                    }
                     @if (run.EndedAt) {
                       <span><i class="fa-solid fa-flag-checkered"></i> {{run.EndedAt | date:'shortTime'}}</span>
                     }
+                    @if (run.ChunkCount != null) {
+                      <span>
+                        <i class="fa-solid fa-cubes"></i>
+                        {{run.ChunkCount | number}} {{run.ChunkCount === 1 ? 'chunk' : 'chunks'}}
+                      </span>
+                    }
                   </div>
+
+                  <div class="run-outcome-strip">
+                    <span class="outcome-pill total">
+                      <i class="fa-solid fa-envelope"></i> {{counts.Total | number}} processed
+                    </span>
+                    <span class="outcome-pill complete">
+                      <i class="fa-solid fa-check"></i> {{counts.Complete | number}} complete
+                    </span>
+                    @if (counts.Failed > 0) {
+                      <span class="outcome-pill failed">
+                        <i class="fa-solid fa-xmark"></i> {{counts.Failed | number}} failed
+                      </span>
+                    }
+                    @if (counts.Pending > 0) {
+                      <span class="outcome-pill pending">
+                        <i class="fa-solid fa-hourglass-half"></i> {{counts.Pending | number}} pending
+                      </span>
+                    }
+                  </div>
+
                   @if (run.Comments) {
                     <div class="run-entry-comments">
                       {{run.Comments}}
                     </div>
                   }
+
+                  @if (run.ErrorMessage) {
+                    <div class="run-error-callout">
+                      <i class="fa-solid fa-triangle-exclamation"></i>
+                      <span>{{run.ErrorMessage}}</span>
+                    </div>
+                  }
                 </div>
               </div>
             }
-    
-            @if (runs.length === 0 && !isLoading) {
-              <mj-empty-state Icon="fa-solid fa-play-circle"
-                Title="No communication runs found" />
+
+            @if (Runs.length === 0 && !isLoading) {
+              <mj-empty-state
+                [Variant]="StatusFilter ? 'no-results' : 'empty'"
+                Icon="fa-solid fa-play-circle"
+                [Title]="StatusFilter ? 'No runs match the selected status filter' : 'No communication runs found'" />
             }
           </div>
         </div>
@@ -83,15 +206,13 @@ import { RunView } from '@memberjunction/core';
         overflow: hidden;
         padding: 16px 0 0;
     }
-    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    .spinning { animation: spin 1s linear infinite; }
 
     /* SUMMARY */
     .runs-summary {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 16px;
-        padding: 20px;
+        padding: 4px 20px 20px;
     }
     .run-stat-card {
         border-radius: 12px;
@@ -138,7 +259,7 @@ import { RunView } from '@memberjunction/core';
     .run-timeline-dot {
         width: 12px; height: 12px;
         border-radius: 50%;
-        margin-top: 4px; flex-shrink: 0;
+        margin-top: 6px; flex-shrink: 0;
     }
     .run-timeline-dot.complete { background: var(--mj-status-success); }
     .run-timeline-dot.failed { background: var(--mj-status-error); }
@@ -153,16 +274,34 @@ import { RunView } from '@memberjunction/core';
         50% { box-shadow: 0 0 0 6px transparent; }
     }
 
-    .run-entry-content { flex: 1; }
+    .run-entry-content { flex: 1; min-width: 0; }
     .run-entry-header {
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
     }
-    .run-entry-title {
-        font-size: 13px; font-weight: 600;
-        color: var(--mj-text-primary);
+    .run-entry-title-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
     }
+    .run-entry-title-btn {
+        background: transparent;
+        border: none;
+        padding: 0;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--mj-text-link);
+        cursor: pointer;
+    }
+    .run-entry-title-btn:hover {
+        text-decoration: underline;
+    }
+
     .run-status-badge {
         font-size: 10px; font-weight: 700;
         text-transform: uppercase; letter-spacing: 0.3px;
@@ -190,55 +329,165 @@ import { RunView } from '@memberjunction/core';
         border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
     }
 
+    .run-direction-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 4px;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+    }
+    .run-direction-badge.sending i { color: var(--mj-brand-primary); }
+    .run-direction-badge.receiving i { color: var(--mj-status-success); }
+
+    .run-guarantee-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
+        color: var(--mj-text-violet);
+    }
+
     .run-entry-meta {
         font-size: 11px;
         color: var(--mj-text-muted);
-        margin-top: 4px;
-        display: flex; align-items: center; gap: 12px;
+        margin-top: 6px;
+        display: flex; align-items: center; gap: 14px;
+        flex-wrap: wrap;
     }
     .run-entry-meta span {
-        display: flex; align-items: center; gap: 4px;
+        display: inline-flex; align-items: center; gap: 5px;
     }
     .run-entry-meta i { font-size: 10px; }
+
+    .run-outcome-strip {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+    }
+    .outcome-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 9px;
+        border-radius: 10px;
+    }
+    .outcome-pill.total {
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-primary);
+    }
+    .outcome-pill.complete {
+        background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-success);
+    }
+    .outcome-pill.failed {
+        background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-error);
+    }
+    .outcome-pill.pending {
+        background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-warning);
+    }
 
     .run-entry-comments {
         font-size: 12px;
         color: var(--mj-text-muted);
-        margin-top: 6px;
+        margin-top: 8px;
         font-style: italic;
     }
 
-    /* EMPTY STATE */
+    .run-error-callout {
+        margin-top: 8px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface));
+        border: 1px solid color-mix(in srgb, var(--mj-status-error) 30%, transparent);
+        color: var(--mj-status-error);
+        font-size: 12px;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        line-height: 1.4;
+    }
+    .run-error-callout i {
+        margin-top: 2px;
+        flex-shrink: 0;
+    }
+
+    @media (max-width: 720px) {
+        .runs-summary { grid-template-columns: 1fr; }
+    }
   `]
 })
 export class CommunicationRunsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.communication.runs.prefs.v1';
+    private static readonly DEFAULT_RUNS_LIMIT = 50; // recent runs displayed in the timeline page
+    private static readonly EMPTY_RUN_COUNTS: RunLogCounts = { Total: 0, Complete: 0, Failed: 0, Pending: 0 };
 
-    public StatusFilter = '';
-    public Runs: MJCommunicationRunEntity[] = [];
+    @Output() ViewRunLogsRequested = new EventEmitter<string>();
+
+    public StatusFilter: RunStatusFilter = '';
+    public Runs: RunTimelineRow[] = [];
 
     /** @deprecated Use {@link Runs}. */
-    public get runs(): MJCommunicationRunEntity[] {
-      return this.Runs;
+    public get runs(): RunTimelineRow[] {
+        return this.Runs;
     }
     /** @deprecated Use {@link Runs}. */
-    public set runs(value: MJCommunicationRunEntity[]) {
-      this.Runs = value;
+    public set runs(value: RunTimelineRow[]) {
+        this.Runs = value;
     }
+
     public isLoading = false;
-    public Summary = {
+    public Summary: RunsSummary = {
         active: 0,
         completed: 0,
-        successRate: 0
+        successRate: 100,
     };
 
     /** @deprecated Use {@link Summary}. */
-    public get summary() {
-      return this.Summary;
+    public get summary(): RunsSummary {
+        return this.Summary;
     }
     /** @deprecated Use {@link Summary}. */
-    public set summary(value) {
-      this.Summary = value;
+    public set summary(value: RunsSummary) {
+        this.Summary = value;
+    }
+
+    private runCountsByRunId = new UUIDMap<RunLogCounts>();
+
+    public readonly FilterFields: FilterFieldConfig[] = [
+        {
+            key: 'status',
+            type: 'chips',
+            label: 'Status',
+            chipOptions: [
+                { text: 'All', value: '' },
+                { text: 'In-Progress', value: 'In-Progress', icon: 'fa-solid fa-spinner' },
+                { text: 'Complete', value: 'Complete', icon: 'fa-solid fa-check-circle' },
+                { text: 'Failed', value: 'Failed', icon: 'fa-solid fa-circle-xmark' },
+                { text: 'Pending', value: 'Pending', icon: 'fa-solid fa-clock' },
+            ],
+        },
+    ];
+
+    public get FilterValues(): Record<string, unknown> {
+        return { status: this.StatusFilter };
+    }
+
+    public get ActiveFilterCount(): number {
+        return this.StatusFilter ? 1 : 0;
     }
 
     constructor(private cdr: ChangeDetectorRef) {
@@ -247,21 +496,8 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        const prefs = ReadUserJsonSetting<{ StatusFilter?: string }>(
-            CommunicationRunsResourceComponent.PREFS_SETTING,
-            {},
-            (raw) => {
-                const s = raw['StatusFilter'];
-                return typeof s === 'string' ? { StatusFilter: s } : {};
-            },
-        );
-        if (prefs.StatusFilter) {
-            this.StatusFilter = prefs.StatusFilter;
-        }
-        const params = this.GetQueryParams();
-        if ('status' in params) {
-            this.StatusFilter = params['status'] ?? '';
-        }
+        this.restorePreferences();
+        this.applyInitialQueryParams();
         await this.loadData();
         this.NotifyLoadComplete();
     }
@@ -272,13 +508,45 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-        if ('status' in params && params['status'] !== this.StatusFilter) {
-            this.StatusFilter = params['status'] ?? '';
-            WriteUserJsonSettingDebounced(CommunicationRunsResourceComponent.PREFS_SETTING, {
-                StatusFilter: this.StatusFilter,
-            });
-            void this.loadData();
+        const nextStatus = this.normalizeStatusFilter(params['status']);
+        if (nextStatus === this.StatusFilter) {
+            return;
         }
+        this.StatusFilter = nextStatus;
+        this.persistStatusFilter();
+        void this.loadData();
+    }
+
+    public OnFilterValuesChange(values: Record<string, unknown>): void {
+        const raw = typeof values['status'] === 'string' ? values['status'] : '';
+        this.OnStatusFilter(raw);
+    }
+
+    public ResetFilters(): void {
+        this.OnStatusFilter('');
+    }
+
+    public OnStatusFilter(status: string): void {
+        const normalized = this.normalizeStatusFilter(status);
+        if (normalized === this.StatusFilter) {
+            return;
+        }
+        this.StatusFilter = normalized;
+        this.persistStatusFilter();
+        this.UpdateQueryParams({ status: this.StatusFilter || null });
+        void this.loadData();
+    }
+
+    public GetRunCounts(runId: string): RunLogCounts {
+        return this.runCountsByRunId.Get(runId) ?? CommunicationRunsResourceComponent.EMPTY_RUN_COUNTS;
+    }
+
+    public OpenRunRecord(run: RunTimelineRow): void {
+        this.navigationService.OpenEntityRecord('MJ: Communication Runs', CompositeKey.FromID(run.ID));
+    }
+
+    public RequestViewRunLogs(run: RunTimelineRow): void {
+        this.ViewRunLogsRequested.emit(run.ID);
     }
 
     public async loadData(): Promise<void> {
@@ -289,45 +557,51 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const yesterday = new Date();
             yesterday.setDate(yesterday.getDate() - 1);
-            const yesterdayIso = yesterday.toISOString();
+            const yesterdayIso = EscapeSQLString(yesterday.toISOString());
+            const runsFilter = this.StatusFilter
+                ? `Status = '${EscapeSQLString(this.StatusFilter)}'`
+                : '';
 
             const [runsResult, activeResult, completedResult, failedResult] = await rv.RunViews([
                 {
                     EntityName: 'MJ: Communication Runs',
+                    ExtraFilter: runsFilter,
                     OrderBy: 'StartedAt DESC',
-                    MaxRows: 50,
-                    Fields: ['ID', 'Status', 'Direction', 'StartedAt', 'EndedAt', 'NumMessagesProcessed', 'Comments', 'User'],
-                    ResultType: 'simple'
+                    MaxRows: CommunicationRunsResourceComponent.DEFAULT_RUNS_LIMIT,
+                    Fields: [
+                        'ID', 'UserID', 'Direction', 'Status', 'StartedAt', 'EndedAt',
+                        'Comments', 'ErrorMessage', 'ChunkCount', 'DeliveryGuarantee', 'User',
+                    ],
+                    ResultType: 'simple',
                 },
                 {
                     EntityName: 'MJ: Communication Runs',
                     ExtraFilter: `Status = 'In-Progress'`,
-                    ResultType: 'count_only'
+                    ResultType: 'count_only',
                 },
                 {
                     EntityName: 'MJ: Communication Runs',
                     ExtraFilter: `EndedAt >= '${yesterdayIso}' AND Status = 'Complete'`,
-                    ResultType: 'count_only'
+                    ResultType: 'count_only',
                 },
                 {
                     EntityName: 'MJ: Communication Runs',
                     ExtraFilter: `EndedAt >= '${yesterdayIso}' AND Status = 'Failed'`,
-                    ResultType: 'count_only'
-                }
+                    ResultType: 'count_only',
+                },
             ]);
 
-            if (runsResult.Success) {
-                this.Runs = runsResult.Results as MJCommunicationRunEntity[];
-            }
+            this.Runs = runsResult.Success ? (runsResult.Results as RunTimelineRow[]) : [];
+            this.Summary.active = activeResult.Success ? (activeResult.TotalRowCount ?? 0) : 0;
+            this.Summary.completed = completedResult.Success ? (completedResult.TotalRowCount ?? 0) : 0;
 
-            if (activeResult.Success) this.Summary.active = activeResult.TotalRowCount ?? 0;
-            if (completedResult.Success) this.Summary.completed = completedResult.TotalRowCount ?? 0;
-
-            const totalCompleted = this.Summary.completed + (failedResult.Success ? failedResult.TotalRowCount ?? 0 : 0);
+            const failed24h = failedResult.Success ? (failedResult.TotalRowCount ?? 0) : 0;
+            const totalCompleted = this.Summary.completed + failed24h;
             this.Summary.successRate = totalCompleted > 0
                 ? Math.round((this.Summary.completed / totalCompleted) * 100)
                 : 100;
 
+            await this.loadRunLogCounts(rv, this.Runs);
         } catch (error) {
             console.error('Error loading runs:', error);
         } finally {
@@ -346,7 +620,7 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
 
     /** @deprecated Use {@link GetRunDotClass}. */
     public getRunDotClass(status: string): string {
-      return this.GetRunDotClass(status);
+        return this.GetRunDotClass(status);
     }
 
     public GetStatusClass(status: string): string {
@@ -359,14 +633,90 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
 
     /** @deprecated Use {@link GetStatusClass}. */
     public getStatusClass(status: string): string {
-      return this.GetStatusClass(status);
+        return this.GetStatusClass(status);
     }
 
-    async GetResourceDisplayName(data: ResourceData): Promise<string> {
+    async GetResourceDisplayName(_data: ResourceData): Promise<string> {
         return 'Bulk Runs';
     }
 
-    async GetResourceIconClass(data: ResourceData): Promise<string> {
+    async GetResourceIconClass(_data: ResourceData): Promise<string> {
         return 'fa-solid fa-play-circle';
+    }
+
+    private restorePreferences(): void {
+        const prefs = ReadUserJsonSetting<{ StatusFilter?: string }>(
+            CommunicationRunsResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const s = raw['StatusFilter'];
+                return typeof s === 'string' ? { StatusFilter: s } : {};
+            },
+        );
+        if (prefs.StatusFilter) {
+            this.StatusFilter = this.normalizeStatusFilter(prefs.StatusFilter);
+        }
+    }
+
+    private applyInitialQueryParams(): void {
+        const params = this.GetQueryParams();
+        if ('status' in params) {
+            this.StatusFilter = this.normalizeStatusFilter(params['status']);
+        }
+    }
+
+    private normalizeStatusFilter(raw: string | undefined): RunStatusFilter {
+        if (!raw) {
+            return '';
+        }
+        return VALID_RUN_STATUSES.has(raw) ? (raw as RunStatus) : '';
+    }
+
+    private persistStatusFilter(): void {
+        WriteUserJsonSettingDebounced(CommunicationRunsResourceComponent.PREFS_SETTING, {
+            StatusFilter: this.StatusFilter,
+        });
+    }
+
+    private async loadRunLogCounts(rv: RunView, runs: RunTimelineRow[]): Promise<void> {
+        this.runCountsByRunId.Clear();
+        if (runs.length === 0) {
+            return;
+        }
+
+        const inClause = runs.map((r) => `'${EscapeSQLString(r.ID)}'`).join(',');
+        const logsResult = await rv.RunView<RunLogSummaryRow>({
+            EntityName: 'MJ: Communication Logs',
+            ExtraFilter: `CommunicationRunID IN (${inClause})`,
+            Fields: ['ID', 'CommunicationRunID', 'Status'],
+            ResultType: 'simple',
+        });
+
+        if (!logsResult.Success) {
+            return;
+        }
+
+        const grouped = GroupByUUID(logsResult.Results, (row) => row.CommunicationRunID);
+        for (const run of runs) {
+            const rows = grouped.Get(run.ID) ?? [];
+            this.runCountsByRunId.Set(run.ID, this.aggregateRunLogRows(rows));
+        }
+    }
+
+    private aggregateRunLogRows(rows: RunLogSummaryRow[]): RunLogCounts {
+        let complete = 0;
+        let failed = 0;
+        let pending = 0;
+        for (const row of rows) {
+            if (row.Status === 'Complete') complete++;
+            else if (row.Status === 'Failed') failed++;
+            else if (row.Status === 'Pending' || row.Status === 'In-Progress') pending++;
+        }
+        return {
+            Total: rows.length,
+            Complete: complete,
+            Failed: failed,
+            Pending: pending,
+        };
     }
 }

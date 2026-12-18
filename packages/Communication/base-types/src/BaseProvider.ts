@@ -230,6 +230,10 @@ export class MessageResult {
      */
     public ProviderMessageID?: string;
     /**
+     * ID of the `MJ: Communication Logs` row created for this send, when logging was performed.
+     */
+    public CommunicationLogID?: string;
+    /**
      * True when this result was produced by a dry-run send (`Message.DryRun` was true): the
      * provider ran its full preflight + payload construction and reported success WITHOUT
      * contacting its external service. Absent/false for real sends.

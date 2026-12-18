@@ -272,6 +272,16 @@ export interface CommsBlockEndpointOutput {
 /** Input for `Communications.CreateSendingDomain` / `VerifySendingDomain` / `DeleteSendingDomain`. */
 export interface CommsSendingDomainInput {
   DomainID: string;
+  /** Optional return-path subdomain when registering domain authentication with a provider. */
+  Subdomain?: string;
+  /** Whether to request provider-managed automated CNAME DKIM rotation (defaults to true). */
+  AutomaticSecurity?: boolean;
+  /** Optional custom DKIM selector (e.g., 3-char alphanumeric selector for SendGrid). */
+  CustomDkimSelector?: string;
+  /** Whether to request custom SPF instead of automated SPF when supported by the provider. */
+  CustomSpf?: boolean;
+  /** Whether to set this domain as the provider's default authenticated domain. */
+  Default?: boolean;
 }
 
 /** Output of `Communications.CreateSendingDomain` and `Communications.VerifySendingDomain`. */
@@ -291,9 +301,118 @@ export interface CommsAdminMutationOutput {
   WarningMessage?: string;
 }
 
+/** Input for `Communications.EraseEndpointPII`. */
+export interface CommsEraseEndpointPIIInput {
+  EndpointID: string;
+  DryRun?: boolean;
+}
+
+/** Output of `Communications.EraseEndpointPII`. */
+export interface CommsEraseEndpointPIIOutput {
+  Success: boolean;
+  Found?: boolean;
+  DryRun?: boolean;
+  CommunicationEndpointID?: string;
+  ScrubbedLogs?: number;
+  ScrubbedActivities?: number;
+  ScrubbedAuditLogs?: number;
+  ErrorMessage?: string;
+}
+
+/** Input for `Communications.InspectJurisdiction`. */
+export interface CommsInspectJurisdictionInput {
+  /** Jurisdiction UUID or Code (e.g., 'US-CA') to inspect. */
+  JurisdictionID: string;
+}
+
+/** One compliance regime that applies to a jurisdiction (directly or via transitive parent rollup). */
+export interface CommsJurisdictionEffectiveRegime {
+  RegimeID: string;
+  RegimeName: string;
+  Status: string;
+  AppliesBy: string;
+  IsDirect: boolean;
+  MatchedJurisdictionID: string;
+  MatchedJurisdictionCode: string;
+  MatchedJurisdictionName: string;
+  ActiveRuleCount: number;
+}
+
+/** Output of `Communications.InspectJurisdiction`. */
+export interface CommsInspectJurisdictionOutput {
+  Success: boolean;
+  JurisdictionID?: string;
+  Code?: string;
+  Name?: string;
+  Type?: string;
+  Status?: string;
+  /** Ordered jurisdiction IDs from self upward through transitive parent groups. */
+  ExpandedJurisdictionIDs?: string[];
+  /** Corresponding jurisdiction codes for ExpandedJurisdictionIDs. */
+  ExpandedJurisdictionCodes?: string[];
+  /** Authoritative IANA timezones resolved by JurisdictionResolver for QuietHours evaluation. */
+  Timezones?: string[];
+  /** Compliance regimes applying directly or inherited via parent jurisdictions. */
+  EffectiveRegimes?: CommsJurisdictionEffectiveRegime[];
+  ErrorMessage?: string;
+}
+
 /** Input for `Communications.RevokeSuppression`. */
 export interface CommsRevokeSuppressionInput {
   SuppressionID: string;
+}
+
+/** Input for `Communications.SendTestMessage` (preview, dry-run, or live single-recipient test send). */
+export interface CommsSendTestMessageInput {
+  /** 'Preview' renders without sending or logging; 'DryRun' executes the full pipeline without external transport; 'Send' dispatches via the provider. */
+  Mode: 'Preview' | 'DryRun' | 'Send';
+  /** Destination address (e.g., email address, phone number, or push token). */
+  ToAddress: string;
+  /** Optional sender From address override (defaults to Sender.FromEmail or authenticated user email). */
+  FromAddress?: string;
+  /** Optional sender From display name override (defaults to Sender.FromName). */
+  FromName?: string;
+  /** Optional CommunicationSender ID supplying default From, Provider, Credential, and BrandKit context. */
+  SenderID?: string;
+  /** Optional CommunicationProvider ID (defaults to Sender.CommunicationProviderID or first active email provider). */
+  ProviderID?: string;
+  /** Optional CommunicationProviderMessageType ID (defaults to provider's Email/first active message type). */
+  ProviderMessageTypeID?: string;
+  /** Optional Credential ID override (defaults to Sender.CredentialID or Provider.DefaultCredentialID). */
+  CredentialID?: string;
+  /** Optional MJ Template ID to render Subject/Body/HTML using TemplateDataJSON and Sender BrandKit context. */
+  TemplateID?: string;
+  /** Message subject (overrides template subject when provided). */
+  Subject?: string;
+  /** Plain-text message body (used when TemplateID is omitted, or as text fallback). */
+  Body?: string;
+  /** HTML message body (used when TemplateID is omitted). */
+  HTMLBody?: string;
+  /** Optional JSON object of sample merge variables for template rendering. */
+  TemplateDataJSON?: string;
+  /** Optional compliance message class ('Marketing' | 'Operational' | 'Transactional', defaults to 'Transactional'). */
+  MessageClass?: 'Marketing' | 'Operational' | 'Transactional';
+  /** When true, runs pre-send endpoint/suppression compliance gate checks before sending. */
+  CheckComplianceGate?: boolean;
+}
+
+/** Output of `Communications.SendTestMessage`. */
+export interface CommsSendTestMessageOutput {
+  Success: boolean;
+  Mode: 'Preview' | 'DryRun' | 'Send';
+  DryRun?: boolean;
+  ProviderName?: string;
+  MessageTypeName?: string;
+  FromAddress?: string;
+  ToAddress?: string;
+  RenderedSubject?: string;
+  RenderedBody?: string;
+  RenderedHTMLBody?: string;
+  ProviderMessageID?: string;
+  CommunicationLogID?: string;
+  ComplianceBlocked?: boolean;
+  ComplianceReason?: string;
+  ErrorMessage?: string;
 }
 
 /** Input for `Communications.SimulateComplianceGate`. */
@@ -2724,7 +2843,7 @@ export class CommunicationsCreateSendingDomainOperation extends BaseRemotableOpe
     public readonly OperationKey = "Communications.CreateSendingDomain";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_c340bffa4c5d9203";
+    public readonly ContractFingerprint = "ro_fp_db35490e01be55cf";
 }
 
 // ============================================================
@@ -2740,7 +2859,39 @@ export class CommunicationsDeleteSendingDomainOperation extends BaseRemotableOpe
     public readonly OperationKey = "Communications.DeleteSendingDomain";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_e07405023031b24e";
+    public readonly ContractFingerprint = "ro_fp_ef663c54acc57d70";
+}
+
+// ============================================================
+// Communications.EraseEndpointPII — Erase Communications Endpoint PII
+// ============================================================
+/**
+ * Erase Communications Endpoint PII
+ * Previews (DryRun=true) or executes GDPR PII erasure for a CommunicationEndpoint via CommsActivityWorker.EraseEndpointPII, scrubbing log and activity PII while preserving append-only CommunicationConsentAuditLog rows.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.EraseEndpointPII'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsEraseEndpointPIIOperation extends BaseRemotableOperation<CommsEraseEndpointPIIInput, CommsEraseEndpointPIIOutput> {
+    public readonly OperationKey = "Communications.EraseEndpointPII";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_ab8d2b316288a8e1";
+}
+
+// ============================================================
+// Communications.InspectJurisdiction — Inspect Communications Jurisdiction
+// ============================================================
+/**
+ * Inspect Communications Jurisdiction
+ * Expands a jurisdiction through JurisdictionMembers via JurisdictionResolver and returns its transitive parent rollup, effective compliance regimes, active rule counts, and quiet-hours IANA timezones.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.InspectJurisdiction'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsInspectJurisdictionOperation extends BaseRemotableOperation<CommsInspectJurisdictionInput, CommsInspectJurisdictionOutput> {
+    public readonly OperationKey = "Communications.InspectJurisdiction";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_94050dc7ef402cc7";
 }
 
 // ============================================================
@@ -2757,6 +2908,22 @@ export class CommunicationsRevokeSuppressionOperation extends BaseRemotableOpera
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_7353284a3a917358";
+}
+
+// ============================================================
+// Communications.SendTestMessage — Send Communications Test Message
+// ============================================================
+/**
+ * Send Communications Test Message
+ * Previews, dry-runs, or sends a single-recipient test message using a selected CommunicationSender, Provider, Credential, and optional MJ Template.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.SendTestMessage'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsSendTestMessageOperation extends BaseRemotableOperation<CommsSendTestMessageInput, CommsSendTestMessageOutput> {
+    public readonly OperationKey = "Communications.SendTestMessage";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_75471fe98fe88336";
 }
 
 // ============================================================
@@ -2788,7 +2955,7 @@ export class CommunicationsVerifySendingDomainOperation extends BaseRemotableOpe
     public readonly OperationKey = "Communications.VerifySendingDomain";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_ef30f58d04120ea0";
+    public readonly ContractFingerprint = "ro_fp_9934c17f00836838";
 }
 
 // ============================================================

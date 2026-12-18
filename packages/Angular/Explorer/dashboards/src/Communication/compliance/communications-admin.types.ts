@@ -26,6 +26,7 @@ export type CommsAdminTabId =
   | 'senders'
   | 'regimes'
   | 'endpoints'
+  | 'principal-preferences'
   | 'policies'
   | 'domains';
 
@@ -40,9 +41,17 @@ export const COMMS_ADMIN_TABS: readonly CommsAdminTabDef[] = [
   { Key: 'senders', Label: 'Senders & Permissions', Icon: 'fa-solid fa-sitemap' },
   { Key: 'regimes', Label: 'Regimes & Jurisdictions', Icon: 'fa-solid fa-scale-balanced' },
   { Key: 'endpoints', Label: 'Endpoints & Suppressions', Icon: 'fa-solid fa-ban' },
+  { Key: 'principal-preferences', Label: 'Principal Preferences', Icon: 'fa-solid fa-user-check' },
   { Key: 'policies', Label: 'Policies & Principals', Icon: 'fa-solid fa-shield-halved' },
   { Key: 'domains', Label: 'Sending Domains & DNS', Icon: 'fa-solid fa-globe' },
 ] as const;
+
+export interface CommsCredentialSummary {
+  ID: string;
+  Name: string;
+  IsActive: boolean;
+  CredentialType: string | null;
+}
 
 export interface SenderTreeNode {
   Sender: MJCommunicationSenderEntity;
@@ -71,6 +80,7 @@ export interface CommsAdminLoadedMetadata {
   SuppressionPolicies: MJCommunicationSuppressionPolicyEntity[];
   SendingDomains: MJCommunicationSendingDomainEntity[];
   EntityCommMessageTypes: MJEntityCommunicationMessageTypeEntity[];
+  Credentials: CommsCredentialSummary[];
 }
 
 export type {
@@ -118,6 +128,22 @@ export interface CommsBlockEndpointOpOutput {
   ErrorMessage?: string;
 }
 
+export interface CommsEraseEndpointPIIOpInput {
+  EndpointID: string;
+  DryRun?: boolean;
+}
+
+export interface CommsEraseEndpointPIIOpOutput {
+  Success: boolean;
+  Found?: boolean;
+  DryRun?: boolean;
+  CommunicationEndpointID?: string;
+  ScrubbedLogs?: number;
+  ScrubbedActivities?: number;
+  ScrubbedAuditLogs?: number;
+  ErrorMessage?: string;
+}
+
 function isRemoteOperationProvider(provider: object | null | undefined): provider is IRemoteOperationProvider {
   const candidate = provider as Partial<IRemoteOperationProvider> | null | undefined;
   return Boolean(candidate) && typeof candidate?.RouteOperation === 'function';
@@ -138,6 +164,10 @@ export function CommsGridTheme() {
 
 export function OpenCommsEntityRecord(entityName: string, id: string): void {
   SharedService.Instance.OpenEntityRecord(entityName, CompositeKey.FromID(id)); // first-pk-ok: all MJ: Communication* entities use single-column ID primary keys
+}
+
+export function OpenNewCommsEntityRecord(entityName: string): void {
+  SharedService.Instance.OpenEntityRecord(entityName, new CompositeKey());
 }
 
 export async function ExecuteCommsRemoteOp<TInput, TOutput>(
