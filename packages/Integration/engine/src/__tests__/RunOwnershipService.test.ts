@@ -262,6 +262,38 @@ describe('RunOwnershipService', () => {
             vi.spyOn(provider, 'ExecuteSQL').mockRejectedValue(new Error('deadlock'));
             await expect(svc.WriteProgress('{}')).resolves.toBeUndefined();
         });
+
+        it('flushes the latest burst update on the trailing edge instead of dropping it (A4)', async () => {
+            const { svc, executed } = await claimed();
+            await svc.WriteProgress('{"n":1}');
+            await svc.WriteProgress('{"n":2}');
+            await svc.WriteProgress('{"n":3}');
+            expect(executed).toHaveLength(1);
+
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(executed).toHaveLength(2);
+            expect(executed[1].params[0]).toBe('{"n":3}');
+        });
+
+        it('writes immediately when force=true even inside the throttle window (A4)', async () => {
+            const { svc, executed } = await claimed();
+            await svc.WriteProgress('{"n":1}');
+            await svc.WriteProgress('{"n":2}', 5_000, true);
+            expect(executed).toHaveLength(2);
+            expect(executed[1].params[0]).toBe('{"n":2}');
+        });
+
+        it('cancels any pending trailing progress flush on Release so no post-release write fires (A4)', async () => {
+            const { svc, executed } = await claimed();
+            await svc.WriteProgress('{"n":1}');
+            await svc.WriteProgress('{"n":2}');
+            expect(executed).toHaveLength(1);
+
+            await svc.Release('Success');
+            const countAfterRelease = executed.length;
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(executed).toHaveLength(countAfterRelease);
+        });
     });
 
     describe('StartHeartbeat', () => {
@@ -409,6 +441,17 @@ describe('RunOwnershipService', () => {
             const run = { OwnerToken: null, LeaseExpiresAt: null, HeartbeatAt: null, FenceToken: 99 } as unknown as MJCompanyIntegrationRunEntity;
             svc.SyncEntityOwnershipFields(run);
             expect(run.FenceToken).toBe(99);
+        });
+
+        it('syncs ProgressJSON onto the entity when supplied so full-row Save cannot clobber it (A3)', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 7, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID);
+            await svc.Claim();
+
+            const run = { OwnerToken: null, LeaseExpiresAt: null, HeartbeatAt: null, FenceToken: 0, ProgressJSON: null } as unknown as MJCompanyIntegrationRunEntity;
+            svc.SyncEntityOwnershipFields(run, '{"RecordsProcessed":42}');
+            expect(run.ProgressJSON).toBe('{"RecordsProcessed":42}');
         });
     });
 

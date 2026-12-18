@@ -148,4 +148,22 @@ describe('IntegrationDataService', () => {
       expect(createService().ComputeRelativeTime(twoDaysAgo)).toBe('2d ago');
     });
   });
+
+  describe('ResolveEffectiveTotalRecords (A10b live progress)', () => {
+    it('uses ProgressJSON.RecordsProcessed for In Progress runs when TotalRecords is 0', () => {
+      const svc = createService();
+      const inFlight = createRun({
+        Status: 'In Progress',
+        TotalRecords: 0,
+        ProgressJSON: JSON.stringify({ RecordsProcessed: 12345, CurrentEntity: 'contacts' }),
+      });
+      expect(svc.ResolveEffectiveTotalRecords(inFlight)).toBe(12345);
+    });
+
+    it('keeps stored TotalRecords for completed runs', () => {
+      const svc = createService();
+      const finished = createRun({ Status: 'Success', TotalRecords: 500, ProgressJSON: JSON.stringify({ RecordsProcessed: 490 }) });
+      expect(svc.ResolveEffectiveTotalRecords(finished)).toBe(500);
+    });
+  });
 });

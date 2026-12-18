@@ -63,6 +63,7 @@ export interface IntegrationRunRow {
   Integration: string;
   Company: string;
   RunByUser: string;
+  ProgressJSON?: string | null;
 }
 
 export interface SourceTypeRow {
@@ -287,7 +288,7 @@ export class IntegrationDataService {
         ExtraFilter: '',
         OrderBy: 'StartedAt DESC',
         Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-                 'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
+                 'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
         ResultType: 'simple'
       })
     ]);
@@ -317,7 +318,7 @@ export class IntegrationDataService {
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
       ResultType: 'simple'
     });
     return result.Results;
@@ -396,7 +397,7 @@ export class IntegrationDataService {
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
       ResultType: 'simple'
     });
     return result.Results.map(run => this.buildActivityFeedItem(run));
@@ -413,7 +414,7 @@ export class IntegrationDataService {
       ExtraFilter: `StartedAt >= '${cutoffStr}'`,
       OrderBy: 'StartedAt ASC',
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
       ResultType: 'simple'
     });
 
@@ -805,7 +806,7 @@ export class IntegrationDataService {
       ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
       OrderBy: 'StartedAt DESC',
       MaxRows: 5,
-      Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords', 'Status'],
+      Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords', 'Status', 'ProgressJSON'],
       ResultType: 'simple'
     });
     if (runsResult.Results.length === 0) return null;
@@ -825,7 +826,7 @@ export class IntegrationDataService {
           StartedAt: run.StartedAt,
           EndedAt: run.EndedAt,
           Status: run.Status,
-          TotalRecords: run.TotalRecords
+          TotalRecords: this.ResolveEffectiveTotalRecords(run)
         };
       }
     }
@@ -835,7 +836,7 @@ export class IntegrationDataService {
       StartedAt: latest.StartedAt,
       EndedAt: latest.EndedAt,
       Status: latest.Status,
-      TotalRecords: latest.TotalRecords
+      TotalRecords: this.ResolveEffectiveTotalRecords(latest)
     };
   }
 
@@ -1058,6 +1059,23 @@ export class IntegrationDataService {
     return sourceTypes.find(st => UUIDsEqual(st.ID, integration.SourceTypeID)) ?? null;
   }
 
+  /**
+   * Returns live RecordsProcessed from ProgressJSON for In Progress runs when
+   * CompanyIntegrationRun.TotalRecords has not been finalized yet.
+   */
+  ResolveEffectiveTotalRecords(run: Pick<IntegrationRunRow, 'Status' | 'TotalRecords' | 'ProgressJSON'>): number {
+    const stored = run.TotalRecords ?? 0;
+    if (run.Status === 'In Progress' && run.ProgressJSON) {
+      try {
+        const parsed = JSON.parse(run.ProgressJSON) as { RecordsProcessed?: unknown };
+        if (typeof parsed.RecordsProcessed === 'number' && Number.isFinite(parsed.RecordsProcessed)) {
+          return Math.max(stored, parsed.RecordsProcessed);
+        }
+      } catch { /* fall back to stored TotalRecords */ }
+    }
+    return stored;
+  }
+
   private buildActivityFeedItem(run: IntegrationRunRow): ActivityFeedItem {
     return {
       RunID: run.ID,
@@ -1066,7 +1084,7 @@ export class IntegrationDataService {
       StatusColor: this.runStatusColor(run),
       StartedAt: run.StartedAt,
       RelativeTime: this.computeRelativeTime(run.StartedAt),
-      TotalRecords: run.TotalRecords,
+      TotalRecords: this.ResolveEffectiveTotalRecords(run),
       RunByUser: run.RunByUser
     };
   }
@@ -1086,7 +1104,7 @@ export class IntegrationDataService {
     todayStart.setHours(0, 0, 0, 0);
     return runs
       .filter(r => r.StartedAt && new Date(r.StartedAt) >= todayStart)
-      .reduce((acc, r) => acc + r.TotalRecords, 0);
+      .reduce((acc, r) => acc + this.ResolveEffectiveTotalRecords(r), 0);
   }
 
   private computeDuration(run: IntegrationRunRow | null): number | null {
@@ -1106,7 +1124,7 @@ export class IntegrationDataService {
 
       const dayRecords = runs
         .filter(r => DateCellDayKey(r.StartedAt) === dateStr)
-        .reduce((acc, r) => acc + r.TotalRecords, 0);
+        .reduce((acc, r) => acc + this.ResolveEffectiveTotalRecords(r), 0);
 
       result.push({ Date: dateStr, Label: label, Records: dayRecords });
     }
