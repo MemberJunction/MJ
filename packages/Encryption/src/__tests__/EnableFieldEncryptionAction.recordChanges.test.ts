@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 
-const { mockRunViewFn, mockMetadataEntities, mockMetadataProvider } = vi.hoisted(() => ({
+const { mockRunViewFn, mockMetadataEntities, mockMetadataProvider, readStoredSymbol } = vi.hoisted(() => ({
     mockRunViewFn: vi.fn(),
+    readStoredSymbol: Symbol('ReadStoredRecordChangePayloads'),
     mockMetadataEntities: {
         current: [] as Array<{ ID: string; Name: string; PrimaryKeys: Array<{ Name: string }> }>,
     },
@@ -20,6 +21,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/core', () => ({
+    ReadStoredRecordChangePayloads: readStoredSymbol,
     LogError: vi.fn(),
     LogStatus: vi.fn(),
     Metadata: class {
@@ -201,6 +203,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
 
         let entityBatchCalls = 0;
         let recordChangesContextUser: unknown = undefined;
+        let recordChangesReadStored: unknown = undefined;
         mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }, contextUser?: unknown) => {
             if (params.EntityName === 'MJ: Entity Fields') {
                 return {
@@ -228,6 +231,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             }
             if (params.EntityName === 'MJ: Record Changes') {
                 recordChangesContextUser = contextUser;
+                recordChangesReadStored = (params as Record<symbol, unknown>)[readStoredSymbol];
                 return {
                     Success: true,
                     Results: [
@@ -253,6 +257,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
         expect(result.Success).toBe(true);
         expect(entityRecord.Save).toHaveBeenCalledTimes(1);
         expect(recordChangesContextUser).toBe(CALLER_USER);
+        expect(recordChangesReadStored).toBe(true);
 
         // Pre-existing Update row was scrubbed and saved
         expect(rcPlainUpdate.Save).toHaveBeenCalledTimes(1);

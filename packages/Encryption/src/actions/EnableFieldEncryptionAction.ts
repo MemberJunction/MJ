@@ -40,7 +40,7 @@
  */
 
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, RegisterClass } from '@memberjunction/global';
-import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, Metadata, ReadStoredRecordChangePayloads, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ActionResultSimple, RunActionParams, ActionParam } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '../EncryptionEngine';
@@ -398,8 +398,10 @@ export class EnableFieldEncryptionAction {
                 OrderBy: 'ID',
                 StartRow: startRow,
                 MaxRows: batchSize,
-                ResultType: 'entity_object'
-            }, contextUser);
+                ResultType: 'entity_object',
+                // The scrub rewrites the stored values, so it reads them as stored.
+                [ReadStoredRecordChangePayloads]: true,
+            } as RunViewParams, contextUser);
 
             if (!rcResult.Success) {
                 queryFailed = true;

@@ -70,6 +70,9 @@ import {
     ExternalDataSourceReadRouter,
     resolveQueryResultEnricher,
     QueryInfo,
+    IsRecordChangesEntity,
+    MaskRecordChangePayload,
+    ReadStoredRecordChangePayloads,
 } from '@memberjunction/core';
 
 import { IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
@@ -832,8 +835,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         rows: Record<string, unknown>[],
         entityInfo: EntityInfo,
         user: UserInfo,
+        options?: { ReadStoredRecordChangePayloads?: boolean },
     ): Promise<Record<string, unknown>[]> {
         if (!rows || rows.length === 0) return rows;
+        if (IsRecordChangesEntity(entityInfo) && !options?.ReadStoredRecordChangePayloads) {
+            rows = rows.map((row) => MaskRecordChangePayload(row, (id) => this.EntityByID(id)));
+        }
 
         // Step 1: Platform-specific datetime adjustment (virtual hook).
         // SKIP for external entities: AdjustDatetimeFields applies THIS provider's platform correction
@@ -1923,7 +1930,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // ── Process data rows ──
             let retData = (resultMap['data'] as Record<string, unknown>[]) || [];
             if (retData.length > 0 && params.ResultType !== 'count_only') {
-                retData = await this.PostProcessRows(retData, entityInfo, user);
+                const readStored = (params as RunViewParams & { [ReadStoredRecordChangePayloads]?: boolean })[ReadStoredRecordChangePayloads] === true;
+                retData = await this.PostProcessRows(retData, entityInfo, user, { ReadStoredRecordChangePayloads: readStored });
             }
 
             // ── Process count ──
@@ -2109,10 +2117,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!fieldList.find((f) => f.Name?.trim().toLowerCase() === ef.Name?.toLowerCase())) fieldList.push(ef);
                 }
             }
+            this.addRecordChangeEntityIDField(fieldList, entityInfo);
         } catch (e) {
             LogError(e);
         }
         return fieldList;
+    }
+
+    /** A Record Changes read that lists its columns also selects EntityID, which reading the history needs. */
+    private addRecordChangeEntityIDField(fieldList: EntityFieldInfo[], entityInfo: EntityInfo): void {
+        if (fieldList.length === 0 || !IsRecordChangesEntity(entityInfo)) return;
+        if (fieldList.some((f) => f.Name.trim().toLowerCase() === 'entityid')) return;
+        const entityIDField = entityInfo.FieldByName('EntityID');
+        if (entityIDField) fieldList.push(entityIDField);
     }
 
     /**

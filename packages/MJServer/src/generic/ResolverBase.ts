@@ -24,6 +24,8 @@ import {
   RunViewParams,
   RunViewResult,
   UserInfo,
+  IsRecordChangesEntity,
+  MaskRecordChangePayload,
 } from '@memberjunction/core';
 import { MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { SQLServerDataProvider, UserCache } from '@memberjunction/sqlserver-dataprovider';
@@ -139,6 +141,11 @@ export class ResolverBase {
       const md = provider ?? new Metadata();
       const entityInfo = md.EntityByName(entityName);
       if (!entityInfo) throw new Error(`Entity ${entityName} not found in metadata`);
+      // History rows from the generated resolvers' direct SQL carry EntityID. Rows without it came
+      // through the data provider, which already masked them.
+      if (IsRecordChangesEntity(entityInfo) && dataObject.EntityID != null) {
+        dataObject = MaskRecordChangePayload(dataObject, (id) => md.EntityByID(id));
+      }
       // const fields = entityInfo.Fields.filter((f) => f.Name !== f.CodeName || f.Name.startsWith('__mj_'));
       const mapper = new FieldMapper();
       entityInfo.Fields.forEach((f) => {
