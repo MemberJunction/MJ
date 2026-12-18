@@ -82,7 +82,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
-    "@babel/core": "^7.25.0",
+    "@babel/core": "^7.29.6",
     "@types/chroma-js": "^2.4.4",
     "@types/d3": "^7.4.3",
     "@types/lodash": "^4.17.13",
