@@ -11,6 +11,7 @@ import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunReportResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { RunReportParams } from "./runReport";
+import { MaskRecordChangePayload } from "./recordChangePayloadMask";
 import { ScanSQLForScreening, SQLExpressionValidator, uuidv4, ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, IsEncryptedSentinel } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 
@@ -657,7 +658,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const safeRecordID = compositeKey.ToConcatenatedString().replace(/'/g, "''");
             const schema = this.MJCoreSchemaName;
             const sSQL = `SELECT * FROM ${this.QuoteSchemaAndView(schema, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('Entity')}='${safeEntityName}' AND ${this.QuoteIdentifier('RecordID')}='${safeRecordID}' ORDER BY ${this.QuoteIdentifier('ChangedAt')} DESC`;
-            return this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            const rows = await this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            return rows.map((row) => MaskRecordChangePayload(row as unknown as Record<string, unknown>, (id) => this.EntityByID(id)) as unknown as RecordChange);
         } catch (e) {
             LogError(e);
             throw e;

@@ -7,6 +7,8 @@ export const RecordChangesEntityName = 'MJ: Record Changes';
 /** The history columns that can carry field values. */
 const JSON_PAYLOAD_COLUMNS = ['ChangesJSON', 'FullRecordJSON'] as const;
 const DESCRIPTION_COLUMN = 'ChangesDescription';
+/** What a withheld JSON column reads as. The API declares the history columns non-null. */
+const WITHHELD_JSON = '{}';
 
 /**
  * Set on a server-side RunViewParams object to read Record Changes as stored. A symbol, so no
@@ -77,8 +79,8 @@ function maskEntry(value: unknown, storedFormAllowed: boolean): unknown | null {
 }
 
 /**
- * A JSON payload column with the encrypted fields masked. `undefined` means the column is not
- * an object and is withheld; the original string comes back when nothing changed.
+ * A JSON payload column with the encrypted fields masked. A column that is not a JSON object is
+ * withheld; the original string comes back when nothing changed.
  */
 function maskJSONColumn(raw: unknown, names: EncryptedFieldNames): { Value: unknown; Masked: boolean } {
     if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) {
@@ -91,7 +93,7 @@ function maskJSONColumn(raw: unknown, names: EncryptedFieldNames): { Value: unkn
         parsed = undefined;
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        return { Value: undefined, Masked: true };
+        return { Value: WITHHELD_JSON, Masked: true };
     }
     const payload = parsed as Record<string, unknown>;
     let masked = false;
@@ -117,9 +119,10 @@ function isStaticDescription(value: unknown): boolean {
     return text === '' || text === 'Record Created' || text === 'Record Deleted';
 }
 
-function withoutColumns<T extends Record<string, unknown>>(row: T, columns: string[]): T {
+/** `row` with its history columns withheld. */
+function withheldPayload<T extends Record<string, unknown>>(row: T, columns: string[]): T {
     const copy: Record<string, unknown> = { ...row };
-    columns.forEach(c => delete copy[c]);
+    columns.forEach(c => { copy[c] = c === DESCRIPTION_COLUMN ? ENCRYPTED_SENTINEL : WITHHELD_JSON; });
     return copy as T;
 }
 
@@ -127,8 +130,9 @@ function withoutColumns<T extends Record<string, unknown>>(row: T, columns: stri
  * A Record Changes row with the values of its target entity's encrypted fields replaced by
  * {@link ENCRYPTED_SENTINEL} in `ChangesJSON` and `FullRecordJSON`. A stored encrypted value is
  * kept only for a field with `SendEncryptedValue` or `AllowDecryptInAPI`. `ChangesDescription`
- * is left out when it may describe a masked value. A row that carries payload columns but no
- * `EntityID` has them left out. Returns `row` itself when nothing changed.
+ * becomes the sentinel when it may describe a masked value. A row that carries history columns
+ * but no `EntityID` has them withheld (`{}` and the sentinel). Returns `row` itself when nothing
+ * changed.
  *
  * @param entityByID resolves the row's `EntityID` to entity metadata
  */
@@ -142,7 +146,7 @@ export function MaskRecordChangePayload<T extends Record<string, unknown>>(
     }
     const entityID = row['EntityID'];
     if (typeof entityID !== 'string' || entityID.trim().length === 0) {
-        return withoutColumns(row, payloadColumns);
+        return withheldPayload(row, payloadColumns);
     }
     const entity = entityByID(entityID);
     const names = entity ? encryptedFieldNames(entity) : null;
@@ -160,15 +164,12 @@ export function MaskRecordChangePayload<T extends Record<string, unknown>>(
         }
         changed = true;
         maskedChange ||= column === 'ChangesJSON';
-        if (result.Value === undefined) {
-            delete masked[column];
-        } else {
-            masked[column] = result.Value;
-        }
+        masked[column] = result.Value;
     }
-    const describesMaskedValue = maskedChange || (!('ChangesJSON' in row) && !isStaticDescription(row[DESCRIPTION_COLUMN]));
-    if (DESCRIPTION_COLUMN in row && describesMaskedValue) {
-        delete masked[DESCRIPTION_COLUMN];
+    const description = row[DESCRIPTION_COLUMN];
+    const describesMaskedValue = maskedChange || (!('ChangesJSON' in row) && !isStaticDescription(description));
+    if (DESCRIPTION_COLUMN in row && describesMaskedValue && description !== ENCRYPTED_SENTINEL) {
+        masked[DESCRIPTION_COLUMN] = ENCRYPTED_SENTINEL;
         changed = true;
     }
     return changed ? (masked as T) : row;

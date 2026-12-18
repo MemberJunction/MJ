@@ -141,9 +141,8 @@ export class ResolverBase {
       const md = provider ?? new Metadata();
       const entityInfo = md.EntityByName(entityName);
       if (!entityInfo) throw new Error(`Entity ${entityName} not found in metadata`);
-      // History rows from the generated resolvers' direct SQL carry EntityID. Rows without it came
-      // through the data provider, which already masked them.
-      if (IsRecordChangesEntity(entityInfo) && dataObject.EntityID != null) {
+      // The generated resolvers read history with direct SQL, which the data provider's masking never sees.
+      if (IsRecordChangesEntity(entityInfo)) {
         dataObject = MaskRecordChangePayload(dataObject, (id) => md.EntityByID(id));
       }
       // const fields = entityInfo.Fields.filter((f) => f.Name !== f.CodeName || f.Name.startsWith('__mj_'));

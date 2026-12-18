@@ -19,6 +19,7 @@ import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../save
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import {
     ClearAllDataHooks,
+    CompositeKey,
     EntityInfo,
     UserInfo,
     ReadStoredRecordChangePayloads,
@@ -155,6 +156,25 @@ describe('GenericDatabaseProvider — Record Changes reads', () => {
         const rows = await provider.LoadRowsAs([storedRow()], recordChangesEntity(), user());
 
         expect(JSON.stringify(rows)).not.toContain(CLEAR);
+    });
+
+    it('masks the rows of a record history lookup', async () => {
+        const provider = new HistoryTestProvider([recordChangesEntity(), secretsEntity()], [storedRow()]);
+
+        const rows = await provider.GetRecordChanges('Secrets', CompositeKey.FromID('s-1'), user());
+
+        expect(rows).toHaveLength(1);
+        expect(JSON.stringify(rows)).not.toContain(CLEAR);
+    });
+
+    it('reads history as stored through the public RunView for server code that asks for it', async () => {
+        const provider = new HistoryTestProvider([recordChangesEntity(), secretsEntity()], [storedRow()]);
+        const params = { EntityName: 'MJ: Record Changes', ResultType: 'simple', [ReadStoredRecordChangePayloads]: true } as RunViewParams;
+
+        const result = await provider.RunView(params, user());
+
+        expect(result.Success).toBe(true);
+        expect(result.Results[0].FullRecordJSON).toBe(storedRow().FullRecordJSON);
     });
 
     it('reads history as stored for server code that asks for it', async () => {

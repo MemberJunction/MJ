@@ -57,7 +57,7 @@ describe('MaskRecordChangePayload', () => {
             Name: { field: 'Name', oldValue: 'a', newValue: 'b' },
         });
         expect(JSON.parse(masked.FullRecordJSON as string)).toEqual({ Name: 'b', Values: ENCRYPTED_SENTINEL, Token: ENCRYPTED_SENTINEL });
-        expect('ChangesDescription' in masked).toBe(false);
+        expect(masked.ChangesDescription).toBe(ENCRYPTED_SENTINEL);
     });
 
     it('keeps stored ciphertext only for a field that allows it in the API', () => {
@@ -74,10 +74,10 @@ describe('MaskRecordChangePayload', () => {
         expect(MaskRecordChangePayload(row, byID)).toBe(row);
     });
 
-    it('leaves out the history columns of a row without EntityID', () => {
+    it('withholds the history columns of a row without EntityID', () => {
         const masked = MaskRecordChangePayload(historyRow(undefined, { Values: CLEAR }, { Values: CLEAR }), byID);
 
-        expect(masked).toEqual({ ID: 'rc-1' });
+        expect(masked).toEqual({ ID: 'rc-1', ChangesJSON: '{}', FullRecordJSON: '{}', ChangesDescription: ENCRYPTED_SENTINEL });
     });
 
     it('gives the same result when run twice', () => {
