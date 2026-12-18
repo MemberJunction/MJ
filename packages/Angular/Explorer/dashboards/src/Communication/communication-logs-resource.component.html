@@ -1,0 +1,652 @@
+<mj-page-layout>
+  <mj-page-header Title="Logs" Icon="fa-solid fa-list-ul">
+    <div actions>
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+    </div>
+    <div toolbar>
+      <mj-page-search
+        AriaLabel="Search communication logs"
+        Placeholder="Search recipient, sender, provider, thread, run, error..."
+        [Value]="SearchText"
+        (ValueChange)="OnSearchValue($event)">
+      </mj-page-search>
+      <mj-filter-popover
+        [ActiveCount]="ActiveFilterCount"
+        [ShowClearAll]="ActiveFilterCount > 0"
+        (ClearAllRequested)="ResetFilters()">
+        <mj-filter-panel
+          [Fields]="FilterFields"
+          [Values]="FilterValues"
+          (ValuesChange)="OnFilterValuesChange($event)"
+          (Reset)="ResetFilters()">
+        </mj-filter-panel>
+      </mj-filter-popover>
+      <div class="view-mode-toggle" role="group" aria-label="Logs view mode">
+        <button
+          mjButton
+          [Variant]="ViewMode === 'table' ? 'primary' : 'outline'"
+          Size="sm"
+          (click)="SetViewMode('table')">
+          <i class="fa-solid fa-table-list"></i>
+          <span>Table</span>
+        </button>
+        <button
+          mjButton
+          [Variant]="ViewMode === 'threads' ? 'primary' : 'outline'"
+          Size="sm"
+          (click)="SetViewMode('threads')">
+          <i class="fa-solid fa-comments"></i>
+          <span>Threads</span>
+        </button>
+      </div>
+    </div>
+  </mj-page-header>
+  <mj-page-body [Flex]="true">
+    @if (RunIdFilter) {
+      <div class="run-filter-banner" role="status">
+        <div class="run-filter-info">
+          <i class="fa-solid fa-filter"></i>
+          <span>Filtered to Run <code class="mono-id">#{{ShortId(RunIdFilter)}}</code></span>
+        </div>
+        <button mjButton Variant="flat" Size="sm" (click)="ClearRunFilter()">
+          <i class="fa-solid fa-xmark"></i>
+          <span>Clear</span>
+        </button>
+      </div>
+    }
+
+    <div class="logs-card">
+      @if (ViewMode === 'table') {
+        <div class="table-wrapper">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Direction</th>
+                <th>Recipient</th>
+                <th>Sender &amp; Class</th>
+                <th>Provider</th>
+                <th>Compliance</th>
+                <th>Run</th>
+                <th>Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (log of FilteredLogs; track log.ID) {
+                <tr
+                  class="log-row"
+                  tabindex="0"
+                  [class.selected-row]="IsSelectedLog(log)"
+                  (click)="OpenDetail(log)"
+                  (keydown.enter)="OpenDetail(log)">
+                  <td>
+                    <div class="status-cell">
+                      <span class="log-status-badge" [ngClass]="GetStatusClass(log.Status)">
+                        <i [class]="GetStatusIcon(log.Status)"></i>
+                        {{log.Status}}
+                      </span>
+                      @if (log.IsDryRun) {
+                        <span class="dry-run-pill" title="Dry-run send — not delivered">
+                          <i class="fa-solid fa-flask"></i>
+                          Dry-Run
+                        </span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    <span class="log-direction" [ngClass]="log.Direction.toLowerCase()">
+                      <i [class]="log.Direction === 'Sending' ? 'fa-solid fa-paper-plane' : 'fa-solid fa-inbox'"></i>
+                      {{log.Direction}}
+                    </span>
+                  </td>
+                  <td>
+                    @if (log.RecipientAddress) {
+                      <span class="mono-address" [title]="log.RecipientAddress">{{log.RecipientAddress}}</span>
+                    } @else {
+                      <span class="muted-dash">&mdash;</span>
+                    }
+                  </td>
+                  <td>
+                    <div class="sender-cell">
+                      @if (log.CommunicationSender || log.SenderAddress) {
+                        <span class="sender-primary" [title]="log.CommunicationSender || log.SenderAddress || ''">
+                          {{log.CommunicationSender || log.SenderAddress}}
+                        </span>
+                      } @else {
+                        <span class="muted-dash">&mdash;</span>
+                      }
+                      @if (log.MessageClass) {
+                        <span class="class-pill" [ngClass]="GetMessageClassStyle(log.MessageClass)">
+                          {{log.MessageClass}}
+                        </span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    <div class="provider-cell">
+                      <span class="log-provider-badge">
+                        <i [class]="GetProviderIcon(log.CommunicationProvider ?? '') + ' ' + GetProviderColorClass(log.CommunicationProvider ?? '')"></i>
+                        {{log.CommunicationProvider || 'Unknown'}}
+                      </span>
+                      @if (log.CommunicationProviderMessageType) {
+                        <span class="provider-type-sub">{{log.CommunicationProviderMessageType}}</span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    @let compliance = GetComplianceSummary(log.ComplianceDecision);
+                    @if (compliance.Variant !== 'none') {
+                      <span class="compliance-pill" [ngClass]="'compliance-' + compliance.Variant">
+                        <i [class]="compliance.Icon"></i>
+                        {{compliance.Label}}
+                      </span>
+                    } @else {
+                      <span class="muted-dash">&mdash;</span>
+                    }
+                  </td>
+                  <td>
+                    @if (log.CommunicationRunID) {
+                      <button
+                        type="button"
+                        class="run-chip"
+                        [title]="'Filter to Run ' + log.CommunicationRunID"
+                        (click)="OnRunChipClick($event, log.CommunicationRunID)">
+                        #{{ShortId(log.CommunicationRunID)}}
+                      </button>
+                    } @else {
+                      <span class="muted-dash">&mdash;</span>
+                    }
+                  </td>
+                  <td>
+                    <div class="date-cell">
+                      <span>{{log.MessageDate | date:'medium'}}</span>
+                      @if (log.ScheduledAt) {
+                        <span class="scheduled-sub" [title]="'Scheduled for ' + (log.ScheduledAt | date:'medium')">
+                          <i class="fa-solid fa-clock"></i>
+                          {{log.ScheduledAt | date:'short'}}
+                        </span>
+                      }
+                    </div>
+                  </td>
+                </tr>
+              }
+              @if (FilteredLogs.length === 0 && !IsLoading) {
+                <tr>
+                  <td colspan="8" class="no-data">
+                    <mj-empty-state Variant="no-results" Icon="fa-solid fa-inbox"
+                      Title="No logs found matching your criteria" />
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <div class="threads-wrapper">
+          @if (ThreadGroups.length === 0 && UnthreadedLogs.length === 0 && !IsLoading) {
+            <mj-empty-state Variant="no-results" Icon="fa-solid fa-comments"
+              Title="No threads found matching your criteria" />
+          }
+
+          @for (thread of ThreadGroups; track thread.ThreadKey) {
+            <section class="thread-card">
+              <header class="thread-header">
+                <div class="thread-identity">
+                  <span class="thread-key-label" [title]="thread.ThreadKey">
+                    <i class="fa-solid fa-comments"></i>
+                    <code class="mono-id">{{thread.ThreadKey}}</code>
+                  </span>
+                  <span class="thread-participant" [title]="thread.Participant">{{thread.Participant}}</span>
+                </div>
+                <div class="thread-badges">
+                  @if (thread.AuthVerified) {
+                    <span class="thread-badge auth-verified" title="Inbound SPF/DKIM/DMARC sender authentication verified">
+                      <i class="fa-solid fa-shield-halved"></i>
+                      SPF/DKIM/DMARC Verified
+                    </span>
+                  }
+                  @for (kw of thread.CtiaKeywords; track kw) {
+                    <span class="thread-badge ctia-badge" [title]="'CTIA compliance keyword detected: ' + kw">
+                      <i class="fa-solid fa-triangle-exclamation"></i>
+                      CTIA: {{kw}}
+                    </span>
+                  }
+                  <span class="thread-count-pill">
+                    {{thread.Messages.length}} {{thread.Messages.length === 1 ? 'message' : 'messages'}}
+                  </span>
+                  <span class="thread-latest-date">{{thread.LatestDate | date:'short'}}</span>
+                </div>
+              </header>
+              <div class="thread-messages">
+                @for (msg of thread.Messages; track msg.ID) {
+                  <div
+                    class="thread-message"
+                    tabindex="0"
+                    [class.inbound]="msg.Direction === 'Receiving'"
+                    [class.outbound]="msg.Direction === 'Sending'"
+                    [class.selected-row]="IsSelectedLog(msg)"
+                    (click)="OpenDetail(msg)"
+                    (keydown.enter)="OpenDetail(msg)">
+                    <div class="thread-message-top">
+                      <span class="log-direction" [ngClass]="msg.Direction.toLowerCase()">
+                        <i [class]="msg.Direction === 'Sending' ? 'fa-solid fa-paper-plane' : 'fa-solid fa-inbox'"></i>
+                        {{msg.Direction}}
+                      </span>
+                      <span class="log-status-badge" [ngClass]="GetStatusClass(msg.Status)">
+                        <i [class]="GetStatusIcon(msg.Status)"></i>
+                        {{msg.Status}}
+                      </span>
+                      @if (msg.IsDryRun) {
+                        <span class="dry-run-pill">
+                          <i class="fa-solid fa-flask"></i>
+                          Dry-Run
+                        </span>
+                      }
+                      @let msgCompliance = GetComplianceSummary(msg.ComplianceDecision);
+                      @if (msgCompliance.Variant !== 'none') {
+                        <span class="compliance-pill" [ngClass]="'compliance-' + msgCompliance.Variant">
+                          <i [class]="msgCompliance.Icon"></i>
+                          {{msgCompliance.Label}}
+                        </span>
+                      }
+                      <span class="thread-msg-date">{{msg.MessageDate | date:'medium'}}</span>
+                    </div>
+                    <div class="thread-message-meta">
+                      @if (msg.Direction === 'Receiving') {
+                        <span>From: <code class="mono-id">{{msg.SenderAddress || '—'}}</code></span>
+                        <span>To: <code class="mono-id">{{msg.RecipientAddress || '—'}}</code></span>
+                      } @else {
+                        <span>To: <code class="mono-id">{{msg.RecipientAddress || '—'}}</code></span>
+                        @if (msg.CommunicationSender) {
+                          <span>Sender: {{msg.CommunicationSender}}</span>
+                        }
+                      }
+                      <span class="log-provider-badge compact">
+                        <i [class]="GetProviderIcon(msg.CommunicationProvider ?? '') + ' ' + GetProviderColorClass(msg.CommunicationProvider ?? '')"></i>
+                        {{msg.CommunicationProvider || 'Unknown'}}
+                        @if (msg.CommunicationProviderMessageType) {
+                          <span class="provider-type-inline">&middot; {{msg.CommunicationProviderMessageType}}</span>
+                        }
+                      </span>
+                    </div>
+                    @if (msg.ErrorMessage) {
+                      <div class="thread-message-error">{{msg.ErrorMessage}}</div>
+                    }
+                  </div>
+                }
+              </div>
+            </section>
+          }
+
+          @if (UnthreadedLogs.length > 0) {
+            <section class="unthreaded-section">
+              <div class="unthreaded-header">
+                <i class="fa-solid fa-envelope"></i>
+                <span>Unthreaded Messages ({{UnthreadedLogs.length}})</span>
+              </div>
+              <div class="thread-messages">
+                @for (msg of UnthreadedLogs; track msg.ID) {
+                  <div
+                    class="thread-message"
+                    tabindex="0"
+                    [class.inbound]="msg.Direction === 'Receiving'"
+                    [class.outbound]="msg.Direction === 'Sending'"
+                    [class.selected-row]="IsSelectedLog(msg)"
+                    (click)="OpenDetail(msg)"
+                    (keydown.enter)="OpenDetail(msg)">
+                    <div class="thread-message-top">
+                      <span class="log-direction" [ngClass]="msg.Direction.toLowerCase()">
+                        <i [class]="msg.Direction === 'Sending' ? 'fa-solid fa-paper-plane' : 'fa-solid fa-inbox'"></i>
+                        {{msg.Direction}}
+                      </span>
+                      <span class="log-status-badge" [ngClass]="GetStatusClass(msg.Status)">
+                        <i [class]="GetStatusIcon(msg.Status)"></i>
+                        {{msg.Status}}
+                      </span>
+                      @if (msg.IsDryRun) {
+                        <span class="dry-run-pill">
+                          <i class="fa-solid fa-flask"></i>
+                          Dry-Run
+                        </span>
+                      }
+                      @if (msg.MessageClass) {
+                        <span class="class-pill" [ngClass]="GetMessageClassStyle(msg.MessageClass)">
+                          {{msg.MessageClass}}
+                        </span>
+                      }
+                      <span class="thread-msg-date">{{msg.MessageDate | date:'medium'}}</span>
+                    </div>
+                    <div class="thread-message-meta">
+                      <span>Recipient: <code class="mono-id">{{msg.RecipientAddress || '—'}}</code></span>
+                      @if (msg.CommunicationSender || msg.SenderAddress) {
+                        <span>Sender: {{msg.CommunicationSender || msg.SenderAddress}}</span>
+                      }
+                      <span class="log-provider-badge compact">
+                        <i [class]="GetProviderIcon(msg.CommunicationProvider ?? '') + ' ' + GetProviderColorClass(msg.CommunicationProvider ?? '')"></i>
+                        {{msg.CommunicationProvider || 'Unknown'}}
+                      </span>
+                    </div>
+                  </div>
+                }
+              </div>
+            </section>
+          }
+        </div>
+      }
+
+      @if (Logs.length > 0) {
+        <div class="pagination-footer">
+          <span class="pagination-summary">
+            Showing {{FilteredLogs.length}} matching
+            @if (TotalRowCount > 0) {
+              <span>&middot; {{Logs.length}} of {{TotalRowCount}} loaded</span>
+            }
+          </span>
+          @if (HasMoreLogs) {
+            <button mjButton Variant="outline" Size="sm" [disabled]="IsLoadingMore" (click)="LoadMore()">
+              @if (IsLoadingMore) {
+                <i class="fa-solid fa-spinner fa-spin"></i>
+                <span>Loading...</span>
+              } @else {
+                <i class="fa-solid fa-angles-down"></i>
+                <span>Load More</span>
+              }
+            </button>
+          }
+        </div>
+      }
+    </div>
+  </mj-page-body>
+</mj-page-layout>
+
+@if (SelectedLog) {
+  <div class="drawer-backdrop" (click)="CloseDetail()"></div>
+  <aside class="detail-drawer" role="dialog" aria-modal="true" aria-label="Communication log details">
+    <header class="drawer-header">
+      <div class="drawer-title-group">
+        <h2 class="drawer-title" [title]="SelectedLog.RecipientAddress || SelectedLog.SenderAddress || SelectedLog.ID">
+          {{SelectedLog.RecipientAddress || SelectedLog.SenderAddress || 'Communication Log'}}
+        </h2>
+        <div class="drawer-badges">
+          <span class="log-status-badge" [ngClass]="GetStatusClass(SelectedLog.Status)">
+            <i [class]="GetStatusIcon(SelectedLog.Status)"></i>
+            {{SelectedLog.Status}}
+          </span>
+          @if (SelectedLog.IsDryRun) {
+            <span class="dry-run-pill">
+              <i class="fa-solid fa-flask"></i>
+              Dry-Run
+            </span>
+          }
+        </div>
+      </div>
+      <div class="drawer-header-actions">
+        <button mjButton Variant="outline" Size="sm" (click)="OpenLogRecord(SelectedLog)">
+          <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          <span>Open Record</span>
+        </button>
+        <button mjButton Variant="icon" Size="sm" AriaLabel="Close log details" (click)="CloseDetail()">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+    </header>
+
+    <div class="drawer-body">
+      @if (SelectedErrorMessage) {
+        <div class="drawer-error-callout" role="alert">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <div class="callout-content">
+            <div class="callout-title">Error</div>
+            <div class="callout-text">{{SelectedErrorMessage}}</div>
+          </div>
+        </div>
+      }
+
+      <section class="drawer-section">
+        <h3 class="drawer-section-title">Metadata</h3>
+        <dl class="meta-grid">
+          <div class="meta-item">
+            <dt>Direction</dt>
+            <dd>
+              <span class="log-direction" [ngClass]="SelectedLog.Direction.toLowerCase()">
+                <i [class]="SelectedLog.Direction === 'Sending' ? 'fa-solid fa-paper-plane' : 'fa-solid fa-inbox'"></i>
+                {{SelectedLog.Direction}}
+              </span>
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>Message Date</dt>
+            <dd>{{SelectedLog.MessageDate | date:'medium'}}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Sender</dt>
+            <dd>{{SelectedLog.CommunicationSender || SelectedLog.SenderAddress || '—'}}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Preference</dt>
+            <dd>{{SelectedLog.CommunicationPreference || '—'}}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Message Class</dt>
+            <dd>
+              @if (SelectedLog.MessageClass) {
+                <span class="class-pill" [ngClass]="GetMessageClassStyle(SelectedLog.MessageClass)">
+                  {{SelectedLog.MessageClass}}
+                </span>
+              } @else {
+                <span class="muted-dash">&mdash;</span>
+              }
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>Provider</dt>
+            <dd>
+              <span class="log-provider-badge compact">
+                <i [class]="GetProviderIcon(SelectedLog.CommunicationProvider ?? '') + ' ' + GetProviderColorClass(SelectedLog.CommunicationProvider ?? '')"></i>
+                {{SelectedLog.CommunicationProvider || '—'}}
+              </span>
+              @if (SelectedLog.CommunicationProviderMessageType) {
+                <span class="meta-sub">{{SelectedLog.CommunicationProviderMessageType}}</span>
+              }
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>Provider Message ID</dt>
+            <dd class="mono-wrap">{{SelectedLog.ProviderMessageID || '—'}}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>External Thread Key</dt>
+            <dd class="mono-wrap">{{SelectedLog.ExternalThreadKey || '—'}}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Communication Run</dt>
+            <dd>
+              @if (SelectedLog.CommunicationRunID) {
+                <button
+                  type="button"
+                  class="run-chip"
+                  (click)="FilterToRunFromDrawer(SelectedLog.CommunicationRunID)">
+                  #{{ShortId(SelectedLog.CommunicationRunID)}}
+                </button>
+              } @else {
+                <span class="muted-dash">&mdash;</span>
+              }
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>Scheduled At</dt>
+            <dd>{{SelectedLog.ScheduledAt ? (SelectedLog.ScheduledAt | date:'medium') : '—'}}</dd>
+          </div>
+          <div class="meta-item full-span">
+            <dt>Linked Entity / Record</dt>
+            <dd class="mono-wrap">
+              @if (SelectedLog.Entity || SelectedLog.RecordID) {
+                {{SelectedLog.Entity || 'Entity'}} &middot; {{SelectedLog.RecordID || '—'}}
+              } @else {
+                <span class="muted-dash">&mdash;</span>
+              }
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      @if (IsLoadingDetail) {
+        <div class="drawer-loading">
+          <i class="fa-solid fa-spinner fa-spin"></i>
+          <span>Loading message details &amp; activity timeline...</span>
+        </div>
+      } @else if (DetailError) {
+        <div class="drawer-error-callout" role="alert">
+          <i class="fa-solid fa-circle-xmark"></i>
+          <div class="callout-content">{{DetailError}}</div>
+        </div>
+      }
+
+      @let parsedDecision = SelectedComplianceDecision;
+      @if (parsedDecision) {
+        <section class="drawer-section">
+          <div class="drawer-section-header">
+            <h3 class="drawer-section-title">Compliance Decision</h3>
+            @if (parsedDecision.IsJson) {
+              <button mjButton Variant="flat" Size="sm" (click)="ShowComplianceRawJson = !ShowComplianceRawJson">
+                <i [class]="ShowComplianceRawJson ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'"></i>
+                <span>{{ShowComplianceRawJson ? 'Hide JSON' : 'Raw JSON'}}</span>
+              </button>
+            }
+          </div>
+          <div class="compliance-card">
+            @if (parsedDecision.IsJson) {
+              <div class="compliance-fields">
+                @if (parsedDecision.Decision) {
+                  <div class="compliance-row">
+                    <span class="compliance-label">Decision</span>
+                    <span class="compliance-value strong">{{parsedDecision.Decision}}</span>
+                  </div>
+                }
+                @if (parsedDecision.Reason) {
+                  <div class="compliance-row">
+                    <span class="compliance-label">Reason</span>
+                    <span class="compliance-value">{{parsedDecision.Reason}}</span>
+                  </div>
+                }
+                @if (parsedDecision.Detail) {
+                  <div class="compliance-row">
+                    <span class="compliance-label">Detail</span>
+                    <span class="compliance-value">{{parsedDecision.Detail}}</span>
+                  </div>
+                }
+                @if (parsedDecision.SenderAuthVerified !== null) {
+                  <div class="compliance-row">
+                    <span class="compliance-label">Sender Auth</span>
+                    <span class="compliance-value">
+                      {{parsedDecision.SenderAuthVerified ? 'Verified (SPF/DKIM/DMARC)' : 'Not Verified'}}
+                    </span>
+                  </div>
+                }
+                @if (parsedDecision.Channel) {
+                  <div class="compliance-row">
+                    <span class="compliance-label">Channel</span>
+                    <span class="compliance-value">{{parsedDecision.Channel}}</span>
+                  </div>
+                }
+              </div>
+              @if (ShowComplianceRawJson || (!parsedDecision.Decision && !parsedDecision.Reason && !parsedDecision.Detail && parsedDecision.SenderAuthVerified === null)) {
+                <pre class="code-block">{{parsedDecision.PrettyJson}}</pre>
+              }
+            } @else {
+              <pre class="code-block">{{parsedDecision.PrettyJson}}</pre>
+            }
+          </div>
+        </section>
+      }
+
+      <section class="drawer-section">
+        <h3 class="drawer-section-title">
+          Activity Timeline
+          @if (SelectedLogActivities.length > 0) {
+            <span class="section-count">({{SelectedLogActivities.length}})</span>
+          }
+        </h3>
+        @if (SelectedLogActivities.length === 0 && !IsLoadingDetail) {
+          <p class="drawer-muted-note">No delivery or engagement activity events recorded for this message.</p>
+        } @else {
+          <ol class="activity-timeline">
+            @for (activity of SelectedLogActivities; track activity.ID) {
+              <li class="activity-item">
+                <span class="activity-dot" [ngClass]="GetActivityToneClass(activity.EventType)">
+                  <i [class]="GetActivityIcon(activity.EventType)"></i>
+                </span>
+                <div class="activity-content">
+                  <div class="activity-top">
+                    <span class="activity-type">{{activity.EventType}}</span>
+                    @if (activity.IsMachineEvent) {
+                      <span class="machine-badge" title="Automated proxy or scanner event">
+                        <i class="fa-solid fa-robot"></i>
+                        Machine
+                      </span>
+                    }
+                    <span class="activity-time">{{activity.OccurredAt | date:'medium'}}</span>
+                  </div>
+                  @if (activity.CommunicationProvider) {
+                    <div class="activity-meta">{{activity.CommunicationProvider}}</div>
+                  }
+                  @if (activity.BounceCode || activity.BounceReason) {
+                    <div class="activity-bounce">
+                      @if (activity.BounceCode) {
+                        <code class="mono-id">{{activity.BounceCode}}</code>
+                      }
+                      <span>{{activity.BounceReason}}</span>
+                    </div>
+                  }
+                  @if (activity.TargetURL) {
+                    <div class="activity-url" [title]="activity.TargetURL">
+                      <i class="fa-solid fa-link"></i>
+                      <span>{{activity.TargetURL}}</span>
+                    </div>
+                  }
+                </div>
+              </li>
+            }
+          </ol>
+        }
+      </section>
+
+      @if (FormattedMessageContent) {
+        <section class="drawer-section">
+          <h3 class="drawer-section-title">Message Content</h3>
+          <pre class="code-block message-content-block">{{FormattedMessageContent}}</pre>
+        </section>
+      }
+
+      @if (FormattedCorrelationData) {
+        <section class="drawer-section">
+          <div class="drawer-section-header">
+            <h3 class="drawer-section-title">Correlation Data</h3>
+            <button mjButton Variant="flat" Size="sm" (click)="ShowCorrelationData = !ShowCorrelationData">
+              <i [class]="ShowCorrelationData ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'"></i>
+              <span>{{ShowCorrelationData ? 'Collapse' : 'Expand'}}</span>
+            </button>
+          </div>
+          @if (ShowCorrelationData) {
+            <pre class="code-block">{{FormattedCorrelationData}}</pre>
+          }
+        </section>
+      }
+
+      @if (FormattedDeferredPayload) {
+        <section class="drawer-section">
+          <div class="drawer-section-header">
+            <h3 class="drawer-section-title">Deferred Payload</h3>
+            <button mjButton Variant="flat" Size="sm" (click)="ShowDeferredPayload = !ShowDeferredPayload">
+              <i [class]="ShowDeferredPayload ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'"></i>
+              <span>{{ShowDeferredPayload ? 'Collapse' : 'Expand'}}</span>
+            </button>
+          </div>
+          @if (ShowDeferredPayload) {
+            <pre class="code-block">{{FormattedDeferredPayload}}</pre>
+          }
+        </section>
+      }
+    </div>
+  </aside>
+}

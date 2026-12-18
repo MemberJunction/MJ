@@ -1,0 +1,226 @@
+<mj-page-layout>
+  <mj-page-header Title="Templates" Icon="fa-solid fa-file-lines" Subtitle="Manage reusable message templates and compliance readiness">
+    <div actions>
+      <button type="button" mjButton variant="primary" size="sm" (click)="AddNewTemplate()">
+        <i class="fa-solid fa-plus"></i> <span class="action-btn-label">New Template</span>
+      </button>
+    </div>
+    <div toolbar>
+      <mj-page-search
+        [Value]="SearchText"
+        Placeholder="Search templates..."
+        (ValueChange)="OnSearchValue($event)">
+      </mj-page-search>
+      <mj-filter-popover
+        [ActiveCount]="ActiveFilterCount"
+        [ShowClearAll]="ActiveFilterCount > 0"
+        (ClearAllRequested)="ResetFilters()">
+        <mj-filter-panel
+          [Fields]="FilterFields"
+          [Values]="FilterValues"
+          (ValuesChange)="OnFilterValuesChange($event)"
+          (Reset)="ResetFilters()">
+        </mj-filter-panel>
+      </mj-filter-popover>
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    @if (IsLoading) {
+      <div class="loading-state">
+        <mj-loading text="Loading templates..."></mj-loading>
+      </div>
+    } @else {
+      @if (SelectedPreviewCard) {
+        <div class="preview-panel">
+          <div class="preview-panel-header">
+            <div class="preview-title-group">
+              <div class="preview-icon">
+                <i class="fa-solid fa-file-lines"></i>
+              </div>
+              <div>
+                <div class="preview-name">{{ SelectedPreviewCard.Entity.Name }}</div>
+                <div class="preview-meta-line">
+                  <span>{{ SelectedPreviewCard.CategoryName }}</span>
+                  @for (ct of SelectedPreviewCard.ContentTypes; track ct) {
+                    <span class="content-type-chip">
+                      <i [class]="GetContentTypeIcon(ct)"></i> {{ ct }}
+                    </span>
+                  }
+                </div>
+              </div>
+            </div>
+            <div class="preview-header-actions">
+              <button type="button" mjButton variant="outline" size="sm" (click)="OpenTemplate(SelectedPreviewCard.Entity)">
+                <i class="fa-solid fa-pen-to-square"></i> Edit Record
+              </button>
+              <button type="button" mjButton variant="secondary" size="sm" (click)="OpenTestSendForTemplate(SelectedPreviewCard, $event)">
+                <i class="fa-solid fa-flask"></i> Send Test Email
+              </button>
+              <button type="button" mjButton variant="primary" size="sm" (click)="OnUseInNewMessage(SelectedPreviewCard.Entity.ID, $event)">
+                <i class="fa-solid fa-paper-plane"></i> Use in New Message →
+              </button>
+              <button type="button" mjButton variant="flat" size="sm" (click)="ClosePreview()">
+                <i class="fa-solid fa-xmark"></i> Close
+              </button>
+            </div>
+          </div>
+
+          <div class="preview-panel-body">
+            <div class="preview-pane">
+              <div class="preview-section-header">
+                <span>Sample Rendered Preview (Text-Safe)</span>
+                @if (SelectedPreviewCard.HasUnsubscribeToken) {
+                  <span class="compliance-badge compliance-badge--ready">
+                    <i class="fa-solid fa-circle-check"></i> Compliance tokens verified
+                  </span>
+                } @else {
+                  <span class="compliance-badge compliance-badge--warning">
+                    <i class="fa-solid fa-triangle-exclamation"></i> Missing {{ '{{UnsubscribeUrl}}' }} (Transactional only)
+                  </span>
+                }
+              </div>
+              <pre class="preview-rendered-text">{{ SelectedPreviewCard.SamplePreview }}</pre>
+            </div>
+
+            <div class="variables-pane">
+              <div class="preview-section-header">
+                <span>Extracted Merge Tokens ({{ SelectedPreviewCard.MergeVariables.length }})</span>
+              </div>
+              @if (SelectedPreviewCard.MergeVariables.length > 0) {
+                <div class="token-chip-list">
+                  @for (variable of SelectedPreviewCard.MergeVariables; track variable) {
+                    <span
+                      class="variable-chip"
+                      [class.variable-chip--compliance]="IsComplianceToken(variable)">
+                      {{ FormatMergeToken(variable) }}
+                    </span>
+                  }
+                </div>
+              } @else {
+                <div class="muted-empty">No {{ '{{merge}}' }} tokens detected in content.</div>
+              }
+
+              <div class="preview-section-header preview-section-header--spaced">
+                <span>Configured Template Params ({{ SelectedPreviewCard.Params.length }})</span>
+              </div>
+              @if (SelectedPreviewCard.Params.length > 0) {
+                <div class="params-list">
+                  @for (p of SelectedPreviewCard.Params; track p.ID) {
+                    <div class="param-row">
+                      <div class="param-name-col">
+                        <span class="param-name">{{ p.Name }}</span>
+                        @if (p.IsRequired) {
+                          <span class="param-required">Required</span>
+                        }
+                      </div>
+                      <div class="param-meta-col">
+                        <span class="param-type">{{ p.Type }}</span>
+                        @if (p.DefaultValue) {
+                          <span class="param-default">= {{ p.DefaultValue }}</span>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <div class="muted-empty">No explicit MJ: Template Params configured.</div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      <div class="templates-grid">
+        @for (card of FilteredTemplates; track card.Entity.ID) {
+          <div
+            class="template-card"
+            [class.template-card--selected]="IsPreviewCardSelected(card)"
+            (click)="OpenTemplate(card.Entity)">
+            <div class="template-card-header">
+              <div class="template-icon">
+                <i class="fa-solid fa-file-lines"></i>
+              </div>
+              <div class="template-title-area">
+                <div class="template-name">{{ card.Entity.Name }}</div>
+                <div class="template-category">{{ card.CategoryName }}</div>
+              </div>
+            </div>
+
+            @if (card.Entity.Description) {
+              <div class="template-description">
+                {{ card.Entity.Description }}
+              </div>
+            }
+
+            <div class="template-compliance-row">
+              @if (card.HasUnsubscribeToken) {
+                <span class="compliance-badge compliance-badge--ready">
+                  <i class="fa-solid fa-check"></i> Compliance tokens verified
+                </span>
+              } @else {
+                <span class="compliance-badge compliance-badge--warning">
+                  <i class="fa-solid fa-triangle-exclamation"></i> Missing {{ '{{UnsubscribeUrl}}' }} (Transactional only)
+                </span>
+              }
+            </div>
+
+            <div class="template-meta">
+              <div class="template-content-types">
+                @for (ct of card.ContentTypes; track ct) {
+                  <span class="content-type-chip">
+                    <i [class]="GetContentTypeIcon(ct)"></i> {{ ct }}
+                  </span>
+                }
+                @if (card.ContentTypes.length === 0) {
+                  <span class="content-type-chip empty">
+                    No content
+                  </span>
+                }
+              </div>
+              @if (card.LastUpdated) {
+                <div class="template-updated">
+                  Updated {{ card.LastUpdated | date:'mediumDate' }}
+                </div>
+              }
+            </div>
+
+            <div class="template-card-actions">
+              <button
+                type="button"
+                mjButton
+                variant="outline"
+                size="sm"
+                (click)="OnPreviewTemplate(card, $event)">
+                <i class="fa-solid fa-eye"></i> Preview &amp; Vars
+              </button>
+              <button
+                type="button"
+                mjButton
+                variant="primary"
+                size="sm"
+                (click)="OnUseInNewMessage(card.Entity.ID, $event)">
+                Use →
+              </button>
+            </div>
+          </div>
+        }
+        @if (FilteredTemplates.length === 0) {
+          <mj-empty-state
+            Variant="no-results"
+            Icon="fa-solid fa-file-lines"
+            Title="No templates found matching your criteria" />
+        }
+      </div>
+    }
+
+    <mj-comms-send-test-modal
+      [Provider]="ProviderToUse"
+      [Open]="ShowTestSendModal"
+      [Title]="TestSendModalTitle"
+      [InitialTemplateId]="TestSendTemplateId"
+      [InitialTemplateDataJSON]="TestSendTemplateDataJSON"
+      (Closed)="CloseTestSendModal()">
+    </mj-comms-send-test-modal>
+  </mj-page-body>
+</mj-page-layout>

@@ -1,0 +1,216 @@
+@if (Open) {
+  <div class="test-modal-backdrop" (click)="OnClose()">
+    <div class="test-modal-dialog" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" [attr.aria-label]="Title">
+      <div class="test-modal-header">
+        <div class="test-modal-title-group">
+          <i class="fa-solid fa-paper-plane"></i>
+          <div>
+            <h3>{{ Title }}</h3>
+            <p>Render, dry-run, or send a single test message to verify templates, credentials, and delivery.</p>
+          </div>
+        </div>
+        <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()" aria-label="Close test email dialog">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="test-modal-body">
+        @if (IsLoadingMetadata) {
+          <p class="test-muted-msg"><i class="fa-solid fa-spinner fa-spin"></i> Loading providers, senders, and templates…</p>
+        } @else {
+          <div class="test-grid-2">
+            <label class="test-field">
+              <span>To Address *</span>
+              <input class="test-input" type="email" [(ngModel)]="ToAddress" placeholder="you@example.com" />
+            </label>
+            <label class="test-field">
+              <span>From Address *</span>
+              <input class="test-input" type="email" [(ngModel)]="FromAddress" placeholder="noreply@yourdomain.com" />
+            </label>
+          </div>
+
+          <div class="test-grid-2">
+            <label class="test-field">
+              <span>Sender (optional)</span>
+              <select class="test-select" [(ngModel)]="SelectedSenderId" (ngModelChange)="OnSenderChange()">
+                <option value="">(None — Direct Provider)</option>
+                @for (s of Senders; track s.ID) {
+                  <option [value]="s.ID">{{ s.Name }}{{ s.FromEmail ? ' (' + s.FromEmail + ')' : '' }}</option>
+                }
+              </select>
+            </label>
+            <label class="test-field">
+              <span>Provider *</span>
+              <select class="test-select" [(ngModel)]="SelectedProviderId" (ngModelChange)="OnProviderChange()">
+                <option value="">Select a provider…</option>
+                @for (p of Providers; track p.ID) {
+                  <option [value]="p.ID">{{ p.Name }}</option>
+                }
+              </select>
+            </label>
+          </div>
+
+          <div class="test-grid-3">
+            <label class="test-field">
+              <span>Message Type</span>
+              <select class="test-select" [(ngModel)]="SelectedMessageTypeId">
+                @for (mt of FilteredMessageTypes; track mt.ID) {
+                  <option [value]="mt.ID">{{ mt.Name }}</option>
+                }
+              </select>
+            </label>
+            <label class="test-field">
+              <span>Credential (optional)</span>
+              <select class="test-select" [(ngModel)]="SelectedCredentialId">
+                <option value="">(Default / Environment)</option>
+                @for (c of Credentials; track c.ID) {
+                  <option [value]="c.ID">{{ c.Name }}{{ c.IsActive ? '' : ' (Inactive)' }}</option>
+                }
+              </select>
+            </label>
+            <label class="test-field">
+              <span>Message Class</span>
+              <select class="test-select" [(ngModel)]="MessageClass">
+                @for (cls of MessageClassOptions; track cls) {
+                  <option [value]="cls">{{ cls }}</option>
+                }
+              </select>
+            </label>
+          </div>
+
+          <div class="test-mode-row">
+            <div class="test-segmented" role="group" aria-label="Message content mode">
+              <button
+                type="button"
+                class="test-seg-btn"
+                [class.active]="ContentMode === 'custom'"
+                (click)="ContentMode = 'custom'"
+              >
+                <i class="fa-solid fa-pen"></i> Custom Message
+              </button>
+              <button
+                type="button"
+                class="test-seg-btn"
+                [class.active]="ContentMode === 'template'"
+                (click)="ContentMode = 'template'"
+              >
+                <i class="fa-solid fa-file-lines"></i> MJ Template
+              </button>
+            </div>
+            <label class="test-checkbox">
+              <input type="checkbox" [(ngModel)]="CheckComplianceGate" />
+              <span>Enforce compliance gate</span>
+            </label>
+          </div>
+
+          @if (ContentMode === 'template') {
+            <div class="test-grid-2">
+              <label class="test-field">
+                <span>Template *</span>
+                <select class="test-select" [(ngModel)]="SelectedTemplateId">
+                  <option value="">Select a template…</option>
+                  @for (tpl of Templates; track tpl.ID) {
+                    <option [value]="tpl.ID">{{ tpl.Name }}{{ tpl.Category ? ' · ' + tpl.Category : '' }}</option>
+                  }
+                </select>
+              </label>
+              <label class="test-field">
+                <span>Subject Override (optional)</span>
+                <input class="test-input" type="text" [(ngModel)]="Subject" placeholder="Uses template name if blank" />
+              </label>
+            </div>
+            <label class="test-field">
+              <span>Sample Merge Data (JSON)</span>
+              <textarea
+                class="test-textarea"
+                rows="3"
+                [(ngModel)]="TemplateDataJSON"
+                placeholder='{"FirstName": "Alex", "CompanyName": "Acme Corp"}'
+              ></textarea>
+            </label>
+          } @else {
+            <label class="test-field">
+              <span>Subject *</span>
+              <input class="test-input" type="text" [(ngModel)]="Subject" placeholder="Test Email from MemberJunction" />
+            </label>
+            <div class="test-grid-2">
+              <label class="test-field">
+                <span>Plain-Text Body</span>
+                <textarea
+                  class="test-textarea"
+                  rows="5"
+                  [(ngModel)]="Body"
+                  placeholder="Hello from MemberJunction Communications!"
+                ></textarea>
+              </label>
+              <label class="test-field">
+                <span>HTML Body (optional)</span>
+                <textarea
+                  class="test-textarea"
+                  rows="5"
+                  [(ngModel)]="HTMLBody"
+                  placeholder="<p>Hello from <strong>MemberJunction</strong>!</p>"
+                ></textarea>
+              </label>
+            </div>
+          }
+
+          @if (ErrorMessage) {
+            <div class="test-alert test-alert--error">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <span>{{ ErrorMessage }}</span>
+            </div>
+          }
+
+          @if (LastResult) {
+            <mj-comms-test-result-preview
+              [Result]="LastResult"
+              [FallbackToAddress]="ToAddress"
+              (OpenLogRequested)="OpenCommunicationLog($event)">
+            </mj-comms-test-result-preview>
+          }
+        }
+      </div>
+
+      <div class="test-modal-footer">
+        <div class="test-footer-left">
+          <button
+            type="button"
+            mjButton
+            variant="outline"
+            size="sm"
+            [disabled]="!CanExecute || IsBusy"
+            (click)="Execute('Preview')"
+          >
+            <i class="fa-solid fa-eye"></i> {{ BusyMode === 'Preview' ? 'Rendering…' : 'Preview Rendered' }}
+          </button>
+          <button
+            type="button"
+            mjButton
+            variant="secondary"
+            size="sm"
+            [disabled]="!CanExecute || IsBusy"
+            (click)="Execute('DryRun')"
+          >
+            <i class="fa-solid fa-flask"></i> {{ BusyMode === 'DryRun' ? 'Simulating…' : 'Run Dry-Run' }}
+          </button>
+        </div>
+        <div class="test-footer-right">
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            size="sm"
+            [disabled]="!CanExecute || IsBusy"
+            (click)="Execute('Send')"
+          >
+            <i class="fa-solid fa-paper-plane"></i> {{ BusyMode === 'Send' ? 'Sending…' : 'Send Test Email' }}
+          </button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
