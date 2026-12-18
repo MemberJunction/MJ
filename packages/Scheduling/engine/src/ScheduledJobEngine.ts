@@ -76,6 +76,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
     private pollingTimer?: NodeJS.Timeout;
     private isPolling: boolean = false;
+    private pollInFlight: boolean = false;
+    private pollPending: boolean = false;
 
     /** The running poll callback, kept so a due-time change can re-arm the timer for it (#6217). */
     private pollTick?: () => Promise<void>;
@@ -428,6 +430,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         this.isPolling = true;
         this.acceptingDispatches = true;
         this.hasInitialized = true;
+        this.pollInFlight = false;
+        this.pollPending = false;
 
         const poll = async () => {
             // Re-arm IMMEDIATELY — load-bearing invariant. The next poll fires
@@ -444,44 +448,59 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 this.pollingTimer = setTimeout(poll, interval);
             }
 
-            // Bind the scheduler's explicit system user into RLSSessionContext for the full
-            // tick (reconcile, work gates, lease SQL, and job driver execution) so every
-            // database statement inside scheduled jobs carries an explicit RLS stamp.
-            await RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
-                // Reconcile before dispatching (#4822): the timer wakes exactly at a job's due time, so a job
-                // paused, removed or moved without a cache event must be reloaded before the due check reads it.
-                try {
-                    await this.ReconcileJobsIfDue(contextUser);
-                } catch (error) {
-                    this.logError('Error during scheduled job reconcile', error);
-                }
+            // Coalesce overlapping timer callbacks so two poll bodies never interleave
+            // ReconcileJobsIfDue or DispatchScheduledJobs.
+            if (this.pollInFlight) {
+                this.pollPending = true;
+                return;
+            }
 
-                // Re-read gate state that has gone stale (cheap when it has not), before due checks use it.
-                await this.prepareWorkGates(contextUser);
+            this.pollInFlight = true;
+            try {
+                do {
+                    this.pollPending = false;
+                    // Bind the scheduler's explicit system user into RLSSessionContext for the full
+                    // tick (reconcile, work gates, lease SQL, and job driver execution) so every
+                    // database statement inside scheduled jobs carries an explicit RLS stamp.
+                    await RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
+                        // Reconcile before dispatching (#4822): the timer wakes exactly at a job's due time, so a job
+                        // paused, removed or moved without a cache event must be reloaded before the due check reads it.
+                        try {
+                            await this.ReconcileJobsIfDue(contextUser);
+                        } catch (error) {
+                            this.logError('Error during scheduled job reconcile', error);
+                        }
 
-                try {
-                    const result = await this.DispatchScheduledJobs(contextUser);
-                    if (result.swept > 0 || result.dispatched > 0 || result.lockedOut > 0 || result.skippedAtCapacity > 0) {
-                        // Per-tick dispatch bookkeeping — verbose-only. The actual job runs are shown by the
-                        // always-on ▶️ Starting / ✅ Completed lines; this batch summary is just internal detail.
-                        LogStatusEx({
-                            message:
-                                `📅 Scheduled Jobs: swept=${result.swept}, dispatched=${result.dispatched}, ` +
-                                `lockedOut=${result.lockedOut}, skippedAtCapacity=${result.skippedAtCapacity}, ` +
-                                `inflight=${this.inflightJobPromises.size}/${this.MaxConcurrentJobs}`,
-                            verboseOnly: true,
-                        });
-                    }
-                } catch (error) {
-                    this.logError('Error during DispatchScheduledJobs', error);
-                    // No fallback timer needed — re-arm at top of function already
-                    // scheduled the next poll before any await could fire.
-                }
+                        // Re-read gate state that has gone stale (cheap when it has not), before due checks use it.
+                        await this.prepareWorkGates(contextUser);
 
-                // The timer armed at the top used the interval from before this tick's dispatch. Now that
-                // the tick has moved NextRunAt values on, arm it for the next due time instead (#6217).
-                this.rearmPollingTimer();
-            });
+                        try {
+                            const result = await this.DispatchScheduledJobs(contextUser);
+                            if (result.swept > 0 || result.dispatched > 0 || result.lockedOut > 0 || result.skippedAtCapacity > 0) {
+                                // Per-tick dispatch bookkeeping — verbose-only. The actual job runs are shown by the
+                                // always-on ▶️ Starting / ✅ Completed lines; this batch summary is just internal detail.
+                                LogStatusEx({
+                                    message:
+                                        `📅 Scheduled Jobs: swept=${result.swept}, dispatched=${result.dispatched}, ` +
+                                        `lockedOut=${result.lockedOut}, skippedAtCapacity=${result.skippedAtCapacity}, ` +
+                                        `inflight=${this.inflightJobPromises.size}/${this.MaxConcurrentJobs}`,
+                                    verboseOnly: true,
+                                });
+                            }
+                        } catch (error) {
+                            this.logError('Error during DispatchScheduledJobs', error);
+                            // No fallback timer needed — re-arm at top of function already
+                            // scheduled the next poll before any await could fire.
+                        }
+
+                        // The timer armed at the top used the interval from before this tick's dispatch. Now that
+                        // the tick has moved NextRunAt values on, arm it for the next due time instead (#6217).
+                        this.rearmPollingTimer();
+                    });
+                } while (this.pollPending && this.isPolling);
+            } finally {
+                this.pollInFlight = false;
+            }
         };
         this.pollTick = poll;
 
@@ -573,6 +592,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // Order matters: block new dispatches BEFORE snapshotting inflight.
         this.acceptingDispatches = false;
         this.isPolling = false;
+        this.pollPending = false;
 
         if (this.pollingTimer) {
             clearTimeout(this.pollingTimer);
@@ -959,7 +979,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 }
                 console.log(`    ✓ Job is due, attempting to acquire lock...`);
                 try {
-                    const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+                    const dueBefore = new Date(evalTime.getTime() + SchedulingEngine.DUE_TOLERANCE_MS);
+                    const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes, dueBefore);
                     if (!lockResult.acquired) {
                         if (job.ConcurrencyMode === 'Queue') {
                             this.log(`Job ${job.Name} is locked, queueing (ConcurrencyMode=Queue)`);
@@ -970,13 +991,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                         } else {
                             // Concurrent mode: proceed without lock
                             console.log(`    ↪ Concurrent mode, proceeding without lock`);
-                            const run = await this.executeJobWithLock(job, null, contextUser);
+                            const run = await this.executeJobWithLock(job, null, contextUser, true);
                             if (run) runs.push(run);
                         }
                     } else if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
                         console.log(`    ⊘ Last run died with its process; counted as failed, not re-run`);
                     } else {
-                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
+                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, true);
                         if (run) runs.push(run);
                     }
                 } catch (error) {
@@ -1021,7 +1042,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             throw new Error(`Scheduled job ${jobId} not found or not active`);
         }
 
-        const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+        const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes, null);
         if (!lockResult.acquired) {
             throw new Error(`Could not acquire lock for job ${jobId} — held by another holder`);
         }
@@ -1031,7 +1052,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (job.ConcurrencyMode !== 'Concurrent') {
             await this.closeRunsOfDeadHolder(job, contextUser);
         }
-        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
+        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, false);
         if (!run) {
             throw new Error(`Job execution returned null for ${jobId}`);
         }
@@ -1119,7 +1140,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 continue;
             }
 
-            const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+            const dueBefore = new Date(evalTime.getTime() + SchedulingEngine.DUE_TOLERANCE_MS);
+            const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes, dueBefore);
             if (!lockResult.acquired) {
                 if (job.ConcurrencyMode === 'Queue') {
                     await this.createQueuedJobRun(job, contextUser);
@@ -1136,7 +1158,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             // (e.g. ClassFactory.CreateInstance failing on a missing DriverClass)
             // would otherwise fire .finally before .set runs and orphan the entry.
             const execution: DispatchedExecution = { OutcomeRecorded: false };
-            const promise = this.executeJobWithLock(job, lockResult.token!, contextUser, execution);
+            const promise = this.executeJobWithLock(job, lockResult.token!, contextUser, true, execution);
             this.inflightJobPromises.set(job.ID, promise);
             this.dispatchedExecutions.set(promise, execution);
 
@@ -1250,6 +1272,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param lockToken - The token returned by tryAcquireLock, or null for
      *                    Concurrent mode where no lock was acquired.
      * @param contextUser - User context for execution.
+     * @param isScheduledRun - True for scheduled dispatches (`DispatchScheduledJobs`,
+     *                         `ExecuteScheduledJobs`); false for manual on-demand runs
+     *                         (`ExecuteScheduledJob`).
      * @param execution - Present when DispatchScheduledJobs started this run; shared
      *                    with the lease sweep so the run's outcome is recorded once.
      * @returns The created run record (Completed or Failed), or null if a
@@ -1260,6 +1285,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         lockToken: string | null,
         contextUser: UserInfo,
+        isScheduledRun: boolean,
         execution?: DispatchedExecution
     ): Promise<MJScheduledJobRunEntity | null> {
         let run: MJScheduledJobRunEntity | null = null;
@@ -1322,8 +1348,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 // the run record save failed (best-effort persistence).
             }
 
-            // Update job statistics
-            await this.recordRunOutcome(job, result.Success, run.ID, execution);
+            // Update job statistics and re-arm the poll timer for the advanced NextRunAt
+            await this.recordRunOutcome(job, result.Success, run.ID, execution, isScheduledRun);
+            this.UpdatePollingInterval();
+            this.rearmPollingTimer();
 
             // Send notifications if configured
             await this.sendNotificationsIfNeeded(job, context, result, plugin);
@@ -1350,7 +1378,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     );
                     // Continue — stats update + release still need to happen.
                 }
-                await this.recordRunOutcome(job, false, run.ID, execution);
+                await this.recordRunOutcome(job, false, run.ID, execution, isScheduledRun);
+                this.UpdatePollingInterval();
+                this.rearmPollingTimer();
             }
             this.logError(`Job failed: ${job.Name}`, error);
             return run;
@@ -1404,7 +1434,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         success: boolean,
         runId: string,
-        execution?: DispatchedExecution
+        execution?: DispatchedExecution,
+        isScheduledRun: boolean = true
     ): Promise<void> {
         if (execution) {
             if (execution.OutcomeRecorded) {
@@ -1413,7 +1444,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             }
             execution.OutcomeRecorded = true;
         }
-        await this.updateJobStatistics(job, success, runId);
+        await this.updateJobStatistics(job, success, runId, isScheduledRun);
     }
 
     /**
@@ -1424,14 +1455,21 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     private async updateJobStatistics(
         job: MJScheduledJobEntity,
         success: boolean,
-        _runId: string
+        _runId: string,
+        isScheduledRun: boolean = true
     ): Promise<void> {
         const now = new Date();
         // Where the NEXT occurrence is measured from depends on the job's missed-run policy.
         // 'RunAll' measures from the occurrence just consumed, so a backlog is walked one step per
-        // tick; everything else measures from now, which collapses a backlog into the single
-        // catch-up run the engine has always performed.
-        const advanceFrom = job.MissedRunPolicy === 'RunAll' && job.NextRunAt ? job.NextRunAt : undefined;
+        // tick; scheduled runs for other policies advance from max(now, job.NextRunAt) so early
+        // dispatch within DUE_TOLERANCE_MS advances past the slot just consumed; manual runs
+        // (ExecuteScheduledJob) measure from now so an early on-demand run does not skip the next
+        // scheduled slot.
+        const advanceFrom = job.MissedRunPolicy === 'RunAll' && job.NextRunAt
+            ? job.NextRunAt
+            : isScheduledRun && job.NextRunAt
+                ? new Date(Math.max(now.getTime(), ToEpochMs(job.NextRunAt)))
+                : undefined;
         const nextRun = CronExpressionHelper.GetNextRunTime(job.CronExpression, job.Timezone, advanceFrom);
 
         // Persist first, then mirror in memory: if the sproc throws, memory must still match the
@@ -1725,13 +1763,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
-     * Try to acquire a lock for job execution
-     * @private
-     */
-    /**
      * Atomically acquire a lock on a job via spAcquireScheduledJobLock.
-     * The sproc's WHERE clause handles both the free-lock and stale-lease cases
-     * in a single statement — no TOCTOU window between check and write.
+     * The sproc's WHERE clause handles free/stale lock checks and the optional
+     * due-time compare-and-swap guard in a single atomic statement.
      *
      * Operates only on lock columns; never mutates the shared entity in
      * this.ScheduledJobs. Caller passes jobId (string), not the entity object.
@@ -1739,12 +1773,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param maxRuntimeMinutes - Optional per-job lease override (GH #2749). When
      *        set and positive, the initial lease is max(default, override) — so
      *        it only ever EXTENDS the acquire-time lease, never shrinks it.
+     * @param dueBefore - Optional upper bound on DB NextRunAt; scheduled dispatches pass
+     *        evalTime + DUE_TOLERANCE_MS, while manual runs and lock cleanup pass null.
      * @returns { acquired: true, token } on success; { acquired: false } otherwise.
      * @private
      */
     private async tryAcquireLock(
         jobId: string,
-        maxRuntimeMinutes?: number | null
+        maxRuntimeMinutes?: number | null,
+        dueBefore: Date | null = null
     ): Promise<{ acquired: boolean; token?: string }> {
         // uuidv4 (cryptographic) — Math.random()-based GUIDs would risk collision
         // between concurrent engine instances and break the lost-mutex protection
@@ -1769,8 +1806,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // the canonical SQL Server example.
         const rows = await provider.ExecuteSQL<{ Acquired: number }>(
             this.buildLockSprocCall(provider, 'spAcquireScheduledJobLock',
-                ['JobID', 'Token', 'Instance', 'ExpectedCompletionAt']),
-            [jobId, token, instance, expectedCompletion],
+                ['JobID', 'Token', 'Instance', 'ExpectedCompletionAt', 'DueBefore']),
+            [jobId, token, instance, expectedCompletion, dueBefore],
             { isMutation: true, description: 'spAcquireScheduledJobLock' },
             this.Base.ContextUser
         );
