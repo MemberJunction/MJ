@@ -63,7 +63,7 @@
     "@memberjunction/video-studio-core": "6.3.0-edge.6",
     "@memberjunction/viewing-core": "6.3.0-edge.6",
     "docx": "^9.5.1",
-    "dompurify": "^3.3.0",
+    "dompurify": "^3.5.0",
     "html-to-image": "^1.11.11",
     "lib0": "^0.2.99",
     "mammoth": "^1.8.0",

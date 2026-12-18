@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@memberjunction/ng-ui-components": "6.3.0-edge.6",
-    "dompurify": "^3.3.0",
+    "dompurify": "^3.5.0",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,
