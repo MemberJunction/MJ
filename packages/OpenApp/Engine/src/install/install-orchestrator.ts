@@ -544,6 +544,8 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
       MutatedEntityNames: Array.from(installMutatedEntities),
+      Status: finalStatus,
+      ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1585,6 +1587,8 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
       MutatedEntityNames: Array.from(upgradeMutatedEntities),
+      Status: upgradeFinalStatus,
+      ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1825,9 +1829,9 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
 
       // Teardown — retire the rows this app's seed migrations wrote into the SHARED core schema
       // (Integration/IO/IOF/Action rows in __mj); dropping the app's own schema cannot reach them.
-      // Data removal, so gated on !KeepData. No-op unless the manifest declares migrations.teardownDirectory.
+      // Data removal, so gated on !KeepData and only run when metadata teardown succeeded.
       let teardownResult: InternalResult = { Success: true };
-      if (!options.KeepData) {
+      if (!options.KeepData && metadataResult.Success && !shareCheckError) {
         teardownResult = await HandleTeardown(manifest, context, appSource);
         if (!teardownResult.Success) {
           Callbacks?.OnError?.('Metadata', `Teardown failed: ${teardownResult.ErrorMessage}`);
@@ -1835,9 +1839,9 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       }
 
       let schemaDropError: string | undefined;
-      if (!options.KeepData && existingApp.SchemaName && !schemaShared) {
-        // A refusal names the operator's way out (see `BuildSchemaDropRefusalMessage`) instead of
-        // being a wall — or, for the overridable case, is not a dead end at all.
+      if (!options.KeepData && existingApp.SchemaName && !schemaShared && metadataResult.Success && teardownResult.Success) {
+        // Only drop the schema after entity metadata and seed teardown succeed so a failure
+        // never leaves orphan Entity rows pointing at dropped tables.
         const dropResult = await DropSchemaAndReport(existingApp.SchemaName, existingApp.Name, 'Schema', {
           allowDoubleUnderscore: options.AllowDoubleUnderscoreSchema === true,
           CoreSchema: context.MJCoreSchema,

@@ -1,5 +1,109 @@
 # @memberjunction/conversations-runtime
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 849fbd7: Fixes chat rendering, mention autocomplete/pills, and scroll stability for permission-constrained and scoped-agent conversation hosts:
+  - Guards `AIEngineBase` reads (`ReadableAgents`, `AgentConfigurations`, `AgentSupportsAttachments`, `GetAgentAttachmentLimits`) in `conversation-chat-area`, `conversation-list`, `message-item`, `tasks-full-view`, and `agent-handoff-map` so permission-constrained users (such as invited space participants without full AI Agent catalog read access) can view and use chat without `PermissionConstrainedError` crashes.
+  - Fixes `MentionAutocomplete`, `mention-editor`, and `mention-dropdown` when an agent scope is restricted (`HasMyAgentsInScope` evaluates the full scope, auto-resets stale `my-agents` filter, and `skillsForTarget` includes restricted-scope agents).
+  - Hardens `message-item` `@mention` chip rendering (case-insensitive `UUIDsEqual` preset comparison, raw preset label fallback for permission-constrained/restricted agents, safe `logoURL` scheme validation) and `message-list` host layout (`:host { display: block }`), view-ref lifecycle guards, and bottom-scroll tracking without yanking scrolled-up readers or jump targets.
+
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/ai-agent-client@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [706e28f]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [0d6674c]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ai-agent-client@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

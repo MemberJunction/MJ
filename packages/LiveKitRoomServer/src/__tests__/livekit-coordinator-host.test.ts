@@ -68,7 +68,10 @@ describe('LiveKitAgentRoomCoordinator host options (a host that owns the call)',
     };
     await coordinator.StartAgentRoomSession({ AgentSessionID: 's', RoomName: 'host-room-1', Host: host });
     expect(factoryCalls[0].HostTools).toEqual(expect.arrayContaining(host.HostTools!));
-    expect(factoryCalls[0]).toMatchObject({ HostFraming: 'You are on a phone call.', ConversationID: 'conv-1' });
+    expect(factoryCalls[0]).toMatchObject({ ConversationID: 'conv-1' });
+    // The host's framing comes first; model-native mode (the default) appends the room-awareness framing after it.
+    expect(factoryCalls[0].HostFraming?.startsWith('You are on a phone call.')).toBe(true);
+    expect(factoryCalls[0].HostFraming).toContain('## Room awareness');
     expect(factoryCalls[0].PriorTranscript).toBeUndefined();
   });
 
@@ -122,12 +125,12 @@ describe('LiveKitAgentRoomCoordinator host options (a host that owns the call)',
     expect(await coordinator.StopAllAgentsInRoom('host-room-5')).toBe(0);
   });
 
-  it('behaves exactly as before for a plain Meet room (no host options)', async () => {
+  it('gives a plain Meet room (no host options) no turn tools, only the model-native room-awareness framing', async () => {
     const { ops, startCalls } = makeBridgeOps();
     coordinator.SetBridgeOps(ops);
     await coordinator.StartAgentRoomSession({ AgentSessionID: 's', RoomName: 'plain-room-1', AgentName: 'Sage' });
-    expect(factoryCalls[0].HostTools?.map((t) => t.Name)).toEqual(['i_am_addressed', 'yield_turn']);
-    expect(factoryCalls[0].HostFraming).toBeUndefined();
+    expect(factoryCalls[0].HostTools).toBeUndefined();
+    expect(factoryCalls[0].HostFraming).toContain('You are Sage.');
     expect(startCalls[0].TranscriptSink).toBeUndefined();
     expect(startCalls[0].RecoverRealtimeSession).toBeUndefined();
     expect(startCalls[0].JoinMethod).toBe('OnDemand');

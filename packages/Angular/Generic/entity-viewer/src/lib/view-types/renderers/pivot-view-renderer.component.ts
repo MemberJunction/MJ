@@ -399,7 +399,8 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
                     (CloseAllRequested)="ClearDrilldown(true)"
                     (OpenAsGridFilterRequested)="OnOpenDrilldownTabAsGridFilter($event)"
                     (RowClicked)="OnDrilldownRowClick($event)"
-                    (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)">
+                    (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)"
+                    (OpenRelatedRecordRequested)="OpenRelatedRecordRequested.emit($event)">
                   </mj-drilldown-tabs-pane>
                 </div>
               </mj-split-pane>
@@ -888,6 +889,8 @@ export class PivotViewRendererComponent
   @Output() configChanged = new EventEmitter<PivotViewConfig>();
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
+  /** NAVIGATION: a drill-down grid foreign-key click asks the outer app to open the related record. */
+  @Output() OpenRelatedRecordRequested: NonNullable<IViewRenderer['OpenRelatedRecordRequested']> = new EventEmitter();
 
   /** Latest computed cross-tabulation table from {@link PivotAggregatorEngine}. */
   public Projection: PivotTableProjection = {

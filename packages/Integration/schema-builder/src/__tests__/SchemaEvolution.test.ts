@@ -42,6 +42,7 @@ function MakeExistingTable(columns: Array<{ Name: string; SqlType: string; IsNul
     // EnsureStandardColumns is a no-op for these source-diff tests; tests for the backfill behavior
     // pass an existing table that omits them on purpose.
     const standard = [
+        { Name: '__mj_integration_InstanceCode', SqlType: 'NVARCHAR(50)', IsNullable: true },
         { Name: '__mj_integration_SyncStatus', SqlType: 'NVARCHAR(50)', IsNullable: false },
         { Name: '__mj_integration_LastSyncedAt', SqlType: 'DATETIMEOFFSET', IsNullable: true },
         { Name: '__mj_integration_LastSyncedSnapshot', SqlType: 'NVARCHAR(MAX)', IsNullable: true },
@@ -440,6 +441,30 @@ describe('SchemaEvolution', () => {
             expect(pgSql).not.toContain('sys.indexes');
             expect(pgSql).toContain('DROP INDEX IF EXISTS "protech"."IX_protech_pa_chapter_PK"');
             expect(pgSql).toContain('DROP INDEX IF EXISTS "protech"."IDX_AUTO_MJ_SOFTPK_pa_chapter"');
+        });
+
+        it('does not treat reordered __mj_integration_InstanceCode composite PK as a re-key', () => {
+            const target: TargetTableConfig = {
+                ...MakeTargetConfig([
+                    { SourceFieldName: 'pa_chapterid', TargetColumnName: 'pa_chapterid', TargetSqlType: 'NVARCHAR(450)', IsNullable: false, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['pa_chapterid', '__mj_integration_InstanceCode'],
+            };
+            const existing: ExistingTableInfo = {
+                ...MakeExistingTable([
+                    { Name: 'pa_chapterid', SqlType: 'NVARCHAR(450)', IsNullable: false },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['__mj_integration_InstanceCode', 'pa_chapterid'],
+                Indexes: ['IX_protech_pa_chapter_PK'],
+            };
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(diff.DroppedIndexes).toBeUndefined();
+            expect(diff.AddedIndexes).toEqual([]);
         });
     });
 

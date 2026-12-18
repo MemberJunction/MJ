@@ -6,13 +6,15 @@ import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
+  type StartMeetingResult,
 } from '@memberjunction/graphql-dataprovider';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 
 @Component({
   selector: 'mj-meeting-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MJButtonDirective],
   template: `
     <div class="mj-mtg-list-view">
       <!-- Toolbar -->
@@ -59,12 +61,26 @@ import {
           </button>
         </div>
 
-        <button
-          type="button"
-          class="mj-btn mj-btn--primary"
-          (click)="OnSchedule()">
-          <i class="fa-solid fa-plus"></i> Schedule Meeting
-        </button>
+        <div class="mj-mtg-list-view__cta">
+          <button
+            mjButton
+            type="button"
+            Variant="success"
+            data-testid="meet-now-btn"
+            [disabled]="CreatingInstant"
+            (click)="OnMeetNow()">
+            <i class="fa-solid" [class.fa-video]="!CreatingInstant" [class.fa-spinner]="CreatingInstant" [class.fa-spin]="CreatingInstant"></i>
+            {{ CreatingInstant ? 'Starting...' : 'Meet Now' }}
+          </button>
+          <button
+            mjButton
+            type="button"
+            Variant="primary"
+            data-testid="schedule-meeting-btn"
+            (click)="OnSchedule()">
+            <i class="fa-solid fa-plus"></i> Schedule Meeting
+          </button>
+        </div>
       </div>
 
       <!-- State Views -->
@@ -77,7 +93,7 @@ import {
         <div class="mj-mtg-status mj-mtg-status--error">
           <i class="fa-solid fa-triangle-exclamation"></i>
           <span>{{ ErrorMessage }}</span>
-          <button type="button" class="mj-btn mj-btn--secondary" (click)="LoadMeetings()">Retry</button>
+          <button mjButton type="button" Variant="outline" (click)="LoadMeetings()">Retry</button>
         </div>
       } @else if (FilteredMeetings.length === 0) {
         <div class="mj-mtg-empty">
@@ -86,7 +102,7 @@ import {
           <p class="mj-mtg-empty__subtitle">
             {{ SearchQuery ? 'Try adjusting your search query or filter.' : 'You have no meetings scheduled.' }}
           </p>
-          <button type="button" class="mj-btn mj-btn--primary" (click)="OnSchedule()">
+          <button mjButton type="button" Variant="primary" (click)="OnSchedule()">
             <i class="fa-solid fa-plus"></i> Schedule your first meeting
           </button>
         </div>
@@ -144,21 +160,27 @@ import {
               <div class="mj-mtg-card__actions">
                 @if (m.Status === 'Live') {
                   <button
+                    mjButton
                     type="button"
-                    class="mj-btn mj-btn--primary mj-btn--success"
+                    Variant="success"
+                    Size="sm"
                     (click)="OnJoin(m)">
                     <i class="fa-solid fa-video"></i> Join Call
                   </button>
                 } @else if (m.Status === 'Scheduled') {
                   <button
+                    mjButton
                     type="button"
-                    class="mj-btn mj-btn--primary"
+                    Variant="primary"
+                    Size="sm"
                     (click)="OnJoin(m)">
                     <i class="fa-solid fa-arrow-right-to-bracket"></i> Enter Lobby
                   </button>
                   <button
+                    mjButton
                     type="button"
-                    class="mj-btn mj-btn--secondary"
+                    Variant="outline"
+                    Size="sm"
                     title="Edit Meeting"
                     (click)="OnEdit(m)">
                     <i class="fa-solid fa-pen"></i> Edit
@@ -167,8 +189,10 @@ import {
 
                 @if (m.Status === 'Live' || m.Status === 'Scheduled') {
                   <button
+                    mjButton
                     type="button"
-                    class="mj-btn mj-btn--danger-text"
+                    Variant="danger"
+                    Size="sm"
                     title="Cancel Meeting"
                     (click)="OnCancelMeeting(m)">
                     <i class="fa-solid fa-ban"></i> Cancel
@@ -206,21 +230,26 @@ import {
         left: 12px;
         top: 50%;
         transform: translateY(-50%);
-        color: var(--mj-text-secondary, #94a3b8);
+        color: var(--mj-text-secondary);
         font-size: 0.875rem;
       }
       .mj-mtg-list-view__search-input {
         width: 100%;
         padding: 9px 12px 9px 34px;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
+        border: 1px solid var(--mj-border-default);
         border-radius: 8px;
         font-size: 0.875rem;
         box-sizing: border-box;
       }
+      .mj-mtg-list-view__cta {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-2, 8px);
+      }
       .mj-mtg-list-view__filters {
         display: flex;
         gap: 4px;
-        background: var(--mj-bg-surface-card, #f1f5f9);
+        background: var(--mj-bg-surface-card);
         padding: 4px;
         border-radius: 8px;
       }
@@ -232,24 +261,24 @@ import {
         font-weight: 500;
         cursor: pointer;
         border-radius: 6px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         display: inline-flex;
         align-items: center;
         gap: 6px;
       }
       .mj-mtg-filter-btn--active {
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #0f172a);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
         font-weight: 600;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+        box-shadow: var(--mj-shadow-sm);
       }
       .mj-mtg-dot-live {
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: var(--mj-status-success, #16a34a);
+        background: var(--mj-status-success);
         display: inline-block;
-        box-shadow: 0 0 0 2px var(--mj-status-success-subtle, rgba(22, 163, 74, 0.2));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-status-success) 20%, transparent);
         animation: pulse 2s infinite;
       }
       @keyframes pulse {
@@ -263,8 +292,8 @@ import {
         gap: var(--mj-space-4, 16px);
       }
       .mj-mtg-card {
-        background: var(--mj-bg-surface, #ffffff);
-        border: 1px solid var(--mj-border-default, #e2e8f0);
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
         border-radius: 12px;
         padding: var(--mj-space-5, 20px);
         display: flex;
@@ -272,12 +301,12 @@ import {
         transition: border-color 0.2s, box-shadow 0.2s;
       }
       .mj-mtg-card:hover {
-        border-color: var(--mj-brand-primary, #0076b6);
-        box-shadow: var(--mj-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.05));
+        border-color: var(--mj-brand-primary);
+        box-shadow: var(--mj-shadow-md);
       }
       .mj-mtg-card--live {
-        border-color: var(--mj-status-success, #22c55e);
-        background: var(--mj-status-success-subtle, #f0fdf4);
+        border-color: var(--mj-status-success-border);
+        background: var(--mj-status-success-bg);
       }
       .mj-mtg-card__header {
         display: flex;
@@ -296,24 +325,24 @@ import {
         text-transform: uppercase;
       }
       .mj-mtg-pill--live {
-        background: var(--mj-status-success-subtle, #dcfce7);
-        color: var(--mj-status-success, #15803d);
+        background: var(--mj-status-success-bg);
+        color: var(--mj-status-success-text);
       }
       .mj-mtg-pill--scheduled {
-        background: var(--mj-status-info-subtle, #e0f2fe);
-        color: var(--mj-status-info, #0369a1);
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
       }
       .mj-mtg-pill--ended {
-        background: var(--mj-bg-surface-card, #f1f5f9);
-        color: var(--mj-text-secondary, #64748b);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-secondary);
       }
       .mj-mtg-pill--cancelled {
-        background: var(--mj-status-error-subtle, #fee2e2);
-        color: var(--mj-status-error, #b91c1c);
+        background: var(--mj-status-error-bg);
+        color: var(--mj-status-error-text);
       }
       .mj-mtg-badge-rec {
         font-size: 0.6875rem;
-        color: var(--mj-status-error, #ef4444);
+        color: var(--mj-status-error);
         display: flex;
         align-items: center;
         gap: 4px;
@@ -323,12 +352,12 @@ import {
         margin: 0 0 var(--mj-space-2, 8px) 0;
         font-size: 1.125rem;
         font-weight: 600;
-        color: var(--mj-text-primary, #0f172a);
+        color: var(--mj-text-primary);
       }
       .mj-mtg-card__desc {
         margin: 0 0 var(--mj-space-4, 16px) 0;
         font-size: 0.8125rem;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         display: -webkit-box;
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
@@ -340,9 +369,9 @@ import {
         flex-direction: column;
         gap: 6px;
         font-size: 0.8125rem;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         padding-top: var(--mj-space-3, 12px);
-        border-top: 1px solid var(--mj-border-default, #f1f5f9);
+        border-top: 1px solid var(--mj-border-default);
       }
       .mj-mtg-card__meta-item {
         display: flex;
@@ -350,42 +379,13 @@ import {
         gap: 8px;
       }
       .mj-mtg-card__dialin {
-        color: var(--mj-brand-primary, #0076b6);
+        color: var(--mj-brand-primary);
       }
       .mj-mtg-card__actions {
         display: flex;
         align-items: center;
         gap: 8px;
         margin-top: var(--mj-space-4, 16px);
-      }
-      .mj-btn {
-        padding: 8px 14px;
-        border-radius: 6px;
-        font-size: 0.8125rem;
-        font-weight: 500;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        border: none;
-      }
-      .mj-btn--primary {
-        background: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-text-inverse, #ffffff);
-      }
-      .mj-btn--success {
-        background: var(--mj-status-success, #16a34a);
-        color: var(--mj-status-on-success);
-      }
-      .mj-btn--secondary {
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #1e293b);
-        border: 1px solid var(--mj-border-default, #cbd5e1);
-      }
-      .mj-btn--danger-text {
-        background: none;
-        color: var(--mj-status-error, #ef4444);
-        padding: 6px 8px;
       }
       .mj-mtg-status {
         display: flex;
@@ -394,11 +394,11 @@ import {
         justify-content: center;
         gap: 12px;
         padding: 48px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
       }
       .mj-mtg-status i {
         font-size: 2rem;
-        color: var(--mj-brand-primary, #0076b6);
+        color: var(--mj-brand-primary);
       }
       .mj-mtg-empty {
         text-align: center;
@@ -408,18 +408,18 @@ import {
       }
       .mj-mtg-empty__icon {
         font-size: 2.5rem;
-        color: var(--mj-text-secondary, #94a3b8);
+        color: var(--mj-text-secondary);
         margin-bottom: 12px;
       }
       .mj-mtg-empty__title {
         font-size: 1.125rem;
         font-weight: 600;
         margin: 0 0 6px 0;
-        color: var(--mj-text-primary, #0f172a);
+        color: var(--mj-text-primary);
       }
       .mj-mtg-empty__subtitle {
         font-size: 0.875rem;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         margin: 0 0 16px 0;
       }
     `,
@@ -433,12 +433,14 @@ export class MJMeetingListComponent implements OnInit {
   @Output() JoinMeeting = new EventEmitter<MeetingInfo>();
   @Output() ScheduleRequested = new EventEmitter<void>();
   @Output() EditMeetingRequested = new EventEmitter<MeetingInfo>();
+  @Output() InstantMeetingStarted = new EventEmitter<StartMeetingResult>();
 
   public Meetings: MeetingInfo[] = [];
   public FilteredMeetings: MeetingInfo[] = [];
   public ActiveFilter: 'all' | 'live' | 'scheduled' | 'past' = 'all';
   public SearchQuery: string = '';
   public Loading: boolean = false;
+  public CreatingInstant: boolean = false;
   public ErrorMessage: string | null = null;
 
   ngOnInit(): void {
@@ -502,6 +504,31 @@ export class MJMeetingListComponent implements OnInit {
 
   public OnSchedule(): void {
     this.ScheduleRequested.emit();
+  }
+
+  public async OnMeetNow(): Promise<void> {
+    if (this.CreatingInstant) {
+      return;
+    }
+    this.CreatingInstant = true;
+    this.ErrorMessage = null;
+    this.cdr?.markForCheck();
+    try {
+      const client = new GraphQLMeetingClient(this.Provider || GraphQLDataProvider.Instance);
+      const res = await client.CreateInstantMeeting();
+      if (res.Success && res.Meeting) {
+        this.Meetings = [res.Meeting, ...this.Meetings];
+        this.ApplyFilter();
+        this.InstantMeetingStarted.emit(res);
+      } else {
+        this.ErrorMessage = res.ErrorMessage || 'Failed to start instant meeting.';
+      }
+    } catch (err) {
+      this.ErrorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.CreatingInstant = false;
+      this.cdr?.markForCheck();
+    }
   }
 
   public OnEdit(meeting: MeetingInfo): void {

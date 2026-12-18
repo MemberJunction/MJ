@@ -1,10 +1,12 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { RecordFormAgent, VisibleFieldCaptions } from './record-form-agent';
 import {
   Component, Input, Output, EventEmitter,
   ChangeDetectionStrategy, ChangeDetectorRef, inject, NgZone,
   ContentChildren, QueryList, AfterContentInit, DoCheck, OnDestroy,
   ViewChild, ViewEncapsulation, ElementRef, Injector
 } from '@angular/core';
-import { BaseEntity, BaseEntityEvent, CompositeKey, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, CompositeKey, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
 import { EscapeSQLString, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfoEngine, MJRecordChangeEntity } from '@memberjunction/core-entities';
@@ -64,18 +66,30 @@ void _BUILTIN_TOOLBAR_ACTIONS;
 import type { FormChromeSpec } from '../chrome/form-chrome';
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
 import { IsPhoneViewport, WatchPhoneViewport } from '../chrome/phone-viewport';
-import { ResolveFormChrome, ResolveInitialChromeActiveGroupKey, OrderChromeGroups, OrderMoreSectionKeys, MoveChromeGroupInSectionOrder, OverlayChromeSectionOrder } from '../chrome/resolve-form-chrome';
+import { ResolveFormChrome, ResolveInitialChromeActiveGroupKey, OrderChromeGroups, MoveChromeGroupInSectionOrder, OverlayChromeSectionOrder } from '../chrome/resolve-form-chrome';
 import { LoadFormChromeRules } from '../chrome/load-form-chrome-rules';
 import { MORE_SECTION_KEY, HumanizeEntityTitle, IsAlwaysMoreSection, IsDetailsSectionKey, DetailsCardEdges, ReplacedSectionChromeGroup, RailGroupSectionKeys, DefaultContributionChromeGroup, SectionDrawingAnyField } from '../chrome/form-chrome';
 import type { FormChromeGroup, FormChromePanelSnapshot } from '../chrome/form-chrome';
 import {
+  BuildRelationshipBySectionKeyMap,
+  MatchesMoreRailFilter,
+  OrderMoreRailItems,
+  OrganizeMoreRailItems,
+  ResolveMoreRailItem,
+  type MoreRailItem,
+  type OrganizedMoreRail,
+} from '../chrome/more-rail-items';
+import {
   ClampRailWidth,
+  FORM_CHROME_HIDE_EMPTY_DEFAULT,
   FORM_CHROME_RAIL_PINNED_DEFAULT,
   FORM_CHROME_RAIL_WIDTH_DEFAULT,
   FORM_CHROME_RAIL_WIDTH_MAX,
   FORM_CHROME_RAIL_WIDTH_MIN,
+  ParseRailHideEmptySetting,
   ParseRailPinnedSetting,
   ParseRailWidthSetting,
+  SerializeRailHideEmptySetting,
   SerializeRailPinnedSetting,
   SerializeRailWidthSetting,
   ShouldPersistChromeActiveGroup,
@@ -218,6 +232,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private fieldEdits = inject(FormFieldEditCoordinator);
   private formStateService = inject(FormStateService);
   private host = inject(ElementRef<HTMLElement>);
+  private readonly agentRegistration = RegisterAgentComponent(RecordFormAgent(this, () => this.agentFieldCaptions()));
+
+  private agentFieldCaptions(): string[] {
+    const entity = this.EffectiveEntityInfo;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) return [];
+    return VisibleFieldCaptions(this.host.nativeElement, name => {
+      const field = entity.Fields.find(f => f.Name === name);
+      if (!field || !entity.IsFieldReadableByUser(name, user) || !this.EffectiveRecord.IsFieldReadableByActiveUser(name)) {
+        return null;
+      }
+      return field.DisplayNameOrName;
+    });
+  }
+
   /** True once the user explicitly clicks a rail tab in this container session. */
   private userSelectedActiveGroup = false;
   /** Persisted active group restored from UserInfoEngine for saved records. */
@@ -325,6 +354,12 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   /** Controls visibility of section manager drawer */
   ShowSectionManager = false;
+
+  /** When true (default), hides known 0-count related-entity / collection sections across the entire left rail. */
+  public HideEmptySections = FORM_CHROME_HIDE_EMPTY_DEFAULT;
+
+  /** Fallback section search filter when FormComponent is absent or has no searchFilter property. */
+  private fallbackSearchFilter = '';
 
   /**
    * Persisted per entity. Pinned (default) keeps the left rail open.
@@ -650,7 +685,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   get EffectiveSearchFilter(): string {
-    return this.Fc?.searchFilter ?? '';
+    if (this.Fc && typeof this.Fc.searchFilter === 'string') {
+      return this.Fc.searchFilter;
+    }
+    return this.fallbackSearchFilter ?? '';
+  }
+
+  /** True when the unified section search filter has non-whitespace text. */
+  get HasActiveSearchFilter(): boolean {
+    return this.EffectiveSearchFilter.trim().length > 0;
   }
 
   get EffectiveShowEmptyFields(): boolean {
@@ -694,15 +737,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       && this.allChromePanels().every((p) => !p.MatchesSearch(filter));
   }
 
-  /** Left-nav rail stays up while searching even if only one group matches. */
+  /** Left-nav rail stays up while searching even if zero items match so the user sees the filter chip & clear action. */
   get ShowChromeRail(): boolean {
     if (this.ChromeLayout !== 'left-nav') return false;
-    if (this.IsPhoneRail) {
-      return this.chrome.Spec.Groups.length > 1;
-    }
-    if (this.EffectiveSearchFilter.trim()) {
-      return this.ChromeFirstClassGroups.length > 0 || this.ChromeMoreItems.length > 0;
-    }
     return this.chrome.Spec.Groups.length > 1;
   }
 
@@ -728,30 +765,110 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   get ChromeGroups(): FormChromeGroup[] {
-    const ordered = OrderChromeGroups(this.chrome.Spec.Groups, this.chromeRailOrder);
-    const filter = this.EffectiveSearchFilter.toLowerCase().trim();
-    if (!filter) return ordered;
-    return ordered.filter((group) => this.groupMatchesSearch(group, filter));
+    const firstClass = this.ChromeFirstClassGroups;
+    const more = this.ChromeMoreFolder;
+    return more ? [...firstClass, more] : firstClass;
   }
 
   get ChromeFirstClassGroups(): FormChromeGroup[] {
-    return this.ChromeGroups.filter((group) => !group.IsMore);
+    const ordered = OrderChromeGroups(this.chrome.Spec.Groups, this.chromeRailOrder)
+      .filter((group) => !group.IsMore);
+    const filter = this.EffectiveSearchFilter.toLowerCase().trim();
+    if (filter) {
+      // Smart search-through-empty: search ALL sections including 0-count ones even when HideEmptySections is true.
+      return ordered.filter((group) => this.groupMatchesSearch(group, filter));
+    }
+    if (!this.HideEmptySections) {
+      return ordered;
+    }
+    const ctx = this.buildMoreItemContext();
+    return ordered.filter((group) => !this.isHideableEmptyFirstClassGroup(group, ctx));
   }
 
   get ChromeMoreFolder(): FormChromeGroup | null {
-    const folder = this.ChromeGroups.find((group) => group.IsMore) ?? null;
-    if (!folder || folder.SectionKeys.length === 0) return null;
-    return folder;
+    const rawMore = this.chrome.Spec.Groups.find((group) => group.IsMore) ?? null;
+    if (!rawMore || rawMore.SectionKeys.length === 0) return null;
+    if (this.ChromeMoreItems.length === 0) return null;
+    return rawMore;
   }
 
-  get ChromeMoreItems(): FormChromeGroup[] {
-    const folder = this.ChromeMoreFolder;
-    if (!folder) return [];
+  get ChromeMoreItems(): MoreRailItem[] {
+    const rawMore = this.chrome.Spec.Groups.find((group) => group.IsMore) ?? null;
+    if (!rawMore || rawMore.SectionKeys.length === 0) return [];
+    const ctx = this.buildMoreItemContext();
+    const resolved = rawMore.SectionKeys.map((key) => this.resolveMoreItem(key, ctx));
+    const ordered = OrderMoreRailItems(resolved, {
+      HasCustomOrder: this.EffectiveHasCustomSectionOrder,
+      CustomSectionOrder: this.chromeRailOrder,
+    });
     const filter = this.EffectiveSearchFilter.toLowerCase().trim();
-    const orderedKeys = OrderMoreSectionKeys(folder.SectionKeys, this.chromeRailOrder);
-    const items = orderedKeys.map((key) => this.moreItemFromKey(key));
-    if (!filter) return items;
-    return items.filter((item) => this.groupMatchesSearch(item, filter));
+    if (filter) {
+      // Smart search-through-empty: search ALL More items including 0-count ones even when HideEmptySections is true.
+      return ordered.filter((item) => this.moreItemMatchesSearch(item, filter));
+    }
+    if (!this.HideEmptySections) {
+      return ordered;
+    }
+    const activeKey = this.ChromeActiveGroupKey;
+    return ordered.filter((item) => !(item.IsKnownEmpty && !item.IsAlwaysMore && item.Key !== activeKey));
+  }
+
+  /** Organized More rail view-model for the expanded desktop tree. */
+  get OrganizedMoreRail(): OrganizedMoreRail {
+    return OrganizeMoreRailItems({
+      Items: this.ChromeMoreItems,
+      HasCustomOrder: this.EffectiveHasCustomSectionOrder,
+      CustomSectionOrder: this.chromeRailOrder,
+      InlineFilter: '',
+      HideEmpty: false,
+      ActiveGroupKey: this.ChromeActiveGroupKey,
+    });
+  }
+
+  /**
+   * Total count of hideable known-empty (0-count) sections across the entire left rail
+   * (both top-level groups and More items), excluding active, always-more, and field panels.
+   */
+  public get TotalHideableEmptyCount(): number {
+    if (this.ChromeLayout !== 'left-nav') return 0;
+    const ctx = this.buildMoreItemContext();
+    const activeKey = this.ChromeActiveGroupKey;
+    let count = 0;
+    for (const group of this.chrome.Spec.Groups) {
+      if (group.IsMore) {
+        for (const key of group.SectionKeys) {
+          const item = this.resolveMoreItem(key, ctx);
+          if (item.IsKnownEmpty && !item.IsAlwaysMore && item.Key !== activeKey) {
+            count++;
+          }
+        }
+      } else if (this.isHideableEmptyFirstClassGroup(group, ctx)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /** True when a top-level rail group is a known 0-count related-entity / collection section. */
+  public IsFirstClassGroupKnownEmpty(group: FormChromeGroup): boolean {
+    if (group.IsMore || group.Key === DETAILS_SECTION_KEY || IsAlwaysMoreSection(group.Key, group.Title)) {
+      return false;
+    }
+    const rowCount = this.ChromeGroupRowCount(group);
+    if (rowCount !== 0) return false;
+    return this.isFirstClassGroupRelatedOrCollection(group, this.buildMoreItemContext());
+  }
+
+  /** Hover tooltip for a row in the phone section sheet. */
+  public SheetRowTitle(group: FormChromeGroup): string {
+    return 'Tooltip' in group && typeof group.Tooltip === 'string' && group.Tooltip
+      ? group.Tooltip
+      : group.Title;
+  }
+
+  /** True when a row in the phone section sheet is a known-empty More section. */
+  public IsSheetRowEmpty(group: FormChromeGroup): boolean {
+    return 'IsKnownEmpty' in group && group.IsKnownEmpty === true;
   }
 
   get ChromeActiveGroupKey(): string | null {
@@ -824,6 +941,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     return this.chrome.MoreExpanded;
   }
 
+  /**
+   * Visual expanded state of the More tree: honors the user's persisted `MoreExpanded`
+   * preference and auto-expands whenever a non-empty search filter matches More items,
+   * without mutating or overwriting `this.chrome.MoreExpanded`.
+   */
+  get EffectiveMoreExpanded(): boolean {
+    return this.chrome.MoreExpanded || (this.HasActiveSearchFilter && this.ChromeMoreItems.length > 0);
+  }
+
   get MorePreview(): string {
     return this.ChromeMoreItems.map((item) => item.Title).join(' · ');
   }
@@ -862,14 +988,37 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   // ---- Section Manager ----
 
-  /** Builds section info array from projected panels for the section manager drawer */
+  /** Builds section info array for the section manager drawer with resolved display names and icons. */
   get SectionManagerItems(): SectionManagerItem[] {
-    return this.chromePanelSnapshots().map((p) => ({
-      SectionKey: p.SectionKey,
-      SectionName: HumanizeEntityTitle(p.SectionName),
-      Variant: (p.Variant || 'default') as SectionManagerItem['Variant'],
-      Icon: p.Icon || 'fa-solid fa-table',
-    }));
+    const snapshots = this.chromePanelSnapshots();
+    const ctx = this.buildMoreItemContext();
+    const seen = new Set<string>();
+    const items: SectionManagerItem[] = [];
+
+    for (const p of snapshots) {
+      seen.add(p.SectionKey);
+      const resolved = this.resolveMoreItem(p.SectionKey, ctx);
+      items.push({
+        SectionKey: p.SectionKey,
+        SectionName: resolved.Title,
+        Variant: (p.Variant || 'default') as SectionManagerItem['Variant'],
+        Icon: resolved.Icon,
+      });
+    }
+
+    for (const key of this.chrome.Spec.MoreSectionKeys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const resolved = this.resolveMoreItem(key, ctx);
+      items.push({
+        SectionKey: key,
+        SectionName: resolved.Title,
+        Variant: resolved.IsAlwaysMore ? 'default' : 'related-entity',
+        Icon: resolved.Icon,
+      });
+    }
+
+    return items;
   }
 
   get SectionManagerMoreKeys(): string[] {
@@ -877,9 +1026,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   get SectionManagerLockedMoreKeys(): string[] {
-    return this.chromePanelSnapshots()
-      .filter((p) => IsAlwaysMoreSection(p.SectionKey, p.SectionName))
-      .map((p) => p.SectionKey);
+    return this.SectionManagerItems
+      .filter((item) => IsAlwaysMoreSection(item.SectionKey, item.SectionName))
+      .map((item) => item.SectionKey);
   }
 
   /** Current section order from the form component */
@@ -1051,6 +1200,53 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.chrome.ToggleMoreFolder();
     this.persistChromePrefs();
     this.cdr.detectChanges();
+  }
+
+  public OnToggleHideEmptySections(event?: Event): void {
+    event?.stopPropagation();
+    this.HideEmptySections = !this.HideEmptySections;
+    this.persistChromePrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnHideEmptySectionsChange(hide: boolean): void {
+    if (this.HideEmptySections === hide) return;
+    this.HideEmptySections = hide;
+    this.persistChromePrefs();
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Accessible label and hover tooltip for the rail-header Hide/Show empty
+   * sections eye icon toggle.
+   */
+  public HideEmptyToggleLabel(emptyCount: number): string {
+    const verb = this.HideEmptySections ? 'Show' : 'Hide';
+    const noun = emptyCount === 1 ? 'section' : 'sections';
+    return `${verb} ${emptyCount} empty ${noun}`;
+  }
+
+  /**
+   * Resets all per-entity form chrome and layout preferences back to defaults
+   * and persists the reset values via UserInfoEngine.
+   */
+  public OnResetViewToDefaults(): void {
+    this.ChromeRailWidthPx = FORM_CHROME_RAIL_WIDTH_DEFAULT;
+    this.ChromeRailPinned = FORM_CHROME_RAIL_PINNED_DEFAULT;
+    this.chromeRailExpanded = FORM_CHROME_RAIL_PINNED_DEFAULT;
+    this.chrome.MoreExpanded = false;
+    this.HideEmptySections = FORM_CHROME_HIDE_EMPTY_DEFAULT;
+    this.fallbackSearchFilter = '';
+    if (this.Fc) {
+      this.Fc.searchFilter = '';
+      this.Fc.onFilterChange?.('');
+    }
+    this.OnResetSectionOrder();
+    this.OnWidthModeChange('centered');
+    this.persistChromePrefs();
+    this.ensureActiveGroupVisible();
+    this.applyChromeVisibility();
+    this.cdr.markForCheck();
   }
 
   // ---- Section indicators on the rail ----
@@ -1617,6 +1813,8 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   private ensureActiveGroupVisible(): void {
+    // Filtering the rail narrows visible nav items without hijacking the active section or MoreExpanded.
+    if (this.HasActiveSearchFilter) return;
     const firstClass = this.ChromeFirstClassGroups;
     const moreItems = this.ChromeMoreItems;
     const nextKey = ResolveInitialChromeActiveGroupKey({
@@ -1636,33 +1834,113 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     }
   }
 
+  private isHideableEmptyFirstClassGroup(group: FormChromeGroup, ctx: MoreItemResolutionContext): boolean {
+    if (group.IsMore) return false;
+    if (group.Key === this.ChromeActiveGroupKey) return false;
+    if (group.Key === DETAILS_SECTION_KEY) return false;
+    if (IsAlwaysMoreSection(group.Key, group.Title)) return false;
+
+    const rowCount = this.ChromeGroupRowCount(group);
+    if (rowCount !== 0) return false;
+    return this.isFirstClassGroupRelatedOrCollection(group, ctx);
+  }
+
+  private isFirstClassGroupRelatedOrCollection(group: FormChromeGroup, ctx: MoreItemResolutionContext): boolean {
+    for (const key of group.SectionKeys) {
+      if (IsAlwaysMoreSection(key, group.Title)) return false;
+      const projected = ctx.projectedByKey.get(key);
+      const dom = ctx.domByKey.get(key);
+      const variant = projected?.Variant ?? dom?.Variant;
+      if (variant === 'default') return false;
+    }
+    if (group.IsLead) {
+      const hasRelatedOrCount = group.SectionKeys.some((key) => {
+        if (this.chrome.Spec.RelatedRoles.has(key) || ctx.relByKey.has(key)) return true;
+        const contrib = ctx.contribByKey.get(key);
+        return !!(contrib?.Metadata?.relatedEntity || contrib?.Metadata?.count);
+      });
+      if (!hasRelatedOrCount) return false;
+    }
+    return true;
+  }
+
   private groupMatchesSearch(group: FormChromeGroup, filter: string): boolean {
     if (!filter) return true;
     if (group.Title.toLowerCase().includes(filter)) return true;
+    const ctx = this.buildMoreItemContext();
     if (group.IsMore) {
       return group.SectionKeys.some((key) => {
-        const item = this.moreItemFromKey(key);
-        return this.groupMatchesSearch({ ...item, IsMore: false }, filter);
+        const item = this.resolveMoreItem(key, ctx);
+        return this.moreItemMatchesSearch(item, filter);
       });
     }
+    if (group.Key.toLowerCase().includes(filter)) return true;
     return group.SectionKeys.some((key) => {
-      const panel = this.allChromePanels().find((p) => p.SectionKey === key);
-      if (panel) return panel.MatchesSearch(filter);
-      const human = HumanizeEntityTitle(key).toLowerCase();
-      return human.includes(filter) || key.toLowerCase().includes(filter);
+      const panel = ctx.projectedByKey.get(key);
+      if (panel?.MatchesSearch(filter)) return true;
+      const item = this.resolveMoreItem(key, ctx);
+      return MatchesMoreRailFilter(item, filter);
     });
   }
 
-  private moreItemFromKey(key: string): FormChromeGroup {
-    const panel = this.allChromePanels().find((p) => p.SectionKey === key);
-    const override = this.chrome.Spec.TitleBySectionKey?.get(key);
+  private moreItemMatchesSearch(item: MoreRailItem, filter: string): boolean {
+    if (MatchesMoreRailFilter(item, filter)) return true;
+    const panel = this.allChromePanels().find((p) => p.SectionKey === item.Key);
+    return panel ? panel.MatchesSearch(filter) : false;
+  }
+
+  private moreItemFromKey(key: string): MoreRailItem {
+    return this.resolveMoreItem(key, this.buildMoreItemContext());
+  }
+
+  private buildMoreItemContext(): MoreItemResolutionContext {
+    const projectedByKey = new Map<string, MjCollapsiblePanelComponent>();
+    for (const panel of this.allChromePanels()) {
+      if (panel.SectionKey && !projectedByKey.has(panel.SectionKey)) {
+        projectedByKey.set(panel.SectionKey, panel);
+      }
+    }
+    const domByKey = new Map<string, FormChromePanelSnapshot>();
+    for (const snapshot of this.domPanelSnapshots()) {
+      if (snapshot.SectionKey && !domByKey.has(snapshot.SectionKey)) {
+        domByKey.set(snapshot.SectionKey, snapshot);
+      }
+    }
+    const contribByKey = new Map<string, FormContributionRegistration>();
+    for (const [key, reg] of this.resolvedContributions().RailItems) {
+      if (key && !contribByKey.has(key)) contribByKey.set(key, reg);
+      const sectionKey = reg.Metadata.sectionKey?.trim();
+      if (sectionKey && !contribByKey.has(sectionKey)) contribByKey.set(sectionKey, reg);
+      const contribKey = reg.Metadata.contributionKey?.trim();
+      if (contribKey && !contribByKey.has(contribKey)) contribByKey.set(contribKey, reg);
+    }
     return {
-      Key: key,
-      Title: override || HumanizeEntityTitle(panel?.SectionName || key),
-      Icon: panel?.Icon || 'fa-solid fa-table',
-      SectionKeys: [key],
-      IsMore: true,
+      projectedByKey,
+      domByKey,
+      contribByKey,
+      relByKey: BuildRelationshipBySectionKeyMap(this.EffectiveEntityInfo),
     };
+  }
+
+  private resolveMoreItem(key: string, ctx: MoreItemResolutionContext): MoreRailItem {
+    return ResolveMoreRailItem({
+      SectionKey: key,
+      TitleOverride: this.chrome.Spec.TitleBySectionKey?.get(key),
+      ProjectedPanel: ctx.projectedByKey.get(key) ?? null,
+      DomPanel: ctx.domByKey.get(key) ?? null,
+      Contribution: ctx.contribByKey.get(key) ?? null,
+      Relationship: ctx.relByKey.get(key) ?? null,
+      Provider: this.ProviderToUse,
+      RowCount: this.sectionKnownRowCount(key),
+    });
+  }
+
+  private sectionKnownRowCount(key: string): number | undefined {
+    if (this.Fc?.PeekSectionRowCount) {
+      const peeked = this.Fc.PeekSectionRowCount(key);
+      if (peeked !== undefined) return peeked;
+    }
+    return this.Fc?.GetSectionRowCount?.(key);
   }
 
   private allChromePanels(): MjCollapsiblePanelComponent[] {
@@ -1990,7 +2268,8 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       const sectionKey = node.getAttribute('data-section-key') ?? '';
       if (!sectionKey) return;
       if (node.classList.contains('mj-panel-empty')) return;
-      const title = node.querySelector('.mj-forms-panel-title span')?.textContent?.trim();
+      const title = node.getAttribute('data-section-name')?.trim()
+        || node.querySelector('.mj-forms-panel-title span')?.textContent?.trim();
       out.push({
         SectionKey: sectionKey,
         SectionName: title || sectionKey,
@@ -2088,6 +2367,19 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.ChromeRailWidthPx = ParseRailWidthSetting(
       UserInfoEngine.Instance.GetSetting(this.chromePrefKey('railWidth')),
     );
+    this.HideEmptySections = ParseRailHideEmptySetting(
+      UserInfoEngine.Instance.GetSetting(this.chromePrefKey('hideEmpty')),
+    );
+    const savedFilter = (UserInfoEngine.Instance.GetSetting(this.chromePrefKey('railFilter')) ?? '').trim();
+    if (savedFilter) {
+      this.fallbackSearchFilter = savedFilter;
+      if (this.Fc) {
+        this.Fc.searchFilter = savedFilter;
+        this.Fc.onFilterChange?.(savedFilter);
+      }
+    } else {
+      this.fallbackSearchFilter = '';
+    }
     this.chromeRailExpanded = this.ChromeRailPinned;
   }
 
@@ -2112,6 +2404,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     UserInfoEngine.Instance.SetSettingDebounced(
       this.chromePrefKey('railWidth'),
       SerializeRailWidthSetting(this.ChromeRailWidthPx),
+    );
+    UserInfoEngine.Instance.SetSettingDebounced(
+      this.chromePrefKey('hideEmpty'),
+      SerializeRailHideEmptySetting(this.HideEmptySections),
+    );
+    UserInfoEngine.Instance.SetSettingDebounced(
+      this.chromePrefKey('railFilter'),
+      this.EffectiveSearchFilter.trim(),
     );
   }
 
@@ -2656,6 +2956,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    */
   private onSectionRowCountChanged(e: { SectionKey: string; RowCount: number; Previous: number | undefined }): void {
     if (e.RowCount > 0) this.stickySectionKeys.add(e.SectionKey);
+    this.cdr.markForCheck();
     const target = this.countPlan?.Sections.find((t) => t.SectionKey === e.SectionKey);
     if (!target || target.WhenEmpty === 'show') return;
     const crossedZero = e.Previous === undefined || (e.Previous === 0) !== (e.RowCount === 0);
@@ -4193,15 +4494,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   // ---- Section Control Handlers ----
 
   OnFilterChange(filter: string): void {
-    if (this.Fc?.onFilterChange) {
-      this.Fc.onFilterChange(filter);
-      if (filter.trim() && this.ChromeMoreItems.length > 0) {
-        this.chrome.MoreExpanded = true;
-      }
-      this.ensureActiveGroupVisible();
-      this.applyChromeVisibility();
-      this.cdr.markForCheck();
+    const nextFilter = filter ?? '';
+    this.fallbackSearchFilter = nextFilter;
+    if (this.Fc) {
+      this.Fc.searchFilter = nextFilter;
+      this.Fc.onFilterChange?.(nextFilter);
     }
+    this.persistChromePrefs();
+    this.applyChromeVisibility();
+    this.cdr.markForCheck();
   }
 
   OnExpandAll(): void {
@@ -4226,6 +4527,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   OnWidthModeChange(mode: FormWidthMode): void {
+    this.widthModeInput = mode;
     if (this.Fc?.setFormWidthMode) {
       this.Fc.setFormWidthMode(mode);
       this.cdr.markForCheck();
@@ -4234,7 +4536,6 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       if (entityName) {
         this.formStateService.SetWidthMode(entityName, mode);
       }
-      this.widthModeInput = mode;
       this.cdr.markForCheck();
     }
   }
@@ -4242,9 +4543,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   OnResetSectionOrder(): void {
     if (this.Fc?.resetSectionOrder) {
       this.Fc.resetSectionOrder();
-      this.scheduleChromeResolve();
-      this.cdr.markForCheck();
+    } else {
+      const entityName = this.EffectiveEntityInfo?.Name;
+      if (entityName) {
+        this.formStateService.ResetSectionOrder(entityName);
+      }
     }
+    this.scheduleChromeResolve();
+    this.cdr.markForCheck();
   }
 
   // ---- Variant picker ----
@@ -4510,6 +4816,13 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.refreshPanelManagerInputs();
     this.cdr.markForCheck();
   }
+}
+
+interface MoreItemResolutionContext {
+  projectedByKey: Map<string, MjCollapsiblePanelComponent>;
+  domByKey: Map<string, FormChromePanelSnapshot>;
+  contribByKey: Map<string, FormContributionRegistration>;
+  relByKey: Map<string, EntityRelationshipInfo>;
 }
 
 /** The value a form with no entity resolves to. */

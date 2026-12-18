@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-ui-components",
-  "version": "6.3.0-edge.4",
+  "version": "6.3.0-edge.6",
   "description": "MemberJunction: Angular UI Components - reusable standalone components, the house UI kit.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -24,7 +24,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.4",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
     "vitest": "^4.0.18"
   },
   "peerDependencies": {
@@ -35,7 +35,9 @@
     "rxjs": "^7.8.2"
   },
   "dependencies": {
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.6",
     "angular-split": "^20.0.0",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.6",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,

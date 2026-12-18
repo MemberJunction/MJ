@@ -183,6 +183,7 @@ const mjConfigSchema = z.object({
   openApps: openAppsConfigSchema,
   dynamicPackages: DynamicPackagesSchema,
   publicPages: z.array(PublicPageEntrySchema).optional(),
+  additionalSchemaInfo: z.string().optional(),
 });
 
 // Schema for non-database commands (all fields optional)
@@ -219,6 +220,7 @@ const mjConfigSchemaOptional = z.object({
   openApps: openAppsConfigSchema,
   dynamicPackages: DynamicPackagesSchema,
   publicPages: z.array(PublicPageEntrySchema).optional(),
+  additionalSchemaInfo: z.string().optional(),
 });
 
 // Don't validate at module load - let commands decide when they need validated config

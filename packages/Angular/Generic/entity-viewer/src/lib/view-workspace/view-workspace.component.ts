@@ -1,3 +1,5 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { WorkspaceAgent, WorkspaceSummary } from '../agent/view-agent';
 import {
   Component,
   ComponentRef,
@@ -568,6 +570,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Reference to the entity viewer (for flushing pending grid changes + reloading data). */
   @ViewChild(EntityViewerComponent) protected entityViewerRef?: EntityViewerComponent;
 
+  /** Safe compact context shared with hosts that publish legacy dashboard context. */
+  public get AgentSummary() {
+    return WorkspaceSummary(this);
+  }
+
   /** Public read accessor exposing the hosted `<mj-entity-viewer>` instance to Explorer wrappers. */
   public get InnerEntityViewerRef(): EntityViewerComponent | undefined {
     return this.entityViewerRef;
@@ -916,6 +923,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   constructor(private cdr: ChangeDetectorRef) {
     super();
+    RegisterAgentComponent(WorkspaceAgent(this, () => this.viewSelectorRef));
   }
 
   /** Controls the workspace-level export dialog (the same generic dialog the grid uses). */
@@ -2064,6 +2072,12 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         void this.runPersonalAutoSave();
       }
     }
+  }
+
+  /** Leaving a view can reset drafts or cancel pending autosaves. Guard agent-initiated navigation. */
+  public get HasPendingViewChanges(): boolean {
+    return this.HasAnyDraftChanges || !!this.CurrentViewEntity?.Dirty || this.IsSavingView ||
+      !!this.personalAutoSaveTimer || this.personalAutoSaveQueued || this.personalAutoSaveInFlight;
   }
 
   public get HasAnyDraftChanges(): boolean {

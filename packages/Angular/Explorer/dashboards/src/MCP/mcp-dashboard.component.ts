@@ -11,6 +11,7 @@
 
 import { Component, OnDestroy, ChangeDetectorRef, AfterViewInit, OnInit } from '@angular/core';
 import { Subject, BehaviorSubject, Subscription } from 'rxjs';
+import { BuildTabNavigationTool } from '@memberjunction/ng-ui-components';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -992,12 +993,10 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
     /** Tools available on EVERY tab: tab switch, search, refresh, clear filters. */
     private buildCommonMCPTools(): MCPAgentTool[] {
         return [
-            {
-                Name: 'SwitchMCPTab',
-                Description: 'Switch the active MCP dashboard tab. Valid tabs: servers, connections, tools, logs.',
-                ParameterSchema: { type: 'object', properties: { tab: { type: 'string', enum: ['servers', 'connections', 'tools', 'logs'] } }, required: ['tab'] },
-                Handler: async (params: Record<string, unknown>) => this.toolSwitchTab(params),
-            },
+            BuildTabNavigationTool('SwitchMCPTab', MCP_TABS, tab => {
+                this.SetActiveTab(tab);
+                this.publishAgentContext();
+            }),
             {
                 Name: 'SearchMCPTools',
                 Description: 'Set the free-text search term applied to the current MCP tab (filters servers/connections/tools/logs by name/description).',
@@ -1164,15 +1163,6 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
     // ----------------------------------------------------------------
     // Tolerant tool handlers (validate input, never throw)
     // ----------------------------------------------------------------
-
-    /** Switch the active tab after validating it. */
-    private toolSwitchTab(params: Record<string, unknown>): AgentToolResult {
-        const v = ValidateEnumParam(params?.['tab'], MCP_TABS, 'tab');
-        if (!v.ok) return v.result;
-        this.SetActiveTab(v.value);
-        this.publishAgentContext();
-        return { Success: true };
-    }
 
     /** Set the dashboard search term. */
     private toolSearch(params: Record<string, unknown>): AgentToolResult {

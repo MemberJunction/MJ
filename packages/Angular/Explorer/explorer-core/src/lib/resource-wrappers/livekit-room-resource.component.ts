@@ -1,14 +1,25 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
+import { takeUntil } from 'rxjs';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ConversationEngine, ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RunView } from '@memberjunction/core';
 import { GraphQLLiveKitClient, GraphQLDataProvider, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
-import { UserHoldsAuthorization, REALTIME_ADVANCED_SESSION_CONTROLS } from '@memberjunction/ng-conversations';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import {
+  CreateMeetSessionOwnerToken,
+  type MeetActiveSessionRegistration,
+  type MeetActiveSessionService,
+} from '@memberjunction/ng-base-application';
+import {
+  IsAgentModelOverrideAllowed,
+  ResolveAgentDefaultModelId,
+  MJLiveKitRoomComponent,
+  MeetVoiceAvatarId,
+  MeetVoicesForModel,
   ParseTurnAddressing,
+  ShowMeetModelPicker,
   ParseTurnMode,
   TURN_ADDRESSING_OPTIONS,
   TURN_MODE_OPTIONS,
@@ -16,12 +27,17 @@ import {
   type TurnAddressingChoice,
   type TurnModeChoice,
 } from '@memberjunction/ng-mj-livekit-room';
+import { LoadMeetRealtimeModels, ResolveCanPickRealtimeModel } from './meet-model-voice-access';
 
 /** A selectable target agent for the pre-join picker. */
 interface TargetAgentChoice {
   ID: string;
   Name: string;
   Description: string | null;
+  /** Whether a user may pick this agent's Realtime model (`realtime.allowUserModelOverride`); absent = allowed. */
+  AllowModelOverride?: boolean;
+  /** The agent's configured Realtime model (`realtime.modelID` / `modelPreference`), or `null` when none. */
+  DefaultModelId?: string | null;
 }
 
 /** A user shown in the "Invite people" search/selection. */
@@ -49,8 +65,19 @@ interface InviteeChoice {
   template: `
     @switch (phase) {
       @case ('live') {
+        @if (Minimized) {
+          <!-- Minimized to the PiP (same contract as Meet): the stage is hidden, the call keeps running. -->
+          <div class="mj-livekit-room-resource__message" role="status" data-testid="lk-resource-minimized">
+            <i class="fa-solid fa-phone-volume" aria-hidden="true"></i>
+            <span>Your call is running in the picture-in-picture.</span>
+            <button mjButton type="button" Variant="primary" Size="sm" data-testid="lk-resource-return-btn" (click)="RestoreImmersiveCall()">Return to call</button>
+          </div>
+        }
         <mj-livekit-agent-room
+          #liveAgentRoom
           class="mj-livekit-room-resource"
+          [class.mj-livekit-room-resource--minimized]="Minimized"
+          [attr.aria-hidden]="Minimized"
           [Mode]="roomMode"
           [RoomName]="joinRoomName"
           [AgentID]="agentId"
@@ -59,6 +86,7 @@ interface InviteeChoice {
           [AvailableAgents]="agents"
           [RealtimeModelID]="selectedModelId"
           [RealtimeVoice]="selectedVoice"
+          [PreferredAvatarId]="SelectedAvatarId"
           [CanPickModelVoice]="canPickModelVoice"
           [AvailableModels]="realtimeModels"
           [TurnMode]="SelectedTurnMode"
@@ -68,7 +96,13 @@ interface InviteeChoice {
           [ShowWhiteboard]="true"
           [EnableLayoutSwitcher]="true"
           [EnablePinning]="true"
-          (Connected)="NotifyLoadComplete()"
+          [EnableRecording]="false"
+          [ShortcutsActive]="!Minimized && IsTabForeground"
+          [ShowExplorerBack]="true"
+          ExplorerBackLabel="Explorer"
+          (ExplorerBackRequested)="OnExplorerBackRequested()"
+          (Connected)="OnRoomConnected($event, liveAgentRoom)"
+          (StateChanged)="OnRoomStateSync($event, liveAgentRoom)"
           (Disconnected)="onRoomLeft()"
           (ErrorOccurred)="NotifyLoadComplete()"
           (InvitePeopleRequested)="openInvite($event)"
@@ -93,25 +127,19 @@ interface InviteeChoice {
             @if (selectedDescription) {
               <p class="mj-lk-prejoin__desc">{{ selectedDescription }}</p>
             }
-            @if (canPickModelVoice && realtimeModels.length) {
-              <label class="mj-lk-prejoin__label" for="mj-lk-model">Model <span class="mj-lk-prejoin__dev">dev</span></label>
-              <select id="mj-lk-model" class="mj-input mj-lk-prejoin__select" (change)="onModelChange($event)">
-                <option value="">Default model</option>
-                @for (m of realtimeModels; track m.ModelID) {
-                  <option [value]="m.ModelID" [selected]="UUIDsEqual(m.ModelID, selectedModelId)">{{ m.ModelName }}</option>
-                }
-              </select>
-              @if (selectedModelVoices.length) {
-                <label class="mj-lk-prejoin__label" for="mj-lk-voice">Voice <span class="mj-lk-prejoin__dev">dev</span></label>
-                <select id="mj-lk-voice" class="mj-input mj-lk-prejoin__select" (change)="onVoiceChange($event)">
-                  <option value="">Default voice</option>
-                  <!-- One option per persona: two personas can share a voice id (a voice, and the same voice with a face). -->
-                  @for (v of selectedModelVoices; track v.PersonaID ?? v.ID) {
-                    <option [value]="v.ID" [selected]="v === SelectedVoiceOption">{{ v.Name }}</option>
-                  }
-                </select>
-              }
-            }
+            <mj-meet-model-voice-picker
+              class="mj-lk-prejoin__model-voice"
+              data-testid="mj-lk-prejoin-model-voice"
+              [Models]="RealtimeModels"
+              [ShowModelPicker]="ShowModelPicker"
+              [ModelId]="SelectedModelId"
+              [DefaultModelId]="SelectedAgentDefaultModelId"
+              [Voice]="SelectedVoiceOption"
+              (ModelIdChange)="OnModelPicked($event)"
+              (VoiceChange)="OnVoicePicked($event)"
+            ></mj-meet-model-voice-picker>
+            <!-- Legacy turn-taking overrides: the model-native default serves everyone else. -->
+            @if (CanPickModelVoice) {
             <label class="mj-lk-prejoin__label" for="mj-lk-turn-mode">Turn-taking</label>
             <select id="mj-lk-turn-mode" class="mj-input mj-lk-prejoin__select" (change)="OnTurnModeChange($event)">
               <option value="">Default turn mode</option>
@@ -126,6 +154,7 @@ interface InviteeChoice {
                 <option [value]="o.Value" [title]="o.Hint" [selected]="o.Value === SelectedTurnAddressing">{{ o.Label }}</option>
               }
             </select>
+            }
             <button type="button" class="mj-lk-prejoin__start" [disabled]="!selectedTargetId" (click)="startCall()">
               <i class="fa-solid fa-phone"></i> Start call
             </button>
@@ -135,6 +164,12 @@ interface InviteeChoice {
       @case ('landing') {
         <div class="mj-lk-prejoin">
           <div class="mj-lk-prejoin__card mj-lk-prejoin__card--wide">
+            @if (CallBlockedMessage) {
+              <div class="mj-livekit-room-resource__message" role="alert" data-testid="lk-resource-call-blocked">
+                <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                <span>{{ CallBlockedMessage }}</span>
+              </div>
+            }
             <div class="mj-lk-prejoin__icon"><i class="fa-solid fa-video"></i></div>
             <h2 class="mj-lk-prejoin__title">Meet</h2>
             <p class="mj-lk-prejoin__subtitle">Start a live room with agents and people, join one that's in progress, or review a past meeting.</p>
@@ -308,6 +343,10 @@ interface InviteeChoice {
         display: block;
         height: 100%;
       }
+      /* Minimized to the PiP: the room stays mounted (the call keeps running) but takes no space. */
+      .mj-livekit-room-resource--minimized {
+        display: none;
+      }
       .mj-livekit-room-resource__message {
         display: flex;
         align-items: center;
@@ -377,6 +416,13 @@ interface InviteeChoice {
       .mj-lk-prejoin__select {
         width: 100%;
         margin-bottom: 0.75rem;
+      }
+      .mj-lk-prejoin__model-voice {
+        margin-bottom: 0.75rem;
+        text-align: left;
+      }
+      .mj-lk-prejoin__model-voice:empty {
+        display: none;
       }
       .mj-lk-prejoin__desc {
         text-align: left;
@@ -620,6 +666,15 @@ interface InviteeChoice {
   ],
 })
 export class LiveKitRoomResource extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  /**
+   * This instance's proof of ownership of the global Meet session. Only the holder may update, minimize or clear the
+   * call it registered, so the Meetings resource (or another Live Room tab) can never hijack this call's PiP.
+   */
+  private readonly sessionOwnerToken = CreateMeetSessionOwnerToken('livekit-room-resource');
+  /** The live room component (known once it reports state) that the PiP's controls drive. */
+  private liveRoomComp: MJLiveKitRoomComponent | null = null;
+  /** Why the room could not open (another call is connected elsewhere in Explorer); shown on the landing. */
+  public CallBlockedMessage: string | null = null;
   /** Render phase: spinner while resolving → landing (new/existing/history) → picker/existing/history → live room. */
   public Phase: 'loading' | 'landing' | 'picking' | 'existing' | 'history' | 'live' | 'error' = 'loading';
 
@@ -869,7 +924,42 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
 
   /** Voices for the model chosen in the pre-join picker. */
   public get SelectedModelVoices(): RealtimeVoiceOption[] {
-    return this.RealtimeModels.find((m) => UUIDsEqual(m.ModelID, this.SelectedModelId))?.Voices ?? [];
+    return MeetVoicesForModel(this.RealtimeModels, this.SelectedModelId, this.SelectedAgentDefaultModelId);
+  }
+
+  /** The avatar that comes with the picked voice, sent as the agent's preferred avatar (`null` = the agent's own). */
+  public get SelectedAvatarId(): string | null {
+    return MeetVoiceAvatarId(this.SelectedVoiceOption);
+  }
+
+  /** The chosen target's configured Realtime model, so "Default model" offers that model's voices; `null` when none. */
+  public get SelectedAgentDefaultModelId(): string | null {
+    const id = this.SelectedTargetId;
+    return id ? (this.Agents.find((a) => UUIDsEqual(a.ID, id))?.DefaultModelId ?? null) : null;
+  }
+
+  /** Whether the chosen target lets the user pick its Realtime model (`AllowModelOverride !== false`). */
+  public get SelectedAgentAllowsModelOverride(): boolean {
+    const id = this.SelectedTargetId;
+    return !id || this.Agents.find((a) => UUIDsEqual(a.ID, id))?.AllowModelOverride !== false;
+  }
+
+  /** Whether the pre-join model picker shows (see {@link ShowMeetModelPicker}). */
+  public get ShowModelPicker(): boolean {
+    return ShowMeetModelPicker(this.CanPickModelVoice, this.RealtimeModels, this.SelectedAgentAllowsModelOverride);
+  }
+
+  /** Records the pre-join MODEL choice (`null` = "Default model"); clears the voice so it can't outlive the switch. */
+  public OnModelPicked(modelId: string | null): void {
+    this.SelectedModelId = modelId;
+    this.OnVoicePicked(null);
+  }
+
+  /** Records the pre-join VOICE choice: the option itself (two personas can share a voice id) and its voice id. */
+  public OnVoicePicked(option: RealtimeVoiceOption | null): void {
+    this.SelectedVoiceOption = option;
+    this.SelectedVoice = option?.ID ?? null;
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link SelectedModelVoices}. */
@@ -879,9 +969,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
 
   /** Records the pre-join MODEL choice; clears the voice so it can't outlive a model switch. */
   public OnModelChange(event: Event): void {
-    this.SelectedModelId = (event.target as HTMLSelectElement).value || null;
-    this.SelectedVoice = null;
-    this.SelectedVoiceOption = null;
+    this.OnModelPicked((event.target as HTMLSelectElement).value || null);
   }
 
   /** @deprecated Use {@link OnModelChange}. */
@@ -894,8 +982,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
    * the value can't tell them apart; option 0 is "Default voice"), and its voice id.
    */
   public OnVoiceChange(event: Event): void {
-    this.SelectedVoiceOption = this.SelectedModelVoices[(event.target as HTMLSelectElement).selectedIndex - 1] ?? null;
-    this.SelectedVoice = this.SelectedVoiceOption?.ID ?? null;
+    this.OnVoicePicked(this.SelectedModelVoices[(event.target as HTMLSelectElement).selectedIndex - 1] ?? null);
   }
 
   /** @deprecated Use {@link OnVoiceChange}. */
@@ -1053,6 +1140,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
 
   override ngOnInit(): void {
     super.ngOnInit();
+    this.observeTabForeground();
     this.resolve();
   }
 
@@ -1066,7 +1154,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
-      this.Phase = 'live';
+      this.enterLiveRoom();
       this.cdr.markForCheck();
       return;
     }
@@ -1091,7 +1179,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
-      this.Phase = 'live';
+      this.enterLiveRoom();
       this.NotifyLoadComplete();
       return;
     }
@@ -1123,19 +1211,21 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     }
     this.AgentId = coAgent.ID;
 
-    // Dev model/voice override and the preview room: gate on the `Realtime: Advanced Session Controls` authorization
-    // and, when held, load the active models + their voices for the pickers (here and the in-room add-agent control).
-    this.CanPickModelVoice = UserHoldsAuthorization(
-      this.ProviderToUse?.CurrentUser, REALTIME_ADVANCED_SESSION_CONTROLS, this.ProviderToUse,
-    );
-    if (this.CanPickModelVoice) {
-      void this.loadRealtimeModels();
-    }
+    // Model picking and the preview room gate on the `Realtime: Advanced Session Controls` authorization (with a one-time
+    // current-user refresh); the models + voices load for everyone, since every user may pick a voice.
+    void this.resolveModelVoiceAccess();
+    void this.loadRealtimeModels();
 
     // Target candidates: every active agent EXCEPT the Realtime co-agents (they voice a target, not themselves).
     this.Agents = AIEngineBase.Instance.Agents
       .filter((a) => a.Status === 'Active' && (!realtimeType || !UUIDsEqual(a.TypeID, realtimeType.ID)))
-      .map((a) => ({ ID: a.ID, Name: a.Name ?? '(unnamed)', Description: a.Description ?? null }))
+      .map((a) => ({
+        ID: a.ID,
+        Name: a.Name ?? '(unnamed)',
+        Description: a.Description ?? null,
+        AllowModelOverride: IsAgentModelOverrideAllowed(realtimeType?.DefaultConfiguration, coAgent.TypeConfiguration, a.TypeConfiguration),
+        DefaultModelId: ResolveAgentDefaultModelId(realtimeType?.DefaultConfiguration, coAgent.TypeConfiguration, a.TypeConfiguration),
+      }))
       .sort((a, b) => a.Name.localeCompare(b.Name));
 
     // An explicit record id (deep link to a specific agent) skips the picker and calls it directly.
@@ -1192,7 +1282,148 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
    * Meet landing so they can start a new room, join another, or review history — rather than being stranded
    * on a dead room. Resets the join state so the next "New room" / "Join existing" starts clean.
    */
+  /** Handles initial room connection by notifying host load completion and registering the active Meet session. */
+  public OnRoomConnected(state: NonNullable<MJLiveKitRoomComponent['CurrentState']>, roomComp: MJLiveKitRoomComponent): void {
+    this.NotifyLoadComplete();
+    this.OnRoomStateSync(state, roomComp);
+  }
+
+  /** Synchronizes live room participant, speaker, and media state into `MeetActiveSessionService`. */
+  public OnRoomStateSync(state: NonNullable<MJLiveKitRoomComponent['CurrentState']>, roomComp: MJLiveKitRoomComponent): void {
+    if (state.Status !== 'connected') {
+      return;
+    }
+    this.liveRoomComp = roomComp;
+    const meetSession = this.resolveMeetSession();
+    if (!meetSession) {
+      return;
+    }
+    const activeSpeakerId = state.ActiveSpeakerIdentities?.[0] ?? null;
+    const all = state.Local ? [state.Local, ...state.Remote] : [...state.Remote];
+    const speaker = activeSpeakerId ? all.find((p) => p.Identity === activeSpeakerId) : null;
+    const patch: Partial<MeetActiveSessionRegistration> = {
+      RoomName: state.RoomName || this.JoinRoomName || 'live-room',
+      MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
+      CameraEnabled: state.LocalMedia.CameraEnabled,
+      ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
+      ActiveSpeakerName: speaker?.DisplayName ?? null,
+      ParticipantCount: all.length,
+    };
+    if (meetSession.UpdateSession(patch, this.sessionOwnerToken)) {
+      return;
+    }
+    // Not (or no longer) the owner: re-claim, or leave rather than run a second call under another resource's PiP.
+    if (!this.claimMeetSession(patch)) {
+      void roomComp.LeaveRoom();
+    }
+  }
+
+  /**
+   * Moves to the live room only after this instance owns the global Meet session (returns `false`, staying on the
+   * landing with a visible reason, when another resource's call is connected).
+   */
+  private enterLiveRoom(): boolean {
+    if (!this.claimMeetSession()) {
+      return false;
+    }
+    this.CallBlockedMessage = null;
+    this.Phase = 'live';
+    return true;
+  }
+
+  /** Registers this resource's call under {@link sessionOwnerToken}; `false` when a different owner holds a call. */
+  private claimMeetSession(patch: Partial<MeetActiveSessionRegistration> = {}): boolean {
+    const meetSession = this.resolveMeetSession();
+    if (!meetSession) {
+      return true; // no shell-level coordinator (embedded host): nothing to conflict with
+    }
+    const registered = meetSession.RegisterSession({ ...this.buildSessionRegistration(), ...patch }, this.sessionOwnerToken, {
+      ToggleMicrophone: () => this.liveRoomComp?.ToggleMicrophone(),
+      ToggleCamera: () => this.liveRoomComp?.ToggleCamera(),
+      LeaveCall: () => this.liveRoomComp?.LeaveRoom(),
+      RestoreCall: () => this.RestoreImmersiveCall(),
+    });
+    if (registered) {
+      // The live call is on screen: Explorer collapses its chrome (header, tab strip, chat FAB) around it.
+      meetSession.SetImmersive(!this.Minimized, this.sessionOwnerToken);
+      return true;
+    }
+    const title = meetSession.Current?.Title || 'another meeting';
+    this.CallBlockedMessage = `You're already in "${title}". Leave that call before starting another room.`;
+    if (this.Phase === 'live' || this.Phase === 'loading') {
+      this.Phase = 'landing';
+    }
+    this.cdr.markForCheck();
+    return false;
+  }
+
+  /** The PiP snapshot for this room, before it reports live media state. */
+  private buildSessionRegistration(): MeetActiveSessionRegistration {
+    const roomName = this.JoinRoomName || 'live-room';
+    return {
+      SessionId: roomName,
+      RoomName: roomName,
+      MeetingId: null,
+      Title: this.TargetAgentName ? `Call with ${this.TargetAgentName}` : 'Live Room',
+      SourceDriverClass: 'LiveKitRoomResource',
+      SourceTabId: (typeof this.getTabId === 'function' ? this.getTabId() : '') || null,
+      MicrophoneEnabled: false,
+      CameraEnabled: false,
+      ScreenShareEnabled: false,
+      ActiveSpeakerName: null,
+      ParticipantCount: 1,
+      PreviewVideoStream: null,
+    };
+  }
+
+  /**
+   * The room's `← Explorer`: give the call's tab back Explorer's chrome (header, tab strip, chat FAB) without dropping
+   * the call; the compact PiP then offers Return. A call in this tab cannot leave the page without ending, so the stage
+   * stays rendered.
+   */
+  public OnExplorerBackRequested(): void {
+    // Same contract as Meet: minimize to the PiP (stage hidden, call alive, shortcuts off) and give Explorer its chrome.
+    this.Minimized = true;
+    this.resolveMeetSession()?.SetImmersive(false, this.sessionOwnerToken);
+    this.cdr.markForCheck();
+  }
+
+  /** The PiP's Return (or the minimized banner's): the call comes back on screen in immersive mode. */
+  public RestoreImmersiveCall(): void {
+    this.Minimized = false;
+    if (this.Phase === 'live') {
+      this.resolveMeetSession()?.SetImmersive(true, this.sessionOwnerToken);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Whether this ad-hoc room is minimized to the PiP. Recording stays off here on purpose: an ad-hoc agent room has no
+   * MJ meeting to carry a recording policy, consent and segments, so the control is hidden rather than offered broken.
+   */
+  public Minimized = false;
+  /** Whether this resource's tab is in front (keyboard shortcuts only act then). */
+  public IsTabForeground = true;
+
+  /** Follows the workspace's active tab so a background call never acts on keys typed elsewhere. */
+  private observeTabForeground(): void {
+    const tabId = typeof this.getTabId === 'function' ? this.getTabId() : '';
+    const nav = this.navigationService;
+    if (!tabId || typeof nav?.ObserveTabActive !== 'function') {
+      return;
+    }
+    nav
+      .ObserveTabActive(tabId)
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((active) => {
+        this.IsTabForeground = active;
+        this.cdr.markForCheck();
+      });
+  }
+
   public OnRoomLeft(): void {
+    this.Minimized = false;
+    this.releaseMeetSession();
     this.RoomMode = 'agent';
     this.JoinRoomName = null;
     this.Phase = 'landing';
@@ -1212,7 +1443,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   public OpenPreviewRoom(): void {
     this.RoomMode = 'preview';
     this.JoinRoomName = null;
-    this.Phase = 'live';
+    this.enterLiveRoom();
   }
 
   /** Go to the "start a new room" picker. */
@@ -1270,8 +1501,9 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     }
     this.RoomMode = 'join';
     this.JoinRoomName = name;
-    this.Phase = 'live';
-    this.UpdateQueryParams({ room: name, phase: null });
+    if (this.enterLiveRoom()) {
+      this.UpdateQueryParams({ room: name, phase: null });
+    }
   }
 
   /** @deprecated Use {@link JoinExistingRoom}. */
@@ -1423,6 +1655,9 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Picker selection handler (native select; avoids a FormsModule dependency). */
   public OnTargetChange(event: Event): void {
     this.SelectedTargetId = (event.target as HTMLSelectElement).value || null;
+    if (!this.SelectedAgentAllowsModelOverride && this.SelectedModelId) {
+      this.OnModelPicked(null);
+    }
   }
 
   /** @deprecated Use {@link OnTargetChange}. */
@@ -1430,14 +1665,15 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     return this.OnTargetChange(event);
   }
 
-  /** Loads active Realtime models + their voices for the dev pickers (best-effort; empty on failure). */
+  /** Loads active Realtime models + their voices for the model/voice pickers (best-effort; empty on failure). */
   private async loadRealtimeModels(): Promise<void> {
-    try {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
-      this.RealtimeModels = await client.GetRealtimeModelVoices();
-    } catch {
-      this.RealtimeModels = [];
-    }
+    this.RealtimeModels = await LoadMeetRealtimeModels(this.ProviderToUse);
+    this.cdr.markForCheck();
+  }
+
+  /** Resolves whether the user may always pick a model (and open the preview room), retrying once after a user refresh. */
+  private async resolveModelVoiceAccess(): Promise<void> {
+    this.CanPickModelVoice = await ResolveCanPickRealtimeModel(this.ProviderToUse);
     this.cdr.markForCheck();
   }
 
@@ -1448,7 +1684,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     }
     this.TargetAgentId = this.SelectedTargetId;
     this.TargetAgentName = this.Agents.find((a) => UUIDsEqual(a.ID, this.SelectedTargetId))?.Name ?? null;
-    this.Phase = 'live';
+    this.enterLiveRoom();
   }
 
   /** @deprecated Use {@link StartCall}. */
@@ -1621,7 +1857,21 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   }
 
   override ngOnDestroy(): void {
+    this.releaseMeetSession();
     super.ngOnDestroy();
+  }
+
+  /** Clears the global session — a strict no-op unless THIS instance owns it (never another resource's call). */
+  private releaseMeetSession(): void {
+    this.resolveMeetSession()?.UnregisterSession(this.sessionOwnerToken);
+    this.liveRoomComp = null;
+  }
+
+  private resolveMeetSession(): MeetActiveSessionService | null {
+    const candidate = MJGlobal.Instance.GetGlobalObjectStore()?.['___SINGLETON__MeetActiveSessionService'];
+    return candidate && typeof (candidate as MeetActiveSessionService).RegisterSession === 'function'
+      ? (candidate as MeetActiveSessionService)
+      : null;
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {

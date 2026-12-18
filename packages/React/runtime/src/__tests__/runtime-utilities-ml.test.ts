@@ -6,13 +6,14 @@
  * the listModels RunView mapping and the score Remote-Op marshalling without a live backend.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Metadata, RunView } from '@memberjunction/core';
 
 // Hoisted so the `vi.mock` factories (which are themselves hoisted above the imports) can
 // safely reference these without a "before initialization" error.
 const { MockGraphQLDataProvider, mockProviderInstance, mockRunView, mockScoreExecute } = vi.hoisted(() => {
   class MockGraphQLDataProvider {}
   return {
-    // Mock the GraphQL provider so `BaseEntity.Provider instanceof GraphQLDataProvider` is true.
+    // Default provider used when the component does not specify a scoped provider.
     MockGraphQLDataProvider,
     mockProviderInstance: new MockGraphQLDataProvider(),
     // Controllable RunView mock.
@@ -27,7 +28,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
   return {
     ...actual,
     LogError: vi.fn(),
-    BaseEntity: { Provider: mockProviderInstance },
+    BaseEntity: { get Provider() { throw new Error('Unexpected global entity provider access'); } },
     // RuntimeUtilities now reads through a provider rather than constructing a global RunView,
     // so the mock has to answer the static factory and the global-provider fallback.
     Metadata: Object.assign(
@@ -42,7 +43,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         RunView = mockRunView;
         RunViews = vi.fn();
       },
-      { FromMetadataProvider: () => ({ RunView: mockRunView, RunViews: vi.fn() }) },
+      { FromMetadataProvider: vi.fn(() => ({ RunView: mockRunView, RunViews: vi.fn() })) },
     ),
     RunQuery: class {
       RunQuery = vi.fn();
@@ -86,6 +87,20 @@ describe('RuntimeUtilities — SimpleMLTools', () => {
     expect(u.ml).toBeDefined();
     expect(typeof u.ml!.listModels).toBe('function');
     expect(typeof u.ml!.score).toBe('function');
+  });
+
+  it('keeps model reads and scoring on their original provider when the builder is reused', async () => {
+    const runtime = new RuntimeUtilities();
+    const provider = { ...Metadata.Provider, RouteOperation: vi.fn() };
+    const scoped = runtime.BuildUtilities(false, provider);
+    runtime.BuildUtilities();
+    mockRunView.mockResolvedValue({ Success: true, Results: [] });
+    mockScoreExecute.mockResolvedValue({ Success: true, Output: { total: 1 } });
+
+    await scoped.ml!.listModels();
+    expect(RunView.FromMetadataProvider).toHaveBeenLastCalledWith(provider);
+    await scoped.ml!.score('M1', ['R1']);
+    expect(mockScoreExecute.mock.calls[0][1].provider).toBe(provider);
   });
 
   it('listModels maps MJ: ML Models rows and parses JSON metrics', async () => {

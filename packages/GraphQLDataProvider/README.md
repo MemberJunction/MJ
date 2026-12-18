@@ -743,6 +743,10 @@ Contracts worth knowing:
   `GetVerificationStatus` once.
 - **Multi-provider.** Construct it with the provider you mean (in Angular, `this.ProviderToUse`), never a hidden global.
 
+## Human handoff client (`GraphQLHandoffClient`)
+
+Typed GraphQL transport for MJServer's `HumanHandoffResolver` (`MyHandoffOffers`, `AcceptHandoffOffer`, `DeclineHandoffOffer`, and `HandoffOfferChanges` subscription). `HandoffOfferInfo` preserves top-level `Summary` and `InteractionID` alongside optional `Context?: HandoffContext` (`EscalationTrigger?`, `Verified?`, `PersonID?`, `OrganizationID?`, `ConversationID?`). When the server omits `Context` or returns GraphQL `null` values, `GraphQLHandoffClient` normalizes the response backward-compatibly so callers omitting `Context` are unaffected.
+
 ## Key Classes and Types
 
 | Class/Type | Description |
@@ -751,6 +755,7 @@ Contracts worth knowing:
 | `GraphQLProviderConfigData` | Configuration class for setting up the GraphQL provider with authentication and connection details |
 | `GraphQLActionClient` | Client for executing actions and entity actions through GraphQL |
 | `GraphQLAIClient` | Client for AI operations including prompts, agents, and embeddings |
+| `GraphQLHandoffClient` | Typed client for human handoff offers (`GetMyOffers`, `AcceptOffer`, `DeclineOffer`, `ObserveOfferChanges`) and `HandoffContext` |
 | `GraphQLRealtimeSessionClient` | Typed client for realtime session identity verification and the `RealtimeSessionEvents` subscription |
 | `GraphQLSystemUserClient` | Specialized client for server-to-server communication using API keys |
 | `GraphQLTransactionGroup` | Manages complex multi-entity transactions with variable support |
@@ -872,6 +877,12 @@ When the client detects a sequence gap on the same server process (e.g., after a
 - Modern browser with WebSocket support (for subscriptions)
 - MemberJunction GraphQL API endpoint
 - Valid JWT token or MJ API key for authentication
+
+## Meeting Collaboration Client (`GraphQLMeetingClient`)
+
+`GraphQLMeetingClient` (accepting either a full `GraphQLDataProvider` or a lightweight `GraphQLMeetingExecutor` for standalone unauthenticated guest flows) exposes typed queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting`), ordered post-meeting recording segments (`MeetingRecordingSegments`), chat archives (`MeetingChatMessages`), persistent public/DM/reply/`MJ: Files` chat (`SendMeetingChatMessage`), message reactions (`ToggleMeetingChatReaction`), host `ChatPolicy` updates (`UpdateMeetingChatPolicy`), server-driven captions + WebVTT sidecar finalization (`StartMeetingCaptions`, `StopMeetingCaptions`), host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`), and external guest / Waiting Room workflows (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`, `ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`).
+
+`GraphQLLiveKitClient` additionally provides `StartRecording` (with `RecordingMode` `'Composite' | 'AudioOnly'` and `E2EEEnabled`), `PauseRecording`, `ResumeRecording`, `StopRecording`, and `GetRecordingStorageStatus` for live multi-segment cloud recording.
 
 ## License
 

@@ -45,7 +45,7 @@
   },
   {
     "_comments": [
-      "Cloning configuration for MJ: Users — Onboard a user like Alice with same roles, apps, and settings, inactive, owner-only.",
+      "Cloning configuration for MJ: Users \u2014 Onboard a user like Alice with same roles, apps, and settings, inactive, owner-only.",
       "User Settings are Skip by default (RK review): they hold push-device tokens, drafts and consent. The with-settings preset copies the rest.",
       "The 'template' preset copies a template user (IsTemplate) whole: dashboards, conversations and their artifacts included. It is refused for any other user, so one person's private work is never copied to another.",
       "Dashboards and User Views keep their names: their names are unique per user, and a copy belongs to the new user, so the entities' own '(copy)' rename would only mislabel them."
@@ -133,6 +133,10 @@
               "Policy": "Skip"
             },
             "MJ: User Notifications": {
+              "Policy": "Skip",
+              "Locked": true
+            },
+            "MJ: User Push Devices": {
               "Policy": "Skip",
               "Locked": true
             },
@@ -335,7 +339,7 @@
   },
   {
     "_comments": [
-      "Cloning configuration for MJ: AI Prompts — deep clone of owned template and prompt models while skipping runs and cache."
+      "Cloning configuration for MJ: AI Prompts \u2014 deep clone of owned template and prompt models while skipping runs and cache."
     ],
     "fields": {
       "Name": "MJ: AI Prompts",
@@ -412,7 +416,7 @@
   },
   {
     "_comments": [
-      "Cloning configuration for MJ: Templates — clone template standalone with its contents and template-level params."
+      "Cloning configuration for MJ: Templates \u2014 clone template standalone with its contents and template-level params."
     ],
     "fields": {
       "Name": "MJ: Templates",
@@ -453,7 +457,7 @@
   },
   {
     "_comments": [
-      "Cloning configuration for MJ: AI Agents — fork an agent, including its sub-agent tree, steps, paths, and configurations."
+      "Cloning configuration for MJ: AI Agents \u2014 fork an agent, including its sub-agent tree, steps, paths, and configurations."
     ],
     "fields": {
       "Name": "MJ: AI Agents",
@@ -607,7 +611,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Notes is learned memory with embeddings — not cloneable."
+      "Negative catalog: MJ: AI Agent Notes is learned memory with embeddings \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Notes",
@@ -629,7 +633,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Examples is learned memory with embeddings — not cloneable."
+      "Negative catalog: MJ: AI Agent Examples is learned memory with embeddings \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Examples",
@@ -651,7 +655,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Learning Cycles is learned memory — not cloneable."
+      "Negative catalog: MJ: AI Agent Learning Cycles is learned memory \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Learning Cycles",
@@ -673,7 +677,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Context Items is runtime run-telemetry — not cloneable."
+      "Negative catalog: MJ: AI Agent Context Items is runtime run-telemetry \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Context Items",
@@ -695,7 +699,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Learning Cycle Proposals is learned optimization telemetry — not cloneable."
+      "Negative catalog: MJ: AI Agent Learning Cycle Proposals is learned optimization telemetry \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Learning Cycle Proposals",
@@ -717,7 +721,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Learning Cycle Proposal Sources is proposal provenance telemetry — not cloneable."
+      "Negative catalog: MJ: AI Agent Learning Cycle Proposal Sources is proposal provenance telemetry \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Learning Cycle Proposal Sources",
@@ -739,7 +743,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Note Sources is learned note lineage — not cloneable."
+      "Negative catalog: MJ: AI Agent Note Sources is learned note lineage \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Note Sources",
@@ -761,7 +765,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: AI Agent Runs is runtime execution history — not cloneable."
+      "Negative catalog: MJ: AI Agent Runs is runtime execution history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: AI Agent Runs",
@@ -924,8 +928,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Actions"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:42.519Z",
-      "checksum": "8ff245f7bef69bc15d9ce3dd9765d0296000bab414e0970e136db8d7de1feab7"
+      "lastModified": "2026-12-14T19:03:41.551Z",
+      "checksum": "e0cba3d4cfa74667179588d5b760c8e588b5f2ca02ce1886820102999dcb425b"
     }
   },
   {
@@ -1076,7 +1080,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Action Execution Logs is runtime execution logs — not cloneable."
+      "Negative catalog: MJ: Action Execution Logs is runtime execution logs \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Action Execution Logs",
@@ -1099,7 +1103,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Scheduled Job Runs is runtime execution history — not cloneable."
+      "Negative catalog: MJ: Scheduled Job Runs is runtime execution history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Scheduled Job Runs",
@@ -1122,7 +1126,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Query Dependencies is a generated dependency graph — not cloneable."
+      "Negative catalog: MJ: Query Dependencies is a generated dependency graph \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Query Dependencies",
@@ -1468,7 +1472,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Dashboard User Preferences is per-user UI preference — not cloneable."
+      "Negative catalog: MJ: Dashboard User Preferences is per-user UI preference \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Dashboard User Preferences",
@@ -1490,7 +1494,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Dashboard User States is per-user UI state — not cloneable."
+      "Negative catalog: MJ: Dashboard User States is per-user UI state \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Dashboard User States",
@@ -1512,7 +1516,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: User View Runs is runtime execution history — not cloneable."
+      "Negative catalog: MJ: User View Runs is runtime execution history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: User View Runs",
@@ -1534,7 +1538,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: User View Run Details is runtime execution history — not cloneable."
+      "Negative catalog: MJ: User View Run Details is runtime execution history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: User View Run Details",
@@ -1556,7 +1560,7 @@
   },
   {
     "_comments": [
-      "RCU13: MJ: Applications — Application shell duplication with child entities and settings."
+      "RCU13: MJ: Applications \u2014 Application shell duplication with child entities and settings."
     ],
     "fields": {
       "Name": "MJ: Applications",
@@ -1623,13 +1627,13 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Applications"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:43.144Z",
-      "checksum": "36e52a7c486799b8c363be539935ccb77262f5dc0d7693dcda8d83fd5cb63bd9"
+      "lastModified": "2026-12-14T19:03:41.596Z",
+      "checksum": "eda2ce7ac118468790494108b18543a9be5efd2ed4a4492d5f852e918d0e19f0"
     }
   },
   {
     "_comments": [
-      "RCU13 Child: MJ: Application Entities — Deep cloned with Application."
+      "RCU13 Child: MJ: Application Entities \u2014 Deep cloned with Application."
     ],
     "fields": {
       "Name": "MJ: Application Entities",
@@ -1664,7 +1668,7 @@
   },
   {
     "_comments": [
-      "RCU13 Child: MJ: Application Settings — Deep cloned with Application."
+      "RCU13 Child: MJ: Application Settings \u2014 Deep cloned with Application."
     ],
     "fields": {
       "Name": "MJ: Application Settings",
@@ -1694,7 +1698,7 @@
   },
   {
     "_comments": [
-      "RCU14: MJ: Roles — Pure policy set duplication without copying user memberships."
+      "RCU14: MJ: Roles \u2014 Pure policy set duplication without copying user memberships."
     ],
     "fields": {
       "Name": "MJ: Roles",
@@ -1782,7 +1786,7 @@
   },
   {
     "_comments": [
-      "RCU15: MJ: Components — Clones UI components, resets status to Draft, clears vectors and registry sync timestamps."
+      "RCU15: MJ: Components \u2014 Clones UI components, resets status to Draft, clears vectors and registry sync timestamps."
     ],
     "fields": {
       "Name": "MJ: Components",
@@ -1837,7 +1841,7 @@
   },
   {
     "_comments": [
-      "RCU15 Child: MJ: Component Dependencies — Cloned under component."
+      "RCU15 Child: MJ: Component Dependencies \u2014 Cloned under component."
     ],
     "fields": {
       "Name": "MJ: Component Dependencies",
@@ -1872,7 +1876,7 @@
   },
   {
     "_comments": [
-      "RCU15 Child: MJ: Component Library Links — Cloned under component."
+      "RCU15 Child: MJ: Component Library Links \u2014 Cloned under component."
     ],
     "fields": {
       "Name": "MJ: Component Library Links",
@@ -1902,7 +1906,7 @@
   },
   {
     "_comments": [
-      "RCU16: MJ: Record Processes — Business logic process definitions, reset to Draft, skip run history and watermarks."
+      "RCU16: MJ: Record Processes \u2014 Business logic process definitions, reset to Draft, skip run history and watermarks."
     ],
     "fields": {
       "Name": "MJ: Record Processes",
@@ -1961,7 +1965,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Process Runs is runtime execution history — not cloneable."
+      "Negative catalog: MJ: Process Runs is runtime execution history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Process Runs",
@@ -1983,7 +1987,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Process Run Details is runtime execution history — not cloneable."
+      "Negative catalog: MJ: Process Run Details is runtime execution history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Process Run Details",
@@ -2007,7 +2011,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Record Process Watermarks is runtime cursor state — not cloneable."
+      "Negative catalog: MJ: Record Process Watermarks is runtime cursor state \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Record Process Watermarks",
@@ -2071,7 +2075,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Employee Roles is employee membership — not cloneable."
+      "Negative catalog: MJ: Employee Roles is employee membership \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Employee Roles",
@@ -2093,7 +2097,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Magic Link Invite Roles is invitation membership — not cloneable."
+      "Negative catalog: MJ: Magic Link Invite Roles is invitation membership \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Magic Link Invite Roles",
@@ -2115,7 +2119,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Entities is database schema metadata managed by CodeGen — not cloneable."
+      "Negative catalog: MJ: Entities is database schema metadata managed by CodeGen \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Entities",
@@ -2137,7 +2141,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Entity Fields is database schema metadata managed by CodeGen — not cloneable."
+      "Negative catalog: MJ: Entity Fields is database schema metadata managed by CodeGen \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Entity Fields",
@@ -2159,7 +2163,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Entity Relationships is database schema metadata managed by CodeGen — not cloneable."
+      "Negative catalog: MJ: Entity Relationships is database schema metadata managed by CodeGen \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Entity Relationships",
@@ -2181,7 +2185,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Entity Field Values is database schema metadata managed by CodeGen — not cloneable."
+      "Negative catalog: MJ: Entity Field Values is database schema metadata managed by CodeGen \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Entity Field Values",
@@ -2203,7 +2207,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Record Changes is immutable audit history — not cloneable.",
+      "Negative catalog: MJ: Record Changes is immutable audit history \u2014 not cloneable.",
       "Explicitly opts out of CodeGen user-audit columns (RecordChange already carries UserID)."
     ],
     "fields": {
@@ -2228,7 +2232,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Audit Logs is immutable audit history — not cloneable."
+      "Negative catalog: MJ: Audit Logs is immutable audit history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Audit Logs",
@@ -2251,7 +2255,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Error Logs is immutable diagnostic history — not cloneable."
+      "Negative catalog: MJ: Error Logs is immutable diagnostic history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Error Logs",
@@ -2274,7 +2278,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: User Record Logs is immutable audit history — not cloneable."
+      "Negative catalog: MJ: User Record Logs is immutable audit history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: User Record Logs",
@@ -2297,7 +2301,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Record Merge Logs is immutable history — not cloneable."
+      "Negative catalog: MJ: Record Merge Logs is immutable history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Record Merge Logs",
@@ -2319,7 +2323,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Record Merge Deletion Logs is immutable history — not cloneable."
+      "Negative catalog: MJ: Record Merge Deletion Logs is immutable history \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Record Merge Deletion Logs",
@@ -2341,7 +2345,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Tasks is runtime task execution — not cloneable."
+      "Negative catalog: MJ: Tasks is runtime task execution \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Tasks",
@@ -2363,7 +2367,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Task Dependencies is runtime task execution — not cloneable."
+      "Negative catalog: MJ: Task Dependencies is runtime task execution \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Task Dependencies",
@@ -2385,7 +2389,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: API Keys contains credentials and secrets — not cloneable."
+      "Negative catalog: MJ: API Keys contains credentials and secrets \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: API Keys",
@@ -2407,7 +2411,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Credentials contains secrets — not cloneable."
+      "Negative catalog: MJ: Credentials contains secrets \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Credentials",
@@ -2429,7 +2433,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Encryption Keys contains secrets — not cloneable."
+      "Negative catalog: MJ: Encryption Keys contains secrets \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Encryption Keys",
@@ -2451,7 +2455,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: O Auth Tokens contains secrets — not cloneable."
+      "Negative catalog: MJ: O Auth Tokens contains secrets \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: O Auth Tokens",
@@ -2473,7 +2477,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Magic Link Invites contains secrets — not cloneable."
+      "Negative catalog: MJ: Magic Link Invites contains secrets \u2014 not cloneable."
     ],
     "fields": {
       "Name": "MJ: Magic Link Invites",
@@ -2495,7 +2499,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Conversations is interactive user transcripts — not cloneable.",
+      "Negative catalog: MJ: Conversations is interactive user transcripts \u2014 not cloneable.",
       "CloneableFromTemplate: copied only under the MJ: Users 'template' preset, from a template user; never from an ordinary user."
     ],
     "fields": {
@@ -2520,7 +2524,7 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Conversation Details is interactive user transcripts — not cloneable.",
+      "Negative catalog: MJ: Conversation Details is interactive user transcripts \u2014 not cloneable.",
       "CloneableFromTemplate: copied only under the MJ: Users 'template' preset, from a template user; never from an ordinary user."
     ],
     "fields": {
@@ -2541,6 +2545,24 @@
     "sync": {
       "lastModified": "2026-12-10T03:02:58.141Z",
       "checksum": "e27d50ae7e4f61a7f9b6429d67d5e663e9e55abe11e15bfc760a0a7e853a241e"
+    }
+  },
+  {
+    "_comments": [
+      "Negative catalog: MJ: User Push Devices holds physical-device push tokens \u2014 never clone across users."
+    ],
+    "fields": {
+      "Name": "MJ: User Push Devices",
+      "Configuration": {
+        "Clone": {
+          "Enabled": false,
+          "NotCloneable": true,
+          "NotCloneableReason": "Push notification device tokens are bound to a specific user's physical device."
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Push Devices"
     }
   }
 ]

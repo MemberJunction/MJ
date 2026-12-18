@@ -2532,6 +2532,17 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T171 - MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts",
+          "Sequence": 171,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1BF0B8F2-A381-4B2C-AE31-D3ED44BE37AD"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T172 - Issues App Open Issue",
           "Sequence": 172,
           "Status": "Active"
@@ -2565,12 +2576,144 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T175 - MJ Meet Instant Meet Now, External Guest /meet/:code, Waiting Room and Moderation",
+          "Sequence": 175,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "727ECF69-547F-410E-8F74-6E16B3176DBA"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T176 - MoreCheese Competition Entry Form",
           "Sequence": 176,
           "Status": "Active"
         },
         "primaryKey": {
           "ID": "24B6CCB8-98A4-484D-B2CC-383864FB61C4"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T177 - MJ Meet Meeting Controls, Hand Raise, and Agent State Flow",
+          "Sequence": 177,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "6B32E318-3C53-4DE3-9AE3-7746C6E09062"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T178 - MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP",
+          "Sequence": 178,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "5C6BF3D2-764E-4146-BF67-1856A54A8ED5"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T179 - MJ Meet Screen Share Audio Policy Zoom Fit and Annotations",
+          "Sequence": 179,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "08D5A30D-A6F5-49C4-8C81-DB3DEAAB13B1"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T180 - MJ Meet Chat, Raise Hand, Reactions, Live Captions and Whiteboard",
+          "Sequence": 180,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8A4ECB12-7669-409D-B98B-A28F4F0D7E5D"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T181 - MJ Pages Draft Page And Domain Records",
+          "Sequence": 181,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4B4C5EAC-04F2-4534-82CC-A01D9737B99A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T182 - Split Tests Experiment And Variants",
+          "Sequence": 182,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "14451091-2D0B-4D57-BC47-97C04ACB8986"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T183 - Brand Kits Palette And Assets",
+          "Sequence": 183,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "CF71063F-37C2-4D9D-A3A7-F5B07FAB5656"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T184 - Visitors And Engagement Events",
+          "Sequence": 184,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4FD905EC-B357-42A6-98D8-739EACA7E3C5"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T185 - Workflows Audience Enrollment Records",
+          "Sequence": 185,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "15E0C1F5-F3F2-49BA-AF31-F9F1798BADF3"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T186 - Agent Relay Teams Page",
+          "Sequence": 186,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "EC67DAF2-CF99-437A-97C1-83EC6C2B42F5"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T187 - Chat Floater Collapse and Restore",
+          "Sequence": 187,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "2569E9A7-A225-4B27-B6AD-7DF6D565055C"
         }
       }
     ]

@@ -743,6 +743,11 @@ export abstract class BaseRealtimeClient {
         }
     }
 
+    /** Typed turns are part of the standard driver contract. Voice-only drivers must opt out. */
+    public get SupportsTextInput(): boolean {
+        return true;
+    }
+
     /**
      * Injects typed text into the live session as a USER turn and asks the model to respond.
      * Implementations must route the reply through the same collision-safe path as tool
@@ -757,8 +762,10 @@ export abstract class BaseRealtimeClient {
      * text — the host owns the local echo (driver obligation #4).
      *
      * @param text The user's typed message (callers pass pre-trimmed, non-empty text).
+     * @returns `false` when the provider refuses typed input. Hosts must skip the local echo and
+     *          transcript in that case. Existing drivers return void for accepted messages.
      */
-    public abstract SendText(text: string): void;
+    public abstract SendText(text: string): false | void;
 
     /**
      * Cancels the model's ACTIVE spoken response and flushes pending playback so a new user

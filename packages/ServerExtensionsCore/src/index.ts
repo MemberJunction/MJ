@@ -42,6 +42,7 @@ export {
     ExtensionHealthResult,
     SERVER_EXTENSION_CORE_SERVICE_KEYS,
     type ServerExtensionCreateMagicLinkParams,
+    type ServerExtensionMintAnonymousResourceInviteParams,
     type ServerExtensionCreateMagicLinkResult,
     type ServerExtensionManageMagicLinkResult,
     type ServerExtensionMagicLinkScopeEntry,

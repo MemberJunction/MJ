@@ -50,11 +50,18 @@ import {
     LiveKitAudioFrame,
     LiveKitAvatarStatus,
     LiveKitConnectArgs,
+    LiveKitSdkDataMessage,
     LiveKitVideoFrame,
     LiveKitVideoSourceEnd,
     LiveKitVideoSourceKind,
 } from './livekit-sdk';
 import { LiveKitMeetingControlsEventSource } from './livekit-meeting-controls';
+import {
+    IsHandRaisedTopic,
+    LIVEKIT_CANONICAL_ATTRIBUTES,
+    LIVEKIT_CANONICAL_TOPICS,
+    type LiveKitAgentState,
+} from './topic-registry';
 
 /**
  * The `DriverClass` key {@link LiveKitBridge} registers under. A `MJ: AI Bridge Providers` row with
@@ -193,6 +200,22 @@ export class LiveKitBridge extends BaseRealtimeBridge {
     // ── Abstract — every bridge MUST implement ───────────────────────────────────────
 
     /**
+     * Awaits until the LiveKit bridge has finished connecting to the room and seeded its initial roster.
+     *
+     * Resolves immediately when already connected and ready; waits asynchronously while {@link Connect} is
+     * in flight; rejects cleanly if `timeoutMs` expires, if `signal` (`AbortSignal`) cancels the wait, or
+     * if the bridge disconnects or fails before becoming ready. Timers and `AbortSignal` listeners are always
+     * cleaned up on settlement.
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise that resolves once the LiveKit room bridge is ready.
+     */
+    public override WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        return super.WaitForReady(timeoutMs, signal);
+    }
+
+    /**
      * Connects to the MJ-native LiveKit room and brings the bot online. Captures the capability context,
      * builds the SDK from the {@link sdkFactory}, wires the inbound per-participant audio path and
      * room-disconnected callback, connects, and (when the provider diarizes) constructs + seeds the
@@ -203,39 +226,59 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      * @returns The bot identity + room (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a LiveKit room bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
-        this.loggedDrops.clear();
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a LiveKit room bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
+            this.loggedDrops.clear();
 
-        // The provider's directional video flags travel with the session configuration, so the room client reads only
-        // the kinds of video this provider allows in.
-        this.sdk = this.sdkFactory({
-            ...ctx.Configuration,
-            VideoIn: this.features.VideoIn === true,
-            ScreenIn: this.features.ScreenIn === true,
-        });
-        this.wireInboundAudio(this.sdk);
-        this.wireInboundVideo(this.sdk);
-        this.sdk.onAvatarStatus?.((status) => this.handleAvatarStatus(status));
-        this.sdk.onDisconnected((reason) => this.handleRoomDisconnected(reason));
+            // The provider's directional video flags travel with the session configuration, so the room client reads only
+            // the kinds of video this provider allows in.
+            const sdk = this.sdkFactory({
+                ...ctx.Configuration,
+                VideoIn: this.features.VideoIn === true,
+                ScreenIn: this.features.ScreenIn === true,
+            });
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            this.wireInboundVideo(sdk);
+            sdk.onAvatarStatus?.((status) => this.handleAvatarStatus(status));
+            sdk.onDisconnected((reason) => this.handleRoomDisconnected(reason));
 
-        // Roster diarization is native to LiveKit (per-participant tracks); only stand up the Meeting
-        // Controls source when the provider advertises it (the engine also gates on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new LiveKitMeetingControlsEventSource(this.sdk);
+            // Roster diarization is native to LiveKit (per-participant tracks); only stand up the Meeting
+            // Controls source when the provider advertises it (the engine also gates on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new LiveKitMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
+            // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            this.wireRoster(sdk);
+            this.wireDataChannel(sdk);
+
+            const result = await sdk.connect(this.buildConnectArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('LiveKitBridge connection attempt was superseded by disconnect');
+            }
+            this.botIdentity = result.BotIdentity;
+            await this.SetAgentState('initializing');
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('LiveKitBridge connection attempt was superseded by disconnect');
+            }
+            await this.SetAgentState('listening');
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('LiveKitBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotIdentity, ExternalConnectionId: result.RoomName };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
-        // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.connect(this.buildConnectArgs(ctx));
-        this.botIdentity = result.BotIdentity;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotIdentity, ExternalConnectionId: result.RoomName };
     }
 
     /**
@@ -244,6 +287,9 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (LiveKit teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'LiveKitBridge disconnected' : 'LiveKitBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botIdentity = null;
@@ -409,14 +455,35 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      *
      * @param text The data/chat message to send.
      */
-    public async SendDataMessage(text: string): Promise<void> {
+    public async SendDataMessage(text: string, topic: string = LIVEKIT_CANONICAL_TOPICS.Chat): Promise<void> {
         if (!this.sdk) {
             return;
         }
         try {
-            await this.sdk.sendDataMessage(text);
+            await this.sdk.sendDataMessage(text, topic);
         } catch (err) {
             LogError(`[LiveKitBridge] sendDataMessage failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Publishes a chat turn message onto the canonical `mj.chat` LiveKit data channel. */
+    public override async SendChatMessage(text: string): Promise<boolean> {
+        if (!this.sdk) {
+            return false;
+        }
+        await this.SendDataMessage(text, LIVEKIT_CANONICAL_TOPICS.Chat);
+        return true;
+    }
+
+    /** Updates the bot participant's `lk.agent.state` attribute (`initializing` / `listening` / `thinking` / `speaking` / `idle`). */
+    public override async SetAgentState(state: LiveKitAgentState): Promise<void> {
+        if (!this.sdk?.setAttributes) {
+            return;
+        }
+        try {
+            await this.sdk.setAttributes({ [LIVEKIT_CANONICAL_ATTRIBUTES.AgentState]: state });
+        } catch (err) {
+            LogError(`[LiveKitBridge] setAttributes failed: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 
@@ -517,11 +584,31 @@ export class LiveKitBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's room-disconnected signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles the SDK's room-disconnected signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleRoomDisconnected(reason?: string): void {
+        const suffix = reason ? ` (${reason})` : '';
+        this.endConnectAttempt(
+            this.IsReady
+                ? `LiveKit room disconnected${suffix}`
+                : `LiveKit room disconnected before becoming ready${suffix}`,
+        );
         LogStatus(`[LiveKitBridge] room disconnected${reason ? ` (${reason})` : ''}`);
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
+    }
+
+    /** Routes inbound data-channel topics (`mj.handRaised`) to the bridge's meeting-controls surface. */
+    private wireDataChannel(sdk: ILiveKitRoomSdk): void {
+        sdk.onDataReceived?.((msg: LiveKitSdkDataMessage) => {
+            if (!IsHandRaisedTopic(msg.Topic)) {
+                return;
+            }
+            const parsed = parseHandRaisePayload(msg.Text, msg.SenderIdentity);
+            if (!parsed) {
+                return;
+            }
+            this.meetingControls?.IngestHandRaise(parsed.ParticipantId, parsed.Raised);
+        });
     }
 
     /** Builds the SDK connect args from the bridge context (Address is the room URL; token from config). */
@@ -569,4 +656,37 @@ export class LiveKitBridge extends BaseRealtimeBridge {
  */
 export function LoadLiveKitBridge(): void {
     // Intentionally empty — referencing the module is what prevents tree-shaking.
+}
+
+interface HandRaiseJsonPayload {
+    participantId?: string;
+    ParticipantId?: string;
+    identity?: string;
+    raised?: boolean;
+    Raised?: boolean;
+}
+
+function parseHandRaisePayload(
+    rawText: string,
+    senderIdentity?: string,
+): { ParticipantId: string; Raised: boolean } | null {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+        return senderIdentity ? { ParticipantId: senderIdentity, Raised: true } : null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as HandRaiseJsonPayload;
+        const idRaw = parsed.participantId ?? parsed.ParticipantId ?? parsed.identity ?? senderIdentity;
+        if (typeof idRaw !== 'string' || idRaw.trim().length === 0) {
+            return null;
+        }
+        const raisedRaw = parsed.raised ?? parsed.Raised;
+        const raised = typeof raisedRaw === 'boolean' ? raisedRaw : true;
+        return { ParticipantId: idRaw.trim(), Raised: raised };
+    } catch {
+        if (!senderIdentity) {
+            return null;
+        }
+        return { ParticipantId: senderIdentity, Raised: trimmed.toLowerCase() !== 'false' };
+    }
 }

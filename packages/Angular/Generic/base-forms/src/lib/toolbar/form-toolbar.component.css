@@ -682,6 +682,10 @@
   color: var(--mj-text-secondary);
 }
 
+.mj-forms-menu-item.is-active .mj-forms-menu-icon {
+  color: var(--mj-brand-primary);
+}
+
 .mj-forms-menu-label {
   flex: 1;
 }

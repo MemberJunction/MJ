@@ -19,6 +19,14 @@
             "assets": [
               "src/favicon.ico",
               "src/favicon.svg",
+              "src/favicon-16x16.png",
+              "src/favicon-32x32.png",
+              "src/favicon-48x48.png",
+              "src/favicon-180x180.png",
+              "src/apple-touch-icon.png",
+              "src/icon-192x192.png",
+              "src/icon-512x512.png",
+              "src/manifest.webmanifest",
               "src/assets",
               "src/staticwebapp.config.json",
               {
@@ -107,6 +115,14 @@
               "assets": [
                 "src/favicon.ico",
                 "src/favicon.svg",
+                "src/favicon-16x16.png",
+                "src/favicon-32x32.png",
+                "src/favicon-48x48.png",
+                "src/favicon-180x180.png",
+                "src/apple-touch-icon.png",
+                "src/icon-192x192.png",
+                "src/icon-512x512.png",
+                "src/manifest.webmanifest",
                 "src/assets",
                 "src/staticwebapp.config.json",
                 {

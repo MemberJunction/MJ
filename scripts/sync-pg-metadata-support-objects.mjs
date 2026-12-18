@@ -6,7 +6,9 @@
  *   node scripts/sync-pg-metadata-support-objects.mjs           rewrite the section
  *   node scripts/sync-pg-metadata-support-objects.mjs --check   exit 1 if it is out of date
  *
- * Needs a built CodeGenLib (`packages/CodeGenLib/dist`), the same build `mj migrate` uses.
+ * Uses built CodeGenLib (`packages/CodeGenLib/dist`) when available, or falls back to
+ * `packages/CodeGenLib/src/Database/providers/postgresql/metadataSupportObjects.ts` when run
+ * with `node --import tsx` so PR source guards can check it without building CodeGenLib.
  *
  * WHY. The support objects (the vwSQLColumnsAndEntityFields introspection view and the field-sync
  * routines) used to reach a database only when `mj codegen` ran. A PostgreSQL install brought up
@@ -24,6 +26,7 @@ import { dirname, join, relative } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TARGET = join(ROOT, 'migrations-pg/v5/R__RefreshMetadata.pg-only.sql');
 const GENERATOR = join(ROOT, 'packages/CodeGenLib/dist/Database/providers/postgresql/metadataSupportObjects.js');
+const GENERATOR_SOURCE = join(ROOT, 'packages/CodeGenLib/src/Database/providers/postgresql/metadataSupportObjects.ts');
 const BEGIN_MARKER = '-- >>> BEGIN GENERATED: CodeGen metadata support objects (scripts/sync-pg-metadata-support-objects.mjs) — do not edit by hand';
 const END_MARKER = '-- <<< END GENERATED: CodeGen metadata support objects';
 // The core schema is written as the literal __mj, as CodeGen emits it and as every migrations-pg/v6 file does.
@@ -31,12 +34,13 @@ const CORE_SCHEMA = '__mj';
 
 /** Returns the section body CodeGen would install, with a trailing newline. */
 async function buildSection() {
-    if (!existsSync(GENERATOR)) {
+    const target = existsSync(GENERATOR) ? GENERATOR : existsSync(GENERATOR_SOURCE) ? GENERATOR_SOURCE : null;
+    if (!target) {
         throw new Error(`${relative(ROOT, GENERATOR)} not found. Build CodeGenLib first: cd packages/CodeGenLib && pnpm run build`);
     }
-    const { BuildMetadataSupportObjectsSQL } = await import(pathToFileURL(GENERATOR).href);
+    const { BuildMetadataSupportObjectsSQL } = await import(pathToFileURL(target).href);
     if (typeof BuildMetadataSupportObjectsSQL !== 'function') {
-        throw new Error(`${relative(ROOT, GENERATOR)} does not export BuildMetadataSupportObjectsSQL`);
+        throw new Error(`${relative(ROOT, target)} does not export BuildMetadataSupportObjectsSQL`);
     }
     return `${BuildMetadataSupportObjectsSQL(CORE_SCHEMA).trim()}\n`;
 }

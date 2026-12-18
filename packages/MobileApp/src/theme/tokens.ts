@@ -60,7 +60,7 @@ export const Colors = {
     brandSoft: MJ_RESOLVED_TOKENS_LIGHT['--mj-status-info-bg'],
 
     // Per-agent identity, for avatars and mention chips.
-    agentSkip: MJ_RESOLVED_TOKENS_LIGHT['--mj-brand-primary'],
+    agentDefault: MJ_RESOLVED_TOKENS_LIGHT['--mj-brand-primary'],
     agentResearch: '#7c3aed',
     agentAnalyst: '#d97706',
     agentForecaster: MJ_RESOLVED_TOKENS_LIGHT['--mj-status-success-text'],
@@ -82,11 +82,14 @@ export const Colors = {
     dangerSoft: MJ_RESOLVED_TOKENS_LIGHT['--mj-status-error-bg'],
 } as const;
 
+/** Structural color palette shared by static light/dark maps and `ThemeEngine.Derive(...)`. */
+export type MobileColorPalette = { readonly [K in keyof typeof Colors]: string };
+
 /**
  * Dark-mode semantic palette derived from `@memberjunction/ui-primitives-core`'s dark token map
  * (`MJ_RESOLVED_TOKENS_DARK`).
  */
-export const ColorsDark = {
+export const ColorsDark: MobileColorPalette = {
     bg: MJ_RESOLVED_TOKENS_DARK['--mj-bg-page'],
     surface: MJ_RESOLVED_TOKENS_DARK['--mj-bg-surface'],
     surface2: MJ_RESOLVED_TOKENS_DARK['--mj-bg-surface-sunken'],
@@ -101,13 +104,107 @@ export const ColorsDark = {
     brand: MJ_RESOLVED_TOKENS_DARK['--mj-brand-primary'],
     brandHover: MJ_RESOLVED_TOKENS_DARK['--mj-brand-primary-hover'],
     brandSoft: MJ_RESOLVED_TOKENS_DARK['--mj-status-info-bg'],
+    agentDefault: MJ_RESOLVED_TOKENS_DARK['--mj-brand-primary'],
+    agentResearch: '#a78bfa',
+    agentAnalyst: '#fbbf24',
+    agentForecaster: MJ_RESOLVED_TOKENS_DARK['--mj-status-success-text'],
+    agentEmailDrafter: MJ_RESOLVED_TOKENS_DARK['--mj-text-link'],
+    agentFallback: MJ_RESOLVED_TOKENS_DARK['--mj-text-muted'],
     positive: MJ_RESOLVED_TOKENS_DARK['--mj-status-success-text'],
     positiveSoft: MJ_RESOLVED_TOKENS_DARK['--mj-status-success-bg'],
     warn: MJ_RESOLVED_TOKENS_DARK['--mj-status-warning-border'],
     warnSoft: MJ_RESOLVED_TOKENS_DARK['--mj-status-warning-bg'],
     danger: MJ_RESOLVED_TOKENS_DARK['--mj-status-error-text'],
     dangerSoft: MJ_RESOLVED_TOKENS_DARK['--mj-status-error-bg'],
-} as const;
+};
+
+/**
+ * Projects a resolved `--mj-*` token map (from `@memberjunction/theme-engine`'s `Derive()`)
+ * into a {@link MobileColorPalette}, falling back to `Colors` / `ColorsDark` for any key
+ * omitted by a partial token map.
+ */
+export function BuildColorPaletteFromThemeTokens(
+    tokens: Readonly<Record<string, string>>,
+    mode: 'light' | 'dark',
+): MobileColorPalette {
+    const fallback: MobileColorPalette = mode === 'dark' ? ColorsDark : Colors;
+    const pick = (key: string, fallbackValue: string): string => tokens[key] ?? fallbackValue;
+    return {
+        bg: pick('--mj-bg-page', fallback.bg),
+        surface: pick('--mj-bg-surface', fallback.surface),
+        surface2: pick('--mj-bg-surface-sunken', fallback.surface2),
+        userBg: pick('--mj-bg-surface-hover', fallback.userBg),
+        ink: pick('--mj-text-primary', fallback.ink),
+        ink2: pick('--mj-text-secondary', fallback.ink2),
+        ink3: pick('--mj-text-muted', fallback.ink3),
+        inverse: pick('--mj-brand-on-primary', fallback.inverse),
+        line: pick('--mj-border-subtle', fallback.line),
+        line2: pick('--mj-border-default', fallback.line2),
+        line3: pick('--mj-border-strong', fallback.line3),
+        brand: pick('--mj-brand-primary', fallback.brand),
+        brandHover: pick('--mj-brand-primary-hover', fallback.brandHover),
+        brandSoft: pick('--mj-status-info-bg', fallback.brandSoft),
+        agentDefault: pick('--mj-brand-primary', fallback.agentDefault),
+        agentResearch: fallback.agentResearch,
+        agentAnalyst: fallback.agentAnalyst,
+        agentForecaster: pick('--mj-status-success-text', fallback.agentForecaster),
+        agentEmailDrafter: pick('--mj-text-link', fallback.agentEmailDrafter),
+        agentFallback: pick('--mj-text-muted', fallback.agentFallback),
+        positive: pick('--mj-status-success-text', fallback.positive),
+        positiveSoft: pick('--mj-status-success-bg', fallback.positiveSoft),
+        warn: pick('--mj-status-warning', fallback.warn),
+        warnSoft: pick('--mj-status-warning-bg', fallback.warnSoft),
+        danger: pick('--mj-status-error-text', fallback.danger),
+        dangerSoft: pick('--mj-status-error-bg', fallback.dangerSoft),
+    };
+}
+
+/**
+ * Builds a {@link NativeTokenTheme} from an arbitrary `--mj-*` semantic token map (such as
+ * `@memberjunction/theme-engine`'s `Derive().tokens[mode]`), falling back to
+ * `@memberjunction/ui-primitives-core` resolved tokens for any absent key.
+ */
+export function BuildNativeTokenThemeFromTokens(
+    tokens: Readonly<Record<string, string>>,
+    mode: 'light' | 'dark' = 'light',
+): NativeTokenTheme {
+    const resolved = mode === 'dark' ? MJ_RESOLVED_TOKENS_DARK : MJ_RESOLVED_TOKENS_LIGHT;
+    const pick = (key: keyof typeof MJ_RESOLVED_TOKENS_LIGHT): string => tokens[key] ?? resolved[key];
+    return {
+        BgSurface: pick('--mj-bg-surface'),
+        BgSurfaceSunken: pick('--mj-bg-surface-sunken'),
+        BgSurfaceElevated: pick('--mj-bg-surface-elevated'),
+        BgSelected: pick('--mj-surface-base-bg-selected'),
+        BgHover: pick('--mj-bg-surface-hover'),
+        BorderDefault: pick('--mj-border-default'),
+        BorderSubtle: pick('--mj-border-subtle'),
+        BorderSelected: pick('--mj-surface-base-border-selected'),
+        TextPrimary: pick('--mj-text-primary'),
+        TextDisabled: pick('--mj-text-disabled'),
+        ToneColors: {
+            success: {
+                Bg: tokens['--mj-status-success-bg'] ?? resolved['--mj-tone-success-bg'],
+                Border: tokens['--mj-status-success'] ?? resolved['--mj-tone-success-border'],
+                Text: tokens['--mj-status-success-text'] ?? resolved['--mj-tone-success-text'],
+            },
+            warning: {
+                Bg: tokens['--mj-status-warning-bg'] ?? resolved['--mj-tone-warning-bg'],
+                Border: tokens['--mj-status-warning'] ?? resolved['--mj-tone-warning-border'],
+                Text: tokens['--mj-status-warning-text'] ?? resolved['--mj-tone-warning-text'],
+            },
+            error: {
+                Bg: tokens['--mj-status-error-bg'] ?? resolved['--mj-tone-error-bg'],
+                Border: tokens['--mj-status-error'] ?? resolved['--mj-tone-error-border'],
+                Text: tokens['--mj-status-error-text'] ?? resolved['--mj-tone-error-text'],
+            },
+            info: {
+                Bg: tokens['--mj-status-info-bg'] ?? resolved['--mj-tone-info-bg'],
+                Border: tokens['--mj-status-info'] ?? resolved['--mj-tone-info-border'],
+                Text: tokens['--mj-status-info-text'] ?? resolved['--mj-tone-info-text'],
+            },
+        },
+    };
+}
 
 /**
  * Builds a {@link NativeTokenTheme} backed directly by `@memberjunction/ui-primitives-core`
@@ -172,6 +269,35 @@ export const ChatColors = {
     /** `--mj-chat-voice-thinking` */
     voiceThinking: MJ_RESOLVED_TOKENS_LIGHT['--mj-status-warning-border'],
 } as const;
+
+/** Structural chat color palette shared by light, dark, and ThemeEngine-derived palettes. */
+export type MobileChatColorPalette = { readonly [K in keyof typeof ChatColors]: string };
+
+/** Dark-mode chat tokens derived from `@memberjunction/ui-primitives-core`. */
+export const ChatColorsDark: MobileChatColorPalette = {
+    bubbleUserBg: MJ_RESOLVED_TOKENS_DARK['--mj-brand-primary'],
+    bubbleUserText: MJ_RESOLVED_TOKENS_DARK['--mj-brand-on-primary'],
+    bubbleAgentBg: MJ_RESOLVED_TOKENS_DARK['--mj-bg-page'],
+    bubbleAgentText: MJ_RESOLVED_TOKENS_DARK['--mj-text-primary'],
+    composerBg: MJ_RESOLVED_TOKENS_DARK['--mj-bg-surface'],
+    composerBorder: MJ_RESOLVED_TOKENS_DARK['--mj-border-default'],
+    presencePulse: MJ_RESOLVED_TOKENS_DARK['--mj-brand-primary'],
+    voiceThinking: MJ_RESOLVED_TOKENS_DARK['--mj-status-warning-border'],
+};
+
+/** Derives {@link MobileChatColorPalette} from a resolved {@link MobileColorPalette}. */
+export function BuildChatColorsFromPalette(palette: MobileColorPalette): MobileChatColorPalette {
+    return {
+        bubbleUserBg: palette.brand,
+        bubbleUserText: palette.inverse,
+        bubbleAgentBg: palette.bg,
+        bubbleAgentText: palette.ink,
+        composerBg: palette.surface,
+        composerBorder: palette.line2,
+        presencePulse: palette.brand,
+        voiceThinking: palette.warn,
+    };
+}
 
 /** Spacing scale in px derived from `MJ_SPACING` (`xs`=4 … `xxxl`=32). */
 export const Spacing = {
@@ -286,15 +412,18 @@ export const Shadow = {
  * Stable color resolver for an agent. Falls back to a neutral slate
  * when no specific mapping is registered.
  */
-export function ColorForAgent(agentName: string | undefined | null): string {
-    if (!agentName) return Colors.agentFallback;
+export function ColorForAgent(
+    agentName: string | undefined | null,
+    palette: MobileColorPalette = Colors,
+): string {
+    if (!agentName) return palette.agentFallback;
     const key = agentName.trim().toLowerCase();
-    if (key.includes('skip')) return Colors.agentSkip;
-    if (key.includes('research')) return Colors.agentResearch;
-    if (key.includes('analyst')) return Colors.agentAnalyst;
-    if (key.includes('forecast')) return Colors.agentForecaster;
-    if (key.includes('email')) return Colors.agentEmailDrafter;
-    return Colors.agentFallback;
+    if (key.includes('sage')) return palette.agentDefault;
+    if (key.includes('research')) return palette.agentResearch;
+    if (key.includes('analyst')) return palette.agentAnalyst;
+    if (key.includes('forecast')) return palette.agentForecaster;
+    if (key.includes('email')) return palette.agentEmailDrafter;
+    return palette.agentFallback;
 }
 
 /** @deprecated Use {@link ColorForAgent}. */

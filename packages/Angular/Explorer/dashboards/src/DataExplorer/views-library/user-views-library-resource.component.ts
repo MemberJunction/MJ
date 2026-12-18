@@ -25,7 +25,8 @@ import {
   WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
 import { MJConfirmService, ViewToggleOption } from '@memberjunction/ng-ui-components';
-import { BoundNameList, ValidateStringParam } from '../../shared/agent-tool-validation';
+import { BuildSavedViewAgentTools, DescribeSavedViews, SAVED_VIEW_PARAMETERS, UseSavedView } from './saved-view-agent-tools';
+import { BoundNameList } from '../../shared/agent-tool-validation';
 import {
   BuildSavedViewCardModels,
   BuildViewTypeNameLookup,
@@ -35,7 +36,6 @@ import {
   FilterAndSortSavedViews,
   NormalizeUserViewsLibraryPrefs,
   ReadPinnedViewIdsFromUserSettings,
-  ResolveSavedViewByIdOrName,
   ResolvedViewTypeKind,
   SavedViewCardModel,
   SavedViewDisplayMode,
@@ -696,13 +696,21 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
       ScopeCounts: this.ScopeCounts,
       PreviewedViewId: this.PreviewedView?.ID ?? null,
       PreviewedViewName: this.PreviewedView?.Name ?? null,
+      VisibleSavedViews: DescribeSavedViews(this.FilteredViews),
       VisibleViewNames: visibleNames,
       ...(this.FilteredViews.length > visibleNames.length ? { VisibleViewCount: this.FilteredViews.length } : {}),
     });
   }
 
   private registerAgentTools(): void {
+    const self = this;
     this.navigationService.SetAgentClientTools(this, [
+      ...BuildSavedViewAgentTools({
+        get SavedViewsLoading() { return self.IsLoading; },
+        get AccessibleSavedViews() { return self.AllViews; },
+        get VisibleSavedViews() { return self.FilteredViews; },
+        OpenSavedView: card => this.OpenInDataExplorer(card),
+      }),
       {
         Name: 'SearchSavedViews',
         Description: 'Filter the Saved Views Library by search text (view name, entity, category, or owner).',
@@ -735,40 +743,8 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
       {
         Name: 'SelectSavedView',
         Description: 'Select a saved view by ID or name to inspect its details in the preview drawer.',
-        ParameterSchema: {
-          type: 'object',
-          properties: { view: { type: 'string', description: 'Saved view ID or name.' } },
-          required: ['view'],
-        },
-        Handler: async (params: Record<string, unknown>) => {
-          const validated = ValidateStringParam(params['view'], 'view');
-          if (!validated.ok) return validated.result;
-          const match = ResolveSavedViewByIdOrName(validated.value, this.AllViews);
-          if (!match) {
-            return { Success: false, ErrorMessage: `No saved view matching "${validated.value}".` };
-          }
-          this.SelectViewForPreview(match);
-          return { Success: true, Data: { ViewId: match.ID, ViewName: match.Name, EntityName: match.EntityName } };
-        },
-      },
-      {
-        Name: 'OpenSavedViewInExplorer',
-        Description: 'Open a saved view by ID or name inside the Data Explorer workspace.',
-        ParameterSchema: {
-          type: 'object',
-          properties: { view: { type: 'string', description: 'Saved view ID or name.' } },
-          required: ['view'],
-        },
-        Handler: async (params: Record<string, unknown>) => {
-          const validated = ValidateStringParam(params['view'], 'view');
-          if (!validated.ok) return validated.result;
-          const match = ResolveSavedViewByIdOrName(validated.value, this.AllViews);
-          if (!match) {
-            return { Success: false, ErrorMessage: `No saved view matching "${validated.value}".` };
-          }
-          await this.OpenInDataExplorer(match);
-          return { Success: true, Data: { ViewId: match.ID, ViewName: match.Name, EntityName: match.EntityName } };
-        },
+        ParameterSchema: SAVED_VIEW_PARAMETERS,
+        Handler: params => UseSavedView(params, this.AllViews, card => this.SelectViewForPreview(card), this.IsLoading),
       },
       {
         Name: 'RefreshSavedViews',

@@ -1,8 +1,8 @@
 # Mobile App — Live Integration Test Suite
 
 These tests exercise the mobile app's **real** data/service layer
-(`src/data/services/*`) against a **live MJAPI** (GraphQL at
-`http://localhost:4001/graphql`). Unlike the unit suite (`src/__tests__/*.test.ts`),
+(`src/data/services/*`) against a **live MJAPI** (default GraphQL at
+`http://localhost:4000/graphql`, configurable via `EXPO_PUBLIC_MJ_GRAPHQL_URL`). Unlike the unit suite (`src/__tests__/*.test.ts`),
 which mocks `@memberjunction/core`, these boot the actual
 `GraphQLDataProvider` and hit the backend + database.
 
@@ -19,13 +19,13 @@ returns `false` (no boot attempted) when there is no token. So:
 
 ## Running
 
-1. Ensure MJAPI is running locally (GraphQL on `localhost:4001`) against a
-   freshly-migrated 5.44 DB with seed data.
-2. Mint a JWT for the test user (`da-robot-tester@bluecypress.io`).
+1. Ensure MJAPI is running locally (default GraphQL on `localhost:4000`) against a
+   migrated MemberJunction database with seed data.
+2. Mint a JWT for your test user (set `MJ_TEST_USER_EMAIL` if different from `alex.rivera@northstar-demo.example`).
 3. Run:
 
    ```bash
-   MJ_TEST_JWT='<jwt>' npm run test:integration
+   MJ_TEST_JWT='<jwt>' pnpm run test:integration
    ```
 
    (from `packages/MobileApp/`). The script is
@@ -39,10 +39,10 @@ Test files use the `*.itest.ts` suffix (not `*.test.ts`) so the unit config's
 
 | File | Intent |
 |------|--------|
-| `provider.itest.ts` | `initLiveProvider()` boots; `Metadata.Provider` is set; `Metadata.CurrentUser` is `da-robot-tester@bluecypress.io`. |
+| `provider.itest.ts` | `initLiveProvider()` boots; `Metadata.Provider` is set; `Metadata.CurrentUser` matches `EXPECTED_USER_EMAIL`. |
 | `explorer.itest.ts` | `loadEntities()` (incl. "Users", "AI Agents"), `entityCount()`, `loadEntityRecords()`, `loadRecordDetail()`. |
 | `queries.itest.ts` | `loadQueries()` returns approved queries; `runQuery()` on the first returns a clean success/empty result. |
-| `agents.itest.ts` | `loadAgents()` includes "Sage"/"Skip"; `resolveTargetAgent('@sage hi')` resolves to Sage. |
+| `agents.itest.ts` | `loadAgents()` includes seeded agents (e.g. "Sage"); `resolveTargetAgent('@sage hi')` resolves to Sage. |
 | `conversations.itest.ts` | `loadConversations()` finds the seeded "Markdown demo" conversations; `loadConversation()` returns a user+AI thread and artifacts. |
 | `agent-send.itest.ts` | **OPTIONAL / SLOW — `.skip` by default.** Real `createConversation` + `sendMessage` + poll for a persisted Sage reply. See the file header to enable. |
 
