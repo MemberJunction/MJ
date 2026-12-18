@@ -407,11 +407,12 @@ async function resolveCredentialById(
   credentialId: string | null | undefined,
   user: UserInfo,
   subsystem = 'CommsAdmin',
+  provider?: IMetadataProvider,
 ): Promise<ProviderCredentialsBase | undefined> {
   if (!credentialId) {
     return undefined;
   }
-  await CredentialEngine.Instance.Config(false, user);
+  await CredentialEngine.Instance.Config(false, user, provider);
   const cred = CredentialEngine.Instance.getCredentialById(credentialId);
   if (!cred) {
     throw new Error(`Credential '${credentialId}' was not found`);
@@ -429,8 +430,9 @@ async function resolveCredentialById(
 async function resolveDomainCredentials(
   domain: MJCommunicationSendingDomainEntity,
   user: UserInfo,
+  provider?: IMetadataProvider,
 ): Promise<ProviderCredentialsBase | undefined> {
-  return resolveCredentialById(domain.CredentialID, user, 'CommsAdmin');
+  return resolveCredentialById(domain.CredentialID, user, 'CommsAdmin', provider);
 }
 
 async function loadSendingDomain(
@@ -792,7 +794,7 @@ export class CommsCreateSendingDomainServerOperation extends CommunicationsCreat
     }
 
     const commProvider = CommunicationEngine.Instance.GetProvider(providerEntity.Name);
-    const credentials = await resolveDomainCredentials(domain, user);
+    const credentials = await resolveDomainCredentials(domain, user, provider);
     const result = await commProvider.CreateDomainAuthentication(
       {
         Domain: domain.Domain,
@@ -907,7 +909,7 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
     }
 
     const commProvider = CommunicationEngine.Instance.GetProvider(providerEntity.Name);
-    const credentials = await resolveDomainCredentials(domain, user);
+    const credentials = await resolveDomainCredentials(domain, user, provider);
     const result = await commProvider.VerifyDomainAuthentication(
       {
         ProviderDomainID: domain.ProviderDomainID,
@@ -983,7 +985,7 @@ export class CommsDeleteSendingDomainServerOperation extends CommunicationsDelet
       );
       if (providerEntity) {
         const commProvider = CommunicationEngine.Instance.GetProvider(providerEntity.Name);
-        const credentials = await resolveDomainCredentials(domain, user);
+        const credentials = await resolveDomainCredentials(domain, user, provider);
         const delRes = await commProvider.DeleteDomainAuthentication(
           { ProviderDomainID: domain.ProviderDomainID },
           credentials,
@@ -1235,7 +1237,7 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
     }
 
     try {
-      const worker = new CommsActivityWorker();
+      const worker = new CommsActivityWorker(provider);
       const result = await worker.EraseEndpointPII(endpoint.ID, endpoint.BaseMessageTypeID, user);
       return {
         Success: true,
@@ -1264,15 +1266,15 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
       [
         {
           EntityName: 'MJ: Communication Logs',
-          ExtraFilter: `CommunicationEndpointID='${safeId}'`,
-          Fields: ['ID', 'RecipientAddress', 'CorrelationData', 'DeferredPayload'],
-          ResultType: 'simple',
+          ExtraFilter: `CommunicationEndpointID='${safeId}' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL)`,
+          ResultType: 'count_only',
+          BypassCache: true,
         },
         {
           EntityName: 'MJ: Communication Activities',
-          ExtraFilter: `CommunicationEndpointID='${safeId}'`,
-          Fields: ['ID', 'IPAddress', 'UserAgent', 'RawPayload', 'CorrelationData'],
-          ResultType: 'simple',
+          ExtraFilter: `CommunicationEndpointID='${safeId}' AND (IPAddress IS NOT NULL OR UserAgent IS NOT NULL OR RawPayload IS NOT NULL OR CorrelationData IS NOT NULL)`,
+          ResultType: 'count_only',
+          BypassCache: true,
         },
       ],
       user,
@@ -1285,32 +1287,13 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
       return { Success: false, ErrorMessage: actsRes.ErrorMessage || 'Failed counting communication activities for erasure preview' };
     }
 
-    const logRows = logsRes.Results as Array<{
-      RecipientAddress: string | null;
-      CorrelationData: string | null;
-      DeferredPayload: string | null;
-    }>;
-    const actRows = actsRes.Results as Array<{
-      IPAddress: string | null;
-      UserAgent: string | null;
-      RawPayload: string | null;
-      CorrelationData: string | null;
-    }>;
-
-    const scrubbedLogs = logRows.filter(
-      (r) => r.RecipientAddress != null || r.CorrelationData != null || r.DeferredPayload != null,
-    ).length;
-    const scrubbedActivities = actRows.filter(
-      (r) => r.IPAddress != null || r.UserAgent != null || r.RawPayload != null || r.CorrelationData != null,
-    ).length;
-
     return {
       Success: true,
       Found: true,
       DryRun: true,
       CommunicationEndpointID: endpointId,
-      ScrubbedLogs: scrubbedLogs,
-      ScrubbedActivities: scrubbedActivities,
+      ScrubbedLogs: logsRes.TotalRowCount ?? logsRes.Results.length,
+      ScrubbedActivities: actsRes.TotalRowCount ?? actsRes.Results.length,
       ScrubbedAuditLogs: 0,
     };
   }
@@ -1428,7 +1411,7 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
     let credentials: ProviderCredentialsBase | undefined;
     if (credentialId) {
       try {
-        credentials = await resolveCredentialById(credentialId, user, 'CommsAdmin');
+        credentials = await resolveCredentialById(credentialId, user, 'CommsAdmin', provider);
       } catch (err) {
         return {
           Success: false,
@@ -1464,7 +1447,7 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
     };
 
     if (input.TemplateID?.trim()) {
-      await TemplateEngineServer.Instance.Config(false, user);
+      await TemplateEngineServer.Instance.Config(false, user, provider);
       const tpl = TemplateEngineServer.Instance.Templates.find((t) => UUIDsEqual(t.ID, input.TemplateID));
       if (!tpl) {
         return {

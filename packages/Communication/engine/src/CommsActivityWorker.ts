@@ -98,6 +98,12 @@ const ACTIVITY_TARGET_URL_MAX_LENGTH = 2000;
  * and implements GDPR endpoint PII erasure.
  */
 export class CommsActivityWorker {
+  private readonly provider?: IMetadataProvider;
+
+  constructor(provider?: IMetadataProvider) {
+    this.provider = provider;
+  }
+
   /**
    * Processes a batch of normalized activity events: deduplicates by provider event ID,
    * correlates to logs/endpoints, detects machine opens/clicks, updates endpoint health
@@ -311,7 +317,7 @@ export class CommsActivityWorker {
   }
 
   private getProvider(): IMetadataProvider {
-    return CommunicationEngineBase.Instance.ProviderToUse;
+    return this.provider ?? CommunicationEngineBase.Instance.ProviderToUse;
   }
 
   private getRunView(): RunView {

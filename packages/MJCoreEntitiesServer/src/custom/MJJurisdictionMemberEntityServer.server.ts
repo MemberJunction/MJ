@@ -94,7 +94,7 @@ export class MJJurisdictionMemberEntityServer extends MJJurisdictionMemberEntity
 
         const provider = asMetadataProvider(this.ProviderToUse);
         if (!provider) {
-            return super.Save(options);
+            return this.failSave('Unable to validate jurisdiction hierarchy: no metadata provider available.');
         }
         const contextUser = this.ContextCurrentUser ?? provider.CurrentUser;
         const rv = RunView.FromMetadataProvider(provider);

@@ -1238,15 +1238,8 @@ describe('Communications.EraseEndpointPII', () => {
 
   it('counts scrubbable logs and activities in DryRun mode without invoking the worker', async () => {
     seedEndpoint();
-    views.Serve('MJ: Communication Logs', [
-      { ID: 'l-1', RecipientAddress: 'alex.rivera@example.com', CorrelationData: null, DeferredPayload: null },
-      { ID: 'l-2', RecipientAddress: null, CorrelationData: '{"campaign":"q4"}', DeferredPayload: null },
-      { ID: 'l-3', RecipientAddress: null, CorrelationData: null, DeferredPayload: null },
-    ]);
-    views.Serve('MJ: Communication Activities', [
-      { ID: 'a-1', IPAddress: '10.0.0.1', UserAgent: null, RawPayload: null, CorrelationData: null },
-      { ID: 'a-2', IPAddress: null, UserAgent: null, RawPayload: null, CorrelationData: null },
-    ]);
+    views.Serve('MJ: Communication Logs', [{ ID: 'l-1' }, { ID: 'l-2' }]);
+    views.Serve('MJ: Communication Activities', [{ ID: 'a-1' }]);
 
     const res = await erase('ep-1', true);
 
