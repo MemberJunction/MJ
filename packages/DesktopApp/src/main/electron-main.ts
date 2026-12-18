@@ -1797,6 +1797,14 @@ function wireDesktopShell(
         ShellExternalHost: adapters.ShellExternalHost,
         OnDisplayPickerRequested: (request) => displayPickerBinding.HandleRequested(request),
         OnDisplayPickerDismissed: (event) => displayPickerBinding.HandleDismissed(event),
+        OnDisplaySourceSelected: (rawSource) => {
+            if (!rawSource.Id.startsWith('screen:') || !rawSource.DisplayId) {
+                controlManager.SetSharedDisplayBounds(null);
+                return;
+            }
+            const matched = adapters.ScreenHost.GetAllDisplays().find((d) => d.Id === rawSource.DisplayId);
+            controlManager.SetSharedDisplayBounds(matched?.Bounds ?? null);
+        },
     });
 
     const miniBarController = new DesktopRealtimeMiniBarController({

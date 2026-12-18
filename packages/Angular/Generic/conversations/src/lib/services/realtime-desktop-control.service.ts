@@ -141,6 +141,12 @@ const TOOL_SCHEMA: JSONObject = {
       type: 'number',
       description: 'Optional accessibility tree depth (default 4).',
     },
+    coordinateSpace: {
+      type: 'string',
+      enum: ['shared-display', 'global'],
+      description:
+        'Use "shared-display" (recommended) so (x, y) are relative to the exact monitor being shared (0..Width, 0..Height), or "global" for multi-monitor desktop coordinates.',
+    },
   },
   required: ['operation'],
 };
@@ -479,7 +485,12 @@ function mouseButton(value: unknown): DesktopMouseButton | undefined {
   return typeof value === 'string' && VALID_BUTTONS.has(value) ? (value as DesktopMouseButton) : undefined;
 }
 
+function coordinateSpace(value: unknown): 'shared-display' | 'global' | undefined {
+  return value === 'shared-display' || value === 'global' ? value : undefined;
+}
+
 function buildActionPayload(op: string, params: Record<string, unknown>): Record<string, unknown> | null {
+  const space = coordinateSpace(params['coordinateSpace']);
   switch (op) {
     case 'snapshot':
       return { Kind: 'snapshot' };
@@ -494,7 +505,7 @@ function buildActionPayload(op: string, params: Record<string, unknown>): Record
     case 'move_mouse': {
       const x = finiteNumber(params['x']);
       const y = finiteNumber(params['y']);
-      return x !== null && y !== null ? { Kind: 'moveMouse', X: x, Y: y } : null;
+      return x !== null && y !== null ? { Kind: 'moveMouse', X: x, Y: y, ...(space ? { CoordinateSpace: space } : {}) } : null;
     }
     case 'click':
     case 'double_click': {
@@ -509,6 +520,7 @@ function buildActionPayload(op: string, params: Record<string, unknown>): Record
         X: x,
         Y: y,
         ...(button ? { Button: button } : {}),
+        ...(space ? { CoordinateSpace: space } : {}),
       };
     }
     case 'drag': {
@@ -520,7 +532,15 @@ function buildActionPayload(op: string, params: Record<string, unknown>): Record
         return null;
       }
       const button = mouseButton(params['button']);
-      return { Kind: 'drag', FromX: fromX, FromY: fromY, ToX: toX, ToY: toY, ...(button ? { Button: button } : {}) };
+      return {
+        Kind: 'drag',
+        FromX: fromX,
+        FromY: fromY,
+        ToX: toX,
+        ToY: toY,
+        ...(button ? { Button: button } : {}),
+        ...(space ? { CoordinateSpace: space } : {}),
+      };
     }
     case 'scroll': {
       const deltaX = finiteNumber(params['deltaX']) ?? 0;
@@ -535,6 +555,7 @@ function buildActionPayload(op: string, params: Record<string, unknown>): Record
         DeltaX: deltaX,
         DeltaY: deltaY,
         ...(x !== null && y !== null ? { X: x, Y: y } : {}),
+        ...(space ? { CoordinateSpace: space } : {}),
       };
     }
     case 'type_text': {
@@ -574,6 +595,9 @@ function sanitizeOutcome(op: string, outcome: Record<string, unknown>): Record<s
   }
   if (outcome['ActiveWindow']) {
     base['ActiveWindow'] = outcome['ActiveWindow'];
+  }
+  if (outcome['SharedDisplayBounds']) {
+    base['SharedDisplayBounds'] = outcome['SharedDisplayBounds'];
   }
   if (op === 'get_accessibility_tree' && 'AccessibilityTree' in outcome) {
     base['AccessibilityTree'] = outcome['AccessibilityTree'];

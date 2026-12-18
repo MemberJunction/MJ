@@ -643,16 +643,21 @@ function registerMediaIpcHandlers(
         const sources = await options.MediaPermissionsManager.ListDisplaySources();
         return sources.map(serializeCaptureSourceDescriptor);
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, async (payload) => {
         if (!options.MediaPermissionsManager) {
             throw new DesktopSecurityError('MediaPermissionsManager is not configured on this desktop shell.');
         }
         const parsed = parseSelectDisplaySourcePayload(payload);
-        return options.MediaPermissionsManager.ResolveDisplaySelection(
+        const selected = options.MediaPermissionsManager.ResolveDisplaySelection(
             parsed.RequestId,
             parsed.SourceId,
             parsed.IncludeAudio
         );
+        if (selected && parsed.AllowControl && options.DesktopControlEnabled !== false && options.ControlManager) {
+            await options.ControlManager.SetScreenShareActive(true);
+            await options.ControlManager.GrantQuickControlFromPicker();
+        }
+        return selected;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, (payload) => {
         const requestId = expectNonEmptyString(payload, 'RequestId');
@@ -1457,7 +1462,7 @@ function parseSystemPreferencesPane(value: RuntimeValue): DesktopSystemPreferenc
 
 function parseSelectDisplaySourcePayload(
     payload: RuntimeValue
-): { readonly RequestId: string; readonly SourceId: string; readonly IncludeAudio: boolean } {
+): { readonly RequestId: string; readonly SourceId: string; readonly IncludeAudio: boolean; readonly AllowControl: boolean } {
     if (!IsPlainObject(payload)) {
         throw new DesktopSecurityError('Invalid IPC payload: MediaSelectDisplaySource requires an object.');
     }
@@ -1465,6 +1470,7 @@ function parseSelectDisplaySourcePayload(
         RequestId: expectNonEmptyString(Reflect.get(payload, 'RequestId'), 'RequestId'),
         SourceId: expectNonEmptyString(Reflect.get(payload, 'SourceId'), 'SourceId'),
         IncludeAudio: expectOptionalBoolean(payload, 'IncludeAudio', 'IncludeAudio') ?? false,
+        AllowControl: expectOptionalBoolean(payload, 'AllowControl', 'AllowControl') ?? false,
     };
 }
 
@@ -1830,6 +1836,9 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
     }
     const kind = Reflect.get(payload, 'Kind');
     const approvedByUser = expectOptionalBoolean(payload, 'ApprovedByUser', 'ApprovedByUser');
+    const spaceRaw = Reflect.get(payload, 'CoordinateSpace');
+    const coordinateSpace: 'global' | 'shared-display' | undefined =
+        spaceRaw === 'shared-display' || spaceRaw === 'global' ? spaceRaw : undefined;
     switch (kind) {
         case 'snapshot':
             return { Kind: 'snapshot', ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}) };
@@ -1855,6 +1864,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 Kind: 'moveMouse',
                 X: parseFiniteNumber(Reflect.get(payload, 'X'), 'X'),
                 Y: parseFiniteNumber(Reflect.get(payload, 'Y'), 'Y'),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         case 'click':
@@ -1865,6 +1875,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 X: parseFiniteNumber(Reflect.get(payload, 'X'), 'X'),
                 Y: parseFiniteNumber(Reflect.get(payload, 'Y'), 'Y'),
                 ...(button ? { Button: button } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }
@@ -1877,6 +1888,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 ToX: parseFiniteNumber(Reflect.get(payload, 'ToX'), 'ToX'),
                 ToY: parseFiniteNumber(Reflect.get(payload, 'ToY'), 'ToY'),
                 ...(button ? { Button: button } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }
@@ -1889,6 +1901,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 DeltaY: parseFiniteNumber(Reflect.get(payload, 'DeltaY'), 'DeltaY'),
                 ...(typeof xRaw === 'number' && Number.isFinite(xRaw) ? { X: xRaw } : {}),
                 ...(typeof yRaw === 'number' && Number.isFinite(yRaw) ? { Y: yRaw } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }
