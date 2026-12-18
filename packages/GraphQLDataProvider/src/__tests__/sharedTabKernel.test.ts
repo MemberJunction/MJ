@@ -1012,6 +1012,199 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(staleTab.ConfigData.Token).toBe(freshToken);
     });
 
+    it('rejects a delayed kernel_token_update carrying an older JWT so host and sibling tabs do not roll back', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const olderToken = makeTestJwt(nowSeconds + 300, 'older');
+        const newerToken = makeTestJwt(nowSeconds + 3600, 'newer');
+
+        const tabAPort = createPortPair();
+        host.AttachPort(tabAPort.HostPort);
+        const tabA = createTestTabProvider({
+            sessionId: 'rollback-tab-a',
+            token: olderToken,
+            refreshTokenFn: async () => newerToken,
+            kernelEnv: {
+                CreateKernelPort: () => tabAPort.ClientPort,
+                HeartbeatIntervalMs: 30,
+                KernelHandshakeTimeoutMs: 250,
+            },
+        });
+
+        const tabBPort = createPortPair();
+        host.AttachPort(tabBPort.HostPort);
+        const tabB = createTestTabProvider({
+            sessionId: 'rollback-tab-b',
+            token: olderToken,
+            refreshTokenFn: async () => newerToken,
+            kernelEnv: {
+                CreateKernelPort: () => tabBPort.ClientPort,
+                HeartbeatIntervalMs: 30,
+                KernelHandshakeTimeoutMs: 250,
+            },
+        });
+        providersToDispose.push(tabA, tabB);
+        tabA.SubscribeToCacheInvalidation();
+        tabB.SubscribeToCacheInvalidation();
+        await Promise.all([tabA.SharedTabKernel!.WaitUntilReady(), tabB.SharedTabKernel!.WaitUntilReady()]);
+
+        // Tab A refreshes the scope token to newerToken
+        await tabA.RefreshToken();
+        await flushMicrotasksAndTimers(20);
+        expect(tabA.ConfigData.Token).toBe(newerToken);
+        expect(tabB.ConfigData.Token).toBe(newerToken);
+
+        // Observe messages delivered to Tab A after this point
+        const tabASyncedTokens: string[] = [];
+        tabAPort.ClientPort.AddEventListener('message', (ev) => {
+            const msg = ev.Data as { Type?: string; Token?: string };
+            if (msg?.Type === 'kernel_token_synced' && msg.Token) {
+                tabASyncedTokens.push(msg.Token);
+            }
+        });
+
+        // A delayed kernel_token_update carrying olderToken arrives from Tab B
+        tabBPort.ClientPort.PostMessage({
+            Type: 'kernel_token_update',
+            TabId: tabB.SharedTabKernel!.TabId,
+            ScopeKey: tabB.SharedTabKernel!.ScopeKey,
+            Token: olderToken,
+        });
+        await flushMicrotasksAndTimers(20);
+
+        // Host must not broadcast olderToken back to Tab A or roll back its scope token
+        expect(tabASyncedTokens).toEqual([]);
+        expect(tabA.ConfigData.Token).toBe(newerToken);
+
+        // A newly joining Tab C must receive newerToken from the host handshake
+        const tabC = createTestTabProvider({
+            sessionId: 'rollback-tab-c',
+            token: makeTestJwt(nowSeconds + 60, 'oldest'),
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(tabC);
+        tabC.SubscribeToCacheInvalidation();
+        await tabC.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+        expect(tabC.ConfigData.Token).toBe(newerToken);
+    });
+
+    it('ignores stale JWT and out-of-order generation kernel_token_synced messages on the client', async () => {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const olderJwt = makeTestJwt(nowSeconds + 300, 'older');
+        const newerJwt = makeTestJwt(nowSeconds + 3600, 'newer');
+
+        const makeManualClient = (initialToken: string) => {
+            const { ClientPort, HostPort } = createPortPair();
+            const synced: string[] = [];
+            HostPort.AddEventListener('message', (ev) => {
+                const msg = ev.Data as { Type?: string; RequestId?: string; TabId?: string; ScopeKey?: string };
+                if (msg?.Type === 'kernel_hello') {
+                    HostPort.PostMessage({
+                        Type: 'kernel_hello_ack',
+                        RequestId: msg.RequestId,
+                        TabId: msg.TabId,
+                        ScopeKey: msg.ScopeKey,
+                        CurrentSequence: 0,
+                        ServerProcessId: null,
+                        SocketState: 'connected',
+                        LatestToken: initialToken,
+                        HostInstanceId: 'manual-host',
+                    });
+                }
+            });
+            HostPort.Start();
+            const client = new SharedTabKernelClient({
+                ScopeKey: 'manual-token-scope',
+                SessionId: 'manual-session',
+                WsUrl: 'ws://localhost:4000/graphql',
+                GraphQLUrl: 'http://localhost:4000/graphql',
+                Token: initialToken,
+                Environment: { CreateKernelPort: () => ClientPort, HeartbeatIntervalMs: 60_000 },
+                Callbacks: {
+                    OnRemoteInvalidation: () => {},
+                    GetCurrentSequence: () => 0,
+                    GetServerProcessId: () => null,
+                },
+                OnTokenSynced: (tok) => synced.push(tok),
+            });
+            return { client, HostPort, synced };
+        };
+
+        // 1. JWT case: a kernel_token_synced carrying an earlier-expiring JWT must be ignored
+        const jwtCase = makeManualClient(olderJwt);
+        jwtCase.client.Start();
+        try {
+            expect(await jwtCase.client.WaitUntilReady()).toBe(true);
+            jwtCase.HostPort.PostMessage({
+                Type: 'kernel_token_synced',
+                ScopeKey: 'manual-token-scope',
+                Token: newerJwt,
+                Generation: 2,
+                OriginTabId: 'other-tab',
+            });
+            await flushMicrotasksAndTimers(10);
+            expect(jwtCase.synced).toEqual([newerJwt]);
+
+            jwtCase.HostPort.PostMessage({
+                Type: 'kernel_token_synced',
+                ScopeKey: 'manual-token-scope',
+                Token: olderJwt,
+                Generation: 3,
+                OriginTabId: 'stale-tab',
+            });
+            await flushMicrotasksAndTimers(10);
+            expect(jwtCase.synced).toEqual([newerJwt]);
+        } finally {
+            await jwtCase.client.Dispose();
+        }
+
+        // 2. Opaque token case: out-of-order Generation must be ignored while strictly higher Generation still syncs
+        const opaqueCase = makeManualClient('tok-1');
+        opaqueCase.client.Start();
+        try {
+            expect(await opaqueCase.client.WaitUntilReady()).toBe(true);
+            opaqueCase.HostPort.PostMessage({
+                Type: 'kernel_token_synced',
+                ScopeKey: 'manual-token-scope',
+                Token: 'tok-3',
+                Generation: 3,
+                OriginTabId: 'other-tab',
+            });
+            await flushMicrotasksAndTimers(10);
+            expect(opaqueCase.synced).toEqual(['tok-3']);
+
+            // Delayed lower-generation sync must not roll back tok-3 -> tok-2
+            opaqueCase.HostPort.PostMessage({
+                Type: 'kernel_token_synced',
+                ScopeKey: 'manual-token-scope',
+                Token: 'tok-2',
+                Generation: 2,
+                OriginTabId: 'other-tab',
+            });
+            await flushMicrotasksAndTimers(10);
+            expect(opaqueCase.synced).toEqual(['tok-3']);
+
+            // Strictly higher generation still updates opaque tokens
+            opaqueCase.HostPort.PostMessage({
+                Type: 'kernel_token_synced',
+                ScopeKey: 'manual-token-scope',
+                Token: 'tok-4',
+                Generation: 4,
+                OriginTabId: 'other-tab',
+            });
+            await flushMicrotasksAndTimers(10);
+            expect(opaqueCase.synced).toEqual(['tok-3', 'tok-4']);
+        } finally {
+            await opaqueCase.client.Dispose();
+        }
+    });
+
     // ── 4. Cross-Tab RunView L1, In-Flight Coalescing, Batch Splitting & Failover ─
 
     it.each(['native', 'structural', 'decorated wrapper', 'decorated port'])('snapshots outgoing storage and view data on a %s sender', async kind => {
@@ -1963,6 +2156,94 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(GraphQLWire.Requests).toHaveLength(1);
         expect(fresh.results[0].status).toBe('stale');
         expect(fresh.results[0].results?.[0].Name).toBe('Contacts');
+    });
+
+    it('ignores an orphaned kernel_rv_complete after mutation and tab disconnect so stale data does not poison RunView L1', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+            RunViewL1TtlMs: 5_000,
+        });
+        hostsToDispose.push(host);
+
+        const tab1Port = createPortPair();
+        host.AttachPort(tab1Port.HostPort);
+        const tab1 = createTestTabProvider({
+            sessionId: 'orphan-rv-tab-1',
+            kernelEnv: {
+                CreateKernelPort: () => tab1Port.ClientPort,
+                HeartbeatIntervalMs: 30,
+                KernelHandshakeTimeoutMs: 250,
+            },
+        });
+
+        const tab2Port = createPortPair();
+        host.AttachPort(tab2Port.HostPort);
+        const tab2 = createTestTabProvider({
+            sessionId: 'orphan-rv-tab-2',
+            kernelEnv: {
+                CreateKernelPort: () => tab2Port.ClientPort,
+                HeartbeatIntervalMs: 30,
+                KernelHandshakeTimeoutMs: 250,
+            },
+        });
+        providersToDispose.push(tab1, tab2);
+        tab1.SubscribeToCacheInvalidation();
+        tab2.SubscribeToCacheInvalidation();
+        await Promise.all([tab1.SharedTabKernel!.WaitUntilReady(), tab2.SharedTabKernel!.WaitUntilReady()]);
+
+        const cacheKey = 'rv-orphan-epoch-key';
+        const scopeKey = tab1.SharedTabKernel!.ScopeKey;
+
+        // 1. Tab 1 acquires an in-flight RunView slot at epoch 0
+        const acquired = await tab1.SharedTabKernel!.AcquireRunViewSlot(cacheKey, ['Users'], true, true);
+        expect(acquired.Outcome).toBe('execute');
+
+        // 2. A mutation on Users bumps the entity epoch while Tab 1 is in flight
+        tab2.SharedTabKernel!.NotifyMutation(['Users']);
+        await flushMicrotasksAndTimers(10);
+
+        // 3. Tab 1 disconnects, removing acquired.RequestId from InFlightRunViewsByRequestId
+        await tab1.SharedTabKernel!.Dispose();
+        await flushMicrotasksAndTimers(10);
+
+        // 4. An orphaned/late kernel_rv_complete for acquired.RequestId arrives at the host
+        tab2Port.ClientPort.PostMessage({
+            Type: 'kernel_rv_complete',
+            RequestId: acquired.RequestId,
+            TabId: tab1.SharedTabKernel!.TabId,
+            ScopeKey: scopeKey,
+            CacheKey: cacheKey,
+            EntityNames: ['Users'],
+            AllowL1Write: true,
+            Epoch: acquired.Epoch,
+            Success: true,
+            Data: { Results: [{ ID: 'u-1', Name: 'StalePreMutation' }] },
+        });
+        await flushMicrotasksAndTimers(10);
+
+        // 5. Tab 2 acquiring the same cache key must miss L1 (Outcome: 'execute'), not receive poisoned stale data
+        const nextSlot = await tab2.SharedTabKernel!.AcquireRunViewSlot(cacheKey, ['Users'], true, true);
+        expect(nextSlot.Outcome).toBe('execute');
+        expect(nextSlot.Data).toBeUndefined();
+
+        // 6. Clean up Tab 2's slot, mutate again, and verify a duplicate kernel_rv_complete cannot repopulate L1
+        tab2.SharedTabKernel!.CompleteRunViewSlot(nextSlot.RequestId, cacheKey, ['Users'], true, nextSlot.Epoch, {
+            Success: true,
+            Data: { Results: [{ ID: 'u-1', Name: 'FreshV1' }] },
+        });
+        await flushMicrotasksAndTimers(10);
+        tab2.SharedTabKernel!.NotifyMutation(['Users']);
+        await flushMicrotasksAndTimers(10);
+        tab2.SharedTabKernel!.CompleteRunViewSlot(nextSlot.RequestId, cacheKey, ['Users'], true, nextSlot.Epoch, {
+            Success: true,
+            Data: { Results: [{ ID: 'u-1', Name: 'StaleDuplicateV1' }] },
+        });
+        await flushMicrotasksAndTimers(10);
+
+        const afterDup = await tab2.SharedTabKernel!.AcquireRunViewSlot(cacheKey, ['Users'], true, true);
+        expect(afterDup.Outcome).toBe('execute');
+        expect(afterDup.Data).toBeUndefined();
     });
 
     it('routes 10 tabs through a single IDB owner with RAM L1 hits, read coalescing, write deduplication, and reference isolation', async () => {
