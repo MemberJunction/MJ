@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@azure/identity": "^4.13.0",
-    "@azure/msal-node": "^5.0.3",
+    "@azure/msal-node": "^7.1.0",
     "@memberjunction/ai": "6.3.0-edge.6",
     "@memberjunction/ai-provider-bundle": "6.3.0-edge.6",
     "@memberjunction/aiengine": "6.3.0-edge.6",
