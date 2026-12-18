@@ -482,6 +482,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: node .github/scripts/sweep-limits-literals.mjs --check-standards
 
+      - name: GraphPermissionProvider ClassFactory seam guard
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/check-graph-permission-provider-seam.mjs
+
       # Dynamic-replace guard (#3171): `.replace(search, replacement)` expands
       # $$, $&, $` and $' when `replacement` is a STRING, so any '$' in runtime
       # data passed there is silently executed instead of inserted. That wrote

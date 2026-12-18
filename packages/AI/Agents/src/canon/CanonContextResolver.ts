@@ -618,8 +618,9 @@ export class CanonContextResolver {
         const { params, config, provider, usableGraphs, usableGraphIds, usableGraphsById, effectiveAsOf, audienceReaders, includeProposed } = input;
         const localCapsHit = new Set<string>();
         const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
+        const usableGraphIdList = usableGraphs.map((g) => g.ID);
         await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
-            usableGraphs.map((g) => g.ID),
+            usableGraphIdList,
             params.ContextUser,
             provider,
         );
@@ -629,7 +630,6 @@ export class CanonContextResolver {
             Terms: terms,
             Question: params.Question,
             HasExplicitTerms: Boolean(params.Terms && params.Terms.length > 0),
-            UsableGraphNames: usableGraphs.map((g) => g.Name),
             UsableGraphIds: usableGraphIds,
             UsableGraphsById: usableGraphsById,
             IncludeProposed: includeProposed,

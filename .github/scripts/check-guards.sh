@@ -71,6 +71,9 @@ node .github/scripts/check-regression-suite.mjs || status=1
 # packages/MJCore/src/generic/limitsConfig.ts (LimitsConfigResolver). Pure AST scan.
 node .github/scripts/sweep-limits-literals.mjs --check-standards || status=1
 
+# GraphPermissionProvider seam guard: ensures production code resolves via GetGraphPermissionProvider().
+node .github/scripts/check-graph-permission-provider-seam.mjs || status=1
+
 if [ "$status" -ne 0 ]; then
   echo ""
   echo "check:guards failed. The rules behind each scanner:"
@@ -89,6 +92,7 @@ if [ "$status" -ne 0 ]; then
   echo "  root data not a turbo input     -> add \$TURBO_ROOT\$/<dir>/** to the package turbo.json (see the script header)"
   echo "  angular.json prebundle exclude  -> run mj dev workspace clean, or revert the file's prebundle change"
   echo "  regression suite parity         -> metadata-optional/regression-test/README.md (Adding a New Test)"
+  echo "  direct GraphPermissionProvider  -> use GetGraphPermissionProvider() from @memberjunction/core-entities"
 fi
 
 exit "$status"
