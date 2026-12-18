@@ -36,6 +36,7 @@ import { ConnectorAnalyticsComponent } from './components/connector-analytics/co
 import { IntegrationCardComponent } from './components/widgets/integration-card.component';
 import { RunHistoryPanelComponent } from './components/widgets/run-history-panel.component';
 import { VisualFieldEditorComponent } from './components/visual-editor/visual-editor.component';
+import { FlatFileImportWizardComponent } from './components/flat-file-import/flat-file-import-wizard.component';
 import { IntegrationDataService } from './services/integration-data.service';
 
 @NgModule({
@@ -49,7 +50,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     ConnectorAnalyticsComponent,
     IntegrationCardComponent,
     RunHistoryPanelComponent,
-    VisualFieldEditorComponent
+    VisualFieldEditorComponent,
+    FlatFileImportWizardComponent
   ],
   imports: [
     CommonModule,
@@ -92,7 +94,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     ConnectorAnalyticsComponent,
     IntegrationCardComponent,
     RunHistoryPanelComponent,
-    VisualFieldEditorComponent
+    VisualFieldEditorComponent,
+    FlatFileImportWizardComponent
   ]
 })
 export class IntegrationModule { }

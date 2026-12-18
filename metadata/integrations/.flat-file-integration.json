@@ -1,0 +1,18 @@
+[
+  {
+    "fields": {
+      "Name": "Flat File Import",
+      "Description": "Generic CSV, TSV, and Excel (XLSX) flat-file ingestion connector powered by MemberJunction Integrations with layout fingerprinting, FK topological ordering, pre-flight dry-run validation, and idempotent retries.",
+      "NavigationBaseURL": null,
+      "ClassName": "FlatFileIntegrationConnector",
+      "ImportPath": null,
+      "BatchMaxRequestCount": 500,
+      "BatchRequestWaitTime": 0,
+      "Icon": "fa-solid fa-file-import",
+      "Configuration": null
+    },
+    "primaryKey": {
+      "ID": "FE2F3E69-96D2-4D83-893D-7DE42AFDFED5"
+    }
+  }
+]

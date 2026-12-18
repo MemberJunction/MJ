@@ -1,0 +1,148 @@
+import { BaseAction } from '@memberjunction/actions';
+import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { LogError } from '@memberjunction/core';
+import { RegisterClass } from '@memberjunction/global';
+import {
+    FlatFileImportOrchestrator,
+    type FlatFilePreviewRequest,
+    type FlatFilePreviewResult,
+} from '@memberjunction/integration-engine';
+import {
+    AddActionOutputParam,
+    GetActionStringParam,
+    ParseFilesJsonParam,
+    ParseMappingSpecJsonParam,
+    ParseTargetEntityNamesParam,
+} from './FlatFileActionHelpers.js';
+
+/**
+ * MJ Action that parses uploaded CSV/TSV/XLSX files, proposes column-to-entity mappings
+ * (from saved layouts or deterministic heuristics), and runs pre-flight dry-run validation
+ * when a MappingSpecJSON is provided.
+ *
+ * Parameters (Input):
+ *   - FilesJSON (required): JSON array of `{ FileName, ContentText?, ContentBase64?, Format?, Delimiter?, SheetName?, HasHeaderRow? }`
+ *   - MappingSpecJSON (optional): JSON-serialized `FlatFileMappingSpec`
+ *   - TargetEntityNames (optional): JSON string array or comma-separated list of target MJ entity names
+ *   - CompanyIntegrationID (optional): CompanyIntegration ID to load saved layouts and existing parent record maps
+ *
+ * Parameters (Output):
+ *   - SheetsJSON: JSON array of parsed `FlatFileParsedSheet` objects
+ *   - SuggestionsJSON: JSON object `{ MatchedSavedLayout, Suggestions }`
+ *   - DryRunReportJSON: JSON-serialized `FlatFileDryRunReport` (or `null` when no mapping spec is supplied)
+ *   - IsValid: boolean indicating whether pre-flight validation succeeded (or `true` prior to mapping)
+ */
+@RegisterClass(BaseAction, 'Preview Flat File Import')
+export class PreviewFlatFileImportAction extends BaseAction {
+    /** Reads only through the caller's ContextUser permissions and never mutates data. */
+    public static override readonly AuthorizesCaller: boolean = true;
+
+    private readonly orchestrator?: FlatFileImportOrchestrator;
+
+    constructor(orchestrator?: FlatFileImportOrchestrator) {
+        super();
+        this.orchestrator = orchestrator;
+    }
+
+    protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+        try {
+            const filesRaw = GetActionStringParam(params, 'FilesJSON');
+            if (!filesRaw) {
+                return {
+                    Success: false,
+                    ResultCode: 'MISSING_PARAMETER',
+                    Message: "Parameter 'FilesJSON' is required",
+                };
+            }
+
+            const filesParsed = ParseFilesJsonParam(filesRaw);
+            if (!filesParsed.Files) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: filesParsed.ErrorMessage ?? "Invalid 'FilesJSON' parameter",
+                };
+            }
+
+            const mappingRaw = GetActionStringParam(params, 'MappingSpecJSON');
+            let mappingSpec: FlatFilePreviewRequest['MappingSpec'];
+            if (mappingRaw) {
+                const parsedSpec = ParseMappingSpecJsonParam(mappingRaw);
+                if (!parsedSpec.MappingSpec) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_PARAMETER',
+                        Message: parsedSpec.ErrorMessage ?? "Invalid 'MappingSpecJSON' parameter",
+                    };
+                }
+                mappingSpec = parsedSpec.MappingSpec;
+            }
+
+            const targetEntityNames = ParseTargetEntityNamesParam(
+                GetActionStringParam(params, 'TargetEntityNames')
+            );
+            const companyIntegrationID = GetActionStringParam(params, 'CompanyIntegrationID');
+
+            const orchestrator = this.CreateOrchestrator();
+            const preview = await orchestrator.PreviewImport({
+                Files: filesParsed.Files,
+                ContextUser: params.ContextUser,
+                CompanyIntegrationID: companyIntegrationID,
+                MappingSpec: mappingSpec,
+                TargetEntityNames: targetEntityNames,
+            });
+
+            const isValid = preview.DryRun ? preview.DryRun.IsValid : true;
+            this.attachOutputParams(params, preview, isValid);
+
+            return {
+                Success: true,
+                ResultCode: isValid ? 'SUCCESS' : 'PREFLIGHT_VALIDATION_ISSUES',
+                Message: this.buildSummaryMessage(preview, isValid),
+                Params: params.Params,
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`[PreviewFlatFileImportAction] Unexpected error: ${message}`);
+            return {
+                Success: false,
+                ResultCode: 'UNEXPECTED_ERROR',
+                Message: message,
+            };
+        }
+    }
+
+    protected CreateOrchestrator(): FlatFileImportOrchestrator {
+        return this.orchestrator ?? new FlatFileImportOrchestrator();
+    }
+
+    private attachOutputParams(
+        params: RunActionParams,
+        preview: FlatFilePreviewResult,
+        isValid: boolean
+    ): void {
+        AddActionOutputParam(params, 'SheetsJSON', JSON.stringify(preview.Sheets));
+        AddActionOutputParam(
+            params,
+            'SuggestionsJSON',
+            JSON.stringify({
+                MatchedSavedLayout: preview.MatchedSavedLayout,
+                Suggestions: preview.Suggestions,
+            })
+        );
+        AddActionOutputParam(params, 'DryRunReportJSON', JSON.stringify(preview.DryRun));
+        AddActionOutputParam(params, 'IsValid', isValid);
+    }
+
+    private buildSummaryMessage(preview: FlatFilePreviewResult, isValid: boolean): string {
+        const sheetCount = preview.Sheets.length;
+        const rowCount = preview.Sheets.reduce((sum, s) => sum + s.RowCount, 0);
+        if (!preview.DryRun) {
+            return `Parsed ${sheetCount} sheet(s) (${rowCount} row(s)) with ${preview.Suggestions.length} mapping suggestion(s).`;
+        }
+        return (
+            `Previewed ${sheetCount} sheet(s) (${preview.DryRun.TotalPlannedRecords} planned record(s)): ` +
+            `${isValid ? 'valid' : `${preview.DryRun.ErrorCount} error(s)`}, ${preview.DryRun.WarningCount} warning(s).`
+        );
+    }
+}

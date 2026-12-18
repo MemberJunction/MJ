@@ -1141,9 +1141,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -2879,6 +2880,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -2979,11 +2981,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
-    CardsChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CardsChannelServer,
     ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
@@ -3183,11 +3185,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
-    MJGraphEdgeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
@@ -3387,11 +3389,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubMergePullRequestAction,
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
-    GitHubSearchIssuesAndPRsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GraphQLQueryAction,
@@ -3594,7 +3596,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1584;
+export const CLASS_REGISTRATIONS_COUNT = 1585;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

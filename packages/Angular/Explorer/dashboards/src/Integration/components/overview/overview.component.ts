@@ -133,6 +133,11 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
     await this.LoadData();
   }
 
+  /** Navigate to the Flat File Import wizard surface via NavigationService. */
+  async OpenFlatFileImport(): Promise<void> {
+    await this.navigationService.OpenNavItemByName(NavLabelForSurface('FlatFileImport'));
+  }
+
   // ---------------------------------------------------------------------------
   // AI Agent Context & Client Tools
   //

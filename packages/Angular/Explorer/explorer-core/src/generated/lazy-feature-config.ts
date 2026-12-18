@@ -107,7 +107,7 @@ const loadNgDashboardsDataExplorerDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/data-explorer-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./integration.module (7 entries) ---
+// --- @memberjunction/ng-dashboards → ./integration.module (8 entries) ---
 const loadNgDashboardsIntegrationModule = {
   chunkId: '@memberjunction/ng-dashboards/integration.module',
   load: () => import('@memberjunction/ng-dashboards/integration.module').then(() => {})
@@ -349,6 +349,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::IntegrationActivity': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnections': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnectorAnalytics': loadNgDashboardsIntegrationModule,
+  'BaseResourceComponent::IntegrationFlatFileImport': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationMappingWorkspace': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationOverview': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationPipelines': loadNgDashboardsIntegrationModule,
@@ -439,4 +440,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 191;
+export const LAZY_FEATURE_CONFIG_COUNT = 192;

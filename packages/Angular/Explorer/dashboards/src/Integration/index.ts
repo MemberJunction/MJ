@@ -22,6 +22,10 @@ export * from './components/schedules/schedules.component';
 // Connector analytics (what each connector did in its sync runs)
 export * from './components/connector-analytics/connector-analytics.component';
 
+// Flat file import wizard (end-user multi-entity CSV/TSV/XLSX import)
+export * from './components/flat-file-import/flat-file-import-wizard.component';
+export * from './components/flat-file-import/flat-file-import.helpers';
+
 // Widgets
 export * from './components/widgets/integration-card.component';
 export * from './components/widgets/run-history-panel.component';

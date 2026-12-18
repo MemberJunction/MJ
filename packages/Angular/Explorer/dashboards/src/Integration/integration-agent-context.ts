@@ -46,7 +46,14 @@
  * `IntegrationConnections` driver class). We expose it under the clearer alias
  * "Connections" to the agent and translate to the real label at routing time.
  */
-export const INTEGRATION_SURFACES = ['Overview', 'Connections', 'Activity', 'Schedules', 'ConnectorAnalytics'] as const;
+export const INTEGRATION_SURFACES = [
+    'Overview',
+    'Connections',
+    'Activity',
+    'Schedules',
+    'ConnectorAnalytics',
+    'FlatFileImport',
+] as const;
 
 /** One of the agent-navigable Integration surfaces. */
 export type IntegrationSurface = (typeof INTEGRATION_SURFACES)[number];
@@ -61,6 +68,7 @@ const SURFACE_TO_NAV_LABEL: Readonly<Record<IntegrationSurface, string>> = {
     Activity: 'Activity',
     Schedules: 'Schedules',
     ConnectorAnalytics: 'Connector analytics',
+    FlatFileImport: 'Flat File Import',
 };
 
 /**
@@ -597,4 +605,46 @@ export function BuildSchedulesAgentContext(input: SchedulesAgentContextInput): R
 /** @deprecated Use {@link BuildSchedulesAgentContext}. */
 export function buildSchedulesAgentContext(input: SchedulesAgentContextInput): Record<string, unknown> {
     return BuildSchedulesAgentContext(input);
+}
+
+// ============================================================================
+// FLAT FILE IMPORT context (deep)
+// ============================================================================
+
+/** Component-supplied snapshot for the Flat File Import wizard surface. */
+export interface FlatFileImportAgentContextInput {
+    IsLoading: boolean;
+    CurrentStep: number;
+    SelectedIntegrationName: string | null;
+    UploadedFileNames: string[];
+    TargetEntityNames: string[];
+    MatchedSavedLayoutName: string | null;
+    PlannedRecordCount: number;
+    ValidationErrorCount: number;
+    ValidationWarningCount: number;
+    RecentRunCount: number;
+}
+
+/** Build the read-only agent context for the Flat File Import wizard surface. */
+export function BuildFlatFileImportAgentContext(
+    input: FlatFileImportAgentContextInput
+): Record<string, unknown> {
+    const context: Record<string, unknown> = {
+        Surface: 'FlatFileImport',
+        IsLoading: input.IsLoading,
+        CurrentStep: input.CurrentStep,
+        SelectedIntegrationName: input.SelectedIntegrationName,
+        MatchedSavedLayoutName: input.MatchedSavedLayoutName,
+        PlannedRecordCount: input.PlannedRecordCount,
+        ValidationErrorCount: input.ValidationErrorCount,
+        ValidationWarningCount: input.ValidationWarningCount,
+        RecentRunCount: input.RecentRunCount,
+    };
+    if (input.UploadedFileNames.length > 0) {
+        context['UploadedFileNames'] = CapIntegrationNames(input.UploadedFileNames);
+    }
+    if (input.TargetEntityNames.length > 0) {
+        context['TargetEntityNames'] = CapIntegrationNames(input.TargetEntityNames);
+    }
+    return context;
 }

@@ -207,3 +207,7 @@ export type { ConnectorPipelineContext } from './BaseIntegrationConnector.js';
 // ── MJ Peer Sync Connector & Protocol Modules ──
 export * from './peer-sync/index.js';
 
+// ── Generic Flat-File Integration Connector & Import Orchestrator ──
+// NOTE: For browser-safe flat-file types, parser, and planner, import directly from @memberjunction/integration-engine-base
+export * from './flat-file/index.js';
+
