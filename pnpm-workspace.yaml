@@ -61,6 +61,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: @azure/msal-node@7.1.0
+  - "@azure/msal-node@7.1.0"
 
 packages:
   - 'packages/*'
