@@ -170,7 +170,7 @@ export class TransactionResolver extends ResolverBase {
                             refused = true;
                             break;
                         }
-                        objectValues.push(entity.GetDataObject());
+                        objectValues.push(await entity.GetDataObject());
                         entity.TransactionGroup = tg;
                         await entity.Delete();
                         break;
@@ -368,7 +368,13 @@ export class TransactionResolver extends ResolverBase {
         for (let i = 0; i < group.Items.length; i++) {
             const item = group.Items[i];
             if (item.OperationType==='Delete') {
-                jsonResults.push(JSON.stringify(objectValues[i]));
+                // the record as loaded before the delete, projected for the caller
+                const deleted = objectValues[i];
+                jsonResults.push(JSON.stringify(
+                    deleted && typeof deleted === 'object'
+                        ? ProjectEntityValuesForUser(provider, entityObjects[i].EntityInfo, deleted, user)
+                        : deleted
+                ));
             }
             else {
                 // create or update, return what is in the database, projected for the caller

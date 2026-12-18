@@ -115,6 +115,29 @@ describe('write responses for an encrypted field the API may not decrypt', () =>
         expect(returned.Secret).toBe(ENCRYPTED_SENTINEL);
     });
 
+    it('returns the deleted record with the field masked in a transaction group Delete result', async () => {
+        const context = {
+            providers: [{ type: 'Read-Write', provider: provider() }],
+            userPayload: { email: USER.Email, userRecord: USER },
+        } as unknown as AppContext;
+        const group = {
+            Items: [{
+                EntityName: ENTITY_NAME,
+                EntityObjectJSON: JSON.stringify({ ID: 'note-1' }),
+                OperationType: TransactionOperationType.Delete,
+            }],
+            Variables: [],
+        };
+
+        const result = await new TransactionResolver().ExecuteTransactionGroup(group, context);
+
+        expect(result.Success).toBe(true);
+        const deleted = JSON.parse(result.ResultsJSON[0]);
+        expect(deleted.Body).toBe('body');
+        expect(deleted.Secret).toBe(ENCRYPTED_SENTINEL);
+        expect(result.ResultsJSON.join('')).not.toContain(STORED_SECRET);
+    });
+
     it('masks the field in a transaction group Update result', async () => {
         const context = {
             providers: [{ type: 'Read-Write', provider: provider() }],
