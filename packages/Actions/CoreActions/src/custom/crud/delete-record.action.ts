@@ -81,7 +81,7 @@ export class DeleteRecordAction extends BaseRecordMutationAction {
             if (!loadResult.success) return loadResult.error!;
 
             // Store the record data before deletion
-            const deletedRecordData = entity.GetAll();
+            const deletedRecordData = this.recordValuesForCaller(entity, params);
 
             // Delete the record
             const deleteResult = await entity.Delete();

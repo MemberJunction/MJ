@@ -10,6 +10,10 @@
 "@memberjunction/sqlserver-dataprovider": patch
 "@memberjunction/postgresql-dataprovider": patch
 "@memberjunction/ng-record-changes": patch
+"@memberjunction/ai-mcp-server": patch
+"@memberjunction/a2aserver": patch
+"@memberjunction/core-actions": patch
+"@memberjunction/ai-agents": patch
 ---
 
 Security fix in secret value handling (#6781).
@@ -18,6 +22,7 @@ Security fix in secret value handling (#6781).
 - Reads of Record Changes mask unencrypted values of the recorded entity's encrypted fields and keep a stored encrypted value only for fields that send encrypted values or allow decryption in the API; the change description reads as the sentinel where it may describe a masked value. This covers RunView, record loads, the record history lookup and GraphQL. A Record Changes read that lists its columns also returns EntityID.
 - A save never stores the sentinel: an update keeps the stored value and a create stores null. An update always passes the primary key to the update procedure.
 - GraphQL reads send a value of an encrypted field that is not yet encrypted only when the field allows decryption in the API; otherwise they send its ciphertext (when configured) or the sentinel.
+- The same encrypted-field rule applies to the REST entity and view endpoints, the MCP entity tools, A2A entity operations, the Get Record, Get Records and Delete Record actions and agent data preloading, through a new `ProjectEntityValuesForUser` / `ProjectEntityValueRowsForUser` helper in core. REST views and agent data sources return plain rows. REST views check that a saved view belongs to the named entity.
 - Action Execution Logs do not store the values of secret-named parameters or of secret-named keys inside object parameters.
 - A message marked `ContainsSecrets` is logged without its body; magic-link invites set it.
 - Metadata (and the line migration `V202611161610`) encrypts the MCP server OAuth client secret, the OAuth client registration secret, access token and registration response, and MCP connection environment variables. The UI role no longer reads Credentials, O Auth Client Registrations or Communication Logs, and reads only its own Action Execution Logs.

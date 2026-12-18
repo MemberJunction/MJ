@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { RunView } from "@memberjunction/core";
+import { Metadata, ProjectEntityValueRowsForUser, RunView } from "@memberjunction/core";
 
 /**
  * Generic action for retrieving multiple records from any entity with filtering and sorting capabilities.
@@ -105,7 +105,10 @@ export class GetRecordsAction extends BaseAction {
                 };
             }
 
-            const records = result.Results || [];
+            // Rows as the caller may receive them: encrypted fields follow the same API rule as the GraphQL resolvers
+            const md = params.Provider ?? new Metadata();
+            const rawRecords = result.Results || [];
+            const records = ProjectEntityValueRowsForUser(md, md.EntityByName(entityName), rawRecords, params.ContextUser) ?? rawRecords;
             const totalCount = result.TotalRowCount || records.length;
 
             // Build success message

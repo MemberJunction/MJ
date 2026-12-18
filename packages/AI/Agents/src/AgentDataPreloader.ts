@@ -12,7 +12,7 @@
  */
 
 import { AIEngine } from '@memberjunction/aiengine';
-import { LogError, LogStatusEx, IsVerboseLoggingEnabled, RunView, RunQuery, UserInfo } from '@memberjunction/core';
+import { LogError, LogStatusEx, IsVerboseLoggingEnabled, Metadata, ProjectEntityValueRowsForUser, RunView, RunQuery, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, BaseSingleton } from '@memberjunction/global';
 import { RunViewParams, RunQueryParams } from '@memberjunction/core';
 import { MJAIAgentDataSourceEntity } from '@memberjunction/core-entities'; 
@@ -366,7 +366,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
             ExtraFilter: source.ExtraFilter || undefined,
             OrderBy: source.OrderBy || undefined,
             MaxRows: source.MaxRows || undefined,
-            ResultType: (source.ResultType as 'simple' | 'entity_object') || 'simple'
+            // Plain rows only, so every row passes through the projection below
+            ResultType: 'simple'
         };
 
         // Parse FieldsToRetrieve if provided
@@ -385,7 +386,10 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
             throw new Error(`RunView failed: ${result.ErrorMessage}`);
         }
 
-        return result.Results || [];
+        // Rows as the agent's user may receive them: encrypted fields follow the same API rule as the GraphQL resolvers
+        const rows: Record<string, unknown>[] = result.Results || [];
+        const md = new Metadata();
+        return ProjectEntityValueRowsForUser(md, md.EntityByName(source.EntityName), rows, contextUser) ?? rows;
     }
 
     /**
