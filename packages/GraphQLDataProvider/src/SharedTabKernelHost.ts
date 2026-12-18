@@ -13,6 +13,7 @@ import { BrowserIndexedDBStorageProvider, BrowserStorageProviderBase } from './s
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
+    IsJwtOlderThan,
     PostKernelHostMessage,
     WrapGraphQLWsClient,
     WrapNativeSharedWorkerGlobalScope,
@@ -1273,6 +1274,9 @@ export class SharedTabKernelHost {
         if (!scope || !msg.Token) {
             return;
         }
+        if (scope.Token && IsJwtOlderThan(msg.Token, scope.Token)) {
+            return;
+        }
         if (scope.Token !== msg.Token) {
             scope.Token = msg.Token;
             scope.TokenGeneration++;
@@ -1319,7 +1323,7 @@ export class SharedTabKernelHost {
     private coordinateTokenRefresh(scope: ScopeState, knownStaleToken: string): Promise<string> {
         // If another tab ALREADY refreshed the token to something newer than what the caller had,
         // return that fresh token immediately without calling RefreshTokenFunction again!
-        if (scope.Token && knownStaleToken && scope.Token !== knownStaleToken) {
+        if (scope.Token && knownStaleToken && scope.Token !== knownStaleToken && !IsJwtOlderThan(scope.Token, knownStaleToken)) {
             this._stats.TokenRefreshCoalescedCount++;
             return Promise.resolve(scope.Token);
         }
@@ -1416,6 +1420,10 @@ export class SharedTabKernelHost {
         scope.RefreshInFlight = null;
 
         if (msg.Success && msg.Token) {
+            if (scope.Token && IsJwtOlderThan(msg.Token, scope.Token)) {
+                state.Resolve(scope.Token);
+                return;
+            }
             scope.Token = msg.Token;
             scope.TokenGeneration = Math.max(scope.TokenGeneration + 1, msg.Generation);
             this.broadcastToScope(scope, {
@@ -1765,26 +1773,23 @@ export class SharedTabKernelHost {
         }
 
         const entry = scope.InFlightRunViewsByRequestId.get(msg.RequestId);
-        if (entry) {
-            scope.InFlightRunViewsByRequestId.delete(msg.RequestId);
-            if (scope.InFlightRunViews.get(entry.CacheKey) === entry) {
-                scope.InFlightRunViews.delete(entry.CacheKey);
-            }
+        if (!entry) {
+            return;
+        }
+
+        scope.InFlightRunViewsByRequestId.delete(msg.RequestId);
+        if (scope.InFlightRunViews.get(entry.CacheKey) === entry) {
+            scope.InFlightRunViews.delete(entry.CacheKey);
         }
 
         // The completing tab can withhold a result from L1 (a failed view) even when the slot
         // was acquired as cacheable; it is still delivered to the waiters below.
-        const allowWrite = entry
-            ? entry.AllowL1Write && msg.AllowL1Write && !this.hasEntityMutatedSince(scope, entry)
-            : msg.AllowL1Write;
+        const allowWrite = entry.AllowL1Write && msg.AllowL1Write && !this.hasEntityMutatedSince(scope, entry);
         if (msg.Success && allowWrite) {
-            const entitySet = entry
-                ? entry.EntityNames
-                : new Set(msg.EntityNames.map(normalizeEntityName).filter((n) => n.length > 0));
-            this.setRunViewL1Entry(scope, msg.CacheKey, msg.Data, entitySet);
+            this.setRunViewL1Entry(scope, msg.CacheKey, msg.Data, entry.EntityNames);
         }
 
-        if (!entry || entry.Waiters.length === 0) {
+        if (entry.Waiters.length === 0) {
             return;
         }
 

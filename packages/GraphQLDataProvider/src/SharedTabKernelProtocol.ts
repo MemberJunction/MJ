@@ -828,6 +828,42 @@ function canonicalSerialize(value: unknown): string {
 }
 
 /**
+ * Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT.
+ */
+export function ReadJwtExpiry(token: string): number | null {
+    const payload = token.split('.')[1];
+    if (!payload) {
+        return null;
+    }
+    try {
+        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const claims: { exp?: number } = JSON.parse(atob(padded));
+        return typeof claims.exp === 'number' && Number.isFinite(claims.exp) ? claims.exp : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Returns `true` when both tokens are readable JWTs and `candidate` expires strictly later than `current`.
+ */
+export function IsJwtNewerThan(candidate: string, current: string): boolean {
+    const candidateExpiry = ReadJwtExpiry(candidate);
+    const currentExpiry = ReadJwtExpiry(current);
+    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry > currentExpiry;
+}
+
+/**
+ * Returns `true` when both tokens are readable JWTs and `candidate` expires strictly earlier than `current`.
+ */
+export function IsJwtOlderThan(candidate: string, current: string): boolean {
+    const candidateExpiry = ReadJwtExpiry(candidate);
+    const currentExpiry = ReadJwtExpiry(current);
+    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry < currentExpiry;
+}
+
+/**
  * Type guard verifying whether a message is a {@link TabInvalidationMessage} from legacy fallback transport.
  */
 export function IsLegacyTabInvalidationMessage(data: unknown): data is TabInvalidationMessage {

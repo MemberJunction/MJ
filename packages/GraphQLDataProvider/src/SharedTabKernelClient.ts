@@ -8,6 +8,8 @@ import type { SocketConnectionState } from './graphQLDataProvider';
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
+    IsJwtNewerThan,
+    IsJwtOlderThan,
     PostKernelClientMessage,
     KernelStorageOperationError,
     WrapNativeSharedWorkerForKernel,
@@ -82,29 +84,6 @@ interface PendingRpc<T> {
     Reject: (err: Error) => void;
 }
 
-/** Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT. */
-function readJwtExpiry(token: string): number | null {
-    const payload = token.split('.')[1];
-    if (!payload) {
-        return null;
-    }
-    try {
-        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
-        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-        const claims: { exp?: number } = JSON.parse(atob(padded));
-        return typeof claims.exp === 'number' ? claims.exp : null;
-    } catch {
-        return null;
-    }
-}
-
-/** True when both tokens are readable JWTs and `candidate` expires later than `current`. */
-function expiresLater(candidate: string, current: string): boolean {
-    const candidateExpiry = readJwtExpiry(candidate);
-    const currentExpiry = readJwtExpiry(current);
-    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry > currentExpiry;
-}
-
 /**
  * Client-side Shared Tab Kernel connector extending {@link ClientTabInvalidationMultiplexer}.
  *
@@ -135,6 +114,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
     private _mode: SharedTabKernelMode = 'uninitialized';
     private _started = false;
     private _token: string;
+    private _lastTokenGeneration = 0;
     private _canRefreshToken: boolean;
     private _hostInstanceId: string | null = null;
 
@@ -374,7 +354,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         if (!kernelToken || kernelToken === this._token) {
             return;
         }
-        if (this._token && expiresLater(this._token, kernelToken)) {
+        if (this._token && IsJwtNewerThan(this._token, kernelToken)) {
             this.UpdateAuthToken(this._token);
             return;
         }
@@ -933,6 +913,9 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                     this._handshakeTimer = null;
                 }
                 this._mode = 'worker';
+                if (this._hostInstanceId !== ack.HostInstanceId) {
+                    this._lastTokenGeneration = 0;
+                }
                 this._hostInstanceId = ack.HostInstanceId;
                 this.startHeartbeatLoop();
                 this.reconcileTokenWithKernel(ack.LatestToken);
@@ -988,7 +971,19 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 break;
             case 'kernel_token_synced': {
                 const tokenMsg = msg as KernelTokenSyncedMessage;
-                if (tokenMsg.Token && tokenMsg.Token !== this._token) {
+                if (!tokenMsg.Token) {
+                    break;
+                }
+                if (this._token && IsJwtOlderThan(tokenMsg.Token, this._token)) {
+                    break;
+                }
+                if (typeof tokenMsg.Generation === 'number') {
+                    if (tokenMsg.Generation <= this._lastTokenGeneration) {
+                        break;
+                    }
+                    this._lastTokenGeneration = tokenMsg.Generation;
+                }
+                if (tokenMsg.Token !== this._token) {
                     this._token = tokenMsg.Token;
                     this._kernelOptions.OnTokenSynced?.(tokenMsg.Token);
                 }
@@ -1003,8 +998,10 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 if (pending) {
                     this._pendingRefreshCoalesce.delete(resMsg.RequestId);
                     if (resMsg.Success && resMsg.Token) {
-                        this._token = resMsg.Token;
-                        pending.Resolve(resMsg.Token);
+                        if (!this._token || !IsJwtOlderThan(resMsg.Token, this._token)) {
+                            this._token = resMsg.Token;
+                        }
+                        pending.Resolve(this._token);
                     } else {
                         pending.Reject(new Error(resMsg.ErrorMessage || 'Cross-tab token refresh failed'));
                     }
