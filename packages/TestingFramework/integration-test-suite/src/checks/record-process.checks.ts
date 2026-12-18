@@ -12,7 +12,7 @@
  * writes are its own output and left as-is (like the server-cache mutation checks), so no teardown.
  */
 import { randomUUID } from 'node:crypto';
-import { DatabaseProviderBase, RunView } from '@memberjunction/core';
+import { DatabaseProviderBase, LogError, RunView } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJAIAgentRunEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
 import { RecordSetProcessor, RecordProcessExecutor, FunctionRecordProcessor, NoOpTracker } from '@memberjunction/record-set-processor';
@@ -412,13 +412,14 @@ export const RecordProcessChecks: NamedCheck[] = [
             Assert(!!agent?.ID, 'AP12: could not resolve a seed AI agent');
 
             const scopeRecordId = randomUUID().toUpperCase();
-            const createdRuns: MJAIAgentRunEntity[] = [];
             const processorKey = `SpendCeilingFallbackTest_${randomUUID().replace(/-/g, '')}`;
             RecordProcessorRegistry.Instance.Register(processorKey, () => new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })));
-            const dbProvider = ctx.Provider instanceof DatabaseProviderBase ? ctx.Provider : null;
-            if (dbProvider) {
-                await dbProvider.BeginTransaction();
-            }
+            Assert(
+                ctx.Provider instanceof DatabaseProviderBase,
+                'AP12 requires a DatabaseProviderBase so test AIAgentRun rows roll back cleanly inside a transaction.',
+            );
+            const dbProvider = ctx.Provider as DatabaseProviderBase;
+            await dbProvider.BeginTransaction();
 
             try {
                 // 3 top-level rows (ParentRunID = NULL): 6.00 (null rollup) + 3.50 (non-zero rollup) + 0.75 (zero rollup) = $10.25
@@ -442,7 +443,6 @@ export const RecordProcessChecks: NamedCheck[] = [
                     run.TotalCost = fx.totalCost;
                     run.TotalCostRollup = fx.totalCostRollup;
                     Assert(await run.Save(), `AP12: failed to save AIAgentRun: ${run.LatestResult?.CompleteMessage ?? 'unknown'}`);
-                    createdRuns.push(run);
                 }
 
                 const makeRp = async (maxUsdPerDay: number): Promise<MJRecordProcessEntity> => {
@@ -487,12 +487,12 @@ export const RecordProcessChecks: NamedCheck[] = [
                 AssertEqual(ok.Status, 'Completed', `AP12: expected Completed at $10.26 ceiling (got ${ok.Status}: ${ok.ErrorMessage ?? ''})`);
                 AssertEqual(ok.Processed, 1, `AP12: expected 1 processed at $10.26 ceiling (got ${ok.Processed})`);
             } finally {
-                if (dbProvider) {
-                    try { await dbProvider.RollbackTransaction(); } catch { /* best-effort rollback */ }
-                } else {
-                    for (const run of createdRuns) {
-                        try { await run.Delete(); } catch { /* best-effort cleanup */ }
-                    }
+                try {
+                    await dbProvider.RollbackTransaction();
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    LogError(`record-process.AP12: RollbackTransaction failed for scopeRecordId=${scopeRecordId}: ${msg}`);
+                    throw err;
                 }
             }
         }
