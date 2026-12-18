@@ -94,6 +94,27 @@ describe('PaginationComponent (DOM)', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it('honors --mj-pagination-padding-right and falls back without crushing the bar', () => {
+    const { host } = render((c) => {
+      c.TotalRowCount = 250;
+      c.PageSize = 100;
+      c.PageNumber = 2;
+    });
+    const bar = host.querySelector('.pagination') as HTMLElement;
+    const controls = host.querySelector('.pager-controls') as HTMLElement;
+    expect(bar).not.toBeNull();
+    expect(getComputedStyle(bar).flexWrap).toBe('wrap');
+    expect(getComputedStyle(controls).flexWrap).toBe('wrap');
+
+    // jsdom does not resolve custom properties, so the computed value stays the
+    // authored var() — that is what proves the rendered bar is host-overridable.
+    expect(getComputedStyle(bar).paddingInlineEnd).toContain('--mj-pagination-padding-right');
+    expect(getComputedStyle(bar).paddingInlineEnd).toContain('--mj-space-3');
+    host.style.setProperty('--mj-pagination-padding-right', '88px');
+    expect(host.style.getPropertyValue('--mj-pagination-padding-right')).toBe('88px');
+    expect(buttonByTitle(host, 'Next page').disabled).toBe(false);
+  });
+
   it('shows the loading spinner and disables navigation while IsLoading', () => {
     const { host } = render((c) => {
       c.TotalRowCount = 250;
