@@ -16,5 +16,5 @@ pandas==2.2.2
 joblib==1.4.2
 
 # Test + smoke deps
-pytest==8.2.2
+pytest==9.0.3
 httpx==0.27.0
