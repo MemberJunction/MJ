@@ -1,4 +1,4 @@
-import { type IMetadataProvider, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import { type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJUserConnectedAccountBindingEntity,
@@ -50,6 +50,22 @@ export function ResolveConnectedAccountsApiConnection(
     return { BaseUrl: TrimTrailingSlashes(baseUrl), Token: token };
 }
 
+/**
+ * JSON fields read from `/oauth/connected-accounts/*` responses.
+ * Non-exported so members keep the camelCase wire format used by MJAPI and upstream proxies.
+ */
+interface ConnectedAccountApiBody {
+    authorizeUrl?: string;
+    launchUrl?: string;
+    success?: boolean;
+    connectedAccountId?: string | null;
+    enabledForOrg?: boolean;
+    errorMessage?: string;
+    error?: string;
+    message?: string;
+    providers?: RawConnectedAccountProviderAvailability[];
+}
+
 /** Fetches live server readiness metadata from `GET /oauth/connected-accounts/providers`. Fails soft to empty map. */
 export async function FetchConnectedAccountProviders(
     conn: ConnectedAccountApiConnection
@@ -58,19 +74,31 @@ export async function FetchConnectedAccountProviders(
     try {
         const resp = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/providers`, {
             method: 'GET',
+            credentials: 'include',
             headers: { Authorization: `Bearer ${conn.Token}`, Accept: 'application/json' },
         });
         if (!resp.ok) {
+            const body = await readConnectedAccountApiBody(resp);
+            logProviderCatalogWarning(
+                connectedAccountFailureMessage(
+                    resp,
+                    body,
+                    'Unable to load connected account providers.',
+                    conn.Token
+                ),
+                conn.Token
+            );
             return map;
         }
-        const data = (await resp.json()) as { providers?: RawConnectedAccountProviderAvailability[] };
-        for (const item of data.providers ?? []) {
+        const body = await readConnectedAccountApiBody(resp);
+        for (const item of body?.providers ?? []) {
             if (item.typeId) {
                 map.Set(item.typeId, item);
             }
         }
-    } catch {
-        // Non-fatal: fall back to entity metadata when REST endpoint is unreachable.
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : 'network request failed';
+        logProviderCatalogWarning(detail, conn.Token);
     }
     return map;
 }
@@ -111,13 +139,16 @@ export async function StartConnectedAccountOAuth(
             body: JSON.stringify(payload),
         }
     );
-    const data = (await response.json().catch(() => ({}))) as {
-        authorizeUrl?: string;
-        launchUrl?: string;
-        errorMessage?: string;
-    };
-    if (!response.ok || !data.authorizeUrl) {
-        throw new Error(data.errorMessage || `Unable to start ${typeName} connection flow.`);
+    const data = await readConnectedAccountApiBody(response);
+    if (!response.ok || !data?.authorizeUrl) {
+        throw new Error(
+            connectedAccountFailureMessage(
+                response,
+                data,
+                `Unable to start ${typeName} connection flow.`,
+                conn.Token
+            )
+        );
     }
     return {
         AuthorizeUrl: data.authorizeUrl,
@@ -136,6 +167,7 @@ export async function SubmitConnectedAccountSecret(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/connect-secret`,
         {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${conn.Token}`,
@@ -147,13 +179,11 @@ export async function SubmitConnectedAccountSecret(
             }),
         }
     );
-    const data = (await response.json().catch(() => ({}))) as {
-        success?: boolean;
-        connectedAccountId?: string | null;
-        errorMessage?: string;
-    };
-    if (!response.ok || !data.success) {
-        throw new Error(data.errorMessage || `Unable to connect ${typeName}.`);
+    const data = await readConnectedAccountApiBody(response);
+    if (!response.ok || data?.success !== true) {
+        throw new Error(
+            connectedAccountFailureMessage(response, data, `Unable to connect ${typeName}.`, conn.Token)
+        );
     }
     return {
         ConnectedAccountId: data.connectedAccountId ?? null,
@@ -171,6 +201,7 @@ export async function DisconnectConnectedAccount(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/disconnect`,
         {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${conn.Token}`,
@@ -179,8 +210,10 @@ export async function DisconnectConnectedAccount(
         }
     );
     if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
-        throw new Error(body.errorMessage || `Unable to disconnect ${typeName}.`);
+        const body = await readConnectedAccountApiBody(resp);
+        throw new Error(
+            connectedAccountFailureMessage(resp, body, `Unable to disconnect ${typeName}.`, conn.Token)
+        );
     }
 }
 
@@ -195,6 +228,7 @@ export async function SetConnectedAccountOrgEnabled(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/org-enabled`,
         {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${conn.Token}`,
@@ -202,15 +236,146 @@ export async function SetConnectedAccountOrgEnabled(
             body: JSON.stringify({ enabled }),
         }
     );
-    const data = (await resp.json().catch(() => ({}))) as {
-        success?: boolean;
-        enabledForOrg?: boolean;
-        errorMessage?: string;
-    };
-    if (!resp.ok || !data.success) {
-        throw new Error(data.errorMessage || `Failed to update '${typeName}'.`);
+    const data = await readConnectedAccountApiBody(resp);
+    if (!resp.ok || data?.success !== true) {
+        throw new Error(
+            connectedAccountFailureMessage(resp, data, `Failed to update '${typeName}'.`, conn.Token)
+        );
     }
     return Boolean(data.enabledForOrg);
+}
+
+/**
+ * Reads a JSON object from `response` without throwing on an empty or HTML body.
+ * Returns null when the payload is missing, non-JSON, an array, or not an object.
+ */
+async function readConnectedAccountApiBody(response: Response): Promise<ConnectedAccountApiBody | null> {
+    try {
+        const raw: object | null = await response.json();
+        if (!isConnectedAccountApiBody(raw)) {
+            return null;
+        }
+        return normalizeConnectedAccountApiBody(raw);
+    } catch {
+        return null;
+    }
+}
+
+function isConnectedAccountApiBody(value: object | null): value is ConnectedAccountApiBody {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeConnectedAccountApiBody(raw: ConnectedAccountApiBody): ConnectedAccountApiBody {
+    return {
+        authorizeUrl: optionalApiString(raw.authorizeUrl),
+        launchUrl: optionalApiString(raw.launchUrl),
+        success: typeof raw.success === 'boolean' ? raw.success : undefined,
+        connectedAccountId: normalizeConnectedAccountId(raw.connectedAccountId),
+        enabledForOrg: typeof raw.enabledForOrg === 'boolean' ? raw.enabledForOrg : undefined,
+        errorMessage: optionalApiString(raw.errorMessage),
+        error: optionalApiString(raw.error),
+        message: optionalApiString(raw.message),
+        providers: normalizeProviderAvailability(raw.providers),
+    };
+}
+
+function optionalApiString(value: string | undefined): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    if (!trimmed || containsHtmlMarkup(trimmed)) {
+        return undefined;
+    }
+    return trimmed;
+}
+
+function normalizeConnectedAccountId(value: string | null | undefined): string | null | undefined {
+    if (value === null) {
+        return null;
+    }
+    return typeof value === 'string' ? value : undefined;
+}
+
+function normalizeProviderAvailability(
+    value: RawConnectedAccountProviderAvailability[] | undefined
+): RawConnectedAccountProviderAvailability[] | undefined {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const providers: RawConnectedAccountProviderAvailability[] = [];
+    for (const item of value) {
+        if (isProviderAvailability(item)) {
+            providers.push(item);
+        }
+    }
+    return providers;
+}
+
+function isProviderAvailability(
+    value: RawConnectedAccountProviderAvailability | null
+): value is RawConnectedAccountProviderAvailability {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        !Array.isArray(value) &&
+        typeof value.typeId === 'string' &&
+        value.typeId.trim().length > 0
+    );
+}
+
+/**
+ * Prefers a trimmed `errorMessage`, then `error`, then `message`.
+ * Appends `(HTTP <status>)` only when the response failed and the status is positive.
+ * A successful HTTP status with `success: false` keeps the server text unchanged.
+ */
+function connectedAccountFailureMessage(
+    response: Response,
+    body: ConnectedAccountApiBody | null,
+    fallback: string,
+    secret: string
+): string {
+    const extracted = body?.errorMessage || body?.error || body?.message || fallback;
+    return appendHttpStatus(redactSecret(extracted, secret), response);
+}
+
+function appendHttpStatus(message: string, response: Response): string {
+    if (response.ok || !(response.status > 0)) {
+        return message;
+    }
+    const statusLabel = `HTTP ${response.status}`;
+    if (message.includes(statusLabel)) {
+        return message;
+    }
+    return `${message} (${statusLabel})`;
+}
+
+function logProviderCatalogWarning(detail: string, token: string): void {
+    const safeDetail = sanitizeCatalogLogDetail(detail, token);
+    LogWarning(
+        `Connected account provider catalog request failed (${safeDetail}). Falling back to entity metadata.`,
+        'ConnectedAccounts'
+    );
+}
+
+function sanitizeCatalogLogDetail(detail: string, token: string): string {
+    const redacted = redactSecret(detail, token);
+    if (containsHtmlMarkup(redacted)) {
+        return 'non-JSON response';
+    }
+    return redacted;
+}
+
+function redactSecret(detail: string, secret: string): string {
+    const trimmed = secret.trim();
+    if (!trimmed) {
+        return detail;
+    }
+    return detail.split(trimmed).join('[redacted]');
+}
+
+function containsHtmlMarkup(value: string): boolean {
+    return /<!doctype\s+html\b|<html\b|<body\b|<head\b|<\/?[a-z][^>]*>/i.test(value);
 }
 
 /** Loaded state snapshot returned by {@link LoadConnectedAccountsDashboardData}. */
