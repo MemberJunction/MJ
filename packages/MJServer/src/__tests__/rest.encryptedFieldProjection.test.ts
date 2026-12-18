@@ -10,6 +10,7 @@ const { state } = vi.hoisted(() => ({
         entity: null as unknown,
         record: null as unknown,
         runViewResult: null as unknown,
+        viewEntityName: '' as string,
     },
 }));
 
@@ -30,7 +31,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         get ProviderToUse() {
             return {};
         }
-        async RunView() {
+        async RunView(params: { EntityName?: string }) {
+            if (params.EntityName === 'MJ: User Views') {
+                return { Success: true, Results: [{ Entity: state.viewEntityName }] };
+            }
             return state.runViewResult;
         }
         async RunViews(params: unknown[]) {
@@ -99,6 +103,7 @@ describe('REST endpoints and encrypted fields', () => {
         state.entity = entity;
         state.record = makeRecord(entity);
         state.runViewResult = { Success: true, Results: [{ ...ROW }], RowCount: 1 };
+        state.viewEntityName = ENTITY_NAME;
     });
 
     it('get returns the sentinel for a field with AllowDecryptInAPI off', async () => {
@@ -135,5 +140,23 @@ describe('REST endpoints and encrypted fields', () => {
 
         expect(params.ResultType).toBe('simple');
     });
-});
 
+    it('a saved view must belong to the entity the request names', async () => {
+        state.viewEntityName = 'Other Entity';
+
+        const single = await ViewOperationsHandler.runView({ EntityName: ENTITY_NAME, ViewName: 'Saved' }, makeUser());
+        const batch = await ViewOperationsHandler.runViews([{ EntityName: ENTITY_NAME, ViewName: 'Saved' }], makeUser());
+
+        expect(single.success).toBe(false);
+        expect(single.error).toContain('does not match');
+        expect(batch.success).toBe(false);
+        await expect(ViewOperationsHandler.listEntities({ EntityName: ENTITY_NAME, ViewName: 'Saved' }, makeUser())).rejects.toThrow('does not match');
+    });
+
+    it('a saved view of the named entity runs and is projected', async () => {
+        const single = await ViewOperationsHandler.runView({ EntityName: ENTITY_NAME, ViewName: 'Saved' }, makeUser());
+
+        expect(single.success).toBe(true);
+        expect(single.result?.Results[0].SecretValue).toBe(ENCRYPTED_SENTINEL);
+    });
+});
