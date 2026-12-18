@@ -1283,8 +1283,9 @@ export class SQLServerDataProvider
       }
     }
 
-    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey.
-    if (isUpdate && execParams.length > 0) {
+    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey. Every update gets
+    // them, also one with no other parameter, which then changes no column.
+    if (isUpdate) {
       for (const pkv of entity.PrimaryKey.KeyValuePairs) {
         const f = entity.EntityInfo.Fields.find(
           (x) => x.Name.trim().toLowerCase() === pkv.FieldName.trim().toLowerCase(),
@@ -1295,7 +1296,8 @@ export class SQLServerDataProvider
         setStatements.push(`SET ${varName} = ${this.generateSetStatementValue(f, pkv.Value)}`);
         execParams.push(`@${f.CodeName}=${varName}`);
         const pkeyQuotes = f.NeedsQuotes ? "'" : '';
-        simpleParams += `, @${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        simpleParams += `${bFirst ? '' : ', '}@${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        bFirst = false;
       }
     }
 
@@ -1633,7 +1635,7 @@ export class SQLServerDataProvider
 
     if (entity.EntityInfo.TrackRecordChanges && !skipRecordChanges && entity.EntityInfo.Name.trim().toLowerCase() !== 'record changes') {
       // don't track changes for the record changes entity
-      const oldData = entity.GetAll(true); // get all the OLD values
+      const oldData = this.RecordChangeDeleteSnapshot(entity, entity.GetAll(true)); // the OLD values; encrypted fields in their encrypted form
       const sTableDeclare: string = entity.PrimaryKeys.map((pk) => {
         return `${pk.CodeName} ${pk.EntityFieldInfo.SQLFullType}`;
       }).join(', ');
