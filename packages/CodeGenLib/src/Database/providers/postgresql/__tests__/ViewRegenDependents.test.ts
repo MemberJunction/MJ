@@ -63,27 +63,60 @@ describe('PostgreSQL view regeneration: dependents removed by DROP ... CASCADE',
         expect(sql).toContain('reloptions  TEXT[]');
     });
 
-    it('captures and replays dependent routine proacl grants (including REVOKE FROM PUBLIC when excluded) using managed-PG-safe catalogs', () => {
+    it('captures and replays exact dependent routine proacl grants (clearing default-privilege grants and PUBLIC) using managed-PG-safe catalogs', () => {
         const sql = block();
-        expect(sql).toContain('grants_sql  TEXT[]');
-        expect(sql).toContain('WHEN pp.proacl IS NULL THEN NULL');
-        expect(sql).toContain('pg_catalog.aclexplode(pp.proacl)');
+        // Temp tables are dropped cleanly before creation so schema changes never collide in one transaction.
+        const dropFnIdx = sql.indexOf('DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;');
+        const createFnIdx = sql.indexOf('CREATE TEMP TABLE _vw_regen_fn_deps (');
+        expect(dropFnIdx).toBeGreaterThan(-1);
+        expect(createFnIdx).toBeGreaterThan(dropFnIdx);
+        expect(sql).toContain('identity_args TEXT');
+        expect(sql).toContain('prokind       CHAR(1)');
+        expect(sql).toContain('grants_sql    TEXT[]');
+
+        // Effective target ACL uses acldefault so proacl IS NULL also gets an explicit target.
+        expect(sql).toContain("pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner)))");
+        expect(sql).toContain('WHERE g.grantee <> pp.proowner');
+        expect(sql).toContain("quote_ident(pn.nspname) || '.' || quote_ident(pp.proname)");
         expect(sql).toContain('pg_catalog.pg_get_userbyid(g.grantee)');
         expect(sql).toContain('pg_catalog.pg_get_function_identity_arguments(pp.oid)');
-        expect(sql).toContain('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
         expect(sql).toContain('WITH GRANT OPTION');
-        expect(sql).toContain("CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
-        expect(sql).toContain('FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP');
-        expect(sql).toContain('DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;');
+        expect(sql).toContain("CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
+
+        // Post-create exact ACL reset revokes all non-owner grantees (PUBLIC and default-privilege roles) before GRANTs.
+        const fnReplayIdx = sql.indexOf('FROM _vw_regen_fn_deps LOOP');
+        expect(fnReplayIdx).toBeGreaterThan(-1);
+        const fnReplay = sql.slice(fnReplayIdx);
+        const defExec = fnReplay.indexOf('EXECUTE rec.definition;');
+        const revokePublic = fnReplay.indexOf('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
+        const revokeRole = fnReplay.indexOf('REVOKE ALL ON %s %I.%I(%s) FROM %I');
+        const grantExec = fnReplay.indexOf('EXECUTE v_grant_stmt;');
+        expect(defExec).toBeGreaterThan(-1);
+        expect(revokePublic).toBeGreaterThan(defExec);
+        expect(revokeRole).toBeGreaterThan(revokePublic);
+        expect(grantExec).toBeGreaterThan(revokeRole);
+
         // Managed PostgreSQL (RDS/Azure/Cloud SQL) restricts pg_authid; ::regrole double-quotes mixed-case names.
         const fnSectionStart = sql.indexOf('INSERT INTO _vw_regen_fn_deps');
         const fnSection = sql.slice(fnSectionStart);
         expect(fnSection).not.toContain('pg_authid');
         expect(fnSection).not.toContain('::regrole');
-        // Grant replay runs after EXECUTE rec.definition in its own savepoint.
-        const defExec = fnSection.indexOf('EXECUTE rec.definition;');
-        const grantExec = fnSection.indexOf('EXECUTE v_grant_stmt;');
-        expect(defExec).toBeGreaterThan(-1);
-        expect(grantExec).toBeGreaterThan(defExec);
+    });
+
+    it('guards against ownership transfer before DROP CASCADE and restores original owners after recreate', () => {
+        const sql = block();
+        const preflightIdx = sql.indexOf("NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'MEMBER')");
+        const raiseIdx = sql.indexOf('refusing 42P16 CASCADE because current_user');
+        const dropIdx = sql.indexOf('DROP VIEW IF EXISTS');
+        expect(preflightIdx).toBeGreaterThan(-1);
+        expect(raiseIdx).toBeGreaterThan(preflightIdx);
+        expect(dropIdx).toBeGreaterThan(raiseIdx);
+
+        // Owner restoration runs after recreate and before ACL replay.
+        const fnReplay = sql.slice(sql.indexOf('FROM _vw_regen_fn_deps LOOP'));
+        const ownerAlter = fnReplay.indexOf('ALTER %s %I.%I(%s) OWNER TO %I');
+        const revokeIdx = fnReplay.indexOf('FOR v_revoke_grantee IN');
+        expect(ownerAlter).toBeGreaterThan(-1);
+        expect(revokeIdx).toBeGreaterThan(ownerAlter);
     });
 });
