@@ -89,7 +89,7 @@ interface CatalogQueryProvider {
 /** Which catalog dialect this run can interrogate, and how to reach it. */
 type CatalogAccess =
     | { kind: 'sqlserver' }
-    | { kind: 'postgresql'; run: <T>(query: string) => Promise<T[]> };
+    | { kind: 'postgresql'; coreSchema: string; run: <T>(query: string) => Promise<T[]> };
 
 /**
  * How this run reaches the physical catalog, or null when it cannot.
@@ -108,7 +108,9 @@ function catalogAccess(ctx: IntegrationCheckContext): CatalogAccess | null {
     const provider = ctx.Provider as unknown as CatalogQueryProvider;
     if (provider?.PlatformKey === 'postgresql' && typeof provider.ExecuteSQL === 'function') {
         const execute = provider.ExecuteSQL.bind(provider);
-        return { kind: 'postgresql', run: execute };
+        const rawCore = provider.ConfigData?.MJCoreSchemaName || '__mj';
+        const coreSchema = rawCore.replace(/[^A-Za-z0-9_]/g, '') || '__mj';
+        return { kind: 'postgresql', coreSchema, run: execute };
     }
     return null;
 }
@@ -341,27 +343,29 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
             const privRows = await access!.run<{ can_create: boolean }>(
                 `SELECT pg_catalog.has_database_privilege(current_database(), 'CREATE') AS can_create`
             );
-            if (!privRows[0]?.can_create) {
-                SkipCheck('PostgreSQL database login lacks CREATE privilege required to run the isolated LBV7 schema test.');
-            }
+            Assert(!!privRows[0]?.can_create,
+                'PostgreSQL database login lacks CREATE privilege required to run the isolated LBV7 schema test.');
             const roleRows = await access!.run<{ rolname: string }>(
-                `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('cdp_Developer', 'cdp_UI', 'cdp_Integration') ORDER BY rolname LIMIT 1`
+                `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('cdp_Developer', 'cdp_UI', 'cdp_Integration') ORDER BY rolname`
             );
-            const grantRole = roleRows[0]?.rolname;
-            if (!grantRole) {
-                SkipCheck('No cdp_Developer / cdp_UI / cdp_Integration role present to verify non-PUBLIC grant preservation.');
-            }
+            Assert(roleRows.length >= 1,
+                'No cdp_Developer / cdp_UI / cdp_Integration role present to verify non-PUBLIC grant preservation.');
+            const grantRole = roleRows[0]!.rolname;
+            const revokedRole = roleRows.length >= 2 ? roleRows[1]!.rolname : null;
 
-            const rawCore = (ctx.Provider as unknown as CatalogQueryProvider).ConfigData?.MJCoreSchemaName || '__mj';
-            const coreSchema = rawCore.replace(/[^A-Za-z0-9_]/g, '') || '__mj';
             const testSchema = `lbv7_rebind_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
-            const qCore = `"${coreSchema}"`;
+            const qCore = `"${access.coreSchema}"`;
             const qSchema = `"${testSchema}"`;
-            const qRole = `"${grantRole!.replace(/"/g, '""')}"`;
+            const qRole = `"${grantRole.replace(/"/g, '""')}"`;
+            const qRevokedRole = revokedRole ? `"${revokedRole.replace(/"/g, '""')}"` : null;
 
             try {
                 await access!.run(`
                     CREATE SCHEMA ${qSchema};
+                    ${qRevokedRole ? `
+                    ALTER DEFAULT PRIVILEGES IN SCHEMA ${qSchema} GRANT SELECT ON TABLES TO ${qRevokedRole};
+                    ALTER DEFAULT PRIVILEGES IN SCHEMA ${qSchema} GRANT EXECUTE ON FUNCTIONS TO ${qRevokedRole};
+                    ` : ''}
                     CREATE TABLE ${qSchema}."LbvItem" ("ID" uuid PRIMARY KEY, "Name" text NOT NULL);
                     INSERT INTO ${qSchema}."LbvItem" VALUES ('11111111-1111-1111-1111-111111111111', 'Alice');
 
@@ -373,15 +377,23 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                         SELECT f.*, upper(f."Name") AS "UpperName"
                         FROM ${qSchema}."vwLbvItemGenerated" AS f
                         WHERE f."Name" IS NOT NULL;
+                    ${qRevokedRole ? `REVOKE ALL ON TABLE ${qSchema}."vwLbvItem" FROM ${qRevokedRole};` : ''}
                     GRANT SELECT ON ${qSchema}."vwLbvItem" TO ${qRole};
 
                     CREATE VIEW ${qSchema}."vwLbvDepth1" WITH (security_invoker = true) AS
                         SELECT o."ID", o."UpperName" FROM ${qSchema}."vwLbvItem" o;
+                    ${qRevokedRole ? `REVOKE ALL ON TABLE ${qSchema}."vwLbvDepth1" FROM ${qRevokedRole};` : ''}
                     GRANT SELECT ON ${qSchema}."vwLbvDepth1" TO ${qRole};
 
                     CREATE VIEW ${qSchema}."vwLbvDepth2" AS
                         SELECT d1."ID", d1."UpperName" FROM ${qSchema}."vwLbvDepth1" d1;
+                    ${qRevokedRole ? `REVOKE ALL ON TABLE ${qSchema}."vwLbvDepth2" FROM ${qRevokedRole};` : ''}
                     GRANT SELECT ON ${qSchema}."vwLbvDepth2" TO ${qRole};
+
+                    CREATE MATERIALIZED VIEW ${qSchema}."mvLbvUnpop" AS
+                        SELECT o."ID", o."UpperName" FROM ${qSchema}."vwLbvItem" o WITH NO DATA;
+                    ${qRevokedRole ? `REVOKE ALL ON TABLE ${qSchema}."mvLbvUnpop" FROM ${qRevokedRole};` : ''}
+                    GRANT SELECT ON ${qSchema}."mvLbvUnpop" TO ${qRole};
 
                     CREATE FUNCTION ${qSchema}."fnLbvDepth2"(p_id uuid)
                     RETURNS SETOF ${qSchema}."vwLbvDepth2"
@@ -391,7 +403,18 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                     END;
                     $fn_lbv$;
                     REVOKE ALL ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) FROM public;
+                    ${qRevokedRole ? `REVOKE ALL ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) FROM ${qRevokedRole};` : ''}
                     GRANT EXECUTE ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) TO ${qRole};
+
+                    -- Rowtype-parameter routine (exercises the pg_type dependency capture branch)
+                    CREATE FUNCTION ${qSchema}."fnLbvRowParam"(p_row ${qSchema}."vwLbvItem")
+                    RETURNS text
+                    LANGUAGE sql AS $fn_row$
+                        SELECT p_row."UpperName";
+                    $fn_row$;
+                    REVOKE ALL ON FUNCTION ${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem") FROM public;
+                    ${qRevokedRole ? `REVOKE ALL ON FUNCTION ${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem") FROM ${qRevokedRole};` : ''}
+                    GRANT EXECUTE ON FUNCTION ${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem") TO ${qRole};
                 `);
 
                 // 1. No-op path: OID unchanged and reloptions preserved
@@ -426,34 +449,79 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                     outer_opts: string;
                     d1_opts: string;
                     d2_exists: boolean;
+                    mv_exists: boolean;
+                    mv_pop: boolean;
                     fn_val: string;
+                    row_fn_val: string;
                     outer_role: boolean;
                     d1_role: boolean;
                     d2_role: boolean;
+                    mv_role: boolean;
                     fn_role: boolean;
                     fn_public: boolean;
+                    row_fn_role: boolean;
+                    row_fn_public: boolean;
+                    revoked_widened: boolean;
                 }>(`
                     SELECT
                         coalesce((SELECT array_to_string(reloptions, ',') FROM pg_catalog.pg_class WHERE oid = '${qSchema}."vwLbvItem"'::regclass), '') AS outer_opts,
                         coalesce((SELECT array_to_string(reloptions, ',') FROM pg_catalog.pg_class WHERE oid = '${qSchema}."vwLbvDepth1"'::regclass), '') AS d1_opts,
                         to_regclass('${qSchema}."vwLbvDepth2"') IS NOT NULL AS d2_exists,
+                        to_regclass('${qSchema}."mvLbvUnpop"') IS NOT NULL AS mv_exists,
+                        coalesce((SELECT relispopulated FROM pg_catalog.pg_class WHERE oid = '${qSchema}."mvLbvUnpop"'::regclass), true) AS mv_pop,
                         (SELECT "UpperName" FROM ${qSchema}."fnLbvDepth2"('11111111-1111-1111-1111-111111111111')) AS fn_val,
-                        has_table_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."vwLbvItem"', 'SELECT') AS outer_role,
-                        has_table_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."vwLbvDepth1"', 'SELECT') AS d1_role,
-                        has_table_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."vwLbvDepth2"', 'SELECT') AS d2_role,
-                        has_function_privilege('${sqlLiteral(grantRole!)}', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_role,
-                        has_function_privilege('public', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_public
+                        (SELECT ${qSchema}."fnLbvRowParam"(v) FROM ${qSchema}."vwLbvItem" v LIMIT 1) AS row_fn_val,
+                        has_table_privilege('${sqlLiteral(grantRole)}', '${qSchema}."vwLbvItem"', 'SELECT') AS outer_role,
+                        has_table_privilege('${sqlLiteral(grantRole)}', '${qSchema}."vwLbvDepth1"', 'SELECT') AS d1_role,
+                        has_table_privilege('${sqlLiteral(grantRole)}', '${qSchema}."vwLbvDepth2"', 'SELECT') AS d2_role,
+                        has_table_privilege('${sqlLiteral(grantRole)}', '${qSchema}."mvLbvUnpop"', 'SELECT') AS mv_role,
+                        has_function_privilege('${sqlLiteral(grantRole)}', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_role,
+                        has_function_privilege('public', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_public,
+                        has_function_privilege('${sqlLiteral(grantRole)}', '${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem")', 'EXECUTE') AS row_fn_role,
+                        has_function_privilege('public', '${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem")', 'EXECUTE') AS row_fn_public,
+                        ${revokedRole ? `(
+                            has_table_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."vwLbvItem"', 'SELECT')
+                            OR has_table_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."vwLbvDepth1"', 'SELECT')
+                            OR has_table_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."mvLbvUnpop"', 'SELECT')
+                            OR has_function_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE')
+                            OR has_function_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem")', 'EXECUTE')
+                        )` : 'false'} AS revoked_widened
                 `);
                 const r = checks[0];
                 Assert(r.outer_opts.includes('security_invoker=true') && r.outer_opts.includes('security_barrier=true'), `outer reloptions lost: '${r.outer_opts}'`);
                 Assert(r.d1_opts.includes('security_invoker=true'), `depth-1 reloptions lost: '${r.d1_opts}'`);
                 Assert(r.d2_exists, 'depth-2 dependent view vwLbvDepth2 was not restored');
+                Assert(r.mv_exists && !r.mv_pop, `unpopulated matview mvLbvUnpop was not restored WITH NO DATA (exists=${r.mv_exists}, pop=${r.mv_pop})`);
                 AssertEqual(r.fn_val, 'ALICE', `dependent function fnLbvDepth2 returned unexpected value '${r.fn_val}'`);
-                Assert(r.outer_role && r.d1_role && r.d2_role, `SELECT grant to ${grantRole} was not preserved on all views`);
-                Assert(r.fn_role, `EXECUTE grant to ${grantRole} was not preserved on fnLbvDepth2`);
-                Assert(!r.fn_public, 'fnLbvDepth2 leaked EXECUTE privilege to PUBLIC after restore');
+                AssertEqual(r.row_fn_val, 'ALICE', `rowtype-parameter function fnLbvRowParam returned unexpected value '${r.row_fn_val}'`);
+                Assert(r.outer_role && r.d1_role && r.d2_role && r.mv_role, `SELECT grant to ${grantRole} was not preserved on all views/matviews`);
+                Assert(r.fn_role && r.row_fn_role, `EXECUTE grant to ${grantRole} was not preserved on dependent functions`);
+                Assert(!r.fn_public && !r.row_fn_public, 'dependent function leaked EXECUTE privilege to PUBLIC after restore');
+                Assert(!r.revoked_widened, `ALTER DEFAULT PRIVILEGES re-widened revoked grants to ${revokedRole} during 42P16 replay`);
 
-                console.log(`      → spRebindLayeredOuterView preserved quoted non-g alias, reloptions, 2-level views, fnLbvDepth2, and ${grantRole} grants (no PUBLIC leak)`);
+                // 3. Fail-loud pre-flight guard: a view reading a captured function must raise and roll back cleanly
+                await access!.run(`
+                    CREATE VIEW ${qSchema}."vwLbvReadsFn" AS
+                        SELECT "ID", "UpperName" FROM ${qSchema}."fnLbvDepth2"('11111111-1111-1111-1111-111111111111');
+                    ALTER TABLE ${qSchema}."LbvItem" ADD COLUMN "Extra2" text;
+                    CREATE OR REPLACE VIEW ${qSchema}."vwLbvItemGenerated" AS
+                        SELECT i."ID", i."Name", i."Extra", i."Extra2" FROM ${qSchema}."LbvItem" i;
+                `);
+                let raisedOnUnsupported = false;
+                try {
+                    await access!.run(
+                        `SELECT ${qCore}."spRebindLayeredOuterView"('${testSchema}', 'vwLbvItem', 'vwLbvItemGenerated')`
+                    );
+                } catch {
+                    raisedOnUnsupported = true;
+                }
+                Assert(raisedOnUnsupported, 'spRebindLayeredOuterView did not raise on an unsupported dependent view reading a captured function');
+                const survived = await access!.run<{ exists_fn_view: boolean }>(
+                    `SELECT to_regclass('${qSchema}."vwLbvReadsFn"') IS NOT NULL AS exists_fn_view`
+                );
+                Assert(!!survived[0]?.exists_fn_view, 'unsupported dependent view vwLbvReadsFn was dropped instead of rolled back');
+
+                console.log(`      → spRebindLayeredOuterView preserved quoted non-g alias, reloptions, 2-level views, unpopulated matview, rowtype-param fn, exact ACLs under default privs, and fail-loud rollback`);
             } finally {
                 await access!.run(`DROP SCHEMA IF EXISTS ${qSchema} CASCADE`);
             }

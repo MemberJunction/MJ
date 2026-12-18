@@ -126,7 +126,7 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     {
         CheckId: 'layered-base-views.LBV7',
         Gate: 'not-applicable',
-        Reason: 'spRebindLayeredOuterView is PostgreSQL-only (or requires CREATE database privilege and a cdp_* role to verify non-PUBLIC grants); SQL Server refreshes layered views via sp_refreshview.'
+        Reason: 'spRebindLayeredOuterView is PostgreSQL-only; SQL Server refreshes layered views via sp_refreshview.'
     },
     {
         CheckId: 'ai-vendor-effort.AVE1',
