@@ -15,18 +15,20 @@
     </div>
 
     <div actions class="header-actions-strip">
-      <label class="integration-picker-label" for="ffi-integration-select">Connection</label>
-      <select
-        id="ffi-integration-select"
-        class="ffi-select ffi-select--compact"
-        aria-label="Target Company Integration"
-        [ngModel]="SelectedIntegrationID ?? ''"
-        (ngModelChange)="SelectIntegration($event)">
-        <option value="">Preview only (no write)</option>
-        @for (summary of Summaries; track summary.Integration.ID) {
-          <option [value]="summary.Integration.ID">{{ summary.Integration.Name }}</option>
-        }
-      </select>
+      @if (ShowIntegrationPicker) {
+        <label class="integration-picker-label" for="ffi-integration-select">Connection</label>
+        <select
+          id="ffi-integration-select"
+          class="ffi-select ffi-select--compact"
+          aria-label="Target Company Integration"
+          [ngModel]="SelectedIntegrationID ?? ''"
+          (ngModelChange)="SelectIntegration($event)">
+          <option value="">Preview only (no write)</option>
+          @for (summary of Summaries; track summary.ID) {
+            <option [value]="summary.ID">{{ summary.Name }}</option>
+          }
+        </select>
+      }
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="RefreshHistory()"></mj-refresh-button>
     </div>
 
@@ -228,6 +230,18 @@
                 </mj-switch>
                 <label class="switch-label" for="ffi-save-layout-switch">Save mapping for this layout</label>
               </div>
+
+              <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-action="suggest-with-ai"
+                [disabled]="IsSuggestingWithAi || ParsedSheets.length === 0"
+                (click)="RequestAiSuggestions()">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                {{ IsSuggestingWithAi ? 'Suggesting...' : 'Suggest with AI' }}
+              </button>
 
               <button
                 mjButton

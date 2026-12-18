@@ -1,13 +1,23 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
 import { BaseAction } from '@memberjunction/actions';
 import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIEngine } from '@memberjunction/aiengine';
+import { FileStorageEngine } from '@memberjunction/storage';
 import {
     FlatFileImportOrchestrator,
     type FlatFileImportRequest,
     type FlatFileImportResult,
     type FlatFilePreviewResult,
 } from '@memberjunction/integration-engine';
+import {
+    CreateMJFileStorageContentLoader,
+    CreateMJFlatFileAiSuggestionProvider,
+    FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME,
+    ResolveStoredFlatFileInputs,
+    type FlatFileStoredContentLoader,
+} from '../FlatFileActionRuntimeAdapters.js';
 import { PreviewFlatFileImportAction } from '../PreviewFlatFileImportAction.js';
 import { RunFlatFileImportAction } from '../RunFlatFileImportAction.js';
 
@@ -310,6 +320,182 @@ describe('Flat-File Import MJ Actions', () => {
             const calledRequest: FlatFileImportRequest = executeSpy.mock.calls[0][0];
             expect(calledRequest.RetryOfRunID).toBe('run-prev-9');
             expect(calledRequest.SaveLayoutForReuse).toBe(true);
+        });
+
+        it('resolves StoragePath inputs via injected MJ File Storage loader before executing', async () => {
+            const loader: FlatFileStoredContentLoader = vi.fn(async () => ({
+                ContentText: `CustCode,FirstName,Email\nC1,Alice,alice@example.com\n`,
+            }));
+            const writeSpy = vi.fn();
+            const orchestrator = new FlatFileImportOrchestrator({
+                RecordWriter: writeSpy,
+                RecordMapStore: {
+                    LoadByEntity: vi.fn(async () => new Map()),
+                    Upsert: vi.fn(async () => undefined),
+                },
+            });
+
+            const action = new RunFlatFileImportAction(orchestrator, loader);
+            const result = await action.Run(
+                makeActionParams({
+                    CompanyIntegrationID: 'ci-1',
+                    FilesJSON: JSON.stringify([
+                        {
+                            FileName: 'customers.csv',
+                            StoragePath: 'imports/customers.csv',
+                            StorageAccountID: 'ACC-1',
+                        },
+                    ]),
+                    MappingSpecJSON: VALID_MAPPING_SPEC_JSON,
+                    DryRunOnly: true,
+                })
+            );
+
+            expect(result.Success).toBe(true);
+            expect(loader).toHaveBeenCalledTimes(1);
+            expect(loader).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    FileName: 'customers.csv',
+                    StoragePath: 'imports/customers.csv',
+                    StorageAccountID: 'ACC-1',
+                }),
+                expect.anything()
+            );
+            expect(writeSpy).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('FlatFileActionRuntimeAdapters (AI Prompt & File Storage)', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it('invokes active Flat File Column Mapping prompt via AIPromptRunner and forwards CredentialScope', async () => {
+            const fakePrompt = {
+                ID: 'C1765505-5281-410E-A898-0519511D14AB',
+                Name: FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME,
+                Status: 'Active',
+            };
+            vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([fakePrompt] as typeof AIEngine.Instance.Prompts);
+            const executeSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+                success: true,
+                result: { Suggestions: [{ SourceColumn: 'col_a', DestinationEntityName: 'Customers', DestinationFieldName: 'CustomerCode' }] },
+                status: 'Success',
+                executionTimeMS: 12,
+                promptRun: null,
+            } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+
+            const provider = CreateMJFlatFileAiSuggestionProvider({ CredentialScope: 'RuntimeOnly' });
+            const output = await provider(
+                {
+                    SourceSheets: [{ FileName: 'f.csv', SheetName: 'f', Columns: [] }],
+                    TargetEntities: [{ Name: 'Customers', Fields: [] }],
+                    ExpectedJsonSchema: '{"Suggestions":[]}',
+                },
+                makeTestUser()
+            );
+
+            expect(executeSpy).toHaveBeenCalledTimes(1);
+            const passedParams = executeSpy.mock.calls[0][0];
+            expect(passedParams.prompt).toBe(fakePrompt);
+            expect(passedParams.CredentialScope).toBe('RuntimeOnly');
+            expect(passedParams.data).toHaveProperty('SourceSheetsJson');
+            expect(passedParams.data).toHaveProperty('TargetEntitiesJson');
+            expect(passedParams.data).toHaveProperty('ExpectedJsonSchema');
+            expect(JSON.parse(output)).toMatchObject({
+                Suggestions: [{ SourceColumn: 'col_a', DestinationEntityName: 'Customers', DestinationFieldName: 'CustomerCode' }],
+            });
+        });
+
+        it('fails soft to empty string when prompt is absent or AIPromptRunner fails', async () => {
+            vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([]);
+
+            const provider = CreateMJFlatFileAiSuggestionProvider();
+            const output = await provider(
+                { SourceSheets: [], TargetEntities: [], ExpectedJsonSchema: '{}' },
+                makeTestUser()
+            );
+            expect(output).toBe('');
+        });
+
+        it('loads CSV text and XLSX bytes through FileStorageEngine and rejects path traversal', async () => {
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'GetAccountById').mockReturnValue({
+                ID: 'ACC-1111',
+                Name: 'Primary Storage',
+            } as ReturnType<typeof FileStorageEngine.Instance.GetAccountById>);
+            const getObjectSpy = vi.fn(async ({ fullPath }: { fullPath: string }) =>
+                fullPath.endsWith('.xlsx')
+                    ? Buffer.from([0x50, 0x4b, 0x03, 0x04])
+                    : Buffer.from('A,B\n1,2\n', 'utf8')
+            );
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                GetObject: getObjectSpy,
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            const loader = CreateMJFileStorageContentLoader();
+            const resolved = await ResolveStoredFlatFileInputs(
+                [
+                    { FileName: 'data.csv', StoragePath: 'imports/data.csv', StorageAccountID: 'ACC-1111' },
+                    { FileName: 'book.xlsx', StoragePath: 'imports/book.xlsx', StorageAccountID: 'ACC-1111' },
+                ],
+                makeTestUser(),
+                loader
+            );
+
+            expect(resolved[0].ContentText).toBe('A,B\n1,2\n');
+            expect(resolved[1].ContentBytes).toBeInstanceOf(Uint8Array);
+            expect(Array.from(resolved[1].ContentBytes ?? [])).toEqual([0x50, 0x4b, 0x03, 0x04]);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'bad.csv', StoragePath: '../etc/passwd', StorageAccountID: 'ACC-1111' }],
+                    makeTestUser(),
+                    loader
+                )
+            ).rejects.toThrow(/path traversal/i);
+        });
+
+        it('respects UseAiSuggestions=false on PreviewFlatFileImportAction without invoking AI prompt', async () => {
+            const configSpy = vi.spyOn(AIEngine.Instance, 'Config');
+            const orchestrator = new FlatFileImportOrchestrator({
+                LayoutStore: {
+                    LoadLayouts: vi.fn(async () => []),
+                    SaveLayout: vi.fn(async () => undefined),
+                },
+                RecordMapStore: {
+                    LoadByEntity: vi.fn(async () => new Map()),
+                    Upsert: vi.fn(async () => undefined),
+                },
+            });
+            const previewSpy = vi.spyOn(orchestrator, 'PreviewImport').mockResolvedValue({
+                Sheets: [],
+                MatchedSavedLayout: null,
+                Suggestions: [],
+                Plan: null,
+                DryRun: null,
+                LoadOrder: {
+                    Layers: [],
+                    OrderedEntityNames: [],
+                    HasCycles: false,
+                    CycleEntities: [],
+                    SelfReferencingEntities: [],
+                },
+            });
+
+            const action = new PreviewFlatFileImportAction(orchestrator);
+            const result = await action.Run(
+                makeActionParams({
+                    FilesJSON: VALID_FILES_JSON,
+                    UseAiSuggestions: 'false',
+                })
+            );
+
+            expect(result.Success).toBe(true);
+            expect(previewSpy).toHaveBeenCalledTimes(1);
+            expect(configSpy).not.toHaveBeenCalled();
         });
     });
 });

@@ -35,3 +35,9 @@ export type {
     FlatFileImportRecordError,
     FlatFileImportResult,
 } from './FlatFileImportOrchestrator.js';
+
+export { SyncFlatFileLayoutToEntityMaps } from './FlatFileEntityMapSync.js';
+export type {
+    FlatFileEntityMapSyncResult,
+    FlatFileEntityMapSyncer,
+} from './FlatFileEntityMapSync.js';

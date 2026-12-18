@@ -181,6 +181,7 @@
     "@memberjunction/ng-explorer-settings": "6.3.0-edge.6",
     "@memberjunction/ng-export-service": "6.3.0-edge.6",
     "@memberjunction/ng-filter-builder": "6.3.0-edge.6",
+    "@memberjunction/ng-flat-file-import": "6.3.0-edge.6",
     "@memberjunction/ng-flow-editor": "6.3.0-edge.6",
     "@memberjunction/ng-graph-view": "6.3.0-edge.6",
     "@memberjunction/ng-integration-analytics": "6.3.0-edge.6",

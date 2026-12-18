@@ -26,6 +26,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
 import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent } from '@memberjunction/ng-integration-analytics';
 import { DashboardEditorModule } from '../dashboard-editor.module';
+import { FlatFileImportWizardWidgetComponent } from '@memberjunction/ng-flat-file-import';
 
 import { OverviewComponent, LoadIntegrationOverview } from './components/overview/overview.component';
 import { ConnectionsComponent } from './components/connections/connections.component';
@@ -102,7 +103,8 @@ import { IntegrationOverviewDataService } from './services/integration-overview-
     IntegrationScheduleTimelineWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
-    IntegrationActiveOpsWidgetComponent
+    IntegrationActiveOpsWidgetComponent,
+    FlatFileImportWizardWidgetComponent
   ],
   providers: [
     IntegrationDataService,

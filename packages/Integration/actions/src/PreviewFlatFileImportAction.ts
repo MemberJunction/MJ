@@ -9,11 +9,17 @@ import {
 } from '@memberjunction/integration-engine';
 import {
     AddActionOutputParam,
+    GetActionBooleanParam,
     GetActionStringParam,
     ParseFilesJsonParam,
     ParseMappingSpecJsonParam,
     ParseTargetEntityNamesParam,
 } from './FlatFileActionHelpers.js';
+import {
+    CreateMJFlatFileAiSuggestionProvider,
+    ResolveStoredFlatFileInputs,
+    type FlatFileStoredContentLoader,
+} from './FlatFileActionRuntimeAdapters.js';
 
 /**
  * MJ Action that parses uploaded CSV/TSV/XLSX files, proposes column-to-entity mappings
@@ -38,10 +44,12 @@ export class PreviewFlatFileImportAction extends BaseAction {
     public static override readonly AuthorizesCaller: boolean = true;
 
     private readonly orchestrator?: FlatFileImportOrchestrator;
+    private readonly contentLoader?: FlatFileStoredContentLoader;
 
-    constructor(orchestrator?: FlatFileImportOrchestrator) {
+    constructor(orchestrator?: FlatFileImportOrchestrator, contentLoader?: FlatFileStoredContentLoader) {
         super();
         this.orchestrator = orchestrator;
+        this.contentLoader = contentLoader;
     }
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
@@ -82,14 +90,22 @@ export class PreviewFlatFileImportAction extends BaseAction {
                 GetActionStringParam(params, 'TargetEntityNames')
             );
             const companyIntegrationID = GetActionStringParam(params, 'CompanyIntegrationID');
+            const useAiSuggestionsParam = GetActionBooleanParam(params, 'UseAiSuggestions');
+            const useAiSuggestions = useAiSuggestionsParam !== false;
+            const resolvedFiles = await ResolveStoredFlatFileInputs(
+                filesParsed.Files,
+                params.ContextUser,
+                this.contentLoader
+            );
 
-            const orchestrator = this.CreateOrchestrator();
+            const orchestrator = this.CreateOrchestrator(params);
             const preview = await orchestrator.PreviewImport({
-                Files: filesParsed.Files,
+                Files: resolvedFiles,
                 ContextUser: params.ContextUser,
                 CompanyIntegrationID: companyIntegrationID,
                 MappingSpec: mappingSpec,
                 TargetEntityNames: targetEntityNames,
+                UseAiSuggestions: useAiSuggestions,
             });
 
             const isValid = preview.DryRun ? preview.DryRun.IsValid : true;
@@ -112,8 +128,15 @@ export class PreviewFlatFileImportAction extends BaseAction {
         }
     }
 
-    protected CreateOrchestrator(): FlatFileImportOrchestrator {
-        return this.orchestrator ?? new FlatFileImportOrchestrator();
+    protected CreateOrchestrator(params?: RunActionParams): FlatFileImportOrchestrator {
+        return (
+            this.orchestrator ??
+            new FlatFileImportOrchestrator({
+                AiSuggestionProvider: CreateMJFlatFileAiSuggestionProvider({
+                    CredentialScope: params?.CredentialScope,
+                }),
+            })
+        );
     }
 
     private attachOutputParams(
