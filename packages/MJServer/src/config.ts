@@ -8,6 +8,7 @@ import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
 import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
+import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
 import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
@@ -250,6 +251,7 @@ const componentRegistrySchema = z.object({
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
   smsProvider: z.string().optional(),
+  pushProvider: z.string().optional(),
 }).passthrough();
 
 const scheduledJobsSchema = z.object({
@@ -1384,6 +1386,7 @@ const configInfoSchema = z.object({
   telephony: telephonySchema.optional().default({}),
   realtime: realtimeSchema.optional().default({}),
   engagementBeacon: EngagementBeaconSchema.optional().default({}),
+  clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),

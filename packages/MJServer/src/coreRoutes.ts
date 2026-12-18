@@ -32,6 +32,10 @@ import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, Re
 import { CreateWidgetHandler, WIDGET_MOUNT_PATH } from './realtimeWidget/index.js';
 import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSessionVerificationService } from './realtimeSessions/index.js';
 import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth/AuthProviderCatalogRouter.js';
+import {
+    CreateClientVersionPolicyRouter,
+    CLIENT_VERSION_POLICY_MOUNT_PATH,
+} from './clientVersionPolicy/ClientVersionPolicyRouter.js';
 import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRoute.js';
 import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
 import { CreateIsolatedProvider } from './isolatedProvider.js';
@@ -401,6 +405,19 @@ export function MountExtensionHealthRoute(app: Application, loader: ServerExtens
 export function MountAuthCatalogRoute(app: Application, log: RouteLog): void {
     app.use(ApiRoute(AUTH_CATALOG_MOUNT_PATH), cors<cors.CorsRequest>(), CreateAuthProviderCatalogRouter());
     log.LogIf('verbose', `[Auth] Public provider catalog and login screen registered at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/providers and ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/login-screen`);
+}
+
+/**
+ * Public client version policy (`GET /client-version-policy`). Mounted pre-auth via `ApiRoute()` so
+ * mobile and desktop clients can evaluate `minSupportedVersion` / `forceUpdate` on boot.
+ */
+export function MountClientVersionPolicyRoute(app: Application, log: RouteLog): void {
+    app.use(
+        ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH),
+        cors<cors.CorsRequest>(),
+        CreateClientVersionPolicyRouter({ Config: configInfo.clientVersionPolicy })
+    );
+    log.LogIf('verbose', `[ClientVersionPolicy] Public client version policy registered at ${ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH)}`);
 }
 
 /** The routers {@link MountPublicCoreRoutes} returned, mounted AFTER the unified auth middleware. */

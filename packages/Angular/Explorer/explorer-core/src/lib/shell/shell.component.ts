@@ -27,7 +27,8 @@ import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
 import { MJAuthBase } from '@memberjunction/ng-auth-services';
-import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJNotificationService, OSNotificationService } from '@memberjunction/ng-notifications';
+import { NavigateToOSNotificationDeepLink } from '../user-notifications/notification-action.helpers';
 import { UserAvatarService } from '@memberjunction/ng-user-avatar';
 import { UserSharingCenterDialogService } from './services/user-sharing-center-dialog.service';
 import { AboutDialogService } from './services/about-dialog.service';
@@ -1043,6 +1044,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
   private readonly sharedService = inject(SharedService, { optional: true });
   private readonly lazyModuleRegistry = inject(LazyModuleRegistry, { optional: true });
+  private readonly osNotificationService = inject(OSNotificationService, { optional: true });
   public DiagnosticDialogOpen = false;
 
   constructor(
@@ -1291,13 +1293,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       })
     );
 
-    // Subscribe to unread notification count changes
+    // Subscribe to unread notification count changes and sync OS app/dock badge
     this.subscriptions.push(
       MJNotificationService.UnreadCount$.subscribe(count => {
         this.UnreadNotificationCount = count;
+        void this.osNotificationService?.SetBadgeCount(count);
         this.cdr.detectChanges();
       })
     );
+
+    // Route OS notification click deep links through Explorer's NavigationService
+    if (this.osNotificationService) {
+      this.subscriptions.push(
+        this.osNotificationService.Click$.subscribe((event) => {
+          if (!this.sharedService) {
+            return;
+          }
+          void NavigateToOSNotificationDeepLink(event, {
+            SharedService: this.sharedService,
+            NavigationService: this.navigationService,
+            AppManager: this.appManager,
+            Provider: this.ProviderToUse,
+          });
+        })
+      );
+    }
 
     // Subscribe to active app changes
     this.subscriptions.push(

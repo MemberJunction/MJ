@@ -7,7 +7,8 @@ import type {
 } from '@memberjunction/conversations-runtime';
 import { Icons } from '@/components/Icon';
 import type { AdaptedMessage } from '@/data/adapt';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 import { BuildRealtimeSessionCardView } from './session-card-view';
 
 /**
@@ -43,13 +44,18 @@ export type MJRealtimeSessionCardProps = {
     CurrentUserID?: string | null;
 };
 
-/** Chip tone → its foreground and background. Live and error are the only ones that draw attention. */
-const CHIP_TONE: Record<RealtimeSessionStatusChip['Tone'], { fg: string; bg: string }> = {
-    live: { fg: Colors.positive, bg: Colors.positiveSoft },
-    error: { fg: Colors.danger, bg: Colors.dangerSoft },
-    idle: { fg: Colors.ink3, bg: Colors.surface2 },
-    neutral: { fg: Colors.ink3, bg: Colors.surface2 },
-};
+function getChipTone(
+    tone: RealtimeSessionStatusChip['Tone'],
+    Colors: MobileColorPalette,
+): { fg: string; bg: string } {
+    switch (tone) {
+        case 'live': return { fg: Colors.positive, bg: Colors.positiveSoft };
+        case 'error': return { fg: Colors.danger, bg: Colors.dangerSoft };
+        case 'idle':
+        case 'neutral':
+        default: return { fg: Colors.ink3, bg: Colors.surface2 };
+    }
+}
 
 /**
  * Renders a collapsed voice session, expandable in place to its transcript.
@@ -61,8 +67,11 @@ const CHIP_TONE: Record<RealtimeSessionStatusChip['Tone'], { fg: string; bg: str
  * @param CurrentUserID The signed-in user's id.
  */
 export function MJRealtimeSessionCard({ Group, Meta, Turns, UserName = 'You', CurrentUserID = null }: MJRealtimeSessionCardProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [expanded, setExpanded] = useState(false);
     const view = BuildRealtimeSessionCardView(Group, Meta, Turns.length, UserName, CurrentUserID);
+    const chipTone = view.Chip ? getChipTone(view.Chip.Tone, Colors) : null;
 
     return (
         <View style={styles.card}>
@@ -81,9 +90,9 @@ export function MJRealtimeSessionCard({ Group, Meta, Turns, UserName = 'You', Cu
                 <View style={styles.body}>
                     <View style={styles.titleRow}>
                         <Text style={styles.title} numberOfLines={1}>{view.Title}</Text>
-                        {view.Chip ? (
-                            <View style={[styles.chip, { backgroundColor: CHIP_TONE[view.Chip.Tone].bg }]}>
-                                <Text style={[styles.chipText, { color: CHIP_TONE[view.Chip.Tone].fg }]}>{view.Chip.Label}</Text>
+                        {view.Chip && chipTone ? (
+                            <View style={[styles.chip, { backgroundColor: chipTone.bg }]}>
+                                <Text style={[styles.chipText, { color: chipTone.fg }]}>{view.Chip.Label}</Text>
                             </View>
                         ) : null}
                     </View>
@@ -126,7 +135,7 @@ export function MJRealtimeSessionCard({ Group, Meta, Turns, UserName = 'You', Cu
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     card: {
         marginHorizontal: 12,
         marginVertical: 8,

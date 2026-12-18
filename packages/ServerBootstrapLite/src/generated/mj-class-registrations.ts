@@ -235,7 +235,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (641 classes)
+// @memberjunction/core-entities (642 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -830,6 +830,7 @@ import {
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -2641,6 +2642,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -2775,11 +2777,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetQuizResultsAction,
     GetUserEnrollmentsAction,
     OnboardLearnerAction,
-    SSOLoginAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    SSOLoginAction,
     UpdateUserAction,
     UpdateUserProgressAction,
     BufferCreatePostAction,
@@ -2979,11 +2981,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
-    ChatStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
@@ -3183,11 +3185,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
-    MJGraphEdgeProviderEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
     MJGraphExtractionEvaluationItemEntityServer,

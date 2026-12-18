@@ -1,4 +1,4 @@
-import { Component, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, inject, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
 import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
 import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
@@ -10,14 +10,16 @@ import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './com
 import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget } from '@memberjunction/ng-conversations';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
-import { MentionAutocompleteService } from '@memberjunction/ng-conversations';
+import { MentionAutocompleteService, LibraryPrefetchService } from '@memberjunction/ng-conversations';
+import { MJAuthBase } from '@memberjunction/ng-auth-services';
+import { ScheduleLibraryWarmup } from './library-warmup';
 import { ComposeEmailCommand, MJAIAgentEntityExtended, OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { firstValueFrom, Subject, takeUntil } from 'rxjs';
-import { debounceTime, filter } from 'rxjs/operators';
+import { debounceTime, filter, take } from 'rxjs/operators';
 /**
  * Chat Conversations Resource - wraps the conversation chat area for tab-based display
  * Extends BaseResourceComponent to work with the resource type system
@@ -517,6 +519,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   public DefaultChatAgentId: string | null = null;
 
   private engine = ConversationEngine.Instance;
+  private readonly libraryPrefetch = inject(LibraryPrefetchService);
+  private readonly auth = inject(MJAuthBase);
 
   /** Deep link written into conversation exports for each artifact; opens it in this resource. */
   public readonly ExportArtifactLink = (target: ExportArtifactLinkTarget): string | null =>
@@ -604,6 +608,14 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
     // Update URL to reflect current state
     this.updateUrl();
+
+    // Defer the first Library page until Conversations is usable. Never stall this tab on Library I/O.
+    const idle = ScheduleLibraryWarmup(md, () => {
+      if (this.ProviderToUse !== md || this.navigationService.IsResourceDetached(this)
+          || this.auth.GetSessionScope()?.restrictedToApplicationId) return null;
+      return this.navigationService.AppManager.GetActiveApp();
+    }, environmentId => this.libraryPrefetch.Prewarm(md, environmentId));
+    this.destroy$.pipe(take(1)).subscribe(() => idle.unsubscribe());
 
     // Notify load complete after user is set
     setTimeout(() => {

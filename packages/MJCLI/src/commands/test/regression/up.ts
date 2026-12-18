@@ -48,10 +48,6 @@ export default class TestRegressionUp extends Command {
     if ((flags['bacpac-no-upgrade'] || flags.metadata) && !flags.bacpac) {
       this.error('--bacpac-no-upgrade and --metadata require --bacpac.');
     }
-    const withComma = (flags.test ?? []).filter((name) => name.includes(','));
-    if (withComma.length > 0) {
-      this.error(`--test names cannot contain a comma, because TEST_NAMES is comma-separated: ${withComma.join('; ')}`);
-    }
     if (IsInsideMonorepo()) {
       await this.runInMonorepo(flags);
     } else {
@@ -83,7 +79,7 @@ export default class TestRegressionUp extends Command {
     if (flags.suite) { childEnv.TEST_SUITE_NAME = flags.suite as string; this.log(`  Suite: ${flags.suite}`); }
     const testNames = (flags.test as string[] | undefined) ?? [];
     if (testNames.length > 0) {
-      childEnv.TEST_NAMES = testNames.join(',');
+      childEnv.TEST_NAMES = JSON.stringify(testNames);
       this.log(`  Tests: ${testNames.join(', ')}`);
     }
 
