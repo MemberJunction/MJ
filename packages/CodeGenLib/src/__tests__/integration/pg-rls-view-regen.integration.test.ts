@@ -32,6 +32,8 @@ import {
 import {
     BuildRLSFilterCatalogFromMetadata,
     GenerateEntityRLSEnforcementPlan,
+    RLS_EXPR_MD5_MARKER_PREFIX,
+    RLS_RULE_HASH_MARKER_PREFIX,
 } from '@memberjunction/generic-database-provider';
 import {
     PostgreSQLDataProvider,
@@ -1012,7 +1014,7 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
                 ALTER TABLE "${markerSchema}"."FilteredNote" ENABLE ROW LEVEL SECURITY;
                 CREATE POLICY "pol_rls_filterednote_select" ON "${markerSchema}"."FilteredNote" FOR SELECT USING (false);
                 COMMENT ON POLICY "pol_rls_filterednote_select" ON "${markerSchema}"."FilteredNote"
-                    IS 'mj:rule_hash=abc | mj:expr_md5=def | Filtered=[e0: UI: PassThrough Access]';
+                    IS '${RLS_RULE_HASH_MARKER_PREFIX} abc | ${RLS_EXPR_MD5_MARKER_PREFIX} def | Filtered=[e0: UI: PassThrough Access]';
                 -- Target view with extra column to exercise 42P16
                 CREATE VIEW "${markerSchema}"."vwFilteredNotes" AS
                     SELECT f."ID", f."Title", 'old'::text AS "OldCol" FROM "${markerSchema}"."FilteredNote" AS f;
@@ -1030,7 +1032,7 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
                 ALTER TABLE "${markerSchema}"."PassThroughNote" ENABLE ROW LEVEL SECURITY;
                 CREATE POLICY "pol_rls_passthroughnote_select" ON "${markerSchema}"."PassThroughNote" FOR SELECT USING (true);
                 COMMENT ON POLICY "pol_rls_passthroughnote_select" ON "${markerSchema}"."PassThroughNote"
-                    IS 'mj:rule_hash=abc | mj:expr_md5=def | PassThrough (Read)';
+                    IS '${RLS_RULE_HASH_MARKER_PREFIX} abc | ${RLS_EXPR_MD5_MARKER_PREFIX} def | PassThrough (Read)';
                 CREATE VIEW "${markerSchema}"."vwPassThroughNotes" AS
                     SELECT p."ID", p."Title" FROM "${markerSchema}"."PassThroughNote" AS p;
             `);
