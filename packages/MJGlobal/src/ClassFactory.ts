@@ -6,7 +6,15 @@
  * and we will dynamically instantiate that sub-class from that point forward
  ******************************************************************************************************/
 
-import { AreClassesRelated, GetClassName, GetRootClass, IsRootClass } from './ClassUtils';
+import {
+    AreClassesRelated,
+    AreClassNamesMangled,
+    ClassNameIdentifiesClass,
+    GetClassIdentityKey,
+    GetClassName,
+    GetRootClass,
+} from './ClassUtils';
+import { GetClassNameStampVersion, RegisterMangleProbe } from './classIdentityInternal';
 import { ClassRequiresSubclass } from './RequiresSubclass';
 import { ClassIsOptionalKeyedSpecialization } from './OptionalKeyedSpecialization';
 
@@ -86,14 +94,16 @@ export type ClassResolutionResult<T> = {
  */
 export class ClassFactory {
     private _registrations: ClassRegistration[] = [];
-    /** Registrations indexed by `baseClassName` for fast per-base queries. */
+    /** Registrations indexed by `GetClassIdentityKey(baseClass)` for fast per-base queries. */
     private _byBaseClass = new Map<string, ClassRegistration[]>();
-    /** Registrations indexed by `baseClassName|normalizedKey` for O(1) keyed lookups. */
+    /** Registrations indexed by `${GetClassIdentityKey(baseClass)}|${normalizedKey}` for O(1) keyed lookups. */
     private _byBaseAndKey = new Map<string, ClassRegistration[]>();
-    /** Registrations indexed by `rootClassName` for hierarchy queries. */
+    /** Registrations indexed by `GetClassIdentityKey(rootClass)` for hierarchy queries. */
     private _byRootClass = new Map<string, ClassRegistration[]>();
     private _indexedRegistrationsRef: ClassRegistration[] | null = null;
     private _indexedRegistrationsLength: number = 0;
+    private _indexedStampVersion: number = -1;
+    private _indexedMangledState: boolean = false;
 
     /** Per-base fallback-warning counter, backing the volume cap in reportResolutionFailure. */
     private _fallbackCountByBase = new Map<string, number>();
@@ -261,7 +271,7 @@ export class ClassFactory {
                 // this check the copy takes highest priority + 1 and can outrank a real subclass that
                 // registered between the two copies. Skip it instead, so the earlier resolution stands.
                 if (this.isDuplicateCopy(registrations, subClass, subClassName)) {
-                    this.warnDuplicateCopyOnce(subClassName, effectiveBaseClassName, key);
+                    this.warnDuplicateCopyOnce(subClass, subClassName, effectiveBaseClass, effectiveBaseClassName, key);
                     return;
                 }
 
@@ -289,7 +299,7 @@ export class ClassFactory {
             }
 
             // this combination of baseclass/key/priority is NOT already registered.
-            let reg = new ClassRegistration();
+            const reg = new ClassRegistration();
             reg.BaseClass = effectiveBaseClass;
             reg.SubClass = subClass;
             reg.RootClass = rootClass;
@@ -314,10 +324,18 @@ export class ClassFactory {
 
     /**
      * Rebuilds the secondary lookup maps if `_registrations` was reassigned or mutated
-     * directly (as several unit test suites do in `afterEach` cleanup).
+     * directly (as several unit test suites do in `afterEach` cleanup), if a class was stamped
+     * after earlier registrations were indexed, or if mangled-name detection state changed.
      */
     private ensureIndexes(): void {
-        if (this._indexedRegistrationsRef === this._registrations && this._indexedRegistrationsLength === this._registrations.length) {
+        const isMangled = AreClassNamesMangled();
+        const stampVersion = GetClassNameStampVersion();
+        if (
+            this._indexedRegistrationsRef === this._registrations &&
+            this._indexedRegistrationsLength === this._registrations.length &&
+            this._indexedStampVersion === stampVersion &&
+            this._indexedMangledState === isMangled
+        ) {
             return;
         }
         this._byBaseClass.clear();
@@ -329,20 +347,22 @@ export class ClassFactory {
         }
         this._indexedRegistrationsRef = this._registrations;
         this._indexedRegistrationsLength = this._registrations.length;
+        this._indexedStampVersion = stampVersion;
+        this._indexedMangledState = isMangled;
     }
 
     private indexRegistration(reg: ClassRegistration): void {
-        const effectiveBaseClassName = reg.BaseClass ? GetClassName(reg.BaseClass) : undefined;
-        if (effectiveBaseClassName) {
-            let baseBucket = this._byBaseClass.get(effectiveBaseClassName);
+        const effectiveBaseClassKey = reg.BaseClass ? GetClassIdentityKey(reg.BaseClass) : undefined;
+        if (effectiveBaseClassKey) {
+            let baseBucket = this._byBaseClass.get(effectiveBaseClassKey);
             if (!baseBucket) {
                 baseBucket = [];
-                this._byBaseClass.set(effectiveBaseClassName, baseBucket);
+                this._byBaseClass.set(effectiveBaseClassKey, baseBucket);
             }
             baseBucket.push(reg);
 
             if (reg.Key !== undefined && reg.Key !== null) {
-                const baseKey = `${effectiveBaseClassName}|${reg.Key.trim().toLowerCase()}`;
+                const baseKey = `${effectiveBaseClassKey}|${reg.Key.trim().toLowerCase()}`;
                 let keyBucket = this._byBaseAndKey.get(baseKey);
                 if (!keyBucket) {
                     keyBucket = [];
@@ -352,12 +372,12 @@ export class ClassFactory {
             }
         }
 
-        const rootClassName = reg.RootClass ? GetClassName(reg.RootClass) : undefined;
-        if (rootClassName) {
-            let rootBucket = this._byRootClass.get(rootClassName);
+        const rootClassKey = reg.RootClass ? GetClassIdentityKey(reg.RootClass) : undefined;
+        if (rootClassKey) {
+            let rootBucket = this._byRootClass.get(rootClassKey);
             if (!rootBucket) {
                 rootBucket = [];
-                this._byRootClass.set(rootClassName, rootBucket);
+                this._byRootClass.set(rootClassKey, rootBucket);
             }
             rootBucket.push(reg);
         }
@@ -371,9 +391,17 @@ export class ClassFactory {
      * not a copy, even when its source matches an earlier registration, so it is never treated as
      * a duplicate. Name alone cannot tell a copy from a different class that happens to share the
      * name; the identical source is what separates them.
+     *
+     * Under production minification, unstamped classes carry arbitrary short names like `e` or `t`
+     * and unrelated classes in different chunks can share byte-identical minified source while
+     * closing over different imports; name+source deduplication is disabled for unstamped mangled
+     * classes so distinct registrations are never silently dropped.
      */
     private isDuplicateCopy(registrations: ClassRegistration[], subClass: unknown, subClassName: string): boolean {
         if (typeof subClass !== 'function') {
+            return false;
+        }
+        if (!ClassNameIdentifiesClass(subClass)) {
             return false;
         }
         const parent: unknown = Object.getPrototypeOf(subClass);
@@ -384,6 +412,7 @@ export class ClassFactory {
         return registrations.some(r =>
             r.SubClass !== subClass &&
             typeof r.SubClass === 'function' &&
+            ClassNameIdentifiesClass(r.SubClass) &&
             GetClassName(r.SubClass) === subClassName &&
             Function.prototype.toString.call(r.SubClass) === source
         );
@@ -392,8 +421,14 @@ export class ClassFactory {
     /**
      * Warns, once per base class + key + class, that a second copy of a registration was ignored.
      */
-    private warnDuplicateCopyOnce(subClassName: string, effectiveBaseClassName: string, key: string | null): void {
-        const reportKey = `${effectiveBaseClassName}|${key ?? ''}|${subClassName}`;
+    private warnDuplicateCopyOnce(
+        subClass: unknown,
+        subClassName: string,
+        effectiveBaseClass: unknown,
+        effectiveBaseClassName: string,
+        key: string | null
+    ): void {
+        const reportKey = `${GetClassIdentityKey(effectiveBaseClass)}|${key ?? ''}|${GetClassIdentityKey(subClass)}`;
         if (this._reportedDuplicateCopies.has(reportKey)) {
             return;
         }
@@ -621,10 +656,11 @@ export class ClassFactory {
         //
         // Capping keeps the signal — you still learn which base is falling back, with examples —
         // while bounding the output. Marker-bearing bases are never capped: those are hard errors.
+        const baseClassKey = GetClassIdentityKey(baseClass);
         if (!requiresSubclass) {
             const baseName = GetClassName(baseClass);
-            const seen = (this._fallbackCountByBase.get(baseName) ?? 0) + 1;
-            this._fallbackCountByBase.set(baseName, seen);
+            const seen = (this._fallbackCountByBase.get(baseClassKey) ?? 0) + 1;
+            this._fallbackCountByBase.set(baseClassKey, seen);
             if (seen === ClassFactory.MAX_FALLBACK_REPORTS_PER_BASE + 1) {
                 console.warn(`ClassFactory: further '${baseName}' fallback warnings suppressed (${ClassFactory.MAX_FALLBACK_REPORTS_PER_BASE} shown). If fallback is by design for this base, mark it '@OptionalKeyedSpecialization()'.`);
                 return;
@@ -634,7 +670,7 @@ export class ClassFactory {
             }
         }
 
-        const logKey = `${GetClassName(baseClass)}|${key == null ? '' : key.trim().toLowerCase()}`;
+        const logKey = `${baseClassKey}|${key == null ? '' : key.trim().toLowerCase()}`;
         if (this._reportedResolutionFailures.has(logKey)) return;
         this._reportedResolutionFailures.add(logKey);
 
@@ -657,13 +693,13 @@ export class ClassFactory {
             return [];
         }
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
+        const baseClassKey = GetClassIdentityKey(baseClass);
         if (key === undefined || key === null) {
-            const bucket = this._byBaseClass.get(baseClassName);
+            const bucket = this._byBaseClass.get(baseClassKey);
             return bucket ? [...bucket] : [];
         }
         const normalizedKey = key.trim().toLowerCase();
-        const bucket = this._byBaseAndKey.get(`${baseClassName}|${normalizedKey}`);
+        const bucket = this._byBaseAndKey.get(`${baseClassKey}|${normalizedKey}`);
         return bucket ? [...bucket] : [];
     }
 
@@ -678,8 +714,8 @@ export class ClassFactory {
     public GetAllRegistrationsByKeyPrefix(baseClass: unknown, keyPrefix: string): ClassRegistration[] {
         if (!baseClass || keyPrefix == null) return [];
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
-        const bucket = this._byBaseClass.get(baseClassName);
+        const baseClassKey = GetClassIdentityKey(baseClass);
+        const bucket = this._byBaseClass.get(baseClassKey);
         if (!bucket) return [];
         const needle = keyPrefix.trim().toLowerCase();
         return bucket.filter(r => r.Key != null && r.Key.trim().toLowerCase().startsWith(needle));
@@ -693,8 +729,8 @@ export class ClassFactory {
     public GetAllRegistrationsByKeyPattern(baseClass: unknown, pattern: RegExp): ClassRegistration[] {
         if (!baseClass || !pattern) return [];
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
-        const bucket = this._byBaseClass.get(baseClassName);
+        const baseClassKey = GetClassIdentityKey(baseClass);
+        const bucket = this._byBaseClass.get(baseClassKey);
         if (!bucket) return [];
         return bucket.filter(r => r.Key != null && pattern.test(r.Key.trim()));
     }
@@ -714,8 +750,8 @@ export class ClassFactory {
     ): ClassRegistration[] {
         if (!baseClass || typeof predicate !== 'function') return [];
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
-        const bucket = this._byBaseClass.get(baseClassName);
+        const baseClassKey = GetClassIdentityKey(baseClass);
+        const bucket = this._byBaseClass.get(baseClassKey);
         if (!bucket) return [];
         return bucket.filter(r => predicate(r.Metadata, r));
     }
@@ -728,7 +764,7 @@ export class ClassFactory {
         this.ensureIndexes();
 
         // Memoized fast path — avoids re-filtering the entire registration list on every call.
-        const cacheKey = `${GetClassName(baseClass)}|${key == null ? '' : key.trim().toLowerCase()}`;
+        const cacheKey = `${GetClassIdentityKey(baseClass)}|${key == null ? '' : key.trim().toLowerCase()}`;
         const cached = this._registrationCache.get(cacheKey);
         if (cached !== undefined) return cached; // includes cached `null` (no-registration) results
 
@@ -742,10 +778,10 @@ export class ClassFactory {
      * per-base/key index and returns the highest-priority (last-registered on ties).
      */
     private resolveRegistration(baseClass: unknown, key?: string | null): ClassRegistration | null {
-        const baseClassName = GetClassName(baseClass);
+        const baseClassKey = GetClassIdentityKey(baseClass);
         const matches = key === undefined || key === null
-            ? this._byBaseClass.get(baseClassName)
-            : this._byBaseAndKey.get(`${baseClassName}|${key.trim().toLowerCase()}`);
+            ? this._byBaseClass.get(baseClassKey)
+            : this._byBaseAndKey.get(`${baseClassKey}|${key.trim().toLowerCase()}`);
 
         if (matches && matches.length > 0) {
             let highestPriority = 0;
@@ -777,8 +813,8 @@ export class ClassFactory {
             return [];
         }
         this.ensureIndexes();
-        const rootClassName = GetClassName(rootClass);
-        const bucket = this._byRootClass.get(rootClassName);
+        const rootClassKey = GetClassIdentityKey(rootClass);
+        const bucket = this._byRootClass.get(rootClassKey);
         if (!bucket) {
             return [];
         }
@@ -789,5 +825,7 @@ export class ClassFactory {
         return bucket.filter(r => r.Key?.trim().toLowerCase() === normalizedKey);
     }
 }
+
+RegisterMangleProbe(ClassFactory, 'ClassFactory');
 
 
