@@ -39,6 +39,7 @@ const CLIENT_DRIVER_AUDIT: ClientDriverAuditRow[] = [
     { Key: 'openai-live', Class: 'OpenAILiveClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: [] },
     { Key: 'OpenAILiveRealtime', Class: 'OpenAILiveClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: [] },
     { Key: 'gemini', Class: 'GeminiRealtimeClient', AgentVideo: 'when-granted', InboundVideo: 'profile', KitRuns: ['gemini-developer', 'gemini-enterprise'] },
+    { Key: 'gemini-duplex', Class: 'GeminiDuplexClient', AgentVideo: 'none', InboundVideo: 'profile', KitRuns: [] },
     { Key: 'gemini-enterprise', Class: 'GeminiEnterpriseRealtimeClient', AgentVideo: 'when-granted', InboundVideo: 'profile', KitRuns: ['gemini-enterprise'] },
     { Key: 'elevenlabs', Class: 'ElevenLabsRealtimeClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: [] },
     { Key: 'assemblyai', Class: 'AssemblyAIRealtimeClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: [] },

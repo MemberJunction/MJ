@@ -432,6 +432,7 @@ async function processSingleProposalInBatch(input: {
             LoadProposalEvidenceLinksForReview(proposal.ID, caps.MaxEvidenceLinks, contextUser, provider, {
                 TargetGraphID: graphId,
                 ProposerUserID: proposal.UserID,
+                Focus: { GraphEdgeID: proposal.AppliedGraphEdgeID, GraphConceptID: proposal.AppliedGraphConceptID },
             }),
             LoadProposalDependentsForReview(proposal, caps.MaxDependents, contextUser, provider, graphId),
         ]);

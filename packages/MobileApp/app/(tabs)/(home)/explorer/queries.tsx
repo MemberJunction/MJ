@@ -3,7 +3,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { QueryList } from '@/explorer/ExplorerLists';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Saved-query picker screen.
@@ -12,6 +13,8 @@ import { Colors, Radius, Type } from '@/theme/tokens';
  * hosted Data Explorer surface resolved by the `QueryBrowserResource` driver class.
  */
 export default function QueriesScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <View style={styles.header}>
@@ -27,7 +30,7 @@ export default function QueriesScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },

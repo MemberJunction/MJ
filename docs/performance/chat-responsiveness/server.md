@@ -37,6 +37,27 @@ A second comparison ran baseline first, then candidate on the same database. The
 4. In the isolated database, group the permission statement's cached plans by plan handle with `sys.dm_exec_query_stats` and `sys.dm_exec_query_plan`. Check the plan database ID, execution count, `SecurityPolicyApplied` and `CompileCPU`. Separate the first compile, new parameter lengths and reused lengths. Do not reset shared caches.
 5. Repeat in reverse order and compare under matched load. Keep the message body, runtime credentials, full SQL and plan XML out of reports.
 
+### Which other entities benefit?
+
+The binding applies to any SQL Server entity using the same proposed-row check. In the More Cheese fixture, 129 entities had at least one role permitting creates or updates with a row filter. Of those, 95 had one or more nonvirtual `nvarchar(max)` fields, 255 fields in all. Examples include AI Prompt Runs, AI Agent Runs, User Views and Artifacts. This inventory counts potential use. The effective role, operation, changed columns and values determine whether the provider actually uses this path.
+
+We checked a second entity, `MJ: Conversations`, in both isolated restores. We used `Save()` and `Load()` and compared the name and description after each insert. All 20 rows matched.
+
+| Vary just one field | Baseline plans | Fixed plans | Median permission check, before → after |
+| --- | ---: | ---: | ---: |
+| Description, 71–75 UTF-16 units, name held at 38 | 5 | 1 | 4.4 → 2.5 ms |
+| Name, 38–42 units, description held at 71 | 4 additional | 4 additional | 2.4 → 2.5 ms |
+
+The second series reuses one width combination from the first. Bounded strings still use inferred widths. The extra plans here cost little to compile, so the plan count alone would overstate the benefit. A broader change should first demonstrate expensive compilation on a busy write path and preserve validation of oversized inputs.
+
+### How CI catches this regression
+
+IT219 checks SQL reads, stored procedures, triggers and I/O. IT233 includes compile budgets and plan reuse for lists of IDs. Its detail writes call the stored procedure directly. Neither reproduces the provider's choice of parameter declaration for the proposed message.
+
+IT216 now checks that declaration in CRH13. Run `MJ_INTEGRATION_TEST=1 pnpm mj test run "IT216 - Conversation Read Authorization"` against the isolated integration database. The check observes the fixture owner's existing save. It then sends four proposed messages through the same projection code to verify the byte length in the database without inserting extra rows. On SQL Server it requires the **Message** input to have an explicit `nvarchar(max)` type even if the SQL already casts the expression. It fails if it never observes the expected query. PostgreSQL verifies UTF-8 byte lengths independently of the SQL Server type assertion.
+
+For an independent comparison, we ran the same binding assertion around four real message saves per build. All texts round-tripped. At lengths 1, 7, 4,000 and 4,001 the baseline failed four assertions and the fixed build passed four. This guards a cause of recompilation without requiring access to server plan statistics or imposing a machine-dependent time limit. It does not detect every cause of a slow save.
+
 ## Finding a specialist
 
 The semantic search for an entity document with a configured model needs a query vector and a permission-scoped index. The two reads now start together after the model is resolved. Ranking still goes through `QueryIndex` after both finish so invalidation and scope are respected. Discovery that expires while permissions are being checked exits before it launches search. This preserves the routing rules and does not preload a model on every server.
@@ -62,3 +83,9 @@ A headless Chromium harness at 390 px loaded the compiled baseline and candidate
 | Late push after the client toast has closed | 1 | 0 |
 | Two distinct replies in one conversation | 1 | 2 |
 | Push then client, client then push, or push only | 1 each | 1 each |
+
+### When the agent needs an answer
+
+A question and a completion are different events. A turn can produce a draft artifact while the agent waits for input. In that case the server sends the actionable feedback request, and chat stops the timer without announcing that work has finished. A handoff is also intermediate. A regular reply without a feedback request still qualifies for a completion toast when the user is elsewhere.
+
+To check this in Explorer, ask Query Builder to start a task requiring clarification and leave the conversation. Verify that the question opens the request, with no competing completion for that turn. Answer the question and leave the conversation again. Check that a completed result is announced once.

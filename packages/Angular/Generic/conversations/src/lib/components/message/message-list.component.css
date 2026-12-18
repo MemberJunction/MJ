@@ -1,3 +1,9 @@
+/* Block-level host so ResizeObserver on <mj-conversation-message-list> observes real box
+   dimensions when messages stream or expand (Angular custom elements default to inline). */
+:host {
+  display: block;
+}
+
 /* Scrolls itself ONLY when no host scroller was supplied — see the `mj-list-host-scrolled`
    host binding. `overflow-y` here makes this element the nearest scrolling ancestor, which is
    what `position: sticky` binds to; when the host owns the scrolling this container never

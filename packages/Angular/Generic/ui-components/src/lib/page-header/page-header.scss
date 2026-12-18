@@ -151,6 +151,43 @@
   display: none;
 }
 
+/* Inline variant for sub-pages rendered inside a left-nav shell that already owns
+   the top-level page chrome — removes duplicate elevation shadow and aligns toolbar controls left. */
+.mj-page-header--inline {
+  background: transparent;
+  box-shadow: none;
+  position: static;
+  z-index: auto;
+  gap: var(--mj-space-3);
+  padding: var(--mj-space-4) var(--mj-space-5) var(--mj-space-2);
+}
+
+.mj-page-header--inline .mj-page-header-row {
+  padding: 0;
+  border: none;
+}
+
+.mj-page-header--inline .mj-page-header-row--toolbar {
+  justify-content: flex-start;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-top: none;
+}
+
+.mj-page-header--inline .mj-page-header-icon {
+  width: 32px;
+  height: 32px;
+  font-size: var(--mj-text-sm);
+}
+
+.mj-page-header--inline .mj-page-header-title {
+  font-size: var(--mj-text-base);
+}
+
+.mj-page-header--inline .mj-page-header-subtitle {
+  font-size: var(--mj-text-xs);
+}
+
 /* ── Mobile compaction (≤768px) ───────────────────────────────────────────
    On a phone the header must not eat the viewport. We tighten padding, drop
    the title a size, hide the decorative icon + subtitle (identity is carried

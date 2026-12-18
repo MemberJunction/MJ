@@ -17,3 +17,5 @@ export * from './icon-paths.js';
 export * from './compute-stat-tile.js';
 export * from './descriptors.js';
 export * from './tokens.js';
+export * from './agent-component.js';
+export * from './agent-component-registry.js';

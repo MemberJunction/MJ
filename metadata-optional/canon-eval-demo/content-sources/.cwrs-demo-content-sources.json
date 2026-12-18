@@ -106,5 +106,35 @@
     "primaryKey": {
       "ID": "D7500002-C4B0-4F1A-8E2B-100000000004"
     }
+  },
+  {
+    "fields": {
+      "Name": "CWRS Demo - Volunteer and Facility Handbook",
+      "ContentTypeID": "@lookup:MJ: Content Types.Name=MJ Docs",
+      "ContentSourceTypeID": "@lookup:MJ: Content Source Types.Name=Upload",
+      "ContentFileTypeID": "@lookup:MJ: Content File Types.Name=PDF",
+      "GraphID": "@lookup:MJ: Graphs.Name=CWRS Wildlife Rescue Canon",
+      "URL": "file://metadata-optional/canon-eval-demo/documents/org-handbook-cwrs-volunteer-facility.pdf",
+      "ForceDiscovery": false,
+      "Configuration": {
+        "GraphOverlay": {
+          "Enabled": true,
+          "SynthesizeConcepts": true,
+          "ConceptTaxonomyMode": "propose-only",
+          "SourceKind": "ProcessDocumentation",
+          "AuthorityTierName": "Executive SOP",
+          "DetectContradictions": true,
+          "TargetGraphNames": [
+            "CWRS Wildlife Rescue Canon"
+          ]
+        },
+        "SectionSummaries": {
+          "Enabled": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "D7500002-C4B0-4F1A-8E2B-100000000005"
+    }
   }
 ]

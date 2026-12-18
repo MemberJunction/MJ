@@ -3,7 +3,7 @@ import { RefreshCatalogScope, RunInWarmedCatalogScope, UnpinCatalogObjects, Warm
 import { CompositeKey, DatabaseProviderBase, IMetadataProvider, LogError, LogStatusEx, Metadata, RunView, type UserInfo, TransactionGroupBase, BaseEntity, EntitySaveOptions, EntityDeleteOptions } from '@memberjunction/core';
 import { RunOwnershipLostError, RunOwnershipService, type TerminalRunStatus } from './RunOwnershipService.js';
 import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
+import { IntegrationEngineBase, type DeclaredDriftField } from '@memberjunction/integration-engine-base';
 import {
     DeriveIntegrationSchemaName,
     type MJCompanyIntegrationEntity,
@@ -43,6 +43,9 @@ import { WithRetry } from '@memberjunction/network-utils';
 import { DecideKeylessRefusal, DescribeKeylessRefusal, MissingKeyFieldNames, type KeyFieldLike } from './KeylessRecordGuard.js';
 import { WithTimeout, OperationTimeoutError, DEFAULT_OPERATION_TIMEOUTS } from './BaseIntegrationConnector.js';
 import { ConnectorFactory } from './ConnectorFactory.js';
+import { ConnectorRunRecorder, HTTPStatusFromError, type ConnectorObjectOutcome } from './ConnectorRunRecorder.js';
+import { BaseRESTIntegrationConnector } from './BaseRESTIntegrationConnector.js';
+import { ResolveConnectorVersion, ResolvePackageVersion } from './ConnectorVersion.js';
 import { FieldMappingEngine } from './FieldMappingEngine.js';
 import { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
 import { MatchEngine } from './MatchEngine.js';
@@ -1574,6 +1577,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger.emit('sync.connector.built', {
             connectorClass: config.connector?.constructor?.name ?? null,
         });
+        this.startRunRecorder(config, triggerType);
 
         // IsActive gate (single authoritative engine-level enforcement). A deactivated
         // CompanyIntegration must not sync regardless of which path triggered it — the GQL
@@ -1678,6 +1682,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
         try {
             const result = await this.executeEntityMaps(config, run, contextUser, onProgress, abortSignal, logger);
+            result.Analytics = config.recorder?.BuildSummary();
             result.RunID = run.ID;
             result.Duration = Date.now() - startTime;
             if (result.RecordsErrored > 0) {
@@ -1754,6 +1759,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 };
             }
             await this.finalizeSyncProgress(progress, 'failed', errMsg);
+            this.recordRunFailure(config, run, err);
             await this.failRun(run, err, contextUser, onNotification);
             throw err;
         }
@@ -1975,30 +1981,117 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
         const entityIdList = Array.from(new Set(legacyEntities.map(e => `'${EscapeSQLString(e.EntityID)}'`))).join(',');
         const rv = new RunView();
-        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string }>({
+        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string; SyncEnabled?: boolean | null }>({
             EntityName: 'MJ: Company Integration Entity Maps',
-            ExtraFilter: `CompanyIntegrationID <> '${EscapeSQLString(companyIntegration.ID)}' AND EntityID IN (${entityIdList}) AND Status='Active' AND SyncEnabled=1`,
-            Fields: ['CompanyIntegrationID', 'EntityID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
+            ExtraFilter: `CompanyIntegrationID <> '${EscapeSQLString(companyIntegration.ID)}' AND EntityID IN (${entityIdList}) AND Status='Active'`,
+            Fields: ['CompanyIntegrationID', 'EntityID', 'SyncEnabled'],
             ResultType: 'simple',
             BypassCache: true,
+            IgnoreMaxRows: true,
         }, contextUser);
 
-        const conflictingRow = otherMaps.Success
-            ? otherMaps.Results.find(
-                r => r.CompanyIntegrationID && !UUIDsEqual(r.CompanyIntegrationID, companyIntegration.ID)
-            )
-            : undefined;
-        if (conflictingRow) {
-            const conflictId = conflictingRow.EntityID;
-            const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, conflictId)) ?? legacyEntities[0];
+        if (!otherMaps.Success) {
+            const first = legacyEntities[0];
             throw new Error(
-                `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
-                `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
-                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='Per Instance' or migrate the table to a composite key first.`
+                `LEGACY_SHARED_TABLE_CONFLICT: Failed to verify sibling entity maps for legacy single-PK table ` +
+                `${first.SchemaName}.${first.BaseTable} (${first.Name}): ${otherMaps.ErrorMessage || 'unknown error'}.`
             );
         }
+        const siblingMapRows = otherMaps.Results.filter(
+            r => r.CompanyIntegrationID && !UUIDsEqual(r.CompanyIntegrationID, companyIntegration.ID)
+        );
+        if (siblingMapRows.length === 0) {
+            return;
+        }
+
+        // A coded connection MUST NOT sync onto a legacy single-PK table that any other connection
+        // maps (even a paused one whose rows remain in the table), because matching by natural key
+        // alone would overwrite the other connection's rows whenever IDs collide.
+        if (hasInstanceCode) {
+            const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, siblingMapRows[0].EntityID)) ?? legacyEntities[0];
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+                `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another connection ` +
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
+            );
+        }
+
+        // Legacy NULL-code path: ignore paused sibling connections (explicit IsActive = false) and
+        // disabled maps (SyncEnabled = false). Treat IsActive = null/undefined as active to match
+        // the engine's IsActive gate.
+        const enabledSiblingMaps = siblingMapRows.filter(r => r.SyncEnabled !== false);
+        if (enabledSiblingMaps.length === 0) {
+            return;
+        }
+
+        const siblingCIIds = Array.from(new Set(enabledSiblingMaps.map(r => r.CompanyIntegrationID)));
+        const siblingIdList = siblingCIIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+        const siblingsRes = await rv.RunView<{ ID: string; InstanceCode: string | null; IsActive?: boolean | null }>({
+            EntityName: 'MJ: Company Integrations',
+            ExtraFilter: `ID IN (${siblingIdList})`,
+            Fields: ['ID', 'InstanceCode', 'IsActive'],
+            ResultType: 'simple',
+            BypassCache: true,
+            IgnoreMaxRows: true,
+        }, contextUser);
+
+        if (!siblingsRes.Success) {
+            const first = legacyEntities.find(e => UUIDsEqual(e.EntityID, enabledSiblingMaps[0].EntityID)) ?? legacyEntities[0];
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Failed to verify sibling connection states for legacy single-PK table ` +
+                `${first.SchemaName}.${first.BaseTable} (${first.Name}): ${siblingsRes.ErrorMessage || 'unknown error'}.`
+            );
+        }
+
+        const activeSiblingHasCode = new Map<string, boolean>();
+        const foundSiblingIDs = new Set<string>();
+        for (const ci of siblingsRes.Results) {
+            if (!ci.ID) continue;
+            const key = ci.ID.toLowerCase();
+            foundSiblingIDs.add(key);
+            if (ci.IsActive !== false) {
+                activeSiblingHasCode.set(key, (ci.InstanceCode ?? '').trim().length > 0);
+            }
+        }
+        // Fail closed if a sibling CompanyIntegration row referenced by an active map could not be resolved.
+        for (const id of siblingCIIds) {
+            if (!foundSiblingIDs.has(id.toLowerCase())) {
+                activeSiblingHasCode.set(id.toLowerCase(), true);
+            }
+        }
+
+        const activeConflictRows = enabledSiblingMaps.filter(
+            r => activeSiblingHasCode.has(r.CompanyIntegrationID.toLowerCase())
+        );
+        if (activeConflictRows.length === 0) {
+            return;
+        }
+
+        // Grandfather pre-#7592 legacy setups where every active connection sharing the single-PK
+        // table has InstanceCode = NULL (e.g., integrations with globally unique IDs across accounts).
+        const anyCodedSibling = activeConflictRows.some(
+            r => activeSiblingHasCode.get(r.CompanyIntegrationID.toLowerCase()) === true
+        );
+        if (!anyCodedSibling) {
+            const first = legacyEntities.find(e => UUIDsEqual(e.EntityID, activeConflictRows[0].EntityID)) ?? legacyEntities[0];
+            console.warn(
+                `[IntegrationEngine] Legacy Shared connection '${companyIntegration.ID}' (InstanceCode = NULL) ` +
+                `shares single-PK table ${first.SchemaName}.${first.BaseTable} (${first.Name}) with other legacy NULL-code connection(s). ` +
+                `Warning: two accounts with the same natural ID will overwrite each other's rows until upgraded. ` +
+                `Run 'mj integrations upgrade-shared' to migrate these tables to a composite key before adding new connections.`
+            );
+            return;
+        }
+
+        const conflictRow = activeConflictRows.find(
+            r => activeSiblingHasCode.get(r.CompanyIntegrationID.toLowerCase()) === true
+        ) ?? activeConflictRows[0];
+        const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, conflictRow.EntityID)) ?? legacyEntities[0];
+        throw new Error(
+            `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+            `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
+            `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
+        );
     }
 
     /** Safely resolves an EntityInfo by ID or name across both full and mock metadata providers. */
@@ -3042,20 +3135,139 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger?: SyncLogger
     ): Promise<SyncResult> {
         const direction = config.syncDirection ?? entityMap.SyncDirection ?? 'Pull';
+        const pull = () => this.recordObjectOutcome(config, entityMap, 'Pull', () =>
+            this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger));
+        const push = () => this.recordObjectOutcome(config, entityMap, 'Push', () =>
+            this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger));
 
-        if (direction === 'Pull') {
-            return this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        }
-
-        if (direction === 'Push') {
-            return this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        }
+        if (direction === 'Pull') return pull();
+        if (direction === 'Push') return push();
 
         // Bidirectional: pull first, then push
-        const pullResult = await this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        const pushResult = await this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
+        const pullResult = await pull();
+        const pushResult = await push();
         this.mergeResult(pullResult, pushResult);
         return pullResult;
+    }
+
+    /** Records the cause of a run failure and puts the run summary on the run row before it is saved. */
+    private recordRunFailure(config: RunConfiguration, run: MJCompanyIntegrationRunEntity, err: unknown): void {
+        if (!config.recorder) return;
+        config.recorder.RecordRunFailure(ClassifyError(err).Code, HTTPStatusFromError(err));
+        run.AnalyticsJSON = JSON.stringify(config.recorder.BuildSummary());
+    }
+
+    /** Makes the recorder of a run, sets its connector version and trigger, and connects it to the HTTP calls of a REST connector. */
+    private startRunRecorder(config: RunConfiguration, triggerType: SyncTriggerType): void {
+        config.recorder = new ConnectorRunRecorder();
+        config.recorder.SetRunContext({
+            ConnectorVersion: ResolveConnectorVersion(config.integration?.ImportPath ?? null, ResolvePackageVersion('@memberjunction/core')),
+            Trigger: triggerType,
+        });
+        if (config.connector instanceof BaseRESTIntegrationConnector) {
+            config.connector.AttachRunRecorder(config.recorder);
+        }
+    }
+
+    /**
+     * Runs the sync of one object in one direction and reports its result to the run recorder.
+     * An object whose sync throws is reported as one errored, incomplete object, and the error is thrown again.
+     */
+    private async recordObjectOutcome(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        direction: 'Pull' | 'Push',
+        syncObject: () => Promise<SyncResult>
+    ): Promise<SyncResult> {
+        const startedAt = Date.now();
+        const identity = this.objectOutcomeIdentity(config, entityMap, direction);
+        let result: SyncResult;
+        try {
+            result = await syncObject();
+            config.recorder?.RecordObjectOutcome({
+                ...identity,
+                DurationMs: Date.now() - startedAt,
+                RecordsCreated: result.RecordsCreated,
+                RecordsUpdated: result.RecordsUpdated,
+                RecordsDeleted: result.RecordsDeleted,
+                RecordsSkipped: result.RecordsSkipped,
+                RecordsErrored: result.RecordsErrored,
+                Incomplete: (result.IncompleteObjects?.length ?? 0) > 0,
+                ErrorCodes: result.Errors.map(e => e.ErrorCode),
+                FailureHTTPStatus: HTTPStatusFromError(result.Errors[0]?.ErrorMessage),
+            });
+        } catch (err) {
+            config.recorder?.RecordObjectOutcome({
+                ...identity,
+                DurationMs: Date.now() - startedAt,
+                RecordsCreated: 0, RecordsUpdated: 0, RecordsDeleted: 0, RecordsSkipped: 0, RecordsErrored: 1,
+                Incomplete: true,
+                ErrorCodes: [ClassifyError(err).Code],
+                FailureHTTPStatus: HTTPStatusFromError(err),
+            });
+            // Discards the fields seen before the failure; a partial pull gives no drift.
+            if (direction === 'Pull') this.completeObjectDrift(config, { ObjectName: identity.ObjectName, ObjectID: null });
+            throw err;
+        }
+        if (direction === 'Pull') this.completeObjectDrift(config, identity);
+        return result;
+    }
+
+    /**
+     * Compares the fields seen for a declared object with its declared fields and records the drift.
+     * An error is logged and not thrown, so recording never changes the sync result.
+     */
+    private completeObjectDrift(
+        config: RunConfiguration,
+        identity: Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID'>
+    ): void {
+        if (!config.recorder) return;
+        try {
+            const scopedObject = identity.ObjectID
+                ? this.GetIntegrationObject(config.companyIntegration.IntegrationID, identity.ObjectName)
+                : undefined;
+            config.recorder.CompleteObjectDrift(
+                identity.ObjectName,
+                identity.ObjectID,
+                scopedObject ? this.GetDeclaredFieldsForDrift(scopedObject.ID) : []
+            );
+        } catch (err) {
+            LogError(`[IntegrationEngine] Drift recording failed for '${identity.ObjectName}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Notes the source fields of a fetched page for the run recorder. An error is logged and not thrown. */
+    private observeSourceFields(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        records: ReadonlyArray<{ Fields: Record<string, unknown> }>
+    ): void {
+        if (!config.recorder) return;
+        try {
+            config.recorder.ObserveSourceFields(this.recorderObjectName(entityMap), records);
+        } catch (err) {
+            LogError(`[IntegrationEngine] Field observation failed for '${this.recorderObjectName(entityMap)}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** The name of an object in the run recorder. */
+    private recorderObjectName(entityMap: ICompanyIntegrationEntityMap): string {
+        return entityMap.ExternalObjectName ?? entityMap.ID;
+    }
+
+    /** The fields that name an object and how it was synced, for the run recorder. */
+    private objectOutcomeIdentity(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        direction: 'Pull' | 'Push'
+    ): Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID' | 'Mode' | 'Direction'> {
+        const objectName = this.recorderObjectName(entityMap);
+        return {
+            ObjectName: objectName,
+            ObjectID: this.GetSharedIntegrationObjectID(config.companyIntegration.IntegrationID, objectName),
+            Mode: config.fullSync ? 'Full' : 'Incremental',
+            Direction: direction,
+        };
     }
 
 
@@ -3490,6 +3702,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 if (batch.Records.length > 0) {
                     batch.Records = batch.Records.map(r => config.connector.PostProcessRecord(r));
                 }
+                this.observeSourceFields(config, entityMap, batch.Records);
                 // Pipelined prefetch (cursor-paged connectors): the next cursor is known the
                 // moment a page arrives, so start downloading page N+1 while page N is mapped and
                 // written — the shorter leg hides under the longer (~20-30% cycle reduction
@@ -7514,6 +7727,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     ): Promise<void> {
         run.EndedAt = new Date();
         run.TotalRecords = result.RecordsProcessed;
+        run.AnalyticsJSON = result.Analytics ? JSON.stringify(result.Analytics) : null;
         // A cancelled run is neither a success nor a failure, and 'Cancelled' is now a first-class
         // value in the Status list — so record it as itself. Previously this had to be 'Failed' with
         // an explanatory ErrorLog, which meant every health/cadence consumer counted deliberate
@@ -7891,6 +8105,16 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         return this.Base.GetIntegrationObject(integrationID, objectName);
     }
 
+    /** See {@link IntegrationEngineBase.GetSharedIntegrationObjectID}. */
+    public GetSharedIntegrationObjectID(integrationID: string, objectName: string): string | null {
+        return this.Base.GetSharedIntegrationObjectID(integrationID, objectName);
+    }
+
+    /** See {@link IntegrationEngineBase.GetDeclaredFieldsForDrift}. */
+    public GetDeclaredFieldsForDrift(objectID: string): DeclaredDriftField[] {
+        return this.Base.GetDeclaredFieldsForDrift(objectID);
+    }
+
     public GetIntegrationObjectByID(objectID: string): MJIntegrationObjectEntity | undefined {
         return this.Base.GetIntegrationObjectByID(objectID);
     }
@@ -7977,6 +8201,8 @@ interface RunConfiguration {
      * table fetching twelve consecutive pages never reaches a between-tables checkpoint.
      */
     memoryControl?: RunMemoryControl;
+    /** Collects what the connector does during this run. */
+    recorder?: ConnectorRunRecorder;
 }
 
 /** Shape of a validation result from BaseEntity.Validate() */

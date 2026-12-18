@@ -15,6 +15,8 @@ import { Injectable, OnDestroy } from '@angular/core';
 import {
     AgentClientSession,
     ClientToolDefinition,
+    ClientToolInvocationContext,
+    ClientToolResult,
     ClientToolMetadata,
     ClientToolDecorator,
     ClientToolDecoratorContext,
@@ -102,6 +104,15 @@ export class AgentClientService implements OnDestroy {
     /** Get all registered tool definitions */
     public GetRegisteredTools(): ClientToolDefinition[] {
         return this.session.GetRegisteredTools();
+    }
+
+    /** Execute a host-selected registration through the same pipeline as subscription requests. */
+    public InvokeClientTool(
+        tool: ClientToolDefinition,
+        params: Record<string, unknown>,
+        context: ClientToolInvocationContext
+    ): Promise<ClientToolResult> {
+        return this.session.InvokeClientTool(tool, params, context);
     }
 
     // --- Tool Decoration ---

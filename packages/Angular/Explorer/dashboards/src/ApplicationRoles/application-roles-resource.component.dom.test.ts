@@ -9,11 +9,13 @@ import {
     MJButtonDirective,
     MJConfirmOptions,
     MJConfirmService,
+    MJEmptyStateComponent,
     MJPageBodyInteriorComponent,
     MJPageHeaderInteriorComponent,
     MJRefreshButtonComponent,
     MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent } from '@memberjunction/ui-primitives-core/angular';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent, Text } from '@memberjunction/ng-test-utils';
 import { ApplicationRolesResourceComponent } from './application-roles-resource.component';
 
@@ -132,6 +134,8 @@ async function render(confirmAnswer: boolean, isOwner = true) {
             MJAlertComponent,
             MJButtonDirective,
             MJPageBodyInteriorComponent,
+            MJBadgeComponent,
+            MJEmptyStateComponent,
             MJPageHeaderInteriorComponent,
             MJRefreshButtonComponent,
             MJStatBadgeComponent,
@@ -275,6 +279,22 @@ describe('ApplicationRolesResourceComponent saving (DOM)', () => {
             ['Save', `NEW-${EDITOR_ROLE.ID}`],
         ]);
         expect(component.HasUnsavedChanges).toBe(false);
+    });
+
+    it('keeps an edited application visible under an active policy filter, without letting an unedited expanded app bypass the filter', async () => {
+        const { fixture, component } = await render(false);
+        active = fixture;
+        const sales = group(component, 'Sales');
+        component.OnGroupExpandedChange(sales, true);
+
+        // Merely expanding an unedited open app must NOT keep it visible under the 'restricted' filter.
+        component.SetAccessFilter('restricted');
+        expect(component.FilteredApplicationGroups.some(g => g.ApplicationID === sales.ApplicationID)).toBe(false);
+
+        // Adding a role while viewing 'open' keeps the edited app visible so the user can finish configuring or save.
+        component.SetAccessFilter('open');
+        addRole(component, 'Sales', EDITOR_ROLE.ID);
+        expect(component.FilteredApplicationGroups.some(g => g.ApplicationID === sales.ApplicationID)).toBe(true);
     });
 });
 

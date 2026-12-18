@@ -28,18 +28,10 @@ import type { ComponentStyles } from '@memberjunction/interactive-component-type
 import { Colors } from '@/theme/tokens';
 
 /**
- * This app's `--mj-*` token values, keyed by the token name the runtime's mapping asks for.
- *
- * Only the tokens `src/theme/tokens.ts` actually carries appear here. Inventing values for the rest
- * would be worse than omitting them: a wrong brand colour is harder to notice than a default one,
- * and the runtime already has a considered default for every slot.
- *
- * The chart palette is deliberately absent — this app has no `--mj-viz-*` mirror, and a palette
- * guessed from the UI accent ramp would not match what the same component draws on the web. Until
- * the viz tokens are mirrored, components get the runtime's palette, which is at least the same one
- * everywhere.
+ * Default light `--mj-*` token values used when a caller does not pass an explicit
+ * ThemeEngine token map (`DerivedTheme.tokens.light` / `DerivedTheme.tokens.dark`).
  */
-const MJ_TOKENS: Readonly<Record<string, string>> = {
+const DEFAULT_LIGHT_MJ_TOKENS: Readonly<Record<string, string>> = {
     // Brand
     '--mj-brand-primary': Colors.brand,
     '--mj-brand-primary-hover': Colors.brandHover,
@@ -66,10 +58,16 @@ const MJ_TOKENS: Readonly<Record<string, string>> = {
  * Builds the `styles` prop for a component, theme first and the spec's own requests on top.
  *
  * @param spec The spec being rendered; its `styleOverrides` are applied last.
+ * @param themeTokens Optional active ThemeEngine token map (`Derived.tokens.light` or
+ *   `Derived.tokens.dark`); falls back to default light mobile tokens when omitted.
  * @returns A full `ComponentStyles`, never partial — components index into it without guarding.
  */
-export function BuildMobileComponentStyles(spec: ComponentSpec | null | undefined): ComponentStyles {
-    const base = BuildStylesFromTheme((token) => MJ_TOKENS[token]);
+export function BuildMobileComponentStyles(
+    spec: ComponentSpec | null | undefined,
+    themeTokens?: Readonly<Record<string, string>>,
+): ComponentStyles {
+    const tokenSource = themeTokens ?? DEFAULT_LIGHT_MJ_TOKENS;
+    const base = BuildStylesFromTheme((token) => tokenSource[token]);
     // Overrides come from the generation pipeline as data — the reason a component never carries a
     // hardcoded colour for "make the charts blue". Applied above the theme because they are an
     // explicit request, not a deployment preference.

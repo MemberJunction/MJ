@@ -34,6 +34,7 @@ import type { RunDecisionParams, RunDecisionResult } from '@memberjunction/graph
 import { MessageInputComponent } from '../lib/components/message/message-input.component';
 import { ExpectedAgentID, type ChatSendProgress } from '../lib/components/message/send-progress';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { BeforeAgentTurnEventArgs } from '../lib/events/chat-events';
 import type { AgentTurnHandler } from '../lib/models/agent-turn.model';
 import { ActiveTasksService } from '../lib/services/active-tasks.service';
@@ -301,6 +302,127 @@ describe('MessageInputComponent — decision routing', () => {
         vi.useRealTimers();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
+    });
+
+    describe('background reply notifications', () => {
+        const accepted = { ConversationDetailId: 'reply-1', CreatedAt: CREATED_AT };
+        const notify = vi.fn<MJNotificationService['CreateRichNotification']>();
+        const complete = vi.fn();
+        let tasks: ActiveTasksService;
+        let result: ExecuteAgentResult;
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            tasks = new ActiveTasksService();
+            notify.mockClear();
+            complete.mockClear();
+            const notifications: MJNotificationService = Object.create(MJNotificationService.prototype);
+            notifications.CreateRichNotification = notify;
+            vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue(notifications);
+            Object.assign(h.component, {
+                activeTasks: tasks,
+                bridge: { ActiveConversationID$: { value: 'elsewhere' } },
+                engine: { Conversations: [] },
+            });
+            h.component.MessageComplete.subscribe(complete);
+            vi.spyOn(TestDetail.prototype, 'IsSaved', 'get').mockReturnValue(true);
+            vi.spyOn(TestDetail.prototype, 'LoadFromData').mockImplementation(async function (this: TestDetail, data) {
+                this.Hydrate(data);
+                return true;
+            });
+            vi.spyOn(TestDetail.prototype, 'Load').mockImplementation(async function (this: TestDetail) {
+                this.Status = 'Complete';
+                return true;
+            });
+            result = chatResult('run-1');
+            result.agentRun.Status = 'AwaitingFeedback';
+            result.agentRun.Message = 'Which date range?';
+            result.feedbackRequestId = 'request-1';
+            h.processMessage.mockImplementation(async (_id, _message, _history, accept) => {
+                accept(accepted);
+                return result;
+            });
+            h.invokeSubAgent.mockImplementation(async (_name, _id, _message, _history, _reason, accept) => {
+                accept(accepted);
+                return result;
+            });
+        });
+
+        function expectSettled(): void {
+            expect(complete).toHaveBeenCalledWith(expect.objectContaining({ conversationDetailId: accepted.ConversationDetailId }));
+            expect(tasks.GetByConversationDetailId(accepted.ConversationDetailId)).toBeUndefined();
+        }
+
+        it.each(['manager', 'mention', 'continuation', 'awaiting input'] as const)(
+            'settles the %s reply without announcing completion alongside a feedback request', async route => {
+                if (route === 'manager') h.set({ ConversationHistory: [] });
+                if (route === 'awaiting input') result.success = false;
+                await h.route(userMessage(), route === 'mention' ? mentionsOf(WRITER) : NO_MENTIONS);
+                expectSettled();
+                expect(notify).not.toHaveBeenCalled();
+            }
+        );
+
+        it('keeps a silent manager and the specialist asking for feedback out of completion notifications', async () => {
+            h.runDecision.mockResolvedValue(leavesTo(MANAGER));
+            h.processMessage.mockImplementation(async (_id, _message, _history, accept) => {
+                accept({ ...accepted, ConversationDetailId: 'manager-reply' });
+                const silent = chatResult('run-manager');
+                silent.agentRun.Message = '';
+                return silent;
+            });
+            await h.route(userMessage());
+            expect(h.invokeSubAgent).toHaveBeenCalledOnce();
+            expect(tasks.GetByConversationDetailId('manager-reply')).toBeUndefined();
+            expectSettled();
+            expect(notify).not.toHaveBeenCalled();
+        });
+
+        it('keeps an ordinary completion inline when the conversation is visible', async () => {
+            Object.assign(h.component, {
+                bridge: {
+                    ActiveConversationID$: { value: 'conv-1' },
+                    WorkspaceActive$: { value: true },
+                    OverlayActive$: { value: false },
+                },
+            });
+            result.feedbackRequestId = undefined;
+            await h.route(userMessage(), mentionsOf(WRITER));
+            expectSettled();
+            expect(notify).not.toHaveBeenCalled();
+        });
+
+        it('keeps the feedback decision when a later poll settles the row', async () => {
+            vi.mocked(TestDetail.prototype.Load).mockResolvedValueOnce(true);
+            await h.route(userMessage(), mentionsOf(WRITER));
+            expect(tasks.GetByConversationDetailId(accepted.ConversationDetailId)).toBeDefined();
+            await vi.runAllTimersAsync();
+            expectSettled();
+            expect(notify).not.toHaveBeenCalled();
+        });
+
+        it('leaves completion to the target when the source hands off the turn', async () => {
+            h.set({ ConversationHistory: [] });
+            result.feedbackRequestId = undefined;
+            result.agentRun.Status = 'Completed';
+            result.agentRun.FinalStep = null;
+            result.agentRun.Message = 'Passing this to Writer.';
+            result.handoff = {
+                sourceAgentId: MANAGER.ID, targetAgentId: WRITER.ID, targetAgentName: WRITER.Name ?? 'Writer',
+                brief: 'Draft the release', reason: 'Writing', runStepId: 'handoff-1',
+            };
+            await h.route(userMessage());
+            expectSettled();
+            expect(notify).not.toHaveBeenCalled();
+        });
+
+        it('announces an ordinary Chat answer even when its run status is AwaitingFeedback', async () => {
+            result.feedbackRequestId = undefined;
+            result.agentRun.Message = 'Done.';
+            await h.route(userMessage(), mentionsOf(WRITER));
+            expectSettled();
+            expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'Writer finished' }));
+        });
     });
 
     describe('send progress', () => {

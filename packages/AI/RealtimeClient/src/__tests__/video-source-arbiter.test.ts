@@ -438,6 +438,16 @@ describe('VideoSourceArbiter', () => {
             expect(states[0]).toMatchObject({ FramesSent: 0, Active: false });
         });
 
+        it('publishes the first accepted surface frame without notifying on every frame', () => {
+            arbiter.RegisterSource({ SourceID: 'board', Label: 'Whiteboard' });
+            const observed: number[] = [];
+            arbiter.OnChange(() => observed.push(arbiter.GetSources()[0].FramesSent));
+            arbiter.PushFrame('board', 'first');
+            tick();
+            arbiter.PushFrame('board', 'second');
+            expect(observed).toEqual([1]);
+        });
+
         it('notifies subscribers of structural changes and stops after unsubscribe', () => {
             const handler = vi.fn();
             const off = arbiter.OnChange(handler);

@@ -20,8 +20,11 @@ const ZERO_LOCALSTORAGE_TARGET_FILES = [
   'packages/Angular/Explorer/dashboards/src/MCP/mcp-dashboard.component.ts',
   'packages/Angular/Explorer/explorer-core/src/lib/oauth/oauth-callback.component.ts',
   'packages/Angular/Explorer/explorer-core/src/lib/single-list-detail/single-list-detail.component.ts',
-  'packages/Angular/Generic/conversations/src/lib/services/notification.service.ts',
+  'packages/Angular/Generic/notifications/src/lib/notifications.service.ts',
+  'packages/Angular/Generic/notifications/src/lib/os-notification.service.ts',
   'packages/Angular/Generic/ai-test-harness/src/lib/ai-test-harness.component.ts',
+  'packages/Angular/Explorer/dashboards/src/Pages/pages-resource.component.ts',
+  'packages/Angular/Generic/pages/src/lib/pages-workspace/pages-workspace.component.ts',
 ];
 
 /** Strips single-line and multi-line comments so doc comments never trigger false positives. */
@@ -192,6 +195,7 @@ const QUERY_PARAM_WIRED_RESOURCES = [
   'packages/Angular/Explorer/dashboards/src/Lists/components/lists-operations-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/Lists/components/lists-refreshes-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/LoginStudio/login-studio-resource.component.ts',
+  'packages/Angular/Explorer/dashboards/src/Pages/pages-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/Permissions/audit-log-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/Permissions/resource-access-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/Permissions/user-access-resource.component.ts',

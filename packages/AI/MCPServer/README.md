@@ -280,6 +280,8 @@ A session ID routes a request to its session. It is not a credential. Every requ
 
 Users are deactivated and roles reassigned in MJAPI, which is a separate process, so the MCP server compares its cached users and roles with the database before authenticating whenever that cache is older than `mcpServerSettings.userCacheMaxAgeSeconds` (default **60**). The comparison is one small query, and the cache is reloaded only when something changed. It runs on demand and not on a timer, so an idle server sends no queries. Set `0` to turn it off.
 
+That comparison cannot name a change committed after its short lookback, so the same on-demand check also reloads every user once the last full reload is older than `mcpServerSettings.userCacheReconcileIntervalSeconds` (default **21600**, six hours; `0` turns it off). It adds no timer: an idle server still sends no queries.
+
 So a user deactivated or removed from a role is cut off within about a minute by default. API key sessions also pass through the API Key Engine's own validation cache (`scopeCacheTTLMs`, 60 seconds by default).
 
 This covers the user's active flag and role membership. A change to what a role itself may do (entity permissions) is metadata, which this server loads at startup, so it applies after the next restart.

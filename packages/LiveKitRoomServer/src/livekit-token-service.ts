@@ -22,8 +22,39 @@ export interface LiveKitServerConfig {
   ApiSecret: string;
 }
 
+/** JSON-serializable primitive or nested structure permitted in token metadata. */
+export type TokenMetadataValue =
+  | string
+  | number
+  | boolean
+  | null
+  | TokenMetadataValue[]
+  | { [key: string]: TokenMetadataValue };
+
+/** Strongly-typed JSON object map for LiveKit participant metadata. */
+export type TokenMetadataMap = Record<string, TokenMetadataValue>;
+
 /** The role a minted token grants, stamped into participant metadata for UI role resolution. */
-export type LiveKitTokenRole = 'host' | 'agent' | 'participant';
+export type LiveKitTokenRole = 'host' | 'agent' | 'participant' | 'observer';
+
+/** Default observer token lifetime in seconds (5 minutes). */
+export const DEFAULT_OBSERVER_TTL_SECONDS = 300;
+
+/** Options for {@link LiveKitTokenService.MintObserverToken}. */
+export interface MintObserverTokenOptions {
+  /** Whether the observer is hidden from other room participants (`VideoGrant.hidden`). Default: `true`. */
+  Hidden?: boolean;
+  /** Whether the observer may publish media initially. Default: `false`. */
+  CanPublish?: boolean;
+  /** Whether the observer may publish data-channel messages initially. Default: `false`. */
+  CanPublishData?: boolean;
+  /** Token lifetime in seconds. Default: `300` ({@link DEFAULT_OBSERVER_TTL_SECONDS}). */
+  TtlSeconds?: number;
+  /** Extra metadata merged into the participant metadata JSON. */
+  Metadata?: TokenMetadataMap;
+  /** LiveKit participant attributes carried on join. */
+  Attributes?: Record<string, string>;
+}
 
 /** Parameters for minting a single access token. */
 export interface MintTokenParams {
@@ -39,17 +70,28 @@ export interface MintTokenParams {
   CanPublish?: boolean;
   /** Whether the participant may subscribe to others. Default: true. */
   CanSubscribe?: boolean;
-  /** Whether the participant may publish data-channel messages. Default: true. */
+  /** Whether the participant may publish data-channel messages. Default: true (false for `'observer'`). */
   CanPublishData?: boolean;
+  /**
+   * Whether the participant is hidden from other participants in the room (`VideoGrant.hidden`).
+   * Omit to preserve default visible behavior for existing roles.
+   */
+  Hidden?: boolean;
   /** Token lifetime in seconds. Default: 3600 (1 hour). */
   TtlSeconds?: number;
   /** Extra metadata merged into the participant metadata JSON. */
-  Metadata?: Record<string, unknown>;
+  Metadata?: Record<string, string | number | boolean | object | null | undefined>;
   /**
    * LiveKit participant attributes the participant carries from the moment it joins (e.g. `mj.agentWatches` on an
    * agent's bot). Attributes are shared with every participant and announced on change.
    */
   Attributes?: Record<string, string>;
+}
+
+/** Options for minting an agent bot LiveKit token via {@link LiveKitTokenService.MintBotToken}. */
+export interface MintBotTokenOptions {
+  /** Refuses bot token minting when the target room uses client-side end-to-end encryption (E2EE). */
+  E2EEEnabled?: boolean;
 }
 
 /** A minted token plus the connection coordinates a client needs to join. */
@@ -71,6 +113,22 @@ export interface MintedToken {
  */
 export function LiveKitUserIdentity(userID: string): string {
   return `user-${userID}`.toLowerCase();
+}
+
+/**
+ * The canonical LiveKit participant identity assigned to an external guest upon Waiting Room admission.
+ * Used consistently across token minting, room presence detection, and host moderation/ban enforcement.
+ */
+export function GuestParticipantIdentity(waitingRoomEntryID: string): string {
+  return `guest-${waitingRoomEntryID}`.toLowerCase();
+}
+
+/**
+ * The canonical LiveKit participant identity assigned to an external guest joining directly (without a Waiting Room entry).
+ * Used consistently across direct guest token minting and host moderation/ban enforcement.
+ */
+export function DirectGuestParticipantIdentity(participantID: string): string {
+  return `guest-direct-${participantID}`.toLowerCase();
 }
 
 /** Mints scoped LiveKit access tokens. Stateless apart from its resolved credentials. */
@@ -121,41 +179,102 @@ export class LiveKitTokenService {
   }
 
   /**
-   * Mints a token for a HUMAN participant (publish + subscribe + data, `participant` role).
+   * Mints a token for a HUMAN participant (publish + subscribe + data, defaulting to `participant` role
+   * or `host` when the caller is the meeting host).
    *
    * @param roomName The room to join.
    * @param identity The participant identity.
    * @param displayName The display name.
    * @param ttlSeconds Optional token lifetime.
+   * @param role Optional participant role (`'host'` or `'participant'`).
    */
-  public MintClientToken(roomName: string, identity: string, displayName?: string, ttlSeconds?: number): Promise<MintedToken> {
-    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'participant', TtlSeconds: ttlSeconds });
+  public MintClientToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    ttlSeconds?: number,
+    role: 'host' | 'participant' = 'participant',
+  ): Promise<MintedToken> {
+    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: role, TtlSeconds: ttlSeconds });
   }
 
   /**
    * Mints a token for the AGENT bot (publish + subscribe + data, `agent` role metadata so the UI badges
-   * it correctly). Like every MJ token it cannot change its own name, metadata or attributes: when the bot's avatar is
-   * taken down, the server sets `mj.agentAvatar` for it. The bridge passes this in its session
-   * `Configuration.AccessToken`.
+   * it correctly). Selectively grants `canUpdateOwnMetadata: true` (D7) so the bot can publish its
+   * own `lk.agent.state` attribute while human and guest tokens remain locked down. Refuses E2EE rooms
+   * because the server/worker has no E2EE key material.
    *
    * @param roomName The room to join.
    * @param identity The bot identity.
    * @param displayName The bot display name.
    * @param attributes Participant attributes the bot carries from the moment it joins (e.g. `mj.agentWatches`).
+   * @param options Optional security guardrails such as E2EE refusal.
    */
-  public MintBotToken(roomName: string, identity: string, displayName?: string, attributes?: Record<string, string>): Promise<MintedToken> {
+  public MintBotToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    attributes?: Record<string, string>,
+    options?: MintBotTokenOptions,
+  ): Promise<MintedToken> {
+    if (options?.E2EEEnabled === true) {
+      return Promise.reject(
+        new Error(
+          `Refusing bot token for E2EE room "${roomName}": AI agent bots cannot join end-to-end encrypted rooms without key escrow.`,
+        ),
+      );
+    }
     return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'agent', Attributes: attributes });
   }
 
-  /** Builds the LiveKit video grant from the params (defaults: publish + subscribe + data all on; never own metadata). */
+  /**
+   * Mints a token for a room OBSERVER (`observer` role metadata, `Hidden: true` and subscribe-only by default so
+   * the observer neither appears in participant rosters nor publishes media/data unless explicitly promoted).
+   *
+   * **Authorization precondition:** This is a low-level server primitive that performs no authorization checks
+   * itself. Callers MUST authorize the requesting user via {@link RoomAuthorizationService.AuthorizeRoomObservation}
+   * before calling `MintObserverToken`.
+   *
+   * @param roomName The room to observe.
+   * @param identity The observer participant identity.
+   * @param displayName Optional display name.
+   * @param options Optional observer grant/metadata overrides.
+   */
+  public MintObserverToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    options?: MintObserverTokenOptions,
+  ): Promise<MintedToken> {
+    return this.MintToken({
+      RoomName: roomName,
+      Identity: identity,
+      DisplayName: displayName,
+      Role: 'observer',
+      Hidden: options?.Hidden ?? true,
+      CanPublish: options?.CanPublish ?? false,
+      CanPublishData: options?.CanPublishData ?? false,
+      TtlSeconds: options?.TtlSeconds ?? DEFAULT_OBSERVER_TTL_SECONDS,
+      Metadata: options?.Metadata,
+      Attributes: options?.Attributes,
+    });
+  }
+
+  /** Builds the LiveKit video grant from the params (selectively allows own metadata/attributes only for `'agent'` role; observer defaults publish/data off). */
   private buildGrant(params: MintTokenParams): VideoGrant {
-    return {
+    const isObserver = params.Role === 'observer';
+    const grant: VideoGrant = {
       roomJoin: true,
       room: params.RoomName,
-      canPublish: params.CanPublish ?? true,
+      canPublish: params.CanPublish ?? !isObserver,
       canSubscribe: params.CanSubscribe ?? true,
-      canPublishData: params.CanPublishData ?? true,
+      canPublishData: params.CanPublishData ?? !isObserver,
+      ...(params.Role === 'agent' ? { canUpdateOwnMetadata: true } : {}),
     };
+    if (params.Hidden !== undefined) {
+      grant.hidden = params.Hidden;
+    }
+    return grant;
   }
 
   /** Builds the participant metadata JSON string, always stamping the role for UI resolution. */

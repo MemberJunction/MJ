@@ -5,6 +5,9 @@
  * `MJAPI_BASE_PATH=/api` and check every registered path. `serve()` still decides the ORDER (relative
  * to compression, the auth middleware, server extensions and Apollo); these functions only mount.
  *
+ * The public anonymous-visitor engagement beacon (`/engagement`) is mounted by
+ * {@link MountEngagementBeaconPublicRoute}, gated by `engagementBeacon.enabled` (`MJ_ENGAGEMENT_BEACON_ENABLED`).
+ *
  * ALL new custom routes, webhooks and integrations belong in Server Extensions
  * (guides/SERVER_EXTENSIONS_GUIDE.md), not here.
  */
@@ -24,10 +27,19 @@ import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js
 import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
 import { CreateRealtimeSdpBrokerRouter } from './rest/RealtimeSdpBrokerHandler.js';
+import { CreateLiveKitWebhookRouter, LIVEKIT_WEBHOOK_ROUTE_PATH } from './rest/LiveKitWebhookHandler.js';
 import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, RegisterMagicLinkAuthProvider, MAGIC_LINK_MOUNT_PATH } from './auth/magicLink/index.js';
 import { CreateWidgetHandler, WIDGET_MOUNT_PATH } from './realtimeWidget/index.js';
 import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSessionVerificationService } from './realtimeSessions/index.js';
 import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth/AuthProviderCatalogRouter.js';
+import {
+    CreateClientVersionPolicyRouter,
+    CLIENT_VERSION_POLICY_MOUNT_PATH,
+} from './clientVersionPolicy/ClientVersionPolicyRouter.js';
+import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRoute.js';
+import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
+import { CreateIsolatedProvider } from './isolatedProvider.js';
+import { CreatePagesEdgeRouter, PAGES_BEACON_PATH, PAGES_MOUNT_PATH } from './pages/index.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
@@ -110,6 +122,8 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     }));
     log.LogIf('verbose', `[Comms] Public webhook/tracking/unsubscribe routes registered at ${ApiRoute('/comms')}`);
 
+    mountPagesPublic(app, log);
+
     // The `?token=` query param is the capability; an <audio>/<video> element can't send Authorization headers.
     app.use(ApiRoute('/media'), cors<cors.CorsRequest>(), CreateMediaStreamRouter({
         RateLimits: {
@@ -124,6 +138,9 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
         log.LogIf('verbose', `[Realtime] WebRTC SDP broker registered at ${ApiRoute(REALTIME_SDP_EXCHANGE_PATH)}`);
     }
 
+    app.use(ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH), cors<cors.CorsRequest>(), CreateLiveKitWebhookRouter());
+    log.LogIf('verbose', `[LiveKit] Public webhook route registered at ${ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH)}`);
+
     const magicLink = mountMagicLinkPublic(app, publicUrl, log);
     routers.MagicLink = magicLink?.authenticatedRouter;
     routers.MagicLinkService = magicLink?.service;
@@ -131,6 +148,20 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     mountLocalDevAuthPublic(app, publicUrl, log);
     mountRealtimeVerify(app, log);
     return routers;
+}
+
+/**
+ * Public MJ Pages SSR edge. Only `Published` pages with a published version render; every request
+ * runs `PublicEdgeGuard` (CORS, rate limit, frame-ancestors) and gets a fresh-nonce strict CSP. The
+ * router brings its own CORS handling through the guard, so no blanket `cors()` is applied here.
+ */
+function mountPagesPublic(app: Application, log: RouteLog): void {
+    app.use(ApiRoute(PAGES_MOUNT_PATH), CreatePagesEdgeRouter({
+        BeaconURL: ApiRoute(`${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`, { absolute: true }),
+        TrustForwardedHost: process.env['MJ_PAGES_TRUST_FORWARDED_HOST']?.trim().toLowerCase() === 'true',
+        ContextUserForLookup: process.env['MJ_PAGES_CONTEXT_USER'],
+    }));
+    log.LogIf('verbose', `[Pages] Public page SSR routes registered at ${ApiRoute(PAGES_MOUNT_PATH)}/:slug and ${ApiRoute(PAGES_MOUNT_PATH)}/domain/:hostname`);
 }
 
 function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: RouteLog): void {
@@ -322,6 +353,42 @@ function mountRealtimeVerify(app: Application, log: RouteLog): void {
     log.LogIf('verbose', `[RealtimeVerify] Public routes registered at ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)}/:token (GET) and ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)} (POST)`);
 }
 
+/**
+ * Public anonymous-visitor engagement beacon (`/engagement/events`, `/beacon`, `/consent`, `/forget`), mounted
+ * pre-auth because PublicEdgeGuard verifies each request against an Active `MJ: Public Endpoints` row.
+ * Skipped when `engagementBeacon.enabled` is false. Every request resolves exactly one fresh isolated provider
+ * (`CreateIsolatedProvider`, flagged `ProviderAlreadyIsolated` so the router never clones it again), shared by the
+ * endpoint lookup and the `/forget` / `/consent` transactions — never the shared global provider.
+ * `options` supply host callbacks (notably `ResolveContextUser`) and may override any config-derived setting.
+ * Returns the mount path, or `undefined` when disabled.
+ */
+export function MountEngagementBeaconPublicRoute(
+    app: Application,
+    log: RouteLog,
+    options: EngagementBeaconRouterOptions = {},
+): string | undefined {
+    const beaconConfig = configInfo.engagementBeacon;
+    if (beaconConfig?.enabled === false) {
+        log.LogIf('verbose', '[Visitors] Public engagement beacon disabled (engagementBeacon.enabled = false)');
+        return undefined;
+    }
+    const mountPath = MountEngagementBeaconRoute(app, {
+        ResolveProvider: () => CreateIsolatedProvider(),
+        ProviderAlreadyIsolated: true,
+        RequireOptInWhenJurisdictionUnknown: beaconConfig?.requireOptInWhenJurisdictionUnknown ?? true,
+        CookieSameSite: beaconConfig?.cookieSameSite ?? 'Lax',
+        SecureCookies: beaconConfig?.secureCookies ?? true,
+        CookieDomain: beaconConfig?.cookieDomain,
+        ReturnVisitorKeyInResponse: beaconConfig?.returnVisitorKeyInResponse ?? false,
+        TrustProxyHeaders: beaconConfig?.trustProxyHeaders ?? false,
+        TrustCloudflareHeaders: beaconConfig?.trustCloudflareHeaders ?? false,
+        PreflightAllowedOrigins: beaconConfig?.preflightAllowedOrigins,
+        ...options,
+    });
+    log.LogIf('verbose', `[Visitors] Public engagement beacon registered at ${mountPath}/events and ${mountPath}/beacon`);
+    return mountPath;
+}
+
 /** `/health/extensions` — always mounted; an empty array when no extensions loaded. */
 export function MountExtensionHealthRoute(app: Application, loader: ServerExtensionLoader): void {
     app.get(ApiRoute('/health/extensions'), async (_req, res) => {
@@ -338,6 +405,19 @@ export function MountExtensionHealthRoute(app: Application, loader: ServerExtens
 export function MountAuthCatalogRoute(app: Application, log: RouteLog): void {
     app.use(ApiRoute(AUTH_CATALOG_MOUNT_PATH), cors<cors.CorsRequest>(), CreateAuthProviderCatalogRouter());
     log.LogIf('verbose', `[Auth] Public provider catalog and login screen registered at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/providers and ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/login-screen`);
+}
+
+/**
+ * Public client version policy (`GET /client-version-policy`). Mounted pre-auth via `ApiRoute()` so
+ * mobile and desktop clients can evaluate `minSupportedVersion` / `forceUpdate` on boot.
+ */
+export function MountClientVersionPolicyRoute(app: Application, log: RouteLog): void {
+    app.use(
+        ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH),
+        cors<cors.CorsRequest>(),
+        CreateClientVersionPolicyRouter({ Config: configInfo.clientVersionPolicy })
+    );
+    log.LogIf('verbose', `[ClientVersionPolicy] Public client version policy registered at ${ApiRoute(CLIENT_VERSION_POLICY_MOUNT_PATH)}`);
 }
 
 /** The routers {@link MountPublicCoreRoutes} returned, mounted AFTER the unified auth middleware. */

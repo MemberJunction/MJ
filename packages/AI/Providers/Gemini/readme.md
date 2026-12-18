@@ -69,7 +69,7 @@ graph TD
 See [Gemini Live (realtime)](#gemini-live-realtime) below.
 
 ### Decisions (GeminiDecision)
-- **Typed answers, not text**: answers Likelihood, Choice and Score questions through the Gemini Decisions API with Gemini Decision 1 (`gemini-decision-1`)
+- **Typed answers, not text**: answers Likelihood, Choice and Score questions through the Gemini Decisions API with Gemini Decision 1 (`gemini-decision-1`) and Gemini Decision 2 (`gemini-decision-2`)
 - **One forward pass**: up to 1,000 questions about one shared input (up to 262,144 tokens), with a probability for every option or level
 - **Input tokens only**: no output tokens are billed
 
@@ -216,10 +216,12 @@ const result = await decider.Decide({
 ```
 
 **Two routes.** The `Gemini Decision 1` model (`metadata/ai-models/.gemini-decision-models.json`, type `Decision`, `PowerRank` 61, $0.10 per million input tokens, $0 output) has two Inference Provider rows:
-- **Google** (`GeminiDecision`, `APIName`: `gemini-decision-1`, `Priority`: 2, preferred): takes an `API Key` credential bound to the Google vendor, the model, or its Google row, or `AI_VENDOR_API_KEY__GEMINIDECISION` (note: `AI_VENDOR_API_KEY__GeminiLLM` is keyed to `GeminiLLM` and does not activate `GeminiDecision`). An `API Key with Endpoint` credential (or the constructor's second argument) overrides the endpoint for a gateway. MJ sends text only; the API also accepts images, audio, video and PDFs in `input`, which `DecisionParams` cannot carry yet.
+- **Google** (`GeminiDecision`, `APIName`: `gemini-decision-1`, `Priority`: 2, preferred): takes an `API Key` credential bound to the Google vendor, the model, or its Google row, or `AI_VENDOR_API_KEY__GEMINIDECISION` (note: `AI_VENDOR_API_KEY__GeminiLLM` is keyed to `GeminiLLM` and does not activate `GeminiDecision`). An `API Key with Endpoint` credential (or the constructor's second argument) overrides the endpoint for a gateway. Images, audio, video and PDFs go in `DecisionParams.Media`, which the driver sends as `Content` blocks after the text.
 - **OpenRouter** (`OpenRouterDecision` in [`@memberjunction/ai-openrouter`](../OpenRouter/readme.md), `APIName`: `google/gemini-decision-1-20261111`, `Priority`: 1, 262,144-token context): takes an OpenRouter `API Key` credential or `AI_VENDOR_API_KEY__OPENROUTERDECISION` over OpenRouter's System One Decisions endpoint.
 
-**As a fallback.** `Gemini Decision 1` is not explicitly bound to `Default Decision` (which tries `Jev` and `LLM Decision` first), so without credentials it is skipped. Because it is an active `Decision` model (`PowerRank` 61, distance 4 from `Default Decision`'s target rank 57), any host with a credential bound to the `Google` vendor (for example, an existing Gemini API key bound at the vendor level) or to `OpenRouter` (or `AI_VENDOR_API_KEY__GEMINIDECISION` / `AI_VENDOR_API_KEY__OPENROUTERDECISION`) includes its matching route in `Default Decision`'s power-matched fallback list when the primary models ahead of it fail. To keep `Default Decision` off a route while retaining the vendor credential for other models, set `Status = 'Inactive'` on that `MJ: AI Model Vendors` row (or bind the credential to the specific models it is meant for rather than the vendor).
+**Gemini Decision 2.** `Gemini Decision 2` (same file, `PowerRank` 62, $0.10 per million input tokens, $0 output, released 2026-12-15) is served by the same API and driver. It has one Inference Provider row, **Google** (`GeminiDecision`, `APIName`: `gemini-decision-2`, 262,144 input tokens), which takes the same credentials as Gemini Decision 1's Google row. It has no OpenRouter row yet. Google reports a higher score than Gemini Decision 1 on the Artificial Analysis Decision Index (79 against 66), lower latency (120 to 170 ms), and its largest gains on long-context, rubric-scoring and native multimodal work, at the same price. MJ holds no calibration for it yet.
+
+**As a fallback.** `Gemini Decision 1` is not explicitly bound to `Default Decision` (which tries `Jev` and `LLM Decision` first), so without credentials it is skipped. Because it is an active `Decision` model (`PowerRank` 61, distance 4 from `Default Decision`'s target rank 57), any host with a credential bound to the `Google` vendor (for example, an existing Gemini API key bound at the vendor level) or to `OpenRouter` (or `AI_VENDOR_API_KEY__GEMINIDECISION` / `AI_VENDOR_API_KEY__OPENROUTERDECISION`) includes its matching route in `Default Decision`'s power-matched fallback list when the primary models ahead of it fail. To keep `Default Decision` off a route while retaining the vendor credential for other models, set `Status = 'Inactive'` on that `MJ: AI Model Vendors` row (or bind the credential to the specific models it is meant for rather than the vendor). `Gemini Decision 2` joins the same list the same way, on its Google route, at distance 5 from the target rank, so it comes after Gemini Decision 1. To use it for a task, bind it to that task's decision prompt or name it in an override.
 
 ## Thinking Budget / Effort Level
 
@@ -252,12 +254,23 @@ The provider maps MJ effort levels to Gemini's thinking system:
 
 `GeminiRealtime` (`@RegisterClass(BaseRealtimeModel, 'GeminiRealtime')`, key `AI_VENDOR_API_KEY__GeminiRealtime`) runs Gemini Live on the Gemini Developer API. `GeminiEnterpriseRealtime` in `@memberjunction/ai-vertex` extends it for Gemini Enterprise (Vertex AI) and overrides only the endpoint, the credentials and how the browser connects. The realtime architecture is in [the Real-Time Co-Agents Guide](../../../../guides/REALTIME_CO_AGENTS_GUIDE.md); its §12 covers video-capable providers, with Gemini as the reference.
 
-### Sessions
+### Choosing a model in Explorer
+
+In Conversations, open **Voice call options** beside the phone button, select an agent, choose **Voice model**, and start the call. The model picker requires the **Realtime: Advanced Session Controls** permission. Both models use the existing `AI_VENDOR_API_KEY__GeminiRealtime` credential and the Google inference vendor. With a usable Google credential, **Auto** prefers Gemini Live 1 for ordinary voice calls. Explicit model choices, agent preferences and avatar routing retain precedence. Choose Gemini Live Duplex 1 explicitly to try full-duplex speech.
+
+- [Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) uses the existing Bidi WebSocket driver. It supports spoken and typed turns. When a connection has to be rebuilt from history, MJ sends one context note with speaker labels because this model rejects model-role history on Bidi.
+- [Gemini Live Duplex 1](https://aistudio.google.com/docs/live-api/duplex) uses [Live Interactions](https://aistudio.google.com/docs/live-api/live-interactions). Try speaking while the agent is still talking. The model handles overlapping speech, and tools can run while it speaks. Use voice for questions. The API permits initial context at creation and rejects typed turns, context notes and manual turn controls during a call.
+
+For Duplex, MJAPI creates an interaction with `store: false` and binds the prompt, voice and tools before issuing an interaction-scoped credential. Browsers use WebRTC and server bridges stream 16 kHz PCM over WebSocket, including silence during pauses. Both support JPEG input at one frame per second. A provider drain reconnects to the same interaction. The credential covers at most 20 hours, subject to a shorter host limit.
+
+Google [bills Duplex](https://aistudio.google.com/docs/pricing#gemini-live-duplex-1) for connected time including silence, with additional charges for video and background reasoning. End the call when done. MJ reports cumulative duration and incremental reasoning tokens, but its run cost can omit time or video charges. Use Google's usage report to reconcile billing.
+
+### BidiGenerateContent sessions
 
 - **Server-side** (`StartSession`): the node SDK's `live.connect`, used by bridged meetings and phone calls.
 - **Browser** (`CreateClientSession`): an ephemeral token from the `v1alpha` `auth_tokens` API (open within 10 minutes, usable for 30), locking the mask-safe part of the config (`responseModalities`, `speechConfig`, generation parameters, `sessionResumption`) with `liveConnectConstraints`. The system prompt and tools can't be locked in the token; they ride the private `SessionConfig` pact, which the `'gemini'` browser driver applies verbatim. The pact also carries the model's facts on its endpoint (idle signal, tooling, inbound video limits) and, for a granted avatar, an `avatar` block.
 
-Every session's config comes from `BuildConnectConfig`: AUDIO output, input and output transcription, the system prompt, sliding-window context compression (`DefaultContextWindowCompression`), session resumption (left off a zero-data-retention session), the tools, the neutral `voice` mapped to `speechConfig`, then the open config bag. The model's legality rules, zero data retention and the avatar rule run last, so the bag can't reintroduce what they remove.
+Each Bidi session receives its config from `BuildConnectConfig`: AUDIO output, input and output transcription, the system prompt, sliding-window context compression (`DefaultContextWindowCompression`), session resumption (left off a zero-data-retention session), the tools, the neutral `voice` mapped to `speechConfig`, then the open config bag. The model's legality rules, zero data retention and the avatar rule run last, so the bag can't reintroduce what they remove.
 
 **Session length.** Without compression, Google ends a session when its context fills: about 15 minutes for audio and about 2 for audio plus video. With compression on (the default) the server drops the oldest turns. Resumption handles a different limit: one connection lasts about 10 minutes (on Vertex AI, `goAway` came about 9 minutes after a connection opened, with 30 s left), so when Google announces the end (`goAway`) or the socket drops, the session moves to a new connection with Google's resumption handle, server-side and in the browser.
 
@@ -267,13 +280,15 @@ Every session's config comes from `BuildConnectConfig`: AUDIO output, input and 
 
 | Model row | Thinking level | Tool scheduling | Idle signal | Video in | Provider default turn coverage |
 |---|---|---|---|---|---|
+| `gemini-live-duplex-1` | `low`, `medium` (default), `high` | asynchronous only | interaction status | 1 stream, 1 fps | continuous |
+| `gemini-live-1` | `minimal` (default) to `high` | blocking and scheduling only at `minimal` | `turnComplete` at `minimal`, `interactionStatus` above | 1 stream, 1 fps | all video |
 | `gemini-4-live` | `minimal` (default) to `high` | at `minimal`: yes, blocking allowed. At `low`/`medium`/`high`: no; blocking is an error | `turnComplete` at `minimal`, `interactionStatus` above | 1 stream, 1 fps | all video |
 | `gemini-3.8-live-extended-thinking` | `low` / `medium` / `high` (default `medium`) | no; blocking is an error | `interactionStatus` | 1 stream, 1 fps | all video |
 | `gemini-3.8-live` | not accepted (thinkingConfig omitted) | yes; blocking allowed | `turnComplete` | 1 stream, 1 fps | all video |
 | `gemini-3.1-flash-live` | `minimal` to `high` | no | `turnComplete` | none | audio activity |
 | any other model | not sent | no; blocking allowed | `turnComplete` | none | audio activity |
 
-**Thinking level.** On `gemini-4-live`, tool legality and the idle signal depend on the thinking level the session sends (the row's `DeepThinking` facts). `ResolveGeminiLiveProfile(model, endpoint, thinkingLevel)` applies them at `low`, `medium` and `high`; the driver passes the level the built config sends, so the mint pact, the server session and tool behavior agree with the wire. A server-bridged session on an `interactionStatus` profile holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, or after `GEMINI_INTERACTION_IDLE_BACKSTOP_MS` (15 s) with no frame, like the browser client.
+**Thinking level.** On `gemini-live-1` and `gemini-4-live`, tool legality and the idle signal depend on the thinking level the session sends (the row's `DeepThinking` facts). `ResolveGeminiLiveProfile(model, endpoint, thinkingLevel)` applies them at `low`, `medium` and `high`; the driver passes the level the built config sends, so the mint pact, the server session and tool behavior agree with the wire. A server-bridged session on an `interactionStatus` profile holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, or after `GEMINI_INTERACTION_IDLE_BACKSTOP_MS` (15 s) with no frame, like the browser client.
 
 **Unknown models** get the fallback row, which sends nothing a known model refuses: no thinking level, no `enableAffectiveDialog`. `proactiveAudio: false` is never sent on any model (`gemini-4-live` closes the setup on it).
 
