@@ -239,45 +239,38 @@ export function VerifyLocalhostRequest(
     };
   }
 
+  // Evaluate the server-controlled opt-in once before inspecting Origin/Referer headers.
+  const allowDesktopShellOptIn = IsDesktopShellDevOriginOptIn(env, IsLocalDevAuthEnabled(env));
+
   // 3. Inspect Origin header if present. `app://mj-shell` is exact-match and opt-in only.
   const originHeader = originHeaderEarly;
   if (originHeader) {
-    if (IsExactBundledDesktopShellOrigin(originHeader)) {
-      if (!IsDesktopShellDevOriginOptIn(env, IsLocalDevAuthEnabled(env))) {
-        return {
-          Allowed: false,
-          Reason: `Bundled desktop shell origin '${originHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`,
-        };
-      }
-    } else {
-      const originHost = extractHostnameFromUrlHeader(originHeader);
-      if (!originHost || !LOCALHOST_HOSTNAMES.has(originHost)) {
-        return {
-          Allowed: false,
-          Reason: `Non-localhost Origin header '${originHeader}' rejected.`,
-        };
-      }
+    const originHost = extractHostnameFromUrlHeader(originHeader);
+    const isLocalOrigin = Boolean(originHost && LOCALHOST_HOSTNAMES.has(originHost));
+    const isBundledDesktopOrigin = IsExactBundledDesktopShellOrigin(originHeader);
+    if (!isLocalOrigin && !(allowDesktopShellOptIn && isBundledDesktopOrigin)) {
+      return {
+        Allowed: false,
+        Reason: isBundledDesktopOrigin
+          ? `Bundled desktop shell origin '${originHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`
+          : `Non-localhost Origin header '${originHeader}' rejected.`,
+      };
     }
   }
 
   // 4. Inspect Referer header if present. Desktop Referer uses the same explicit opt-in.
   const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
   if (refererHeader) {
-    if (RefererHasBundledDesktopShellOrigin(refererHeader)) {
-      if (!IsDesktopShellDevOriginOptIn(env, IsLocalDevAuthEnabled(env))) {
-        return {
-          Allowed: false,
-          Reason: `Bundled desktop shell Referer '${refererHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`,
-        };
-      }
-    } else {
-      const refererHost = extractHostnameFromUrlHeader(refererHeader);
-      if (!refererHost || !LOCALHOST_HOSTNAMES.has(refererHost)) {
-        return {
-          Allowed: false,
-          Reason: `Non-localhost Referer header '${refererHeader}' rejected.`,
-        };
-      }
+    const refererHost = extractHostnameFromUrlHeader(refererHeader);
+    const isLocalReferer = Boolean(refererHost && LOCALHOST_HOSTNAMES.has(refererHost));
+    const isBundledDesktopReferer = RefererHasBundledDesktopShellOrigin(refererHeader);
+    if (!isLocalReferer && !(allowDesktopShellOptIn && isBundledDesktopReferer)) {
+      return {
+        Allowed: false,
+        Reason: isBundledDesktopReferer
+          ? `Bundled desktop shell Referer '${refererHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`
+          : `Non-localhost Referer header '${refererHeader}' rejected.`,
+      };
     }
   }
 
