@@ -73,6 +73,12 @@ function isGqlCapableProvider(provider: IMetadataProvider | null | undefined): p
       overflow: hidden;
     }
 
+    .artifact-container > mj-artifact-viewer-panel {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+    }
+
     .artifact-access-denied {
       display: flex;
       flex: 1;

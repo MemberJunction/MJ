@@ -1,0 +1,14 @@
+[
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=CWRS Demo - Volunteer and Facility Handbook — Document Structure [D7500002]",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Sources",
+      "RecordID": "D7500002-C4B0-4F1A-8E2B-100000000005",
+      "LinkType": "Source",
+      "Description": "Content Source covered by this Document Structure graph."
+    },
+    "primaryKey": {
+      "ID": "1BBC8A08-B30C-4000-9D0C-1189A2110AE1"
+    }
+  }
+]

@@ -14,9 +14,17 @@ vi.mock('@memberjunction/open-app-engine', () => ({
         installCalls.push(options);
         return { Success: true, AppName: 'more-cheese', Version: '6.3.0-edge.2' };
     }),
+    InstallAppPackages: vi.fn(async () => ({ Success: true, AppName: 'more-cheese', Version: '6.3.0-edge.2' })),
+}));
+// Post-install derived-security rebuild opens a real database connection; covered by
+// derived-security.test.ts and app-derived-security-wiring.test.ts.
+vi.mock('../lib/derived-security.js', () => ({
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => true),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
+    BuildPackageStepContext: vi.fn(() => ({ RepoRoot: '/repo' })),
+    CloseConnectionPool: vi.fn(async () => undefined),
 }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');

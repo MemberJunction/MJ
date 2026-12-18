@@ -1,9 +1,10 @@
 <mj-page-layout>
-    <mj-page-header
-        Title="Health & Telemetry Observatory"
-        Icon="fa-solid fa-heart-pulse"
-        Subtitle="Live health probes, instance telemetry, OpenTelemetry spine & share layer preview"
-    >
+    @if (!IsEmbeddedInAdmin) {
+        <mj-page-header
+            Title="Health & Telemetry Observatory"
+            Icon="fa-solid fa-heart-pulse"
+            Subtitle="Live health probes, instance telemetry, OpenTelemetry spine & share layer preview"
+        >
         <div meta class="observatory-header-meta">
             @if (HealthReport) {
                 <mj-badge
@@ -179,7 +180,170 @@
                 }
             </div>
         </div>
-    </mj-page-header>
+        </mj-page-header>
+    } @else {
+        <mj-page-header-interior AriaLabel="Health and telemetry controls">
+            <div meta class="observatory-header-meta">
+                @if (HealthReport) {
+                    <mj-badge
+                        class="status-hero-pill"
+                        [class.status-green]="HealthReport.overallStatus === 'GREEN'"
+                        [class.status-yellow]="HealthReport.overallStatus === 'YELLOW'"
+                        [class.status-red]="HealthReport.overallStatus === 'RED'"
+                        [Tone]="HealthReport.overallStatus === 'GREEN' ? 'success' : (HealthReport.overallStatus === 'RED' ? 'error' : 'warning')"
+                        Variant="subtle"
+                        Size="sm"
+                        Pill
+                        Dot>
+                        {{ HealthReport.overallStatus }}
+                    </mj-badge>
+                    <mj-stat-badge
+                        [Count]="HealthReport.summaryCounts.green"
+                        [Total]="HealthReport.signals.length"
+                        Label="probes passed"
+                    />
+                    <mj-badge class="duration-badge" Tone="neutral" Variant="outline" Size="sm" Pill>
+                        <i class="fa-solid fa-stopwatch" aria-hidden="true"></i>
+                        {{ HealthReport.totalDurationMs.toFixed(1) }}ms
+                    </mj-badge>
+                } @else {
+                    <mj-badge class="status-loading-pill" Tone="info" Variant="subtle" Size="sm" Pill>Evaluating health...</mj-badge>
+                }
+            </div>
+
+            <div actions class="observatory-header-actions">
+                @if (ActiveTab === 'probes') {
+                    <div class="mode-select-group">
+                        <label class="action-label" for="obs-embedded-mode">Mode:</label>
+                        <select
+                            id="obs-embedded-mode"
+                            class="mj-select-input"
+                            [value]="CheckMode"
+                            (change)="OnCheckModeChange($any($event.target).value)"
+                        >
+                            <option value="passive">Passive</option>
+                            <option value="startup">Startup</option>
+                            <option value="readiness">Readiness</option>
+                            <option value="live-test">Live Test</option>
+                        </select>
+                    </div>
+                }
+
+                <div class="refresh-interval-group">
+                    <label class="action-label" for="obs-embedded-auto">Auto:</label>
+                    <select
+                        id="obs-embedded-auto"
+                        class="mj-select-input"
+                        [value]="AutoRefreshIntervalSeconds"
+                        (change)="OnAutoRefreshChange(+$any($event.target).value)"
+                    >
+                        <option [value]="0">Off</option>
+                        <option [value]="10">10s</option>
+                        <option [value]="30">30s</option>
+                        <option [value]="60">60s</option>
+                    </select>
+                </div>
+
+                @if (ActiveTab === 'probes') {
+                    <button
+                        type="button"
+                        mjButton
+                        variant="secondary"
+                        size="sm"
+                        [disabled]="IsExecutingLiveTest"
+                        (click)="RunLiveCrudVerification()"
+                    >
+                        @if (IsExecutingLiveTest) {
+                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                            Verifying CRUD...
+                        } @else {
+                            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                            Run Live CRUD
+                        }
+                    </button>
+                }
+
+                <mj-refresh-button
+                    [Loading]="IsLoading || IsRefreshing"
+                    (Clicked)="RefreshAll()"
+                />
+            </div>
+
+            <div toolbar class="observatory-header-toolbar">
+                @if (ActiveTab === 'telemetry' || ActiveTab === 'otel') {
+                    <mj-tab-nav
+                        [Tabs]="EmbeddedTelemetryTabs"
+                        [ActiveKey]="ActiveTab"
+                        AriaLabel="Runtime telemetry views"
+                        (TabChange)="OnEmbeddedTelemetryTabSelect($event)">
+                    </mj-tab-nav>
+                }
+
+                <div class="toolbar-filters">
+                    @if (ActiveTab === 'telemetry') {
+                        <div class="filter-control-item">
+                            <label for="obs-embedded-window">Window:</label>
+                            <select
+                                id="obs-embedded-window"
+                                class="mj-select-input"
+                                [value]="TimeWindow"
+                                (change)="OnTimeWindowChange($any($event.target).value)"
+                            >
+                                <option value="15m">15 Minutes</option>
+                                <option value="1h">1 Hour</option>
+                                <option value="6h">6 Hours</option>
+                                <option value="24h">24 Hours</option>
+                            </select>
+                        </div>
+
+                        <div class="filter-control-item">
+                            <label for="obs-embedded-category">Category:</label>
+                            <select
+                                id="obs-embedded-category"
+                                class="mj-select-input"
+                                [value]="SelectedCategory"
+                                (change)="OnCategoryChange($any($event.target).value)"
+                            >
+                                <option value="All">All Categories</option>
+                                <option value="RunView">RunView</option>
+                                <option value="RunQuery">RunQuery</option>
+                                <option value="AI">AI Tokens</option>
+                                <option value="Cache">Cache</option>
+                                <option value="Engine">Engine</option>
+                                <option value="Server">Server</option>
+                            </select>
+                        </div>
+                    }
+
+                    @if (ActiveTab === 'probes') {
+                        <div class="filter-control-item app-filter-item">
+                            <label for="obs-embedded-app-filter">App Filter:</label>
+                            <input
+                                id="obs-embedded-app-filter"
+                                type="text"
+                                class="mj-text-input"
+                                placeholder="e.g. Core, AI..."
+                                [value]="AppFilter"
+                                (input)="OnAppFilterChange($any($event.target).value)"
+                            />
+                            @if (AppFilter) {
+                                <button
+                                    type="button"
+                                    mjButton
+                                    variant="flat"
+                                    size="sm"
+                                    aria-label="Clear app filter"
+                                    (click)="OnAppFilterChange('')"
+                                >
+                                    Clear
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        </mj-page-header-interior>
+    }
 
     <mj-page-body>
         @if (LoadError) {
@@ -200,35 +364,35 @@
                 <!-- Live CRUD Rollback Verifier Panel -->
                 <mj-card class="crud-verifier-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
                     <div class="card-header-row">
-                        <div class="card-title">
-                            <i class="fa-solid fa-vial-circle-check"></i>
-                            <h3>Live CRUD Transaction Rollback Verifier</h3>
+                        <div class="card-title-group">
+                            <div class="card-title">
+                                <i class="fa-solid fa-vial-circle-check" aria-hidden="true"></i>
+                                <h3>Live CRUD Transaction Rollback Verifier</h3>
+                            </div>
+                            <p class="card-description">
+                                Runs synthetic Create, Read, Update, Delete inside an explicit rolled-back SQL transaction — zero residual rows.
+                            </p>
                         </div>
                         <div class="card-badges">
                             @if (LiveCrudExecutionSuccess === true) {
-                                <mj-badge class="badge badge-success" Tone="success" Variant="subtle" Size="sm" Pill>
-                                    <i class="fa-solid fa-check"></i>
+                                <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>
                                     Zero-Residue Rollback Verified ({{ LiveCrudDurationMs }}ms)
                                 </mj-badge>
                             } @else if (LiveCrudExecutionSuccess === false) {
-                                <mj-badge class="badge badge-error" Tone="error" Variant="subtle" Size="sm" Pill>
-                                    <i class="fa-solid fa-xmark"></i>
+                                <mj-badge Tone="error" Variant="subtle" Size="sm" Pill>
                                     Verification Failed
                                 </mj-badge>
                             }
                         </div>
                     </div>
-                    <p class="card-description">
-                        Executes a full lifecycle test (Create &rarr; Read &rarr; Update &rarr; Delete) within an isolated SQL transaction that is explicitly rolled back. Guarantees zero residual test rows in the production database.
-                    </p>
 
                     <!-- Interactive Step Progress Waterfall -->
                     <div class="crud-steps-waterfall">
                         @for (step of LiveCrudSteps; track step.name) {
                             <div class="step-card" [class]="'step-' + step.status">
-                                <div class="step-icon">
+                                <div class="step-icon" aria-hidden="true">
                                     @switch (step.status) {
-                                        @case ('pending') { <i class="fa-regular fa-circle"></i> }
+                                        @case ('pending') { <i class="fa-solid fa-circle step-dot-idle"></i> }
                                         @case ('running') { <i class="fa-solid fa-spinner fa-spin"></i> }
                                         @case ('success') { <i class="fa-solid fa-circle-check"></i> }
                                         @case ('failed') { <i class="fa-solid fa-circle-xmark"></i> }
@@ -246,53 +410,53 @@
 
                     @if (LiveTestError) {
                         <div class="step-error-box">
-                            <i class="fa-solid fa-circle-exclamation"></i>
+                            <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
                             <span>{{ LiveTestError }}</span>
                         </div>
                     }
                 </mj-card>
 
-                <!-- 7-Probe Live Signal Matrix -->
-                <div class="section-title-row">
-                    <h3>Registered Live Probes Matrix</h3>
-                    <mj-badge class="count-tag" Tone="neutral" Variant="outline" Size="xs" Pill>{{ HealthReport?.signals?.length ?? 0 }} Registered</mj-badge>
-                </div>
-
                 <div class="probes-grid">
                     @for (signal of HealthReport?.signals ?? []; track signal.code) {
                         <mj-card
                             class="probe-card"
+                            [class.probe-green]="signal.status === 'GREEN'"
+                            [class.probe-yellow]="signal.status === 'YELLOW'"
+                            [class.probe-red]="signal.status === 'RED'"
+                            [class.selected]="SelectedProbeCode === signal.code"
                             Level="elevated"
                             Elevation="sm"
                             Padding="md"
                             Gap="sm"
-                            [Tone]="signal.status === 'GREEN' ? 'success' : (signal.status === 'RED' ? 'error' : 'warning')"
-                            [class.probe-green]="signal.status === 'GREEN'"
-                            [class.probe-yellow]="signal.status === 'YELLOW'"
-                            [class.probe-red]="signal.status === 'RED'"
-                            [Selected]="SelectedProbeCode === signal.code"
                         >
                             <div class="probe-header" (click)="SelectProbe(signal.code)">
-                                <div class="probe-status-indicator">
-                                    <span class="indicator-dot"></span>
-                                    <span class="probe-title">{{ signal.title }}</span>
-                                </div>
-                                <div class="probe-meta-badges">
-                                    <mj-badge class="tag-badge layer-tag" Tone="info" Variant="subtle" Size="xs" Pill>{{ signal.layer }}</mj-badge>
-                                    <mj-badge class="tag-badge duration-tag" Tone="neutral" Variant="outline" Size="xs" Pill>{{ signal.durationMs.toFixed(1) }}ms</mj-badge>
-                                </div>
+                                <span class="probe-title">{{ signal.title }}</span>
+                                <mj-badge
+                                    [Tone]="signal.status === 'GREEN' ? 'success' : (signal.status === 'RED' ? 'error' : 'warning')"
+                                    Variant="subtle"
+                                    Size="sm"
+                                    Pill>
+                                    {{ signal.status }}
+                                </mj-badge>
                             </div>
 
                             <p class="probe-summary">{{ signal.summary }}</p>
 
-                            <!-- Mini Sparkline for this probe -->
+                            <!-- Latency & layer meta + mini sparkline -->
                             <div class="probe-sparkline-row">
-                                <span class="sparkline-label">24h Latency:</span>
-                                <svg class="probe-mini-sparkline" viewBox="0 0 60 20" preserveAspectRatio="none">
+                                <span class="sparkline-label">{{ signal.durationMs.toFixed(1) }}ms &middot; {{ signal.layer }}</span>
+                                <svg
+                                    class="probe-mini-sparkline"
+                                    [class.spark-green]="signal.status === 'GREEN'"
+                                    [class.spark-yellow]="signal.status === 'YELLOW'"
+                                    [class.spark-red]="signal.status === 'RED'"
+                                    viewBox="0 0 60 20"
+                                    preserveAspectRatio="none"
+                                    aria-hidden="true">
                                     <polyline
                                         fill="none"
                                         stroke="currentColor"
-                                        stroke-width="1.5"
+                                        stroke-width="1.75"
                                         [attr.points]="GetSparklinePointsForSignal(signal.code)"
                                     />
                                 </svg>
@@ -303,10 +467,11 @@
                                 <button
                                     type="button"
                                     class="expand-toggle-btn"
+                                    [attr.aria-expanded]="ExpandedProbeCodes.has(signal.code)"
                                     (click)="ToggleProbeExpanded(signal.code)"
                                 >
-                                    <i class="fa-solid" [class.fa-chevron-down]="!ExpandedProbeCodes.has(signal.code)" [class.fa-chevron-up]="ExpandedProbeCodes.has(signal.code)"></i>
-                                    {{ ExpandedProbeCodes.has(signal.code) ? 'Hide Diagnostics' : 'Inspect Diagnostics' }}
+                                    <i class="fa-solid" [class.fa-chevron-down]="!ExpandedProbeCodes.has(signal.code)" [class.fa-chevron-up]="ExpandedProbeCodes.has(signal.code)" aria-hidden="true"></i>
+                                    {{ ExpandedProbeCodes.has(signal.code) ? 'Hide Playbook' : 'Inspect Playbook & Code' }}
                                 </button>
                             </div>
 
@@ -314,22 +479,17 @@
                                 <div class="probe-expanded-details">
                                     <div class="detail-block">
                                         <span class="detail-label">Signal Code:</span>
-                                        <code>{{ signal.code }}</code>
+                                        <code class="probe-code-id">{{ signal.code }}</code>
                                     </div>
                                     <div class="detail-block">
                                         <span class="detail-label">Owner App:</span>
                                         <span>{{ signal.ownerApp }}</span>
                                     </div>
-                                    <div class="detail-block">
-                                        <span class="detail-label">Observed Metrics:</span>
-                                        <pre class="json-code-block">{{ signal.observedMetricsJson }}</pre>
-                                    </div>
-
                                     @if (signal.activePlaybook) {
                                         <div class="playbook-box">
                                             <div class="playbook-header">
-                                                <i class="fa-solid fa-robot"></i>
-                                                <strong>Remediation Playbook:</strong>
+                                                <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                                                <strong>{{ signal.status }} Agent Playbook:</strong>
                                             </div>
                                             <p class="playbook-instruction">{{ signal.activePlaybook.agentInstructions }}</p>
                                             <div class="playbook-criteria">
@@ -338,10 +498,14 @@
                                             </div>
                                         </div>
                                     }
+                                    <div class="detail-block">
+                                        <span class="detail-label">Observed Metrics:</span>
+                                        <pre class="json-code-block">{{ signal.observedMetricsJson }}</pre>
+                                    </div>
 
                                     @if (signal.diagnosticError) {
                                         <div class="probe-diagnostic-error">
-                                            <i class="fa-solid fa-bug"></i>
+                                            <i class="fa-solid fa-bug" aria-hidden="true"></i>
                                             <span>{{ signal.diagnosticError }}</span>
                                         </div>
                                     }
@@ -358,37 +522,44 @@
         <!-- ================================================================= -->
         @if (ActiveTab === 'telemetry') {
             <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
+                @if (IsEmbeddedInAdmin) {
+                    <div class="telemetry-toolbar">
+                        <div class="telemetry-toolbar__right">
+                            @if (OtelStatus?.enabled) {
+                                <mj-badge Tone="success" Variant="subtle" Size="sm" Pill Dot>
+                                    OTLP Spine Active &middot; {{ OtelStatus?.otlpEndpoint || 'configured' }} ({{ ((OtelStatus?.samplingRatio ?? 1) * 100).toFixed(0) }}% sample)
+                                </mj-badge>
+                            } @else {
+                                <mj-badge Tone="neutral" Variant="outline" Size="sm" Pill>
+                                    OTLP Spine Local-Only (Disabled)
+                                </mj-badge>
+                            }
+                        </div>
+                    </div>
+                }
+
                 <!-- KPI Grid -->
                 <div class="telemetry-kpi-grid">
-                    @for (agg of CategoryAggregates; track agg.category) {
-                        <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
+                    @for (agg of DisplayCategoryAggregates; track agg.category) {
+                        <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="sm" Gap="xs">
                             <div class="kpi-header">
                                 <span class="kpi-category">{{ agg.category }}</span>
-                                <mj-badge class="kpi-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{ agg.eventCount }} events</mj-badge>
+                                <span class="kpi-count">{{ agg.eventCount.toLocaleString() }} ops</span>
                             </div>
-                            <div class="kpi-metrics-row">
-                                <div class="metric-item">
-                                    <span class="metric-label">Avg</span>
-                                    <span class="metric-val">{{ agg.avgElapsedMs.toFixed(1) }}ms</span>
-                                </div>
-                                <div class="metric-item">
-                                    <span class="metric-label">P50</span>
-                                    <span class="metric-val">{{ agg.p50ElapsedMs.toFixed(1) }}ms</span>
-                                </div>
-                                <div class="metric-item">
-                                    <span class="metric-label">P95</span>
-                                    <span class="metric-val">{{ agg.p95ElapsedMs.toFixed(1) }}ms</span>
-                                </div>
-                                <div class="metric-item">
-                                    <span class="metric-label">Errors</span>
-                                    <span class="metric-val" [class.has-errors]="agg.errorCount > 0">{{ agg.errorCount }}</span>
-                                </div>
+                            <div class="kpi-p95-row">
+                                <span class="kpi-p95-val">{{ agg.p95ElapsedMs.toFixed(1) }}ms</span>
+                                <span class="kpi-p95-unit">p95</span>
+                            </div>
+                            <div class="kpi-subline">
+                                <span>Avg {{ agg.avgElapsedMs.toFixed(1) }}ms &middot; p50 {{ agg.p50ElapsedMs.toFixed(1) }}ms</span>
+                                @if (agg.errorCount > 0) {
+                                    <span class="kpi-err-count"> &middot; {{ agg.errorCount }} err</span>
+                                }
                             </div>
 
                             @if (agg.category === 'AI' || agg.totalInputTokens > 0 || agg.totalOutputTokens > 0) {
                                 <div class="ai-token-velocity-pill">
-                                    <i class="fa-solid fa-microchip"></i>
-                                    <span>Tokens: {{ agg.totalInputTokens.toLocaleString() }} in / {{ agg.totalOutputTokens.toLocaleString() }} out</span>
+                                    <span>{{ agg.totalInputTokens.toLocaleString() }} in / {{ agg.totalOutputTokens.toLocaleString() }} out tokens</span>
                                 </div>
                             }
                         </mj-card>
@@ -396,6 +567,7 @@
                 </div>
 
                 <!-- 24-Hour Minute-Bucket SVG Time-Series Charts -->
+                @if (HasTimeSeriesCharts) {
                 <div class="charts-row">
                     <div class="chart-card">
                         <div class="chart-header">
@@ -422,6 +594,7 @@
                         </div>
                     </div>
                 </div>
+                }
 
                 <!-- Feature Usage Routes (Scrubbed by RouteScrubber) -->
                 @if (MinuteSeries?.featureUsageBuckets && MinuteSeries!.featureUsageBuckets.length > 0) {
@@ -490,10 +663,12 @@
                                         </td>
                                         <td class="flame-cell">
                                             <div class="flame-bar-container">
-                                                <div
-                                                    class="flame-bar"
-                                                    [style.width.%]="CalculateFlameBarPercent(event.elapsedMs)"
-                                                ></div>
+                                                <div class="flame-track">
+                                                    <div
+                                                        class="flame-bar"
+                                                        [style.width.%]="CalculateFlameBarPercent(event.elapsedMs)"
+                                                    ></div>
+                                                </div>
                                                 <span class="flame-elapsed">{{ event.elapsedMs?.toFixed(1) ?? '0' }}ms</span>
                                             </div>
                                         </td>
@@ -504,6 +679,7 @@
                                             <button
                                                 type="button"
                                                 class="view-json-btn"
+                                                [attr.aria-expanded]="ExpandedProbeCodes.has(event.id)"
                                                 (click)="ToggleProbeExpanded(event.id)"
                                             >
                                                 {{ ExpandedProbeCodes.has(event.id) ? 'Hide' : 'Params' }}

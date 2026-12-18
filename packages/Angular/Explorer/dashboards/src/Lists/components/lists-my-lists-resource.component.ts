@@ -1,6 +1,6 @@
 import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy, ElementRef, HostListener } from '@angular/core';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import { MJListEntity, MJListEntityExtended, MJListCategoryEntity } from '@memberjunction/core-entities';
 import { Metadata, RunView } from '@memberjunction/core';
@@ -1385,13 +1385,36 @@ export class ListsMyListsResource extends BaseResourceComponent implements OnDes
 
   async ngOnInit() {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ ViewMode?: 'grid' | 'list' }>('mj.lists.myLists.prefs.v1', {});
+    if (prefs.ViewMode === 'grid' || prefs.ViewMode === 'list') {
+      this.ViewMode = prefs.ViewMode;
+    }
+    this.applyQueryParams(this.GetQueryParams());
     await this.loadData();
     this.registerAgentTools();
     this.publishAgentContext();
     this.NotifyLoadComplete();
   }
 
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFilter();
+    this.buildCategoryTree();
+    this.publishAgentContext();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const view = params['view'];
+    if (view === 'grid' || view === 'list') {
+      this.ViewMode = view;
+    }
+    if (typeof params['q'] === 'string') {
+      this.SearchTerm = params['q'];
+    }
+  }
+
   ngOnDestroy() {
+    FlushPendingUserJsonSetting('mj.lists.myLists.prefs.v1');
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -1645,6 +1668,7 @@ export class ListsMyListsResource extends BaseResourceComponent implements OnDes
   }
 
   OnSearchChange(_term: string) {
+    this.UpdateQueryParams({ q: this.SearchTerm.trim() ? this.SearchTerm : null });
     this.applyFilter();
     this.buildCategoryTree();
     this.publishAgentContext();
@@ -1658,6 +1682,8 @@ export class ListsMyListsResource extends BaseResourceComponent implements OnDes
   /** Set the grid/list view mode and refresh agent context. */
   SetViewMode(mode: 'grid' | 'list') {
     this.ViewMode = mode;
+    WriteUserJsonSettingDebounced('mj.lists.myLists.prefs.v1', { ViewMode: mode });
+    this.UpdateQueryParams({ view: mode !== 'grid' ? mode : null });
     this.publishAgentContext();
   }
 

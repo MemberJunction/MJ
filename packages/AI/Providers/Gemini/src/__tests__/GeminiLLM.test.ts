@@ -114,6 +114,7 @@ vi.mock('@memberjunction/ai', () => {
     ErrorAnalyzer: { analyzeError: vi.fn().mockReturnValue({ category: 'unknown' }) },
     BaseImageGenerator: MockBaseImageGenerator,
     BaseRealtimeSession: class {},
+    BaseRealtimeEventProcessor: class {},
     ImageGenerationParams: class {},
     ImageGenerationResult: class {},
     ImageEditParams: class {},

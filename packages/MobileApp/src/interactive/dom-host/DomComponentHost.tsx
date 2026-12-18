@@ -20,7 +20,8 @@ import {
     type WidgetSurface,
 } from '@memberjunction/interactive-component-types';
 import { router } from 'expo-router';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { BuildHostPage } from './host-page';
 import { CapturedData } from '../captured-data';
 import { CapturedDataFallback } from '../CapturedDataFallback';
@@ -84,6 +85,8 @@ export type DomComponentHostProps = {
     onActionRequested?: (  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
         request: WidgetInvokeActionRequest,
     ) => Promise<WidgetInvokeActionResult> | WidgetInvokeActionResult;
+    /** Optional static component props merged into `props` / `data`. */
+    ComponentProps?: JsonObject;
     /** Optional P7 asset base URL override for local packaged WebView assets. */
     AssetBaseUrl?: string;
 };
@@ -250,8 +253,11 @@ export function DomComponentHost({
     settings,
     onRecordOpenRequested,
     onActionRequested,
+    ComponentProps,
     AssetBaseUrl,
 }: DomComponentHostProps): React.ReactElement {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const webRef = useRef<WebView>(null);
     const [height, setHeight] = useState(INITIAL_HEIGHT);
     const [ready, setReady] = useState(false);
@@ -305,10 +311,11 @@ export function DomComponentHost({
             Libraries,
             Styles,
             SavedUserSettings,
+            ...(ComponentProps !== undefined ? { ComponentProps } : {}),
             WidgetHost: resolvedWidgetHost.HasWidgetHost ? resolvedWidgetHost.SerializableState : null,
         };
         post(init);
-    }, [Spec, Libraries, Styles, SavedUserSettings, resolvedWidgetHost, post]);
+    }, [Spec, Libraries, Styles, SavedUserSettings, ComponentProps, resolvedWidgetHost, post]);
 
     const onMessage = useCallback(
         (event: WebViewMessageEvent) => {
@@ -501,7 +508,7 @@ function handleBridgeCallback(
     }
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     wrap: { position: 'relative' },
     web: { backgroundColor: 'transparent', width: '100%' },
     overlay: {

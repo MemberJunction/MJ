@@ -1,0 +1,121 @@
+@if (IsVisible) {
+  @if (Mode === 'banner') {
+    <div class="os-notif-banner"
+         role="region"
+         aria-label="Desktop notification permissions">
+      <div class="os-notif-banner-icon" aria-hidden="true">
+        <i class="fa-solid" [class.fa-bell-slash]="Permission === 'denied'" [class.fa-bell]="Permission !== 'denied'"></i>
+      </div>
+      <div class="os-notif-banner-body">
+        <div class="os-notif-banner-title">{{ TitleText }}</div>
+        @if (Permission === 'denied') {
+          <p class="os-notif-banner-desc">
+            Blocked in browser settings. Allow notifications from the address bar site settings to receive alerts when away from this tab.
+          </p>
+        } @else {
+          <p class="os-notif-banner-desc">
+            Get OS alerts when you're in another tab or app. No extra banners while you're actively viewing this tab.
+          </p>
+          <div class="os-notif-banner-actions">
+            <button type="button"
+                    class="os-notif-btn os-notif-btn--primary"
+                    [disabled]="Requesting"
+                    (click)="OnEnableClick()">
+              @if (Requesting) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                <span>Enabling...</span>
+              } @else {
+                <span>Enable</span>
+              }
+            </button>
+            <button type="button"
+                    class="os-notif-btn os-notif-btn--ghost"
+                    [disabled]="Requesting"
+                    (click)="OnDismissClick()">
+              Not now
+            </button>
+          </div>
+        }
+      </div>
+      <button type="button"
+              class="os-notif-close-btn"
+              title="Dismiss"
+              aria-label="Dismiss desktop notification prompt"
+              (click)="OnDismissClick()">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    </div>
+  } @else {
+    <section class="os-notif-settings-card"
+             aria-label="Desktop and browser notification settings">
+      <div class="os-notif-settings-main">
+        <div class="os-notif-settings-icon" [attr.data-tone]="StatusTone" aria-hidden="true">
+          <i class="fa-solid"
+             [class.fa-bell]="Permission === 'granted' && EnabledPreference"
+             [class.fa-bell-slash]="Permission === 'denied' || (Permission === 'granted' && !EnabledPreference)"
+             [class.fa-desktop]="Permission === 'default' || Permission === 'unsupported'"></i>
+        </div>
+        <div class="os-notif-settings-copy">
+          <div class="os-notif-settings-heading">
+            <h4>{{ TitleText }}</h4>
+            <span class="os-notif-status-pill" [attr.data-tone]="StatusTone">{{ StatusLabel }}</span>
+          </div>
+          @if (Permission === 'granted' && EnabledPreference) {
+            <p class="os-notif-settings-desc">
+              OS notifications appear when this tab or window is unfocused, and clicking them jumps straight to the item.
+            </p>
+          } @else if (Permission === 'granted' && !EnabledPreference) {
+            <p class="os-notif-settings-desc">
+              Browser permission is granted, but OS alerts are paused for your account on this device.
+            </p>
+          } @else if (Permission === 'denied') {
+            <p class="os-notif-settings-desc">
+              Notifications are blocked in your browser settings. Open site permissions in your address bar to allow notifications, then return to this tab.
+            </p>
+          } @else if (Permission === 'unsupported') {
+            <p class="os-notif-settings-desc">
+              This browser or environment does not support OS-level notifications.
+            </p>
+          } @else {
+            <p class="os-notif-settings-desc">
+              Receive native OS banners when an agent finishes or someone mentions you while you're in another tab or app.
+            </p>
+          }
+        </div>
+      </div>
+
+      <div class="os-notif-settings-controls">
+        @if (Permission === 'default') {
+          <button type="button"
+                  class="os-notif-btn os-notif-btn--primary"
+                  [disabled]="Requesting"
+                  (click)="OnEnableClick()">
+            @if (Requesting) {
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              <span>Requesting...</span>
+            } @else {
+              <i class="fa-solid fa-bell" aria-hidden="true"></i>
+              <span>Enable Notifications</span>
+            }
+          </button>
+        } @else if (Permission === 'granted') {
+          <button type="button"
+                  class="os-notif-btn os-notif-btn--outline"
+                  (click)="OnSendTestClick()">
+            <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+            <span>{{ TestSent ? 'Test Sent' : 'Send Test' }}</span>
+          </button>
+          <button type="button"
+                  class="os-notif-switch"
+                  role="switch"
+                  [attr.aria-checked]="EnabledPreference"
+                  [attr.aria-label]="EnabledPreference ? 'Disable desktop notifications' : 'Enable desktop notifications'"
+                  [class.is-on]="EnabledPreference"
+                  (click)="OnToggleEnabled()">
+            <span class="os-notif-switch-thumb" aria-hidden="true"></span>
+          </button>
+        }
+      </div>
+    </section>
+  }
+}

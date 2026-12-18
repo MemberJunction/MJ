@@ -4,7 +4,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
 import { CalendarViewRendererComponent } from '../renderers/calendar-view-renderer.component';
 import { CalendarViewPropSheetComponent } from '../renderers/calendar-view-prop-sheet.component';
-import { IsCalendarDateField } from '../renderers/calendar-placement';
+import { IsCalendarDateField } from '@memberjunction/viewing-core';
 
 /**
  * Calendar view type — places records on a day, week or month layout by a start field and an

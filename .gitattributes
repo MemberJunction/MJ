@@ -31,3 +31,5 @@
 
 # Linguist settings
 docs/** linguist-generated=true
+docs/performance/**/*.md linguist-generated=false
+docs/performance/**/*.zip binary

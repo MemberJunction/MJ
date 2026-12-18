@@ -8,7 +8,15 @@
          this.buildClassMetadata(this.objectTypes);
          this.buildClassMetadata(this.inputTypes);
          this.buildClassMetadata(this.argumentTypes);
-@@ -120,17 +121,47 @@
+@@ -101,6 +102,7 @@
+         this.buildExtendedResolversMetadata();
+     }
+     clear() {
++        this._mjInputIndex = undefined;
+         this.queries = [];
+         this.mutations = [];
+         this.subscriptions = [];
+@@ -120,17 +122,54 @@
          this.resolverClasses = [];
          this.fields = [];
          this.params = [];
@@ -33,6 +41,13 @@
 +        return list || [];
 +    }
 +    _mjBuildIndexes() {
++        // The argument converter looks up an input type once per field per call.
++        // Match Array.find when more than one registration names the same target.
++        const byTarget = new Map();
++        for (const input of this.inputTypes) {
++            if (!byTarget.has(input.target)) byTarget.set(input.target, input);
++        }
++        this._mjInputIndex = { source: this.inputTypes, length: this.inputTypes.length, byTarget };
 +        this._mjFieldsByTarget = new Map();
 +        for (const f of this.fields) {
 +            let list = this._mjFieldsByTarget.get(f.target);
@@ -61,7 +76,7 @@
                          .map(it => it.directive);
                      field.extensions = this.findExtensions(field.target, field.name);
                  });
-@@ -150,11 +181,10 @@
+@@ -150,11 +189,10 @@
          definitions.forEach(def => {
              const resolverClassMetadata = this.resolverClasses.find(resolver => resolver.target === def.target);
              def.resolverClassMetadata = resolverClassMetadata;
@@ -76,7 +91,7 @@
                  .map(it => it.directive);
              def.extensions = this.findExtensions(def.target, def.methodName);
          });
-@@ -163,8 +193,7 @@
+@@ -163,8 +201,7 @@
          this.buildResolversMetadata(definitions);
          definitions.forEach(def => {
              def.roles = this.findFieldRoles(def.target, def.methodName);
@@ -86,7 +101,7 @@
                  .map(it => it.directive);
              def.extensions = this.findExtensions(def.target, def.methodName);
              def.getObjectType =
-@@ -238,7 +267,8 @@
+@@ -238,7 +275,8 @@
          });
      }
      findFieldRoles(target, fieldName) {
@@ -106,7 +121,15 @@
          this.buildClassMetadata(this.objectTypes);
          this.buildClassMetadata(this.inputTypes);
          this.buildClassMetadata(this.argumentTypes);
-@@ -123,17 +124,47 @@
+@@ -104,6 +105,7 @@
+         this.buildExtendedResolversMetadata();
+     }
+     clear() {
++        this._mjInputIndex = undefined;
+         this.queries = [];
+         this.mutations = [];
+         this.subscriptions = [];
+@@ -123,17 +125,54 @@
          this.resolverClasses = [];
          this.fields = [];
          this.params = [];
@@ -131,6 +154,13 @@
 +        return list || [];
 +    }
 +    _mjBuildIndexes() {
++        // The argument converter looks up an input type once per field per call.
++        // Match Array.find when more than one registration names the same target.
++        const byTarget = new Map();
++        for (const input of this.inputTypes) {
++            if (!byTarget.has(input.target)) byTarget.set(input.target, input);
++        }
++        this._mjInputIndex = { source: this.inputTypes, length: this.inputTypes.length, byTarget };
 +        this._mjFieldsByTarget = new Map();
 +        for (const f of this.fields) {
 +            let list = this._mjFieldsByTarget.get(f.target);
@@ -159,7 +189,7 @@
                          .map(it => it.directive);
                      field.extensions = this.findExtensions(field.target, field.name);
                  });
-@@ -153,11 +184,10 @@
+@@ -153,11 +192,10 @@
          definitions.forEach(def => {
              const resolverClassMetadata = this.resolverClasses.find(resolver => resolver.target === def.target);
              def.resolverClassMetadata = resolverClassMetadata;
@@ -174,7 +204,7 @@
                  .map(it => it.directive);
              def.extensions = this.findExtensions(def.target, def.methodName);
          });
-@@ -166,8 +196,7 @@
+@@ -166,8 +204,7 @@
          this.buildResolversMetadata(definitions);
          definitions.forEach(def => {
              def.roles = this.findFieldRoles(def.target, def.methodName);
@@ -184,7 +214,7 @@
                  .map(it => it.directive);
              def.extensions = this.findExtensions(def.target, def.methodName);
              def.getObjectType =
-@@ -241,7 +270,8 @@
+@@ -241,7 +278,8 @@
          });
      }
      findFieldRoles(target, fieldName) {
@@ -196,7 +226,16 @@
          }
 --- a/build/esm/schema/schema-generator.js
 +++ b/build/esm/schema/schema-generator.js
-@@ -151,9 +151,25 @@
+@@ -57,6 +57,8 @@
+             : defaultValueFromInitializer;
+     }
+     static buildTypesInfo(resolvers) {
++        // Lazy fields retain the resolver set for this particular schema build.
++        let fieldResolverIndex;
+         this.unionTypesInfo = getMetadataStorage().unions.map(unionMetadata => {
+             const unionObjectTypesInfo = [];
+             const typesThunk = () => {
+@@ -151,9 +153,25 @@
                          }
                          fieldsMetadata.push(...objectType.fields);
                          let fields = fieldsMetadata.reduce((fieldsMap, field) => {
@@ -207,7 +246,7 @@
 +                            // (depends only on fieldResolvers + resolvers), yet the original recomputed it — with an
 +                            // O(resolvers) `.includes` — for every one of ~98k fields. Build a memoized
 +                            // Set + Map<target, Map<methodName, meta>> index once per schema build (O(1) lookup).
-+                            if (!this._mjFieldResolverIndex) {
++                            if (!fieldResolverIndex) {
 +                                const _resolversSet = new Set(resolvers);
 +                                const _idx = new Map();
 +                                for (const it of getMetadataStorage().fieldResolvers) {
@@ -215,19 +254,28 @@
 +                                        const _t = it.getObjectType();
 +                                        let _m = _idx.get(_t);
 +                                        if (!_m) { _m = new Map(); _idx.set(_t, _m); }
-+                                        _m.set(it.methodName, it);
++                                        if (!_m.has(it.methodName)) _m.set(it.methodName, it);
 +                                    }
 +                                }
-+                                this._mjFieldResolverIndex = _idx;
++                                fieldResolverIndex = _idx;
 +                            }
-+                            const _byMethod = this._mjFieldResolverIndex.get(field.target);
++                            const _byMethod = fieldResolverIndex.get(field.target);
 +                            const fieldResolverMetadata = _byMethod ? _byMethod.get(field.name) : undefined;
                              const type = this.getGraphQLOutputType(field.target, field.name, field.getType(), field.typeOptions);
                              const isSimpleResolver = field.simple !== undefined
                                  ? field.simple === true
 --- a/build/cjs/schema/schema-generator.js
 +++ b/build/cjs/schema/schema-generator.js
-@@ -154,9 +154,22 @@
+@@ -60,6 +60,8 @@
+             : defaultValueFromInitializer;
+     }
+     static buildTypesInfo(resolvers) {
++        // Lazy fields retain the resolver set for this particular schema build.
++        let fieldResolverIndex;
+         this.unionTypesInfo = (0, getMetadataStorage_1.getMetadataStorage)().unions.map(unionMetadata => {
+             const unionObjectTypesInfo = [];
+             const typesThunk = () => {
+@@ -154,9 +156,22 @@
                          }
                          fieldsMetadata.push(...objectType.fields);
                          let fields = fieldsMetadata.reduce((fieldsMap, field) => {
@@ -235,7 +283,7 @@
 -                            const filteredFieldResolversMetadata = fieldResolvers.filter(it => it.kind === "internal" || resolvers.includes(it.target));
 -                            const fieldResolverMetadata = filteredFieldResolversMetadata.find(it => it.getObjectType() === field.target && it.methodName === field.name);
 +                            // [MJ scale patch] O(N^2) fix — see esm build for rationale. Memoized index.
-+                            if (!this._mjFieldResolverIndex) {
++                            if (!fieldResolverIndex) {
 +                                const _resolversSet = new Set(resolvers);
 +                                const _idx = new Map();
 +                                for (const it of (0, getMetadataStorage_1.getMetadataStorage)().fieldResolvers) {
@@ -243,13 +291,78 @@
 +                                        const _t = it.getObjectType();
 +                                        let _m = _idx.get(_t);
 +                                        if (!_m) { _m = new Map(); _idx.set(_t, _m); }
-+                                        _m.set(it.methodName, it);
++                                        if (!_m.has(it.methodName)) _m.set(it.methodName, it);
 +                                    }
 +                                }
-+                                this._mjFieldResolverIndex = _idx;
++                                fieldResolverIndex = _idx;
 +                            }
-+                            const _byMethod = this._mjFieldResolverIndex.get(field.target);
++                            const _byMethod = fieldResolverIndex.get(field.target);
 +                            const fieldResolverMetadata = _byMethod ? _byMethod.get(field.name) : undefined;
                              const type = this.getGraphQLOutputType(field.target, field.name, field.getType(), field.typeOptions);
                              const isSimpleResolver = field.simple !== undefined
                                  ? field.simple === true
+--- a/build/esm/resolvers/convert-args.js
++++ b/build/esm/resolvers/convert-args.js
+@@ -1,13 +1,27 @@
+ import { convertToType } from "../helpers/types.js";
+ import { getMetadataStorage } from "../metadata/getMetadataStorage.js";
+-const generatedTrees = new Map();
++// Each build and input list owns its positive and negative conversion trees.
++const treesByInputList = new WeakMap();
+ function getInputType(target) {
+-    return getMetadataStorage().inputTypes.find(t => t.target === target);
++    const storage = getMetadataStorage();
++    const index = storage._mjInputIndex;
++    if (index && index.source === storage.inputTypes && index.length === storage.inputTypes.length) {
++        return index.byTarget.get(target);
++    }
++    return storage.inputTypes.find(t => t.target === target);
+ }
+ function getArgsType(target) {
+     return getMetadataStorage().argumentTypes.find(t => t.target === target);
+ }
+ function generateInstanceTransformationTree(target) {
++    const storage = getMetadataStorage();
++    const inputs = storage.inputTypes;
++    let cache = treesByInputList.get(inputs);
++    if (!cache || cache.index !== storage._mjInputIndex || cache.length !== inputs.length) {
++        cache = { index: storage._mjInputIndex, length: inputs.length, trees: new Map() };
++        treesByInputList.set(inputs, cache);
++    }
++    const generatedTrees = cache.trees;
+     if (generatedTrees.has(target)) {
+         return generatedTrees.get(target);
+     }
+--- a/build/cjs/resolvers/convert-args.js
++++ b/build/cjs/resolvers/convert-args.js
+@@ -3,14 +3,28 @@
+ exports.convertArgToInstance = exports.convertArgsToInstance = void 0;
+ const types_1 = require("../helpers/types");
+ const getMetadataStorage_1 = require("../metadata/getMetadataStorage");
+-const generatedTrees = new Map();
++// Each build and input list owns its positive and negative conversion trees.
++const treesByInputList = new WeakMap();
+ function getInputType(target) {
+-    return (0, getMetadataStorage_1.getMetadataStorage)().inputTypes.find(t => t.target === target);
++    const storage = (0, getMetadataStorage_1.getMetadataStorage)();
++    const index = storage._mjInputIndex;
++    if (index && index.source === storage.inputTypes && index.length === storage.inputTypes.length) {
++        return index.byTarget.get(target);
++    }
++    return storage.inputTypes.find(t => t.target === target);
+ }
+ function getArgsType(target) {
+     return (0, getMetadataStorage_1.getMetadataStorage)().argumentTypes.find(t => t.target === target);
+ }
+ function generateInstanceTransformationTree(target) {
++    const storage = (0, getMetadataStorage_1.getMetadataStorage)();
++    const inputs = storage.inputTypes;
++    let cache = treesByInputList.get(inputs);
++    if (!cache || cache.index !== storage._mjInputIndex || cache.length !== inputs.length) {
++        cache = { index: storage._mjInputIndex, length: inputs.length, trees: new Map() };
++        treesByInputList.set(inputs, cache);
++    }
++    const generatedTrees = cache.trees;
+     if (generatedTrees.has(target)) {
+         return generatedTrees.get(target);
+     }

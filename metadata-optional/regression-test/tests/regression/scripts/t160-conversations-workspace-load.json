@@ -10,15 +10,12 @@
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
       "Instruction": "I see the application switcher button 'Switch application — current: Home' at index 1. I will click it to open the application switcher dropdown.",
-      "UrlBefore": "%baseUrl%/",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -38,15 +35,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/home/Home"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
       "Instruction": "The application switcher modal is open and 'Chat' is visible at index 7. I will click it to switch to the Chat application.",
-      "UrlBefore": "%baseUrl%/app/home/Home",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -67,17 +64,17 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/home/Home"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/chat/Conversations"
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/chat/Conversations",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations",
       "Description": "final URL of the passing run"
     }
   ]

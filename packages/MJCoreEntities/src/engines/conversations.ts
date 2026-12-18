@@ -1,7 +1,7 @@
 import { BaseEngine, BaseEnginePropertyConfig, BaseEntityEvent, EntityEventRowIsFree, EntityInfo, EntityPermissionType, IMetadataProvider, ResolveEntityEventKey, ResolveEntityEventRow, RunQuery, RunView, type RunViewParams, TransformSimpleObjectToEntityObject, UserInfo } from "@memberjunction/core";
 import { ChatMessage } from "@memberjunction/ai";
 import { EscapeSQLString, IndexByUUID, NormalizeUUID, ToEpochMs, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
-import { BehaviorSubject, Observable } from "rxjs";
+import { BehaviorSubject, Observable, skip, Subscription } from "rxjs";
 import {
     MJCommentEntity,
     MJCommentTypeEntity,
@@ -1223,11 +1223,36 @@ const DEFAULT_WINDOW_PAGE_SIZE = 10;
  */
 const DETAIL_WINDOW_OVERREAD_FACTOR = 3;
 
-/**
- * Ceiling on the session-completion read. A pathological realtime session must not be
- * able to drag the whole conversation into a single window.
- */
+/** Ceiling on the session-completion read. A pathological realtime session must not be able to drag the whole conversation into a single window. */
 const MAX_SESSION_EXPANSION_ROWS = 200;
+
+/** Physical + needed columns for `MJ: AI Agent Runs` window reads, avoiding heavy view joins and JSON blobs. */
+const AI_AGENT_RUN_WINDOW_FIELDS = [
+    'ID', 'AgentID', 'Agent', 'ParentRunID', 'ContinuationDepth', 'Status', 'Success',
+    'StartedAt', 'CompletedAt', 'FinalStep', 'ErrorMessage',
+    'TotalPromptTokensUsed', 'TotalCompletionTokensUsed', 'TotalTokensUsed', 'TotalCost',
+    'ConversationID', 'ConversationDetailID', 'UserID', 'AgentSessionID',
+    '__mj_CreatedAt', '__mj_UpdatedAt'
+] as const;
+
+const DETAIL_RATING_WINDOW_FIELDS = [
+    'ID', 'ConversationDetailID', 'UserID', 'Rating', 'Comments', '__mj_CreatedAt'
+] as const;
+
+/** Excludes `ConversationDetail` and `ArtifactVersion` virtual FK joins so SQL Server skips extra RLS cascades. */
+const DETAIL_ARTIFACT_WINDOW_FIELDS = [
+    'ID', 'ConversationDetailID', 'ArtifactVersionID', 'Direction',
+    '__mj_CreatedAt', '__mj_UpdatedAt'
+] as const;
+
+/** Excludes heavy `Content` LOB column when building artifact summary cards. */
+const ARTIFACT_VERSION_WINDOW_FIELDS = [
+    'ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_CreatedAt'
+] as const;
+
+const ARTIFACT_WINDOW_FIELDS = [
+    'ID', 'Name', 'Type', 'Description', 'Visibility'
+] as const;
 
 /**
  * Inputs to {@link ConversationEngine.LoadDetailWindow}.
@@ -1566,6 +1591,24 @@ export function ExplainProjectDeleteFailure(dbMessage: string | null | undefined
     return raw;
 }
 
+interface ConversationListOptions {
+    includeApplicationScoped?: boolean;
+    includeAnchored?: boolean;
+    includeRecordLinked?: boolean;
+    includeAgentChannels?: boolean;
+}
+
+/** One active sidebar per engine. A replacement read owns publication, including after logout. */
+interface SidebarScope {
+    provider: IMetadataProvider;
+    identity: string;
+    permissionChanges?: Subscription;
+    invalidated?: boolean;
+    projects?: Promise<void>;
+    conversations?: Promise<void>;
+    options?: string;
+}
+
 /**
  * ConversationEngine provides centralized, reactive caching for conversations,
  * conversation details (messages), and peripheral data (agent runs, artifacts).
@@ -1683,17 +1726,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      */
     private _lastViewer: UserInfo | null = null;
 
-    /**
-     * Monotonic ticket for conversation loads, to keep the newest ANSWER rather than the
-     * newest REQUEST.
-     *
-     * Bypassing dedup is what makes this necessary: two forced loads in quick succession used
-     * to collapse into one request, and now each fires. Without a guard, an out-of-order
-     * response leaves the sidebar showing the previous scope — a stale-cache failure traded
-     * for an ordering one. Rarer, since it needs two flips inside one response window, but
-     * this is the toggle case the bypass exists for, so it is exactly the caller that does it.
-     */
-    private _conversationsLoadGeneration = 0;
+    private sidebar?: SidebarScope;
+    private pendingPrewarm?: Promise<void>;
 
     /**
      * For conversations the current user *received* via sharing, this map goes
@@ -1975,142 +2009,127 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     // CONVERSATION LIST OPERATIONS
     // ========================================================================
 
-    /**
-     * Loads conversations from the database for the given user and environment.
-     * Results are cached and emitted via Conversations$.
-     *
-     * @param environmentId - The environment to filter conversations by
-     * @param contextUser - The current user context
-     * @param forceRefresh - If true, reloads even if data is already cached
-     */
+    /** Browser hosts call this only after checking Chat access. Idle work must never displace a foreground list. */
+    public async PrewarmConversations(environmentId: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<void> {
+        if (this.sidebar || !environmentId || !contextUser?.ID || provider !== this.ProviderToUse ||
+            !UUIDsEqual(provider.CurrentUser?.ID, contextUser.ID)) {
+            return;
+        }
+        // Config installs the entity event listener. Only speculative work waits for it:
+        // foreground navigation can claim the sidebar while startup is still configuring.
+        if (!this.Loaded) {
+            if (this.pendingPrewarm) return;
+            const identity = this.sidebarIdentity(environmentId, contextUser, provider);
+            const setup = this.Config(false, contextUser, provider);
+            this.pendingPrewarm = setup;
+            try {
+                await setup;
+                if (!this.Loaded || this.pendingPrewarm !== setup || this.sidebar || this.ProviderToUse !== provider ||
+                    identity !== this.sidebarIdentity(environmentId, contextUser, provider)) return;
+            } finally {
+                if (this.pendingPrewarm === setup) this.pendingPrewarm = undefined;
+            }
+        }
+        await this.LoadConversations(environmentId, contextUser);
+    }
+
+    private sidebarIdentity(environmentId: string, user: UserInfo, provider: IMetadataProvider): string {
+        return JSON.stringify([
+            NormalizeUUID(environmentId), NormalizeUUID(user.ID), provider.CurrentUser?.ID,
+            (user.UserRoles ?? []).map(role => NormalizeUUID(role.RoleID)).sort()
+        ]);
+    }
+
+    /** Permission updates can mutate existing rows. Invalidate both queries without scanning all grants on each cache hit. */
+    private watchSidebarGrants(scope: SidebarScope): void {
+        scope.permissionChanges ??= ResourcePermissionEngine.Instance.Permissions$
+            .pipe(skip(1))
+            .subscribe(() => {
+                scope.invalidated = true;
+                scope.conversations = undefined;
+                scope.projects = undefined;
+            });
+    }
+
+    private sidebarFor(environmentId: string, user: UserInfo): SidebarScope {
+        const provider = this.ProviderToUse;
+        const identity = this.sidebarIdentity(environmentId, user, provider);
+        if (this.sidebar && (this.sidebar.provider !== provider || this.sidebar.identity !== identity)) {
+            this.ClearCache();
+        }
+        return this.sidebar ??= { provider, identity };
+    }
+
+    private isCurrentSidebar(scope: SidebarScope, environmentId: string, user: UserInfo): boolean {
+        return this.sidebar === scope && this.ProviderToUse === scope.provider &&
+            scope.identity === this.sidebarIdentity(environmentId, user, scope.provider);
+    }
+
+    /** Join an idle or foreground read, retaining successful empty lists too. Forced loads always supersede it. */
     public async LoadConversations(
         environmentId: string,
         contextUser: UserInfo,
         forceRefresh: boolean = false,
-        options?: {
-            includeApplicationScoped?: boolean;
-            includeAnchored?: boolean;
-            includeRecordLinked?: boolean;
-            includeAgentChannels?: boolean;
-        }
+        options: ConversationListOptions = {}
     ): Promise<void> {
-        // Skip if already loaded for this environment (unless forcing)
-        if (!forceRefresh && this._lastEnvironmentId === environmentId && this._conversations$.value.length > 0) {
-            return;
+        const scope = this.sidebarFor(environmentId, contextUser);
+        const key = JSON.stringify([!!options.includeApplicationScoped, !!options.includeAnchored,
+            !!options.includeRecordLinked, !!options.includeAgentChannels]);
+        if (!forceRefresh && !scope.invalidated && scope.conversations && scope.options === key) {
+            return scope.conversations;
         }
-
         this._lastEnvironmentId = environmentId;
-        this._lastConversationsUserId = contextUser?.ID ?? null;
-        this._lastViewer = contextUser ?? null;
+        this._lastConversationsUserId = contextUser.ID;
+        this._lastViewer = contextUser;
+        scope.options = key;
+        const current = (): boolean => scope.conversations === read && this.isCurrentSidebar(scope, environmentId, contextUser);
+        const read = this.readSidebar(scope, environmentId, contextUser, forceRefresh || !!scope.invalidated, options, current);
+        scope.conversations = read;
+        let success = false;
+        try {
+            await read;
+            success = true;
+        } finally {
+            if ((!success || !scope.projects) && scope.conversations === read) {
+                scope.conversations = undefined;
+            }
+        }
+    }
 
-        // Claim a ticket for this load. Anything published below is gated on still holding
-        // the newest one — see _conversationsLoadGeneration.
-        const generation = ++this._conversationsLoadGeneration;
-
-        const sharedPermissions = await this.getSharedConversationPermissions(contextUser);
-        const initialSharedProjectIds = this.getSharedProjectIds(environmentId);
+    /** Resolve folders first so inherited grants are included in the only conversation query. */
+    private async readSidebar(
+        scope: SidebarScope, environmentId: string, user: UserInfo, force: boolean,
+        options: ConversationListOptions, current: () => boolean
+    ): Promise<void> {
+        await this.loadSidebarProjects(scope, environmentId, user, force);
+        if (!current()) return;
+        const sharedPermissions = ResourcePermissionEngine.Instance.GetUserAvailableResources(user, CONVERSATIONS_RESOURCE_TYPE_ID);
+        const sharedProjectIds = this.getSharedProjectIds(environmentId);
         const filter = this.buildVisibleConversationsFilter(
-            environmentId,
-            contextUser.ID,
-            sharedPermissions.map((p) => p.ResourceRecordID),
-            options,
-            initialSharedProjectIds
+            environmentId, user.ID, sharedPermissions.map(p => p.ResourceRecordID), options, sharedProjectIds
         );
-
-        const rv = new RunView();
-        let result = await rv.RunView<MJConversationEntity>(
-            {
-                EntityName: 'MJ: Conversations',
-                ExtraFilter: filter,
-                OrderBy: 'IsPinned DESC, __mj_UpdatedAt DESC',
-                MaxRows: 1000,
-                ResultType: 'entity_object',
-                // A FORCED reload must reach the server. Without this, an identical
-                // RunView within the provider's dedup-linger window returns the
-                // previous result — so a caller forcing a reload because the
-                // server-side answer changed (a request header or session state
-                // the query text does not carry) gets the stale list back and no
-                // request goes out.
-                BypassCache: forceRefresh
-            },
-            contextUser
-        );
-
-        // A response that has been overtaken must not publish. Checked here rather than at
-        // the top, because what matters is whether a NEWER load started while this one was
-        // in flight — and the peripheral work below is skipped for the same reason.
-        if (generation !== this._conversationsLoadGeneration) {
-            return;
-        }
-
-        if (result.Success) {
-            this._conversations$.next(result.Results || []);
-        } else {
+        const rv = RunView.FromMetadataProvider(scope.provider);
+        const result = await rv.RunView<MJConversationEntity>({
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: filter,
+            OrderBy: 'IsPinned DESC, __mj_UpdatedAt DESC',
+            MaxRows: 1000,
+            ResultType: 'entity_object',
+            // A changed session or request header isn't part of the provider's query dedup key.
+            BypassCache: force
+        }, user);
+        if (!current()) return;
+        if (!result.Success) {
             console.error('[ConversationEngine] Failed to load conversations:', result.ErrorMessage);
+            scope.conversations = undefined;
+            this._explicitSharedConversationIds.clear();
+            this._sharedByByConversationId.clear();
             this._conversations$.next([]);
-        }
-
-        await this.applyConversationSharingMetadata(
-            rv,
-            result.Results ?? [],
-            sharedPermissions,
-            initialSharedProjectIds,
-            contextUser
-        );
-
-        // Load the folder (project) list so the sidebar can group conversations
-        // under their folder. Done after the conversation query (so it isn't
-        // delayed) and after the early-return guard above; LoadProjects has its
-        // own per-environment guard to avoid redundant reloads.
-        await this.LoadProjects(environmentId, contextUser, forceRefresh);
-
-        if (generation !== this._conversationsLoadGeneration) {
             return;
         }
-
-        // If LoadProjects discovered shared folders that were not yet in _projects$ when
-        // the initial conversation query ran, re-query MJ: Conversations so conversations
-        // inside those shared folders are automatically included and marked View-only.
-        const currentSharedProjectIds = this.getSharedProjectIds(environmentId);
-        if (!this.sameIdSet(initialSharedProjectIds, currentSharedProjectIds)) {
-            const updatedFilter = this.buildVisibleConversationsFilter(
-                environmentId,
-                contextUser.ID,
-                sharedPermissions.map((p) => p.ResourceRecordID),
-                options,
-                currentSharedProjectIds
-            );
-            result = await rv.RunView<MJConversationEntity>(
-                {
-                    EntityName: 'MJ: Conversations',
-                    ExtraFilter: updatedFilter,
-                    OrderBy: 'IsPinned DESC, __mj_UpdatedAt DESC',
-                    MaxRows: 1000,
-                    ResultType: 'entity_object',
-                    BypassCache: forceRefresh
-                },
-                contextUser
-            );
-
-            if (generation !== this._conversationsLoadGeneration) {
-                return;
-            }
-
-            if (result.Success) {
-                this._conversations$.next(result.Results || []);
-            } else {
-                console.error('[ConversationEngine] Failed to load conversations:', result.ErrorMessage);
-                this._conversations$.next([]);
-            }
-
-            await this.applyConversationSharingMetadata(
-                rv,
-                result.Results ?? [],
-                sharedPermissions,
-                currentSharedProjectIds,
-                contextUser
-            );
-        }
+        await this.applyConversationSharingMetadata(
+            rv, result.Results ?? [], sharedPermissions, sharedProjectIds, user, current
+        );
     }
 
     /**
@@ -2124,14 +2143,15 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * do not inherit folder access and are only visible to their owner or explicit conversation grantees.
      *
      * Side effect: when any loaded conversation turns out not to be visible to the user, it is
-     * dropped and the remaining list is re-emitted on {@link _conversations$}.
+     * dropped and only the visible list is emitted on {@link _conversations$}.
      */
     private async applyConversationSharingMetadata(
         rv: RunView,
         conversations: MJConversationEntity[],
         sharedPermissions: MJResourcePermissionEntity[],
         sharedProjectIds: string[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        current: () => boolean
     ): Promise<void> {
         // Exclude permissions on conversations the user owns. A role-inherited
         // grant on the user's own conversation (e.g. they're in a role that
@@ -2147,7 +2167,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const trulySharedPermissions = sharedPermissions.filter(
             (p) => !ownedConversationIds.has(NormalizeUUID(p.ResourceRecordID))
         );
-        this._explicitSharedConversationIds = new Set(
+        const explicitIds = new Set(
             trulySharedPermissions.map((p) => NormalizeUUID(p.ResourceRecordID))
         );
 
@@ -2178,12 +2198,11 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }> = [];
 
         const visibleConversations: MJConversationEntity[] = [];
-        let filteredAny = false;
 
         for (const conv of conversations) {
             const normId = NormalizeUUID(conv.ID);
             const isOwned = !conv.UserID || ownedConversationIds.has(normId);
-            if (isOwned || this._explicitSharedConversationIds.has(normId)) {
+            if (isOwned || explicitIds.has(normId)) {
                 visibleConversations.push(conv);
                 continue;
             }
@@ -2202,20 +2221,16 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                     SharedByUser: convWithUser.User ?? inherited?.SharedByUser ?? null,
                     PermissionLevel: inherited?.Level ?? 'View'
                 });
-            } else {
-                filteredAny = true;
             }
         }
 
-        if (filteredAny) {
-            this._conversations$.next(visibleConversations);
-        }
-
-        await this.rebuildSharedByMap(
-            rv,
-            [...effectiveExplicitPermissions, ...folderSharedPermissions],
-            contextUser
+        const sharedBy = await this.buildSharedByMap(
+            rv, [...effectiveExplicitPermissions, ...folderSharedPermissions], contextUser
         );
+        if (!current()) return;
+        this._explicitSharedConversationIds = explicitIds;
+        this._sharedByByConversationId = sharedBy;
+        this._conversations$.next(visibleConversations);
     }
 
     /**
@@ -2234,15 +2249,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     public async GetVisibleConversationsFilter(
         environmentId: string,
         contextUser: UserInfo,
-        options?: {
-            includeApplicationScoped?: boolean;
-            includeAnchored?: boolean;
-            includeRecordLinked?: boolean;
-            includeAgentChannels?: boolean;
-        }
+        options?: ConversationListOptions
     ): Promise<string> {
         const sharedPermissions = await this.getSharedConversationPermissions(contextUser);
-        const sharedProjectIds = this.getSharedProjectIds(environmentId);
+        const sharedProjectIds = this.sidebar?.projects && this.isCurrentSidebar(this.sidebar, environmentId, contextUser)
+            ? this.getSharedProjectIds(environmentId)
+            : [];
         return this.buildVisibleConversationsFilter(
             environmentId,
             contextUser.ID,
@@ -2455,18 +2467,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             .filter((id): id is string => !!id);
     }
 
-    private sameIdSet(a: string[], b: string[]): boolean {
-        if (a.length !== b.length) return false;
-        const setA = new Set(a.map((id) => NormalizeUUID(id)));
-        return b.every((id) => setA.has(NormalizeUUID(id)));
-    }
-
     /**
      * Approved conversation grants (direct and role-inherited) for the user, from
      * `MJ: Resource Permissions`. ResourcePermissionEngine caches the full permission table.
      */
     private async getSharedConversationPermissions(contextUser: UserInfo): Promise<MJResourcePermissionEntity[]> {
-        await ResourcePermissionEngine.Instance.Config(false, contextUser);
+        await ResourcePermissionEngine.Instance.Config(false, contextUser, this.ProviderToUse);
         return ResourcePermissionEngine.Instance.GetUserAvailableResources(contextUser, CONVERSATIONS_RESOURCE_TYPE_ID);
     }
 
@@ -2484,12 +2490,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         environmentId: string,
         userId: string,
         sharedConversationIds: string[],
-        options?: {
-            includeApplicationScoped?: boolean;
-            includeAnchored?: boolean;
-            includeRecordLinked?: boolean;
-            includeAgentChannels?: boolean;
-        },
+        options?: ConversationListOptions,
         sharedProjectIds: string[] = []
     ): string {
         const ownershipClause = `UserID='${userId}'`;
@@ -2533,7 +2534,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * Rows without a `SharedByUserID` (legacy shares predating the column)
      * are skipped — the UI degrades to no badge for those.
      */
-    private async rebuildSharedByMap(
+    private async buildSharedByMap(
         rv: RunView,
         sharedPermissions: Array<{
             ResourceRecordID: string;
@@ -2542,9 +2543,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             PermissionLevel: 'View' | 'Edit' | 'Owner' | null;
         }>,
         contextUser: UserInfo
-    ): Promise<void> {
-        this._sharedByByConversationId.clear();
-        if (sharedPermissions.length === 0) return;
+    ): Promise<Map<string, SharedByInfo>> {
+        const sharedBy = new Map<string, SharedByInfo>();
 
         const grantorIds = Array.from(
             new Set(
@@ -2574,7 +2574,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
 
         for (const perm of sharedPermissions) {
-            this._sharedByByConversationId.set(NormalizeUUID(perm.ResourceRecordID), {
+            sharedBy.set(NormalizeUUID(perm.ResourceRecordID), {
                 UserID: perm.SharedByUserID ?? null,
                 Name: perm.SharedByUser ?? null,
                 Email: perm.SharedByUserID
@@ -2583,6 +2583,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 Level: perm.PermissionLevel ?? 'View'
             });
         }
+        return sharedBy;
     }
 
     /**
@@ -2603,14 +2604,35 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         contextUser: UserInfo,
         forceRefresh: boolean = false
     ): Promise<void> {
-        const userId = contextUser?.ID ?? null;
-        if (!forceRefresh
-            && this._lastProjectsEnvironmentId === environmentId
-            && this._lastProjectsUserId === userId) {
-            return;
-        }
+        const scope = this.sidebarFor(environmentId, contextUser);
+        if (forceRefresh || scope.invalidated) scope.conversations = undefined;
+        await this.loadSidebarProjects(scope, environmentId, contextUser, forceRefresh);
+    }
 
-        await ResourcePermissionEngine.Instance.Config(false, contextUser);
+    private async loadSidebarProjects(
+        scope: SidebarScope, environmentId: string, contextUser: UserInfo, forceRefresh: boolean
+    ): Promise<void> {
+        if (!forceRefresh && !scope.invalidated && scope.projects) return scope.projects;
+        const current = (): boolean => scope.projects === read && this.isCurrentSidebar(scope, environmentId, contextUser);
+        const bypassCache = forceRefresh || !!scope.invalidated;
+        scope.invalidated = false;
+        const read = this.readSidebarProjects(scope, environmentId, contextUser, bypassCache, current);
+        scope.projects = read;
+        try {
+            await read;
+        } catch (error) {
+            if (scope.projects === read) scope.projects = undefined;
+            throw error;
+        }
+    }
+
+    private async readSidebarProjects(
+        scope: SidebarScope, environmentId: string, contextUser: UserInfo, forceRefresh: boolean, current: () => boolean
+    ): Promise<void> {
+        await ResourcePermissionEngine.Instance.Config(false, contextUser, scope.provider);
+        if (!current()) return;
+        this.watchSidebarGrants(scope);
+        const userId = contextUser.ID;
         const sharedProjectIds = this.getUserSharedProjectPermissions(contextUser).map(
             (p) => p.ResourceRecordID
         );
@@ -2618,7 +2640,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // Public folders, folders shared with this user/role, plus this user's own.
         const ownership = BuildProjectVisibilityFilter(userId, sharedProjectIds);
 
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(scope.provider);
         const result = await rv.RunView<MJProjectEntity>(
             {
                 EntityName: 'MJ: Projects',
@@ -2627,16 +2649,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 OrderBy: 'Name ASC',
                 MaxRows: 1000,
                 ResultType: 'entity_object',
-                // Same reason as LoadConversations, and the same call: LoadConversations
-                // ends by calling this with its own forceRefresh. Without it, the toggle
-                // that forces a reload got fresh conversations and the STALE folders they
-                // are grouped under, from an identical RunView inside the same linger
-                // window. Half a refresh is its own bug, and a confusing one.
                 BypassCache: forceRefresh
             },
             contextUser
         );
 
+        if (!current()) return;
         if (result.Success) {
             this._lastProjectsEnvironmentId = environmentId;
             this._lastProjectsUserId = userId;
@@ -2644,6 +2662,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             this._projects$.next(result.Results || []);
         } else {
             console.error('[ConversationEngine] Failed to load projects:', result.ErrorMessage);
+            scope.projects = undefined;
             this._projects$.next([]);
         }
     }
@@ -4378,6 +4397,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             ExtraFilter: filter,
             OrderBy: 'Sequence DESC',
             MaxRows: maxRows,
+            SkipTotalRowCount: true, // The probe below the expanded window determines HasMoreAbove.
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -4416,6 +4436,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 + `AND Sequence < ${details[0].Sequence}`,
             OrderBy: 'Sequence DESC',
             MaxRows: MAX_SESSION_EXPANSION_ROWS,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -4573,17 +4594,22 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             )
             : true;
 
-        const views: Array<{
-            EntityName: string;
-            ExtraFilter: string;
-            OrderBy?: string;
-            ResultType: 'entity_object' | 'simple';
-        }> = [
-            { EntityName: 'MJ: AI Agent Runs', ExtraFilter: byDetail, ResultType: 'entity_object' },
+        const views: RunViewParams[] = [
+            {
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: byDetail,
+                Fields: [...AI_AGENT_RUN_WINDOW_FIELDS],
+                ResultType: 'simple'
+            },
         ];
         const ratingsIndex = canReadRatings ? views.length : -1;
         if (canReadRatings) {
-            views.push({ EntityName: 'MJ: Conversation Detail Ratings', ExtraFilter: byDetail, ResultType: 'simple' });
+            views.push({
+                EntityName: 'MJ: Conversation Detail Ratings',
+                ExtraFilter: byDetail,
+                Fields: [...DETAIL_RATING_WINDOW_FIELDS],
+                ResultType: 'simple'
+            });
         }
         const junctionsIndex = views.length;
         // Direction='Output' mirrors GetConversationComplete — input artifacts aren't shown.
@@ -4591,28 +4617,35 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             EntityName: 'MJ: Conversation Detail Artifacts',
             ExtraFilter: `${byDetail} AND Direction='Output'`,
             OrderBy: '__mj_CreatedAt ASC',
+            Fields: [...DETAIL_ARTIFACT_WINDOW_FIELDS],
             ResultType: 'simple'
         });
 
         const results = await rv.RunViews<
-            MJAIAgentRunEntity | MJConversationDetailRatingEntityType | MJConversationDetailArtifactEntityType
+            MJAIAgentRunEntityType | MJConversationDetailRatingEntityType | MJConversationDetailArtifactEntityType
         >(views, contextUser);
 
         const runsResult = results[0];
         const ratingsResult = ratingsIndex >= 0 ? results[ratingsIndex] : undefined;
         const junctionsResult = results[junctionsIndex];
 
-        const runs = (runsResult?.Success ? runsResult.Results : []) as MJAIAgentRunEntity[];
+        const rawRuns = (runsResult?.Success ? runsResult.Results : []) as MJAIAgentRunEntityType[];
         const ratings = (ratingsResult?.Success ? ratingsResult.Results : []) as MJConversationDetailRatingEntityType[];
         const junctions = (junctionsResult?.Success ? junctionsResult.Results : []) as MJConversationDetailArtifactEntityType[];
 
-        const usersById = await this.loadWindowUsers(collectWindowUserIds(details, ratings), contextUser);
+        const [runs, usersById, artifactsByDetailId] = await Promise.all([
+            rawRuns.length > 0
+                ? TransformSimpleObjectToEntityObject<MJAIAgentRunEntity>(md, 'MJ: AI Agent Runs', rawRuns, contextUser)
+                : Promise.resolve([] as MJAIAgentRunEntity[]),
+            this.loadWindowUsers(collectWindowUserIds(details, ratings), contextUser),
+            this.buildWindowArtifactMap(junctions, contextUser)
+        ]);
 
         return {
             AgentRunsByDetailId: groupAgentRunsByDetailId(runs),
             UserAvatars: buildUserAvatarMap(details, usersById),
             RatingsByDetailId: groupRatingsByDetailId(ratings, usersById),
-            ArtifactsByDetailId: await this.buildWindowArtifactMap(junctions, contextUser)
+            ArtifactsByDetailId: artifactsByDetailId
         };
     }
 
@@ -4665,6 +4698,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const versionResult = await rv.RunView<MJArtifactVersionEntityType>({
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: idInFilter([...new Set(junctions.map(j => j.ArtifactVersionID))]),
+            Fields: [...ARTIFACT_VERSION_WINDOW_FIELDS],
             ResultType: 'simple'
         }, contextUser);
         const versions = versionResult.Success ? (versionResult.Results || []) : [];
@@ -4704,6 +4738,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const result = await rv.RunView<MJArtifactEntityType>({
             EntityName: 'MJ: Artifacts',
             ExtraFilter: idInFilter(artifactIds),
+            Fields: [...ARTIFACT_WINDOW_FIELDS],
             ResultType: 'simple'
         }, contextUser);
         return result.Success ? (result.Results || []) : [];
@@ -5048,6 +5083,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             ExtraFilter: `${livePathFilter} AND [SummaryOfEarlierConversation] IS NOT NULL`,
             OrderBy: 'Sequence DESC',
             MaxRows: 1,
+            SkipTotalRowCount: true,
             Fields: ['Sequence'],
             ResultType: 'simple',
         }, contextUser);
@@ -6279,6 +6315,9 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * Typically called on logout or environment switch.
      */
     public ClearCache(): void {
+        this.pendingPrewarm = undefined;
+        this.sidebar?.permissionChanges?.unsubscribe();
+        this.sidebar = undefined;
         this._conversations$.next([]);
         this._projects$.next([]);
         this._detailCache.clear();
@@ -6432,6 +6471,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
 
         const normalizedName = entityName.toLowerCase().trim();
+        // A remote save of an unseen row intentionally skips hydration. A prefetched (even empty)
+        // list must therefore be read again on the next open, without fetching rows for every event.
+        if (this.sidebar && event.type === 'remote-invalidate' &&
+            (normalizedName === 'mj: conversations' || normalizedName === 'mj: projects')) {
+            this.sidebar.invalidated = true;
+        }
 
         // For remote-invalidate events, resolve the action to save/delete for our handlers
         const effectiveType = event.type === 'remote-invalidate'

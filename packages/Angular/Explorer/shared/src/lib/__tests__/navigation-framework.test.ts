@@ -895,4 +895,27 @@ describe('BaseResourceComponent query-param delivery while its tab shows another
 
     expect(observeTabQueryParams).toHaveBeenCalledWith('host-tab', undefined);
   });
+
+  it('suppresses both incoming delivery and outgoing UpdateQueryParams while EmbeddedSectionActive is false', () => {
+    const { component, received, popstate } = makeResource(true);
+    const updateTabQueryParams = vi.fn(() => true);
+    const internals = component as unknown as { navigationService: Record<string, unknown> };
+    internals.navigationService['UpdateTabQueryParams'] = updateTabQueryParams;
+    component.ParentTabId = 'host-tab';
+    component.EmbeddedSectionActive = false;
+    (component as unknown as DeliverySeam).setupQueryParamSubscription();
+
+    popstate.next({ TabId: 'host-tab', Params: { section: 'other' } });
+    (component as unknown as UpdateQueryParamsSeam).UpdateQueryParams({ tab: 'stale' });
+
+    expect(received).toEqual([]);
+    expect(updateTabQueryParams).not.toHaveBeenCalled();
+
+    component.EmbeddedSectionActive = true;
+    popstate.next({ TabId: 'host-tab', Params: { section: 'active' } });
+    (component as unknown as UpdateQueryParamsSeam).UpdateQueryParams({ tab: 'live' });
+
+    expect(received).toEqual([{ section: 'active' }]);
+    expect(updateTabQueryParams).toHaveBeenCalledWith('host-tab', { tab: 'live' }, expect.anything());
+  });
 });

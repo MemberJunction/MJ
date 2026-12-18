@@ -10,15 +10,12 @@
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
       "Instruction": "The My Agents Overview page is loaded cleanly. I will click the 'Agents' nav tab ([4]) to inspect the agent personalization/governance surface.",
-      "UrlBefore": "%baseUrl%/app/my-agents",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -38,15 +35,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/my-agents"
+        "UrlPattern": "http://localhost:4200/app/my-agents/Overview"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/my-agents/Agents"
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
       }
     },
     {
       "Instruction": "The Agents tab loaded cleanly with no errors. 'Agent Channels' is not directly visible in the top bar because of the '... More 1' overflow button ([5]). I will click 'More navigation items' ([5]) to o",
-      "UrlBefore": "%baseUrl%/app/my-agents/Agents",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Agents",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -66,12 +63,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/my-agents/Agents"
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
       }
     },
     {
       "Instruction": "The More navigation menu is open, revealing the 'Agent Channels' link ([7]). I will click it to inspect the Agent Channels view.",
-      "UrlBefore": "%baseUrl%/app/my-agents/Agents",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Agents",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -91,17 +88,17 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/my-agents/Agents"
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/my-agents/Agent%20Channels"
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agent%20Channels"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/my-agents/Agent%20Channels",
+      "UrlPattern": "http://localhost:4200/app/my-agents/Agent%20Channels",
       "Description": "final URL of the passing run"
     }
   ]

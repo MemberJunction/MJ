@@ -106,4 +106,76 @@ describe('MessageListComponent.RefreshRenderedMessage', () => {
         list.ngOnDestroy();
         expect(detachSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('firstElementNode skips leading Comment/Text nodes in embedded rootNodes (MJ-P2-2)', () => {
+        const commentNode = { nodeType: 8 };
+        const textNode = { nodeType: 3 };
+        const elementNode = { nodeType: 1, offsetHeight: 142, getBoundingClientRect: () => ({ top: 0, height: 142 }) };
+        const list = buildList({
+            'ai-1': { kind: 'embedded', ref: { rootNodes: [commentNode, textNode, elementNode] } },
+        });
+
+        const internal = list as unknown as {
+            nodeForKey(key: string): HTMLElement | undefined;
+            rememberHeight(key: string, entry: { kind: 'embedded'; ref: { rootNodes: readonly object[] } }): void;
+            _measuredHeights: Map<string, number>;
+        };
+        internal._measuredHeights = new Map();
+
+        expect(internal.nodeForKey('ai-1')).toBe(elementNode);
+        internal.rememberHeight('ai-1', { kind: 'embedded', ref: { rootNodes: [commentNode, textNode, elementNode] } });
+        expect(internal._measuredHeights.get('ai-1')).toBe(142);
+    });
+
+    it('renderMessageItem skips markForCheck and detectChanges on a destroyed embedded view (MJ-P2-2)', () => {
+        const markForCheck = vi.fn();
+        const detectChanges = vi.fn();
+        const list = buildList({
+            'ai-1': { kind: 'embedded', ref: { context: {}, markForCheck, detectChanges, destroyed: true } },
+        });
+        const internal = list as unknown as {
+            MessageRendererTemplate: object | null;
+            renderMessageItem(m: MJConversationDetailEntity, msgs: MJConversationDetailEntity[], isLast: boolean, isLatest: boolean, idx: number): void;
+        };
+        internal.MessageRendererTemplate = {};
+
+        const message = detail();
+        internal.renderMessageItem(message, [message], true, true, 0);
+
+        expect(markForCheck).not.toHaveBeenCalled();
+        expect(detectChanges).not.toHaveBeenCalled();
+    });
+
+    it('createRenderedEntry registers the embedded view in _renderedMessages BEFORE detectChanges runs (MJ-P2-2)', () => {
+        const list = buildList({});
+        const internal = list as unknown as {
+            MessageRendererTemplate: object | null;
+            MessageContainerRef: { createEmbeddedView: ReturnType<typeof vi.fn> };
+            _renderedMessages: Map<string, unknown>;
+            createRenderedEntry(
+                m: MJConversationDetailEntity,
+                msgs: MJConversationDetailEntity[],
+                index: number,
+                isLatestTurn: boolean,
+                key: string,
+                useCustomRenderer: boolean,
+                timelineIndex: number
+            ): void;
+        };
+        let registeredBeforeDetectChanges = false;
+        const viewRef = {
+            destroyed: false,
+            detectChanges: vi.fn(() => {
+                registeredBeforeDetectChanges = internal._renderedMessages.has('ai-1');
+            }),
+        };
+        internal.MessageRendererTemplate = {};
+        internal.MessageContainerRef = { createEmbeddedView: vi.fn(() => viewRef) };
+
+        const message = detail();
+        internal.createRenderedEntry(message, [message], 0, true, 'ai-1', true, 0);
+
+        expect(viewRef.detectChanges).toHaveBeenCalledTimes(1);
+        expect(registeredBeforeDetectChanges).toBe(true);
+    });
 });

@@ -14,11 +14,13 @@ import { IsPermittedImageFieldValue, IsValidCssColor, TryParseJsonText } from '.
 import { ComputeContentHashOptions, EntityDeleteOptions, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunQueryProvider, IRunViewProvider, ProviderType, SimpleEmbeddingResult } from './interfaces';
 import { Metadata } from './metadata';
 import { RunView, type RunViewParams } from '../views/runView';
+import { ReadRelatedRecords } from './relatedRecordReader';
 import { UserInfo } from './securityInfo';
 import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from './logging';
 import { TelemetryManager } from './telemetryManager';
 import { CompositeKey, FieldValueCollection, KeyValuePair } from './compositeKey';
+import { ReadConstraintViolation, type WriteConstraintViolation } from './constraintViolationMessages';
 import { RelatedRecordCollection, RelatedRecordCollectionOptions } from './relatedRecordCollection';
 import { COMPANION_PAYLOAD_KEY, EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord, type EmbeddedRecordOptions } from './embeddedRecord';
@@ -1007,6 +1009,16 @@ export class BaseEntityResult {
     ConcurrencyConflict?: {
         ConflictingFields: string[];
     };
+
+    /**
+     * Set when a save or delete failed because it broke a unique-key or foreign-key constraint; null
+     * or absent otherwise. `Message` says the same thing in words for a person; code that reacts to
+     * the violation (a concurrent insert of the same key, a delete blocked by references) checks this
+     * instead, through `IsUniqueViolation()` / `IsConstraintViolation()`. It carries no constraint
+     * name, value or SQL, and it travels with the result to a client: in a transaction group's
+     * serialized result and, for a single save or delete, in the GraphQL error's extensions.
+     */
+    ConstraintViolation?: WriteConstraintViolation | null;
 
     constructor(success?: boolean, message?: string, type? : 'create' | 'update' | 'delete') {
         this.Success = success === undefined ? false : success;
@@ -3910,7 +3922,7 @@ export abstract class BaseEntity<T = unknown> {
                 // The structured refusal rides alongside the prose so a form can paint the fields a
                 // server-side ValidateAsync named — the same thing a plain save gets from the
                 // GraphQL error's `extensions.validationErrors`.
-                this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors);
+                this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors, result.Output?.ConstraintViolation);
                 this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: detail });
                 return false;
             }
@@ -4034,7 +4046,12 @@ export abstract class BaseEntity<T = unknown> {
      *
      * Collections declared `'never'` are skipped: that mode means write-only staging buffer.
      *
+     * Every collection gets ALL of its children; the child entity's `UserViewMaxRows` never truncates
+     * one.
+     *
      * @param names - Collection names to load. Omit to load every declared collection.
+     * @throws When a database read fails. No collection is changed then, so none is left partly
+     *         loaded or looking empty.
      *
      * @example
      * ```typescript
@@ -4077,30 +4094,11 @@ export abstract class BaseEntity<T = unknown> {
             return;
         }
 
-        // One `RunViews` for all remaining collections — N declared collections cost one round trip,
-        // not N. Params are built per collection so each keeps its own filter and ordering. The key
-        // is escaped exactly as RelatedRecordCollection.Load() and the batch loader escape it.
-        const parentKeyLiteral = String(this.FirstPrimaryKey?.Value).replace(/'/g, "''"); // first-pk-ok: RelatedEntityJoinField is one FK column, so the parent key it holds is single-column by design
-        const rv = new RunView(this.ProviderToUse as unknown as IRunViewProvider);
-        const results = await rv.RunViews(
-            needsDatabase.map(c => ({
-                EntityName: c.RelatedEntityName,
-                ExtraFilter: `${c.RelatedEntityJoinField} = '${parentKeyLiteral}'`,
-                OrderBy: c.OrderByClause,
-                ResultType: 'entity_object' as const,
-            })),
-            this.ContextCurrentUser,
-        );
-        needsDatabase.forEach((collection, i) => {
-            const result = results?.[i];
-            if (result?.Success) {
-                collection.SetLoadedItems(result.Results ?? []);
-            } else {
-                LogError(
-                    `BaseEntity.LoadRelatedRecords: '${collection.Name}' failed — ${result?.ErrorMessage ?? 'no result'}`,
-                );
-            }
-        });
+        // One reader for every database load of related records: N collections cost one round trip,
+        // not N, and each keeps its own filter and ordering.
+        // A failed read throws, as Load() does: a collection left silently unloaded makes a populated
+        // record look childless to anything that reads it next.
+        await ReadRelatedRecords(needsDatabase, this.ProviderToUse as unknown as IRunViewProvider, this.ContextCurrentUser);
     }
 
     private _embedLoadVisited: Set<string> | undefined;
@@ -4492,8 +4490,16 @@ export abstract class BaseEntity<T = unknown> {
      * failure handling in `_InnerSave`.
      *
      * @param message - The failure detail.
+     * @param operation - The graph operation that failed.
+     * @param validationErrors - The serialized field errors the server sent, if any.
+     * @param constraintViolation - The server's typed constraint violation, if any (wire data).
      */
-    private registerGraphFailure(message: string | undefined, operation: 'save' | 'delete' = 'save', validationErrors?: unknown): void {
+    private registerGraphFailure(
+        message: string | undefined,
+        operation: 'save' | 'delete' = 'save',
+        validationErrors?: unknown,
+        constraintViolation?: unknown,
+    ): void {
         const result = new BaseEntityResult();
         result.Success = false;
         result.Type = operation === 'delete' ? 'delete' : this.IsSaved ? 'update' : 'create';
@@ -4503,6 +4509,7 @@ export abstract class BaseEntity<T = unknown> {
         result.Errors = DeserializeValidationErrors(validationErrors);
         // `message` is the server's CompleteMessage — the same errors, already joined — so say so.
         result.MessageIncludesErrors = result.Errors.length > 0 && !!message;
+        result.ConstraintViolation = ReadConstraintViolation(constraintViolation);
         result.StartedAt = new Date();
         result.EndedAt = new Date();
         result.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
@@ -6502,6 +6509,9 @@ export abstract class BaseEntity<T = unknown> {
                         if (parentLatest?.ConcurrencyConflict) {
                             newResult.ConcurrencyConflict = parentLatest.ConcurrencyConflict;
                         }
+                        if (parentLatest?.ConstraintViolation) {
+                            newResult.ConstraintViolation = parentLatest.ConstraintViolation;
+                        }
                         // When `detail` was built from `parentErrors` (no parent Message), `Message` already renders
                         // them — say so, or CompleteMessage repeats every one.
                         newResult.MessageIncludesErrors = !parentLatest?.Message && parentErrors.length > 0;
@@ -7050,6 +7060,7 @@ export abstract class BaseEntity<T = unknown> {
         entry.Message = detail;
         entry.Errors = source.Errors ? [...source.Errors] : [];
         entry.MessageIncludesErrors = !source.Message && entry.Errors.length > 0;
+        entry.ConstraintViolation = source.ConstraintViolation ?? null;
         entry.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
         this.RegisterResultHistoryEntry(entry);
     }

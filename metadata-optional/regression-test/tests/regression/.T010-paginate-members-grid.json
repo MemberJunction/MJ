@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T010 - Data Explorer Paginate Employees",
+    "Description": "Verifies that the Employees grid pagination control advances to the next page and shows a different page of records.",
+    "InputDefinition": "{\n  \"goal\": \"IMPORTANT: To open the 'Employees' entity, use the LEFT sidebar 'Search record types...' box \\u2014 type 'Employees' and click the node named EXACTLY 'Employees' (120 records; NOT 'Employee Skills' or 'Employee Roles'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees. Do NOT fight a group expand-chevron. Open the 'Employees' entity grid (120 records across more than one page). Use the grid's pagination control at the bottom to advance to the next page (page 2); verify a different page of employee rows is shown. Do not repeatedly toggle the same control. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t010@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"The Employees entity grid is open in the Data Explorer Data section\",\n    \"The pagination control has advanced past the first page (page indicator shows page 2 or higher)\",\n    \"A different set of employee rows is displayed than the initial page\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 50,
+      "maxExecutionTime": 600000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 50
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t010-data-explorer-paginate-employees.json"
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,data-explorer",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "DE34FE96-7F54-4CE4-B0C3-C677EA5A6F26"
+  },
+  "sync": {
+    "lastModified": "2026-11-12T19:36:07.790Z",
+    "checksum": "1ae019ff9e2710c07b7541699e2b28e14bd49bb197aec4dbf0418407bcc11a83"
+  }
+}

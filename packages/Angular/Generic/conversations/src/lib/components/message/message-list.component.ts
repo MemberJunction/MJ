@@ -1903,7 +1903,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
     for (let i = 0; i < timeline.length; i++) {
       const node = this.nodeForKey(this.getTimelineKey(timeline[i]));
-      if (!node) {
+      if (!node || typeof node.getBoundingClientRect !== 'function') {
         continue;
       }
       const rect = node.getBoundingClientRect();
@@ -1926,15 +1926,31 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     };
   }
 
+  /**
+   * Resolves the first real Element node in an embedded view's `rootNodes`, skipping
+   * Comment/Text anchors (such as `@if` blocks at the root of a consumer `messageRenderer`
+   * slot template) whose lack of `getBoundingClientRect` / `offsetHeight` would otherwise throw.
+   */
+  private firstElementNode(rootNodes: readonly unknown[]): HTMLElement | undefined {
+    for (const node of rootNodes) {
+      if (node && typeof node === 'object' && (node as Node).nodeType === 1) {
+        return node as HTMLElement;
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolves the DOM element for any rendered entry kind. */
+  private elementForEntry(entry: RenderedMessageEntry): HTMLElement | undefined {
+    return entry.kind === 'embedded' || entry.kind === 'spacer'
+      ? this.firstElementNode(entry.ref.rootNodes)
+      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+  }
+
   /** The rendered DOM node for a timeline key, whatever kind of entry backs it. */
   private nodeForKey(key: string): HTMLElement | undefined {
     const entry = this._renderedMessages.get(key);
-    if (!entry) {
-      return undefined;
-    }
-    return entry.kind === 'embedded' || entry.kind === 'spacer'
-      ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+    return entry ? this.elementForEntry(entry) : undefined;
   }
 
   /**
@@ -1962,9 +1978,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * to prevent.
    */
   private rememberHeight(key: string, entry: RenderedMessageEntry): void {
-    const node = entry.kind === 'embedded' || entry.kind === 'spacer'
-      ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+    const node = this.elementForEntry(entry);
     const height = node?.offsetHeight ?? 0;
     if (height > 0) {
       this._measuredHeights.set(key, height);
@@ -1993,9 +2007,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       if (entry.kind === 'spacer') {
         return;
       }
-      const node = entry.kind === 'embedded'
-        ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-        : (entry.ref.location.nativeElement as HTMLElement | undefined);
+      const node = this.elementForEntry(entry);
       const height = node?.offsetHeight ?? 0;
       if (height > 0) {
         this._measuredHeights.set(key, height);
@@ -2274,7 +2286,10 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // Update existing embedded view from messageRenderer slot
       existing.ref.context.$implicit = message;
       existing.ref.context.message = message;
-      existing.ref.markForCheck();
+      if (!existing.ref.destroyed) {
+        existing.ref.markForCheck();
+        existing.ref.detectChanges();
+      }
       return;
     }
     if (existing && existing.kind === 'component' && !useCustomRenderer) {
@@ -2434,6 +2449,11 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       this._renderedMessages.set(key, { kind: 'embedded', ref: viewRef });
       // Stamp back-ref for parity with the component path.
       (message as unknown as { _viewRef?: EmbeddedViewRef<MessageRendererContext> })._viewRef = viewRef;
+      // Run an immediate check on the embedded view so templates declared in OnPush hosts
+      // paint synchronously on initial load, conversation switch, and newly sent messages.
+      if (!viewRef.destroyed) {
+        viewRef.detectChanges();
+      }
       return;
     }
 

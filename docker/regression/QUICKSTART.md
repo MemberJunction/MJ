@@ -20,7 +20,7 @@ This guide walks through three goals, in order:
 | Node 24+ | required for the `mj` CLI |
 | Disk | ~10 GB free for SQL Server volume + Playwright/Chromium image |
 | Memory | 8 GB available to Docker (the regression stack reserves 4 GB for SQL Server alone) |
-| Auth0 SPA application + a test user | only needed for Mode A and Mode B (MJ targets) |
+| Auth0 SPA application + a test user | only needed for Mode B (remote MJ targets). Mode A logs in with MJ's local dev login |
 | Anthropic API key | required — Computer Use drives the browser |
 
 What you do **not** need:
@@ -41,7 +41,7 @@ npm run build
 
 # Copy the example env file and fill in real values
 cp docker/regression/.env.test.example docker/regression/.env.test
-# Edit: AUTH0_*, TEST_UID/TEST_PWD, AI_VENDOR_API_KEY__GeminiLLM at minimum.
+# Edit: TEST_SA_PASSWORD, MJ_BASE_ENCRYPTION_KEY, AI_VENDOR_API_KEY__GeminiLLM at minimum.
 # Everything else has sensible defaults.
 ```
 

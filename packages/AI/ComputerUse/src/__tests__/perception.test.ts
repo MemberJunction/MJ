@@ -34,6 +34,13 @@ describe('serializeInteractiveElements', () => {
         expect(out).toContain('[2] textbox "Email" = "a@b.com"');
     });
 
+    it('shows the selected option and the options of a dropdown', () => {
+        const out = SerializeInteractiveElements([
+            el({ Index: 5, Role: 'combobox', Name: 'Domain', Value: 'Roles', Options: ['Roles', 'Entity Permissions'], Selector: '#d' }),
+        ]);
+        expect(out).toContain('[5] combobox "Domain" = "Roles" options: "Roles" | "Entity Permissions"');
+    });
+
     it('adds |SCROLL| and (disabled) markers', () => {
         const out = SerializeInteractiveElements([
             el({ Index: 3, Role: 'region', Name: 'Results', Scrollable: true, Selector: '#grid' }),

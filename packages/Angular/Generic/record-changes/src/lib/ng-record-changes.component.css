@@ -1886,3 +1886,10 @@
   border-color: var(--mj-status-success);
   color: var(--mj-status-on-success);
 }
+
+.rc-embedded-shell {
+  display: block;
+  height: 100%;
+  overflow: auto;
+  background: var(--mj-bg-surface-card);
+}

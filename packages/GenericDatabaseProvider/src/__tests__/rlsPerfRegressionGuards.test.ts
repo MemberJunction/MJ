@@ -502,44 +502,53 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
             expect(pgB.Parameters[0].Value).toBe(UUID_B);
         });
 
-        it('normalizes 1-item vs 5-item vs 20-item UUID IN (...) lists to BYTE-IDENTICAL SQL on SQL Server (OPENJSON) and PostgreSQL (= ANY($1::uuid[]))', () => {
-            const list1 = `'${UUID_A}'`;
-            const list5 = [UUID_A, UUID_B, UUID_C, UUID_D, UUID_E].map(u => `'${u}'`).join(', ');
-            const list20 = Array.from(
-                { length: 20 },
-                (_, i) => `'66666666-6666-4666-8666-${(i + 1).toString(16).padStart(12, '0')}'`
-            ).join(', ');
+        it('normalizes 1-item (=), power-of-2 bucketed 2..32-item IN (...), and >32-item OPENJSON on SQL Server while PostgreSQL always emits = ANY($1::uuid[])', () => {
+            const makeList = (n: number) =>
+                Array.from(
+                    { length: n },
+                    (_, i) => `'66666666-6666-4666-8666-${(i + 1).toString(16).padStart(12, '0')}'`
+                ).join(', ');
 
-            const ss1 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${list1})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
-            const ss5 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${list5})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
-            const ss20 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${list20})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            const ss1 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN ('${UUID_A}')`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            expect(ss1.Clauses[0]).toBe('ConversationDetailID = @mj_p0');
+            expect((ss1.Parameters[0] as TypedQueryParameter).SQLType).toBe('uniqueidentifier');
 
-            expect(ss1.Clauses[0]).toContain('OPENJSON(@mj_p0)');
-            expect(ss1.Clauses[0]).toBe(ss5.Clauses[0]);
-            expect(ss5.Clauses[0]).toBe(ss20.Clauses[0]);
-            expect((ss1.Parameters[0] as TypedQueryParameter).SQLType).toBe('nvarchar(max)');
-            expect((ss5.Parameters[0] as TypedQueryParameter).SQLType).toBe('nvarchar(max)');
-            expect(JSON.parse(String(ss5.Parameters[0].Value))).toEqual([UUID_A, UUID_B, UUID_C, UUID_D, UUID_E]);
+            const ss3 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${makeList(3)})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            const ss4 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${makeList(4)})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            expect(ss3.Clauses[0]).toBe('ConversationDetailID IN (@mj_p0, @mj_p1, @mj_p2, @mj_p3)');
+            expect(ss3.Clauses[0]).toBe(ss4.Clauses[0]);
+            expect(ss3.Parameters).toHaveLength(4);
 
-            const pg1 = AutoParameterizeLiteralUUIDs([`"ConversationDetailID" IN (${list1})`], fx.DetailArtifactEntity, fx.Entities, pgDialect, 0);
-            const pg5 = AutoParameterizeLiteralUUIDs([`"ConversationDetailID" IN (${list5})`], fx.DetailArtifactEntity, fx.Entities, pgDialect, 0);
-            const pg20 = AutoParameterizeLiteralUUIDs([`"ConversationDetailID" IN (${list20})`], fx.DetailArtifactEntity, fx.Entities, pgDialect, 0);
+            const ss5 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${makeList(5)})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            const ss8 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${makeList(8)})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            expect(ss5.Clauses[0]).toBe(ss8.Clauses[0]);
+            expect(ss5.Parameters).toHaveLength(8);
+
+            const ss33 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${makeList(33)})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            const ss40 = AutoParameterizeLiteralUUIDs([`ConversationDetailID IN (${makeList(40)})`], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
+            expect(ss33.Clauses[0]).toContain('OPENJSON(@mj_p0)');
+            expect(ss33.Clauses[0]).toBe(ss40.Clauses[0]);
+            expect((ss33.Parameters[0] as TypedQueryParameter).SQLType).toBe('nvarchar(max)');
+
+            const pg1 = AutoParameterizeLiteralUUIDs([`"ConversationDetailID" IN ('${UUID_A}')`], fx.DetailArtifactEntity, fx.Entities, pgDialect, 0);
+            const pg5 = AutoParameterizeLiteralUUIDs([`"ConversationDetailID" IN (${makeList(5)})`], fx.DetailArtifactEntity, fx.Entities, pgDialect, 0);
+            const pg40 = AutoParameterizeLiteralUUIDs([`"ConversationDetailID" IN (${makeList(40)})`], fx.DetailArtifactEntity, fx.Entities, pgDialect, 0);
 
             expect(pg1.Clauses[0]).toBe('"ConversationDetailID" = ANY($1::uuid[])');
             expect(pg1.Clauses[0]).toBe(pg5.Clauses[0]);
-            expect(pg5.Clauses[0]).toBe(pg20.Clauses[0]);
+            expect(pg5.Clauses[0]).toBe(pg40.Clauses[0]);
             expect((pg5.Parameters[0] as TypedQueryParameter).SQLType).toBe('uuid[]');
         });
 
-        it('normalizes compound equality + IN + NOT IN filters with distinct UUIDs and list sizes to BYTE-IDENTICAL SQL on both dialects', () => {
-            const ssQueryA = `ConversationDetailID IN ('${UUID_A}') AND ArtifactVersionID NOT IN ('${UUID_B}', '${UUID_C}') AND ID <> '${UUID_D}'`;
-            const ssQueryB = `ConversationDetailID IN ('${UUID_E}', '${UUID_D}', '${UUID_C}', '${UUID_B}', '${UUID_A}') AND ArtifactVersionID NOT IN ('${UUID_A}') AND ID <> '${UUID_E}'`;
+        it('normalizes same-bucket compound equality + IN + NOT IN filters with distinct UUIDs to BYTE-IDENTICAL SQL on both dialects', () => {
+            const ssQueryA = `ConversationDetailID IN ('${UUID_A}', '${UUID_B}', '${UUID_C}') AND ArtifactVersionID NOT IN ('${UUID_D}') AND ID <> '${UUID_E}'`;
+            const ssQueryB = `ConversationDetailID IN ('${UUID_E}', '${UUID_D}', '${UUID_C}', '${UUID_B}') AND ArtifactVersionID NOT IN ('${UUID_A}') AND ID <> '${UUID_B}'`;
 
             const ssResA = AutoParameterizeLiteralUUIDs([ssQueryA], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
             const ssResB = AutoParameterizeLiteralUUIDs([ssQueryB], fx.DetailArtifactEntity, fx.Entities, ssDialect, 0);
             expect(ssResA.Clauses[0]).toBe(ssResB.Clauses[0]);
-            expect(ssResA.Parameters).toHaveLength(3);
-            expect(ssResB.Parameters).toHaveLength(3);
+            expect(ssResA.Parameters).toHaveLength(6); // 4 (bucketed IN) + 1 (<>) + 1 (<>)
+            expect(ssResB.Parameters).toHaveLength(6);
 
             const pgQueryA = `"ConversationDetailID" IN ('${UUID_A}') AND "ArtifactVersionID" NOT IN ('${UUID_B}', '${UUID_C}') AND "ID" <> '${UUID_D}'`;
             const pgQueryB = `"ConversationDetailID" IN ('${UUID_E}', '${UUID_D}', '${UUID_C}', '${UUID_B}', '${UUID_A}') AND "ArtifactVersionID" NOT IN ('${UUID_A}') AND "ID" <> '${UUID_E}'`;
@@ -551,33 +560,33 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
             expect(pgResB.Parameters).toHaveLength(3);
         });
 
-        it('end-to-end RunView emits BYTE-IDENTICAL SQL strings for 1-ID vs 5-ID ConversationDetailID IN (...) filters', async () => {
+        it('end-to-end RunView emits BYTE-IDENTICAL SQL strings for same-bucket (3-ID vs 4-ID) and single-ID filters', async () => {
             const provider = new RLSRunViewGuardProvider(sysUser);
             provider.SetTestMetadata(fx.Entities, [fx.Filter]);
 
             await provider.RunView(
                 {
                     EntityName: 'MJ: Conversation Detail Artifacts',
-                    ExtraFilter: `ConversationDetailID IN ('${UUID_A}')`,
+                    ExtraFilter: `ConversationDetailID IN ('${UUID_A}', '${UUID_B}', '${UUID_C}')`,
                     ResultType: 'simple',
                 },
                 uiUser
             );
-            const sqlFor1 = provider.CapturedSQL[0]?.SQL ?? '';
+            const sqlFor3 = provider.CapturedSQL[0]?.SQL ?? '';
 
             provider.CapturedSQL = [];
             await provider.RunView(
                 {
                     EntityName: 'MJ: Conversation Detail Artifacts',
-                    ExtraFilter: `ConversationDetailID IN ('${UUID_A}', '${UUID_B}', '${UUID_C}', '${UUID_D}', '${UUID_E}')`,
+                    ExtraFilter: `ConversationDetailID IN ('${UUID_B}', '${UUID_C}', '${UUID_D}', '${UUID_E}')`,
                     ResultType: 'simple',
                 },
                 uiUser
             );
-            const sqlFor5 = provider.CapturedSQL[0]?.SQL ?? '';
+            const sqlFor4 = provider.CapturedSQL[0]?.SQL ?? '';
 
-            expect(sqlFor1).toContain('OPENJSON(@mj_p0)');
-            expect(sqlFor1).toBe(sqlFor5);
+            expect(sqlFor3).toContain('ConversationDetailID IN (@mj_p0, @mj_p1, @mj_p2, @mj_p3)');
+            expect(sqlFor3).toBe(sqlFor4);
         });
 
         it('coexists cleanly with rlsBinder in RunViewCore on both SQL Server and PostgreSQL with zero parameter collisions', async () => {

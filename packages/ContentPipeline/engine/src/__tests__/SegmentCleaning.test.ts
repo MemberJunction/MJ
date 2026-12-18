@@ -487,4 +487,55 @@ describe('which cleaner runs for an item, by its file type', () => {
 
         expect(record.GetExtension('Segment', 'cleanerKey')).toBe('MarkerCleaner');
     });
+
+    it('forwards the item HTTP(S) EphemeralID as ContentCleaningParams.URL and supports opt-in AutoHtml cleaning', async () => {
+        let capturedUrl: string | undefined;
+        @RegisterClass(BaseContentCleaner, 'UrlCapturingCleaner')
+        class UrlCapturingCleaner extends BaseContentCleaner {
+            public get Key(): string {
+                return 'UrlCapturingCleaner';
+            }
+            protected CleanCore(params: ContentCleaningParams): string {
+                capturedUrl = params.URL;
+                return params.Content;
+            }
+        }
+        expect(UrlCapturingCleaner).toBeDefined();
+
+        const httpRecord = typedItem('Hello URL context.', 'html', 'https://example.org/articles/42');
+        await new SegmentStage().Run(httpRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
+        expect(capturedUrl).toBe('https://example.org/articles/42');
+
+        capturedUrl = 'sentinel';
+        const nonUrlRecord = typedItem('Hello non-URL context.', 'html', 'item-local-id-99');
+        await new SegmentStage().Run(nonUrlRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
+        expect(capturedUrl).toBeUndefined();
+
+        capturedUrl = 'sentinel';
+        const fileUrlRecord = typedItem('Hello file URL context.', 'html', 'file:///etc/passwd');
+        await new SegmentStage().Run(fileUrlRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
+        expect(capturedUrl).toBeUndefined();
+
+        capturedUrl = 'sentinel';
+        const urnRecord = typedItem('Hello URN context.', 'html', 'urn:isbn:0451450523');
+        await new SegmentStage().Run(urnRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
+        expect(capturedUrl).toBeUndefined();
+
+        const nonSemanticHtml =
+            '<!doctype html><html><head><title>Article</title></head><body>' +
+            '<div class="cookie-banner">Accept all cookies now.</div>' +
+            '<div class="story"><h1>Headline</h1>' +
+            '<p>Main story paragraph explaining how AutoHtml removes repeated site navigation before chunking content items across untuned web sources.</p>' +
+            '<p>Second paragraph confirming paragraph breaks survive into downstream segmentation cleanly without losing structural boundaries or prose.</p>' +
+            '<p>Third paragraph providing realistic body density so selector-free scoring cleanly selects the story block over surrounding page chrome.</p>' +
+            '<p>Fourth paragraph summarizing how operators can re-segment stored raw HTML without re-fetching remote documents from origin servers.</p></div>' +
+            '</body></html>';
+        const autoRecord = item(nonSemanticHtml, 'Html');
+        const outcome = await new SegmentStage().Run(autoRecord, context({ CleanerKey: 'AutoHtml' }));
+        expect(outcome.Status).toBe('Complete');
+        expect(autoRecord.GetExtension('Segment', 'cleanerKey')).toBe('AutoHtml');
+        const text = chunkText(autoRecord);
+        expect(text).toContain('AutoHtml removes repeated site navigation');
+        expect(text).not.toContain('Accept all cookies now');
+    });
 });

@@ -22,11 +22,11 @@ import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjuncti
 import {
     CanonGraphEngine, CanUserReadEntity, ComputeTermCoverageScore, FormatGraphNodeKey, GraphEngine,
     IsConceptEffectiveAsOf, IsFieldReadableByAll, IsGraphConceptStatusVisible,
-    IsPersonApprovedCanonConstraintConcept, ResolveEffectiveAsOfDate,
-    type AgentConstraintConflict, type ConceptResolution, type GraphNodeRef, type GraphNodeView,
-    type GraphSubgraph, type MJAIAgentExampleEntity, type MJAIAgentNoteEntity,
-    type MJGraphConceptEntity, type MJGraphEntity, type MJScopedPromptPartEntity,
-    type SemanticWithheldConceptHit,
+    IsPersonApprovedCanonConstraintConcept, ParseCanonAsOfDate, ResolveEffectiveAsOfDate,
+    type AgentConstraintConflict, type CanonClarifiedTermEntry, type ConceptResolution, type GraphNodeRef,
+    type GraphNodeView, type GraphSubgraph, type MJAIAgentExampleEntity, type MJAIAgentNoteEntity,
+    type MJGraphEntity, type MJScopedPromptPartEntity,
+    type ParsedCanonAsOfDateResult, type SemanticWithheldConceptHit,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RerankerService } from '@memberjunction/ai-reranker';
@@ -48,6 +48,10 @@ import {
 } from './CanonQuestionTerms';
 import { ExpandCanonSubgraphAcrossGraphs, ResolveCanonContextConfig, type CanonContextConfig } from './CanonContextConfig';
 import { ApplyRandomHoldout, type CanonRandomHoldoutArm } from './CanonRandomHoldout';
+import {
+    BuildAppliedClarifiedTerms,
+    ResolveSemanticTermsWithClarifications,
+} from './CanonClarifiedTermsResolver';
 import {
     EmitCanonGapAlerts,
     PersistCanonContextItems,
@@ -94,6 +98,8 @@ interface SemanticSeedResolutionResult extends SemanticTermOutcome {
     readonly Seeds: readonly GraphNodeRef[];
     readonly ConceptEntries: readonly ConceptEntryCandidate[];
     readonly WithheldHits: readonly { readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }[];
+    readonly ClarifiedWithheldTraces: readonly CanonWithheldConceptTrace[];
+    readonly AppliedClarifiedEntries: UUIDMap<CanonClarifiedTermEntry>;
     readonly TermResolutions: ConceptResolution[];
 }
 
@@ -104,6 +110,7 @@ interface ConceptSubgraphPhaseResult extends SemanticTermOutcome {
     readonly Subgraph: GraphSubgraph;
     readonly CoverageScore: number;
     readonly DuplicateConceptsCollapsed: number;
+    readonly AppliedClarifiedEntries: UUIDMap<CanonClarifiedTermEntry>;
 }
 
 interface ResolutionSideEffectsInput {
@@ -179,7 +186,13 @@ export class CanonContextResolver {
         });
         const capsHit = new Set<string>();
         const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt ?? config.IncludeSynonymsInPrompt;
-        const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
+        let parsedAsOfDate: ParsedCanonAsOfDateResult | undefined;
+        let asOfInput: Date | string | undefined = params.AsOfDate;
+        if (asOfInput == null && params.AutoParseAsOfDate === true) {
+            parsedAsOfDate = ParseCanonAsOfDate(params.Question, params.AsOfDateParseOptions);
+            asOfInput = parsedAsOfDate.AsOfDate;
+        }
+        const effectiveAsOf = ResolveEffectiveAsOfDate(asOfInput);
         const audienceReaders = params.AudienceReaders ? [...params.AudienceReaders] : undefined;
         const sharedOnly = Boolean(audienceReaders && audienceReaders.length > 0);
         const includeProposed = params.IncludeProposed === true;
@@ -287,6 +300,11 @@ export class CanonContextResolver {
             InstanceConflicts: { OwnerUserID: instanceCtx.OwnerUserID, Conflicts: detectedConflicts.Conflicts },
         });
 
+        const appliedClarifiedTerms = BuildAppliedClarifiedTerms(
+            conceptPhase.AppliedClarifiedEntries,
+            assembled.Concepts,
+        );
+
         return {
             PromptText: assembled.PromptText, Concepts: assembled.Concepts,
             ConstraintNotes: assembled.ConstraintNotes, CanonicalBehaviorNotes: assembled.CanonicalBehaviorNotes,
@@ -299,6 +317,8 @@ export class CanonContextResolver {
             InstanceConstraintConflicts: detectedConflicts.Conflicts,
             InstanceConflictRequestIDs: sideEffects.InstanceConflictRequestIDs,
             ...holdoutOutcome.ResultFields,
+            ...(appliedClarifiedTerms.length > 0 ? { AppliedClarifiedTerms: appliedClarifiedTerms } : {}),
+            ...(parsedAsOfDate ? { ParsedAsOfDate: parsedAsOfDate } : {}),
         };
     }
 
@@ -327,7 +347,10 @@ export class CanonContextResolver {
         // Finding 597: never fall back to ContextUser.ID (which pins a user permanently); use a fresh per-call UUID.
         const seed = input.params.AgentRunID ?? input.params.AgentSessionID ?? uuidv4();
         const decisionClass = input.params.DecisionClass ?? input.params.Agent?.Name ?? 'default';
-        const holdout = ApplyRandomHoldout(input.allVisibleConcepts, {
+        // User-clarified concepts are exempt from D34 random holdout so explicit disambiguation is never silently dropped.
+        const clarifiedConcepts = input.allVisibleConcepts.filter((c) => c.OriginRoute === 'Clarified');
+        const holdoutEligible = input.allVisibleConcepts.filter((c) => c.OriginRoute !== 'Clarified');
+        const holdout = ApplyRandomHoldout(holdoutEligible, {
             Enabled: true,
             HoldoutRate: input.config.RandomHoldoutRate,
             RunID: seed,
@@ -337,11 +360,14 @@ export class CanonContextResolver {
         const bucket = holdout.HoldoutBucket ?? 0;
         const withheldIdSet = holdout.WithheldConceptIDs.length > 0 ? new UUIDSet(holdout.WithheldConceptIDs) : null;
         const withheldConcepts = withheldIdSet
-            ? input.allVisibleConcepts.filter((c) => withheldIdSet.Has(c.ConceptID))
+            ? holdoutEligible.filter((c) => withheldIdSet.Has(c.ConceptID))
             : [];
         const withheldConceptIDs = holdout.WithheldConceptIDs.length > 0 ? holdout.WithheldConceptIDs : undefined;
+        const keptConcepts = clarifiedConcepts.length > 0
+            ? [...clarifiedConcepts, ...holdout.KeptConcepts]
+            : holdout.KeptConcepts;
         return {
-            KeptConcepts: holdout.KeptConcepts,
+            KeptConcepts: keptConcepts,
             WithheldConceptIDs: withheldConceptIDs,
             Telemetry: {
                 Arm: arm,
@@ -390,7 +416,10 @@ export class CanonContextResolver {
             const existing = mergedConcepts.Get(concept.ConceptID);
             if (existing) {
                 duplicateConceptsCollapsed++;
-                if (concept.Score > existing.Score) mergedConcepts.Set(concept.ConceptID, concept);
+                const preferIncoming =
+                    concept.Score > existing.Score ||
+                    (concept.Score === existing.Score && concept.OriginRoute === 'Clarified' && existing.OriginRoute !== 'Clarified');
+                if (preferIncoming) mergedConcepts.Set(concept.ConceptID, concept);
             } else {
                 mergedConcepts.Set(concept.ConceptID, concept);
             }
@@ -501,6 +530,7 @@ export class CanonContextResolver {
                 Concepts: [], Withheld: [], WithheldGraphByTermKey: withheldGraphByTermKey, Subgraph: emptySubgraph,
                 ResolvedTerms: [], AmbiguousTerms: [], UnknownTerms: this.resolveTargetTerms(params, config.MaxTerms, capsHit),
                 CoverageScore: 0, DuplicateConceptsCollapsed: 0, CapsHit: Array.from(capsHit),
+                AppliedClarifiedEntries: new UUIDMap(),
             };
         }
 
@@ -517,6 +547,7 @@ export class CanonContextResolver {
         let unknownTerms: string[] = [];
         let termResolutions: ConceptResolution[] = [];
         let unavailableReason: string | undefined;
+        let appliedClarifiedEntries = new UUIDMap<CanonClarifiedTermEntry>();
 
         if (params.Seeds && params.Seeds.length > 0) {
             // U5 Rule 4: explicit seeds skip inferring concepts from Question.
@@ -530,6 +561,12 @@ export class CanonContextResolver {
             const sem = await this.resolveSemanticTermsAndEntitySeeds(input);
             for (const cap of sem.CapsHit) capsHit.add(cap);
             for (const wh of sem.WithheldHits) pushWithheld(wh.Hit, 'Semantic', wh.TermKey);
+            for (const wh of sem.ClarifiedWithheldTraces) {
+                if (wh.ConceptID && !withheldSeen.Has(wh.ConceptID)) {
+                    withheldSeen.Add(wh.ConceptID);
+                    withheld.push(wh);
+                }
+            }
             for (const seed of sem.Seeds) pushSeed(seed);
             rawConceptEntries.push(...sem.ConceptEntries);
             resolvedTerms = sem.ResolvedTerms;
@@ -537,6 +574,7 @@ export class CanonContextResolver {
             unknownTerms = sem.UnknownTerms;
             termResolutions = sem.TermResolutions;
             unavailableReason = sem.UnavailableReason;
+            appliedClarifiedEntries = sem.AppliedClarifiedEntries;
         }
 
         const subgraph = await ExpandCanonSubgraphAcrossGraphs(
@@ -570,6 +608,7 @@ export class CanonContextResolver {
             Subgraph: subgraph, ResolvedTerms: resolvedTerms, AmbiguousTerms: ambiguousTerms,
             UnknownTerms: unknownTerms, CoverageScore: coverageScore, UnavailableReason: unavailableReason,
             DuplicateConceptsCollapsed: duplicateConceptsCollapsed, CapsHit: Array.from(capsHit),
+            AppliedClarifiedEntries: appliedClarifiedEntries,
         };
     }
 
@@ -578,71 +617,27 @@ export class CanonContextResolver {
     ): Promise<SemanticSeedResolutionResult> {
         const { params, config, provider, usableGraphs, usableGraphIds, usableGraphsById, effectiveAsOf, audienceReaders, includeProposed } = input;
         const localCapsHit = new Set<string>();
-        const seeds: GraphNodeRef[] = [];
-        const conceptEntries: ConceptEntryCandidate[] = [];
-        const withheldHits: Array<{ readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }> = [];
         const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
-        const usableGraphNames = usableGraphs.map((g) => g.Name);
         await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
             usableGraphs.map((g) => g.ID),
             params.ContextUser,
             provider,
         );
-        const semanticResults = await Promise.all(
-            terms.map((term) => {
-                const termKey = term.trim().toLowerCase();
-                return CanonGraphEngine.Instance.ResolveConceptsSemantic(term, params.ContextUser, provider, {
-                    GraphNames: usableGraphNames, AudienceReaders: audienceReaders, IncludeProposed: includeProposed,
-                    AsOfDate: effectiveAsOf, OnWithheldHit: (hit) => withheldHits.push({ Hit: hit, TermKey: termKey }),
-                });
-            }),
-        );
-
-        const resolvedTerms: CanonResolvedTerm[] = [];
-        const ambiguousTerms: CanonAmbiguousTerm[] = [];
-        const unknownTerms: string[] = [];
-        const termResolutions: ConceptResolution[] = [];
-        let unavailableReason: string | undefined;
-
-        for (let i = 0; i < terms.length; i++) {
-            const term = terms[i];
-            const res = semanticResults[i];
-            termResolutions.push(res);
-            if (res.UnavailableReason && !unavailableReason) unavailableReason = res.UnavailableReason;
-
-            if (res.Status === 'Matched' && res.Matches.length > 0) {
-                const top = res.Matches[0];
-                const topConcept = GraphEngine.Instance.ConceptsByID.Get(top.Node.RecordID);
-                const owningGraph = top.GraphID ? usableGraphsById.Get(top.GraphID) : (topConcept ? usableGraphsById.Get(topConcept.GraphID) : undefined);
-                resolvedTerms.push({
-                    Term: term, ConceptID: top.Node.RecordID, ConceptName: top.Node.Label,
-                    GraphID: top.GraphID ?? owningGraph?.ID ?? '', GraphName: top.GraphName ?? owningGraph?.Name ?? '',
-                    Status: top.Status ?? topConcept?.Status, Score: top.Score, MatchKind: top.Kind,
-                    CitationToken: FormatConceptCitationToken(top.Node.RecordID, top.Node.Label),
-                });
-                for (const match of res.Matches) {
-                    conceptEntries.push({ ConceptID: match.Node.RecordID, Score: match.Score, OriginRoute: 'Semantic' });
-                    seeds.push({ EntityName: match.Node.EntityName, EntityID: match.Node.EntityID, RecordID: match.Node.RecordID });
-                }
-            } else if (res.Status === 'Ambiguous' && res.Candidates.length > 0) {
-                ambiguousTerms.push({
-                    Term: term,
-                    Candidates: res.Candidates.map((cand) => ({
-                        ConceptID: cand.Node.RecordID, ConceptName: cand.Node.Label,
-                        GraphID: cand.GraphID ?? '', GraphName: cand.GraphName ?? '',
-                        Status: cand.Status, Score: cand.Score,
-                        CitationToken: FormatConceptCitationToken(cand.Node.RecordID, cand.Node.Label),
-                    })),
-                });
-                for (const cand of res.Candidates) {
-                    conceptEntries.push({ ConceptID: cand.Node.RecordID, Score: cand.Score, OriginRoute: 'Semantic' });
-                    seeds.push({ EntityName: cand.Node.EntityName, EntityID: cand.Node.EntityID, RecordID: cand.Node.RecordID });
-                }
-            } else {
-                // D44: term matched nothing visible (including hidden-only hits!) -> report as unknown.
-                unknownTerms.push(term);
-            }
-        }
+        const resolved = await ResolveSemanticTermsWithClarifications({
+            ClarifiedTerms: params.ClarifiedTerms,
+            StickyClarifiedTerms: params.StickyClarifiedTerms === true,
+            Terms: terms,
+            Question: params.Question,
+            HasExplicitTerms: Boolean(params.Terms && params.Terms.length > 0),
+            UsableGraphNames: usableGraphs.map((g) => g.Name),
+            UsableGraphIds: usableGraphIds,
+            UsableGraphsById: usableGraphsById,
+            IncludeProposed: includeProposed,
+            EffectiveAsOf: effectiveAsOf,
+            ContextUser: params.ContextUser,
+            AudienceReaders: audienceReaders,
+            Provider: provider,
+        });
 
         // Finding 546: for metadata-projected graphs (EntityMetadataEdgeProvider), match visible MJ: Entities
         // named in Question (caller + audience) with ZERO oracle seeds. Concepts remain 100% pure semantic (D63/D64).
@@ -652,13 +647,11 @@ export class CanonContextResolver {
                 params.Question, provider, principals, config.MaxEntityMatchQuestionLength,
             );
             if (entityMatch.Truncated) localCapsHit.add(ENTITY_MATCH_TRUNCATED_CAP);
-            seeds.push(...entityMatch.Seeds);
+            resolved.Seeds.push(...entityMatch.Seeds);
         }
 
         return {
-            Seeds: seeds, ConceptEntries: conceptEntries, WithheldHits: withheldHits,
-            ResolvedTerms: resolvedTerms, AmbiguousTerms: ambiguousTerms, UnknownTerms: unknownTerms,
-            TermResolutions: termResolutions, UnavailableReason: unavailableReason,
+            ...resolved,
             CapsHit: Array.from(localCapsHit),
         };
     }
@@ -675,7 +668,10 @@ export class CanonContextResolver {
             const prev = bestByConceptId.Get(entry.ConceptID);
             if (prev) {
                 duplicatesCollapsed++;
-                if (entry.Score > prev.Score) bestByConceptId.Set(entry.ConceptID, entry);
+                const preferIncoming =
+                    entry.Score > prev.Score ||
+                    (entry.Score === prev.Score && entry.OriginRoute === 'Clarified' && prev.OriginRoute !== 'Clarified');
+                if (preferIncoming) bestByConceptId.Set(entry.ConceptID, entry);
             } else {
                 bestByConceptId.Set(entry.ConceptID, entry);
             }

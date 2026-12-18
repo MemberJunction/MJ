@@ -1,5 +1,17 @@
 # @memberjunction/sqlglot-ts
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 29f8bf2: Resolve catalog-guard schema names in `mj_postgres.py` via PostgreSQL's `to_regnamespace()` and DDL-aligned `to_regclass()` quoting across all six guard sites (`sys.columns`, `sys.indexes`, `sys.objects`, `sys.tables`, routine DCL, and table/view DCL) so unquoted macro-composed schemas (such as `${mjSchema}_BizAppsCommon`) fold to lowercase consistently with DDL while literal mixed-case schemas (such as `[__mj_UDT]`) remain double-quoted and case-preserved (#7670).
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- 08957e1: Protect `${mjSchema}` (exact and composed sibling-app schema qualifiers such as `${mjSchema}_BizAppsCommon`) with an AST-safe sentinel inside `mj_postgres.py` alongside `${flyway:defaultSchema}`, keeping composed column and table names double-quoted (`"__mj_CreatedAt"`), restoring sentinels before gap-snippet truncation, adding symmetrical sentinel safety-net replacement in `MigrationConverter` and `IncrementalBaker`, and updating `CastBooleanInsertValues` to tolerate double-quoted schema qualifiers and skip SQL comments containing apostrophes (#7618).
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

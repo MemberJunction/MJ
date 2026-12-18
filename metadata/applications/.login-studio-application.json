@@ -5,16 +5,8 @@
     "Icon": "fa-solid fa-right-to-bracket",
     "DefaultForNewUser": false,
     "Color": "#0ea5e9",
-    "DefaultSequence": 1050,
-    "DefaultNavItems": [
-      {
-        "Label": "Sign-in Page",
-        "Icon": "fa-solid fa-right-to-bracket",
-        "ResourceType": "Custom",
-        "DriverClass": "LoginStudioResource",
-        "isDefault": true
-      }
-    ]
+    "Status": "Deprecated",
+    "DefaultNavItems": null
   },
   "relatedEntities": {
     "MJ: Application Entities": []
@@ -23,7 +15,7 @@
     "ID": "AEE03C0A-86DA-4852-8C71-635AF9C8F71E"
   },
   "sync": {
-    "lastModified": "2026-12-10T03:04:57.902Z",
-    "checksum": "c02f6c8450efc99ff92e09a1549fda5701c457884e9a8c2289ec6cc0f43baaa7"
+    "lastModified": "2026-12-14T19:04:24.722Z",
+    "checksum": "1fdf0f1324753a93691c3d2970cd0839cf85ee2756e61dcf03b9726645dba7f4"
   }
 }

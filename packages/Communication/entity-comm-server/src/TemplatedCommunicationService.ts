@@ -1,4 +1,4 @@
-import { CommunicationEngine, V2SendService } from '@memberjunction/communication-engine';
+import { CommunicationEngine, CommunicationSendService } from '@memberjunction/communication-engine';
 import {
   CommunicationEngineBase,
   ComplianceObligations,
@@ -12,8 +12,8 @@ import {
   SendableRecipient,
   SendingEnvelope,
   SendToPrincipalsParams,
-  SendV2RecipientOutcome,
-  SendV2Result,
+  SendRecipientOutcome,
+  CommunicationSendResult,
   ITemplatedCommunicationService,
 } from '@memberjunction/communication-types';
 import {
@@ -157,7 +157,7 @@ export class TemplatedCommunicationService
    * Records queued batches that finish without a `Send()` call. `RecordRunChunkDone` uses only the
    * engine's provider, so a bare instance is enough; it needs none of the dispatch configuration.
    */
-  private readonly chunkRecorder = new V2SendService();
+  private readonly chunkRecorder = new CommunicationSendService();
 
   protected constructor() {
     super();
@@ -188,7 +188,7 @@ export class TemplatedCommunicationService
     params: RenderAndSendParams,
     contextUser?: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     const user = contextUser ?? CommunicationEngine.Instance.ContextUser;
     if (!CommunicationEngine.Instance.Loaded) {
       await CommunicationEngine.Instance.Config(false, user, provider);
@@ -328,7 +328,7 @@ export class TemplatedCommunicationService
     }
 
     // In-process fallback when no EnqueueWork handler is registered
-    const allOutcomes: SendV2RecipientOutcome[] = [...blockedOutcomes];
+    const allOutcomes: SendRecipientOutcome[] = [...blockedOutcomes];
     let queuedCount = 0;
     let deferredCount = 0;
     let dryRunCount = 0;
@@ -383,7 +383,7 @@ export class TemplatedCommunicationService
 
   /**
    * Evaluates eligibility, validates template alignment, and renders all sendable recipients
-   * inline without dispatching to a provider (used for V1 `PreviewOnly` compatibility).
+   * inline without dispatching to a provider (used for `PreviewOnly` compatibility).
    */
   public async RenderAndPreview(
     params: RenderAndSendParams,
@@ -445,7 +445,7 @@ export class TemplatedCommunicationService
     payload: RenderBatchPayload,
     contextUser?: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     const user = contextUser ?? CommunicationEngine.Instance.ContextUser;
     if (!CommunicationEngine.Instance.Loaded) {
       await CommunicationEngine.Instance.Config(false, user, provider);
@@ -654,10 +654,10 @@ export class TemplatedCommunicationService
    */
   private splitRendered(rendered: RenderedRecipientPayload[]): {
     Sendable: RenderedRecipientPayload[];
-    Failed: SendV2RecipientOutcome[];
+    Failed: SendRecipientOutcome[];
   } {
     const Sendable: RenderedRecipientPayload[] = [];
-    const Failed: SendV2RecipientOutcome[] = [];
+    const Failed: SendRecipientOutcome[] = [];
     for (const item of rendered) {
       if (item.RenderError !== undefined) {
         Failed.push(this.renderFailedOutcome(item.Recipient, item.RenderError));
@@ -668,7 +668,7 @@ export class TemplatedCommunicationService
     return { Sendable, Failed };
   }
 
-  private renderFailedOutcome(recipient: RenderBatchRecipient, detail: string): SendV2RecipientOutcome {
+  private renderFailedOutcome(recipient: RenderBatchRecipient, detail: string): SendRecipientOutcome {
     return {
       Principal: recipient.Principal,
       Endpoint: recipient.Endpoint,
@@ -713,7 +713,7 @@ export class TemplatedCommunicationService
     user: UserInfo,
     communicationRunID?: string,
     runChunk?: RunChunkPosition,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     const { Sendable, Failed } = this.splitRendered(rendered);
     if (Sendable.length === 0) {
       // Send() is skipped, so it cannot record this chunk; record it here or the run never ends.
@@ -806,7 +806,7 @@ export class TemplatedCommunicationService
     payload: RenderBatchPayload,
     user: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     try {
       return await this.HandleRenderBatch(payload, user, provider);
     } catch (err) {
@@ -833,10 +833,10 @@ export class TemplatedCommunicationService
     sendableItems: RenderBatchRecipient[],
     resolvedTemplates: ResolvedTemplateSet,
     autoAppendFooter: boolean,
-    blockedOutcomes: SendV2RecipientOutcome[],
+    blockedOutcomes: SendRecipientOutcome[],
     user: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     const rendered = await this.RenderBatchInline(
       sendableItems,
       resolvedTemplates,
@@ -1051,7 +1051,7 @@ export class TemplatedCommunicationService
     });
   }
 
-  private mapBlockedOutcomes(eligibility: EvaluateEligibilityResult): SendV2RecipientOutcome[] {
+  private mapBlockedOutcomes(eligibility: EvaluateEligibilityResult): SendRecipientOutcome[] {
     return eligibility.Blocked.map((b) => ({
       Principal: b.Principal,
       Endpoint: b.Endpoint,

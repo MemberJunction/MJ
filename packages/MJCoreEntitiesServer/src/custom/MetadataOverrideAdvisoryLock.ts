@@ -190,6 +190,7 @@ async function acquireSqlServerSessionAdvisoryLock(
     }
     await dedicatedPool.connect();
     try {
+        // raw-pool-ok: dedicated 1-connection pool holding session-scoped sp_getapplock across nested transactions
         const request = dedicatedPool.request();
         request.input('resource', resource);
         request.input('timeoutMs', Math.max(0, Math.floor(timeoutMs)));
@@ -210,6 +211,7 @@ SELECT @res AS LockResult;`,
             if (released) return;
             released = true;
             try {
+                // raw-pool-ok: releases session-scoped sp_getapplock on dedicated 1-connection pool before close()
                 const releaseReq = dedicatedPool.request();
                 releaseReq.input('resource', resource);
                 await releaseReq.query(

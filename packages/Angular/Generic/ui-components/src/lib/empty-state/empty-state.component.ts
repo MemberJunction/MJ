@@ -97,6 +97,7 @@ export type MJEmptyStateSize = 'inline' | 'compact' | 'default' | 'large';
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      justify-content: safe center;
       text-align: center;
       padding: var(--mj-space-12);
       color: var(--mj-text-secondary);

@@ -1271,6 +1271,7 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
                 this.ArmConnectionDurationTimer();
             }
             this.clearConfigReadinessTimer();
+            this.markReady();
             this.resolveConfigApplied?.();
             this.resolveConfigApplied = null;
             this.rejectConfigApplied = null;
@@ -1279,6 +1280,7 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
             applyConfig();
             return;
         }
+        this.deferReadiness();
         let applied = false;
         const applyWhenReady = (event: RealtimeServerEvent): void => {
             if (applied || event.type !== 'session.created') {
@@ -1357,6 +1359,9 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
     private failConfigWait(message: string): void {
         this.clearConfigReadinessTimer();
         this.clearPendingConfigListener();
+        if (this.readinessState === 'pending') {
+            this.failReadiness(message);
+        }
         if (this.rejectConfigApplied) {
             const reject = this.rejectConfigApplied;
             this.rejectConfigApplied = null;

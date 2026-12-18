@@ -63,5 +63,31 @@
       "lastModified": "2026-12-10T03:02:57.275Z",
       "checksum": "e4e878d2cc650d6c3eb8222e391d2959ef31cb5cb41324a01eff242d3de945a1"
     }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Workspace Items",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Workspace Items"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:03:41.138Z",
+      "checksum": "8253408bb3c76df3258191329dfb4b2ca8f5f795702666cdc8b9f9e9e6253f67"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Favorites",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Favorites"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:03:41.152Z",
+      "checksum": "7ac59448f53e892c200018aab61f533a0bbb198f69654f7d294ed2408dc6f5d7"
+    }
   }
 ]
