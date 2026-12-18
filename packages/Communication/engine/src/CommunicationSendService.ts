@@ -1264,6 +1264,10 @@ export class CommunicationSendService {
         ...(override?.Headers ?? {}),
       },
     };
+    // Merge rather than replace, so a per-recipient override adds to the caller's template data.
+    if (params.Payload?.TemplateData || override?.TemplateData) {
+      mergedPayload.TemplateData = { ...params.Payload?.TemplateData, ...override?.TemplateData };
+    }
 
     const trackingToken = log.TrackingToken ?? randomUUID();
     const unsubscribeToken = log.UnsubscribeToken ?? randomUUID();

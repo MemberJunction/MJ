@@ -1097,7 +1097,7 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
 
   private async getSendToAudienceActionID(): Promise<string | null> {
     if (this.sendToAudienceActionID) return this.sendToAudienceActionID;
-    const engine = ActionEngineBase.Instance;
+    const engine = ActionEngineBase.GetProviderInstance<ActionEngineBase>(this.ProviderToUse, ActionEngineBase) as ActionEngineBase;
     await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
     const match = engine.Actions?.find((a) => a.Name === 'Send To Audience');
     this.sendToAudienceActionID = match?.ID ?? null;

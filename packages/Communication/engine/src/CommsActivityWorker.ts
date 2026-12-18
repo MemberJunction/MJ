@@ -1532,7 +1532,7 @@ export class CommsActivityWorker {
    * Clears personal data from every log tied to the endpoint: logs linked by
    * `CommunicationEndpointID` (messages sent to it, and inbound messages it sent), plus, when the
    * address is known, logs that carry the address as recipient or sender without the link. Only
-   * logs still holding one of {@link ERASABLE_LOG_FIELDS} are read, so a repeat pass is cheap.
+   * logs {@link BuildErasableLogFilter} still matches are read, so a repeat pass is cheap.
    */
   private async scrubLogsForEndpoint(
     endpointID: string,
@@ -1543,7 +1543,7 @@ export class CommsActivityWorker {
     const res = await rv.RunView<MJCommunicationLogEntity>(
       {
         EntityName: 'MJ: Communication Logs',
-        ExtraFilter: buildErasableLogFilter(endpointID, address),
+        ExtraFilter: BuildErasableLogFilter(endpointID, address),
         ResultType: 'entity_object',
         // Erasure must see the rows as they are now, not a cached result from before a send.
         BypassCache: true,
@@ -1575,7 +1575,8 @@ export class CommsActivityWorker {
     const res = await rv.RunView<MJCommunicationActivityEntity>(
       {
         EntityName: 'MJ: Communication Activities',
-        ExtraFilter: `CommunicationEndpointID='${EscapeSQLString(endpointID)}'`,
+        // Only activities still holding a scrubbable column, so a repeat pass reads nothing.
+        ExtraFilter: BuildErasableActivityFilter(endpointID),
         ResultType: 'entity_object',
         BypassCache: true,
       },
@@ -1609,51 +1610,23 @@ export class CommsActivityWorker {
 }
 
 /**
- * `MJ: Communication Logs` columns that can hold an erased person's data: the two addresses, the
- * caller's correlation data, a deferred message's stored body, and the `MessageContent` JSON
- * (`From`, `To`, `Subject`, `Body`). All are nullable. Keep in step with
- * {@link BuildErasurePreviewLogFilter} below.
- */
-const ERASABLE_LOG_FIELDS = [
-  'RecipientAddress',
-  'SenderAddress',
-  'CorrelationData',
-  'DeferredPayload',
-  'MessageContent',
-] as const satisfies ReadonlyArray<keyof MJCommunicationLogEntity>;
-
-/**
- * Filter for the logs erasure must scrub: tied to the endpoint by ID or, when the address is
- * known, by recipient or sender address, and still holding at least one erasable column.
- */
-function buildErasableLogFilter(endpointID: string, address: string | undefined): string {
-  const ownership = [`CommunicationEndpointID='${EscapeSQLString(endpointID)}'`];
-  if (address) {
-    const quoted = `'${EscapeSQLString(address)}'`;
-    ownership.push(`LOWER(RecipientAddress)=${quoted}`, `LOWER(SenderAddress)=${quoted}`);
-  }
-  const stillPopulated = ERASABLE_LOG_FIELDS.map((field) => `${field} IS NOT NULL`);
-  return `(${ownership.join(' OR ')}) AND (${stillPopulated.join(' OR ')})`;
-}
-
-/**
  * `MJ: Communication Logs` columns erasure always nulls on a log it owns. `SenderAddress` is nulled
  * only where the endpoint was the sender, so it is handled separately in
- * {@link BuildErasurePreviewLogFilter}.
+ * {@link BuildErasableLogFilter}.
  */
 const ALWAYS_ERASED_LOG_COLUMNS = ['RecipientAddress', 'CorrelationData', 'DeferredPayload', 'MessageContent'] as const;
 
 /**
- * Filter for the logs an erasure of this endpoint would scrub, for a dry-run count. It expresses in
- * SQL what {@link buildErasableLogFilter} plus {@link clearLogPersonalData} decide together, so a
- * count matches what erasure reports as scrubbed:
- * a log belongs to the endpoint by ID or, when its address is known, by recipient or sender
- * address; it counts when a column erasure always nulls is still populated, or when it still
+ * Filter for the logs an erasure of this endpoint has still to scrub. Used both to read the logs
+ * erasure works on and for the dry-run count, so the two cannot drift. A log belongs to the
+ * endpoint by ID or, when its address is known, by recipient or sender
+ * address; it matches when a column erasure always nulls is still populated, or when it still
  * holds a `SenderAddress` that is the endpoint's own (matched by address, or an inbound log linked
  * to the endpoint). The organization's sender address on a message sent to the endpoint is kept,
- * so it does not make a log count.
+ * so it does not make a log match: an already-scrubbed outbound log is not read again on a
+ * closing pass or a retry.
  */
-export function BuildErasurePreviewLogFilter(endpointID: string, address: string | undefined): string {
+export function BuildErasableLogFilter(endpointID: string, address: string | undefined): string {
   const linkedToEndpoint = `CommunicationEndpointID='${EscapeSQLString(endpointID)}'`;
   const ownership = [linkedToEndpoint];
   const endpointIsSender = [`(Direction='Receiving' AND ${linkedToEndpoint})`];
@@ -1667,6 +1640,17 @@ export function BuildErasurePreviewLogFilter(endpointID: string, address: string
     `(SenderAddress IS NOT NULL AND (${endpointIsSender.join(' OR ')}))`,
   ];
   return `(${ownership.join(' OR ')}) AND (${stillPopulated.join(' OR ')})`;
+}
+
+/** `MJ: Communication Activities` columns erasure nulls. All are nullable. */
+const ERASABLE_ACTIVITY_COLUMNS = ['IPAddress', 'UserAgent', 'RawPayload', 'CorrelationData'] as const satisfies ReadonlyArray<
+  keyof MJCommunicationActivityEntity
+>;
+
+/** Filter for the endpoint's activities that still hold a column erasure nulls (read and dry-run count). */
+export function BuildErasableActivityFilter(endpointID: string): string {
+  const stillPopulated = ERASABLE_ACTIVITY_COLUMNS.map((column) => `${column} IS NOT NULL`);
+  return `CommunicationEndpointID='${EscapeSQLString(endpointID)}' AND (${stillPopulated.join(' OR ')})`;
 }
 
 /**

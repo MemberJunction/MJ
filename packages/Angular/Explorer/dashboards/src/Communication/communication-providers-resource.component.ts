@@ -163,6 +163,8 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     ngOnDestroy(): void {
+        // Supersede any in-flight load so it does not touch a destroyed view.
+        this.loadRequestToken++;
         if (this.copiedResetTimer) {
             clearTimeout(this.copiedResetTimer);
             this.copiedResetTimer = null;
@@ -185,11 +187,18 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
         }
     }
 
+    /** Incremented per load (and on destroy) so a slower, older response cannot overwrite a newer one. */
+    private loadRequestToken = 0;
+
     public async loadData(): Promise<void> {
+        const token = ++this.loadRequestToken;
         this.isLoading = true;
         this.cdr.detectChanges();
         try {
             const [providersResult, identitiesResult, credentialsResult] = await this.runProviderViews();
+            if (token !== this.loadRequestToken) {
+                return;
+            }
             this.credentials = credentialsResult.Success ? (credentialsResult.Results as ProviderCredentialRow[]) : [];
             this.LoadError = providersResult.Success ? '' : (providersResult.ErrorMessage || 'Failed to load communication providers.');
             if (identitiesResult.Success) {
@@ -198,6 +207,9 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             if (providersResult.Success) {
                 const providers = providersResult.Results as MJCommunicationProviderEntity[];
                 const aggregatesByProvider = await this.loadProviderAggregates(providers);
+                if (token !== this.loadRequestToken) {
+                    return;
+                }
                 const credentialsById = IndexByUUID(this.credentials);
                 this.ProviderCards = providers.map((p) =>
                     this.buildProviderCard(p, aggregatesByProvider.Get(p.ID) ?? null, credentialsById),
@@ -205,10 +217,15 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             }
         } catch (error) {
             console.error('Error loading providers:', error);
-            this.LoadError = error instanceof Error ? error.message : 'Failed to load communication providers.';
+            if (token === this.loadRequestToken) {
+                this.LoadError = error instanceof Error ? error.message : 'Failed to load communication providers.';
+            }
         } finally {
-            this.isLoading = false;
-            this.cdr.detectChanges();
+            // A superseded load leaves the spinner and view to the newer one.
+            if (token === this.loadRequestToken) {
+                this.isLoading = false;
+                this.cdr.detectChanges();
+            }
         }
     }
 

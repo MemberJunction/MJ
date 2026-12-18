@@ -400,14 +400,14 @@ describe('Communications Admin Dashboard Components', () => {
       const filter = BuildPrincipalPreferenceFilter({ ...none, State: 'Pending', SearchText: ' maya ' });
       expect(filter.startsWith("State = 'Pending' AND (")).toBe(true);
       for (const column of ['Entity', 'RecordID', 'CommunicationPreference', 'CommunicationSender', 'ConsentSource']) {
-        expect(filter).toContain(`${column} LIKE '%maya%' ESCAPE '\\'`);
+        expect(filter).toContain(`LOWER(${column}) LIKE '%maya%' ESCAPE '\\'`);
       }
     });
 
     it('escapes quotes so search text cannot break out of the literal', () => {
       const filter = BuildPrincipalPreferenceFilter({ ...none, SearchText: "x' OR 1=1 --" });
-      expect(filter).toContain("LIKE '%x'' OR 1=1 --%'");
-      expect(filter).not.toContain("'%x' OR");
+      expect(filter).toContain("LIKE '%x'' or 1=1 --%'");
+      expect(filter).not.toContain("'%x' or");
     });
 
     it('escapes LIKE wildcards so they match literally', () => {

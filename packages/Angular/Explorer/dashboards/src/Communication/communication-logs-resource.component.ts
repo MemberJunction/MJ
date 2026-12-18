@@ -1020,8 +1020,11 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         if (pendingIds.length === 0) {
             return;
         }
+        const token = this.listRequestToken;
         const rows = await this.loadThreadSignalRows(pendingIds);
-        if (this.isDestroyed) {
+        // A list reload while this was in flight replaced the rows these signals were for; that
+        // load runs its own scan.
+        if (this.isDestroyed || token !== this.listRequestToken) {
             return;
         }
         this.ThreadSignalsUnavailable = rows === null;

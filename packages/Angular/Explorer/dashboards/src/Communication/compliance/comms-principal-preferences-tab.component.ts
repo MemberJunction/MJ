@@ -16,6 +16,7 @@ import {
   type MJCommunicationConsentAuditLogEntity,
   type MJCommunicationPrincipalPreferenceEntity,
 } from '@memberjunction/core-entities';
+import { EscapeLikeSearchTerm } from '../communication-ui.helpers';
 import { RequireCommsOpOutput, type CommsAdminLoadedMetadata } from './communications-admin.types';
 
 type PrincipalPreferenceState = MJCommunicationPrincipalPreferenceEntity['State'];
@@ -82,7 +83,8 @@ export interface PrincipalPreferenceFilters {
 /**
  * Builds the `ExtraFilter` for `MJ: Communication Principal Preferences` so the state, preference
  * and free-text filters run on the server over every row, not just the page already loaded.
- * User text is escaped with `EscapeSQLString`, and its `LIKE` wildcards with `\` + `ESCAPE '\'`.
+ * The search is case-insensitive on every platform (`LOWER(column) LIKE`). User text is escaped with
+ * `EscapeSQLString`, and its `LIKE` wildcards with `EscapeLikeSearchTerm` + `ESCAPE '\'`.
  */
 export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilters): string {
   const clauses: string[] = [];
@@ -94,8 +96,8 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
   }
   const search = filters.SearchText.trim();
   if (search) {
-    const pattern = EscapeSQLString(search.replace(/[\\%_[]/g, '\\$&'));
-    const matches = PREFERENCE_SEARCH_COLUMNS.map((column) => `${column} LIKE '%${pattern}%' ESCAPE '\\'`);
+    const pattern = EscapeSQLString(`%${EscapeLikeSearchTerm(search.toLowerCase())}%`);
+    const matches = PREFERENCE_SEARCH_COLUMNS.map((column) => `LOWER(${column}) LIKE '${pattern}' ESCAPE '\\'`);
     clauses.push(`(${matches.join(' OR ')})`);
   }
   return clauses.join(' AND ');

@@ -82,7 +82,8 @@ import {
   MJJurisdictionMemberEntity,
 } from '@memberjunction/core-entities';
 import {
-  BuildErasurePreviewLogFilter,
+  BuildErasableActivityFilter,
+  BuildErasableLogFilter,
   CommsActivityWorker,
   CommunicationEngine,
   ComplianceGate,
@@ -591,7 +592,7 @@ async function clearDownstreamSuppression(
   if (!suppressionType) {
     return undefined;
   }
-  const credentials = await resolveCredentialById(senderCredentialId, user, 'CommsAdmin');
+  const credentials = await resolveCredentialById(senderCredentialId, user, 'CommsAdmin', mdProvider);
   const warnings: string[] = [];
 
   for (const pe of providerEntities) {
@@ -1327,19 +1328,18 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<CommsEraseEndpointPIIOutput> {
-    const safeId = EscapeSQLString(endpointId);
     const rv = RunView.FromMetadataProvider(provider);
     const [logsRes, actsRes] = await rv.RunViews(
       [
         {
           EntityName: 'MJ: Communication Logs',
-          ExtraFilter: BuildErasurePreviewLogFilter(endpointId, address),
+          ExtraFilter: BuildErasableLogFilter(endpointId, address),
           ResultType: 'count_only',
           BypassCache: true,
         },
         {
           EntityName: 'MJ: Communication Activities',
-          ExtraFilter: `CommunicationEndpointID='${safeId}' AND (IPAddress IS NOT NULL OR UserAgent IS NOT NULL OR RawPayload IS NOT NULL OR CorrelationData IS NOT NULL)`,
+          ExtraFilter: BuildErasableActivityFilter(endpointId),
           ResultType: 'count_only',
           BypassCache: true,
         },
