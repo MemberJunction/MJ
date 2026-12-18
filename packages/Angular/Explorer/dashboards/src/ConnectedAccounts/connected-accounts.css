@@ -1204,3 +1204,28 @@ mj-page-body {
     color: var(--mj-status-info-text);
     border: 1px solid var(--mj-status-info-border);
 }
+
+@media (max-width: 768px) {
+    mj-page-body {
+        padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .ca-grid {
+        grid-template-columns: 1fr;
+        gap: var(--mj-space-3);
+    }
+
+    .ca-card {
+        padding: var(--mj-space-3-5);
+    }
+
+    .ca-org-switch-row,
+    .ca-wizard-steps,
+    .ca-wizard-bind-header {
+        flex-wrap: wrap;
+    }
+
+    .ca-wizard-step__divider {
+        display: none;
+    }
+}

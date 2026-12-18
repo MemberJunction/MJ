@@ -6,7 +6,8 @@ import { Icons } from '@/components/Icon';
 import { RecordForm } from '@/components/RecordForm';
 import { OfflineQueueBadge } from '@/components/OfflineQueueBadge';
 import { useRecordEditor } from '@/hooks/useExplorer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Record edit screen.
@@ -24,6 +25,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * save/permission failures.
  */
 export default function RecordEditScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { id, entity } = useLocalSearchParams<{ id: string; entity: string }>();
     const { load, values, errors, loading, saving, error, canUpdate, setValue, save } = useRecordEditor(entity, id);
     const [saveError, setSaveError] = useState<string | null>(null);
@@ -103,6 +106,8 @@ type EditBodyProps = {
 
 /** Renders the correct body state: loading, error, not-found, no-fields, or the form. */
 function EditBody(props: EditBodyProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { loading, error, hasLoad, hasFields, canUpdate, saveError } = props;
 
     if (loading && !hasLoad) {
@@ -141,7 +146,7 @@ function EditBody(props: EditBodyProps) {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     flex: { flex: 1 },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },

@@ -17,6 +17,7 @@ export class AdminDevToolsResourceComponent extends BaseAdminContainerComponent 
     public readonly ContainerTitle = 'Developer Tools';
     public readonly ContainerIcon = 'fa-solid fa-screwdriver-wrench';
     public readonly ContainerSubtitle = 'Diagnostic and inspection tools for developers';
+    public override readonly RequiredAuthorizationName = 'Admin: System & Dev';
 
     public readonly Sections: AdminSection[] = [
         {

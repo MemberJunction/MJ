@@ -22,6 +22,7 @@ import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { RealtimeChannelExposure } from '@memberjunction/ai-core-plus';
+import { ControlPolicyCascade } from '@memberjunction/ai-control-security-core';
 import type {
     BrowserControlBackendMode,
     BrowserControlCascadeInput,
@@ -39,98 +40,11 @@ import { SupportPermissionLadder } from './SupportPermissionLadder.js';
  */
 export const BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY = 'mj.browserExtension.domainPolicy.v1';
 
-const EXPOSURE_RANK: Readonly<Record<RealtimeChannelExposure, number>> = {
-    none: 0,
-    state: 1,
-    pixels: 2,
-};
-
-const ROOT_ORIGIN_ALLOWED_PATHS: ReadonlySet<string> = new Set(['/', '/graphql', '/api/graphql']);
-
-/**
- * Parses and sanitizes an `http://` or `https://` server URL, stripping query strings,
- * hashes, and userinfo (`username`/`password`). Returns `null` for invalid or non-HTTP(S) URLs.
- */
-function sanitizeEffectiveServerUrl(rawUrl: unknown): string | null {
-    if (typeof rawUrl !== 'string') {
-        return null;
-    }
-    const trimmed = rawUrl.trim();
-    if (!trimmed) {
-        return null;
-    }
-    try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            return null;
-        }
-        const cleanPath = parsed.pathname.replace(/\/+$/, '');
-        return `${parsed.origin}${cleanPath}`;
-    } catch {
-        return null;
-    }
-}
-
-function hasDisallowedPathTraversal(pathname: string): boolean {
-    const lower = pathname.toLowerCase();
-    if (lower.includes('%2e') || lower.includes('\\')) {
-        return true;
-    }
-    return pathname.split('/').some((seg) => seg === '..');
-}
-
-function matchesAllowedServerUrl(candidateUrl: string, allowEntry: string): boolean {
-    const trimmedCandidate = candidateUrl.trim();
-    const trimmedAllow = allowEntry.trim();
-    if (!trimmedCandidate || !trimmedAllow) {
-        return false;
-    }
-    try {
-        const parsedCandidate = new URL(trimmedCandidate);
-        const parsedAllow = new URL(trimmedAllow);
-        if (
-            (parsedCandidate.protocol !== 'http:' && parsedCandidate.protocol !== 'https:') ||
-            (parsedAllow.protocol !== 'http:' && parsedAllow.protocol !== 'https:')
-        ) {
-            return false;
-        }
-        if (parsedCandidate.username || parsedCandidate.password) {
-            return false;
-        }
-        if (hasDisallowedPathTraversal(parsedCandidate.pathname)) {
-            return false;
-        }
-        const candidateOrigin = parsedCandidate.origin.toLowerCase();
-        const allowOrigin = parsedAllow.origin.toLowerCase();
-        if (candidateOrigin !== allowOrigin) {
-            return false;
-        }
-        const candPath = parsedCandidate.pathname.replace(/\/+$/, '') || '/';
-        const allowPath = parsedAllow.pathname.replace(/\/+$/, '') || '/';
-        if (candPath === allowPath) {
-            return true;
-        }
-        // Root-origin allowlist entries permit only canonical API root/GraphQL endpoints
-        // (never arbitrary paths such as /open-redirect?...)
-        if (allowPath === '/') {
-            return (
-                !parsedCandidate.search &&
-                !parsedCandidate.hash &&
-                ROOT_ORIGIN_ALLOWED_PATHS.has(candPath.toLowerCase())
-            );
-        }
-        return false;
-    } catch {
-        return false;
-    }
-}
-
 /**
  * 4-Layer Configuration Cascade resolver for Browser Control Mode (`content-script`, `debugger-cdp`, `auto`),
  * enforcing the Browser Runtime Capability Gate (`RuntimeSupportsDebuggerCDP`), the Enterprise
  * Safety Ceiling (`AgentAllowDebuggerCDP`), and `chrome.storage.managed` MDM policies
- * (`LockedServerUrl`, `AllowedServerUrls`, `LockedSupportPermissionCeiling`, `LockedExposureCeiling`,
- * and `TenantOrganizationID`).
+ * (delegated to `@memberjunction/ai-control-security-core`'s {@link ControlPolicyCascade}).
  */
 export class ControlModeCascade {
     /**
@@ -147,7 +61,7 @@ export class ControlModeCascade {
      * Type guard checking whether a runtime value is a valid {@link RealtimeChannelExposure}.
      */
     public static IsValidExposure(value: unknown): value is RealtimeChannelExposure {
-        return value === 'none' || value === 'state' || value === 'pixels';
+        return ControlPolicyCascade.IsValidExposure(value);
     }
 
     /**
@@ -158,7 +72,7 @@ export class ControlModeCascade {
         value: unknown,
         fallback: RealtimeChannelExposure = 'none'
     ): RealtimeChannelExposure {
-        return this.IsValidExposure(value) ? value : fallback;
+        return ControlPolicyCascade.NormalizeExposure(value, fallback);
     }
 
     /**
@@ -194,12 +108,7 @@ export class ControlModeCascade {
         requested: RealtimeChannelExposure,
         ceiling?: RealtimeChannelExposure | null
     ): RealtimeChannelExposure {
-        const safeRequested = this.NormalizeExposure(requested, 'none');
-        if (ceiling === undefined || ceiling === null) {
-            return safeRequested;
-        }
-        const safeCeiling = this.NormalizeExposure(ceiling, 'none');
-        return EXPOSURE_RANK[safeRequested] <= EXPOSURE_RANK[safeCeiling] ? safeRequested : safeCeiling;
+        return ControlPolicyCascade.ClampExposureToCeiling(requested, ceiling);
     }
 
     /**
@@ -215,81 +124,11 @@ export class ControlModeCascade {
         ServerUrlAllowed: boolean;
         ServerUrlLockedByManagedPolicy: boolean;
     } {
-        const hasLockedField =
-            managedPolicy?.LockedServerUrl !== undefined && managedPolicy.LockedServerUrl !== null;
-        const lockedRaw =
-            typeof managedPolicy?.LockedServerUrl === 'string'
-                ? managedPolicy.LockedServerUrl.trim()
-                : '';
-        const lockedUrl = lockedRaw ? sanitizeEffectiveServerUrl(lockedRaw) : null;
-
-        const hasAllowedField =
-            managedPolicy?.AllowedServerUrls !== undefined &&
-            managedPolicy.AllowedServerUrls !== null;
-        const requestedRaw =
-            typeof requestedServerUrl === 'string' ? requestedServerUrl.trim() : '';
-        const fallbackRaw =
-            typeof brandDefaultServerUrl === 'string' ? brandDefaultServerUrl.trim() : '';
-
-        if (hasLockedField) {
-            if (!lockedUrl) {
-                return {
-                    EffectiveServerUrl: null,
-                    ServerUrlAllowed: false,
-                    ServerUrlLockedByManagedPolicy: true,
-                };
-            }
-            const isAllowed = !requestedRaw || matchesAllowedServerUrl(requestedRaw, lockedUrl);
-            return {
-                EffectiveServerUrl: lockedUrl,
-                ServerUrlAllowed: isAllowed,
-                ServerUrlLockedByManagedPolicy: true,
-            };
-        }
-
-        const candidateRaw = requestedRaw || fallbackRaw;
-        if (hasAllowedField) {
-            if (!Array.isArray(managedPolicy?.AllowedServerUrls)) {
-                return {
-                    EffectiveServerUrl: null,
-                    ServerUrlAllowed: false,
-                    ServerUrlLockedByManagedPolicy: false,
-                };
-            }
-            const allowedUrls = managedPolicy.AllowedServerUrls
-                .map((u) => sanitizeEffectiveServerUrl(u))
-                .filter((u): u is string => u !== null);
-            // Fail closed when AllowedServerUrls is explicitly specified as [] or contains no valid URLs
-            if (allowedUrls.length === 0) {
-                return {
-                    EffectiveServerUrl: null,
-                    ServerUrlAllowed: false,
-                    ServerUrlLockedByManagedPolicy: false,
-                };
-            }
-            if (
-                candidateRaw &&
-                allowedUrls.some((entry) => matchesAllowedServerUrl(candidateRaw, entry))
-            ) {
-                return {
-                    EffectiveServerUrl: sanitizeEffectiveServerUrl(candidateRaw),
-                    ServerUrlAllowed: true,
-                    ServerUrlLockedByManagedPolicy: false,
-                };
-            }
-            return {
-                EffectiveServerUrl: allowedUrls[0],
-                ServerUrlAllowed: !candidateRaw,
-                ServerUrlLockedByManagedPolicy: false,
-            };
-        }
-
-        const sanitizedCandidate = candidateRaw ? sanitizeEffectiveServerUrl(candidateRaw) : null;
-        return {
-            EffectiveServerUrl: sanitizedCandidate,
-            ServerUrlAllowed: !candidateRaw || sanitizedCandidate !== null,
-            ServerUrlLockedByManagedPolicy: false,
-        };
+        return ControlPolicyCascade.ResolveManagedServerUrlPolicy(
+            requestedServerUrl,
+            brandDefaultServerUrl,
+            managedPolicy
+        );
     }
 
     /**
@@ -297,63 +136,16 @@ export class ControlModeCascade {
      * Enterprise Safety Ceiling (`AllowDebuggerCDP`), and `chrome.storage.managed` MDM policies.
      */
     public Resolve(input: BrowserControlCascadeInput): BrowserControlCascadeResolution {
-        const managed = input.ManagedPolicy ?? null;
-        const tenantOrgId =
-            typeof managed?.TenantOrganizationID === 'string'
-                ? managed.TenantOrganizationID.trim() || null
-                : null;
-
-        const hasUserExposure =
-            input.UserRequestedExposure !== undefined && input.UserRequestedExposure !== null;
-        const hasBrandExposure =
-            input.BrandDefaultExposure !== undefined && input.BrandDefaultExposure !== null;
-        const requestedExposure: RealtimeChannelExposure = hasUserExposure
-            ? ControlModeCascade.NormalizeExposure(input.UserRequestedExposure, 'none')
-            : hasBrandExposure
-              ? ControlModeCascade.NormalizeExposure(input.BrandDefaultExposure, 'none')
-              : 'pixels';
-        const hasExposureCeiling =
-            managed?.LockedExposureCeiling !== undefined && managed.LockedExposureCeiling !== null;
-        const exposureCeiling: RealtimeChannelExposure | null = hasExposureCeiling
-            ? ControlModeCascade.NormalizeExposure(managed!.LockedExposureCeiling, 'none')
-            : null;
-        const effectiveExposure = ControlModeCascade.ClampExposureToCeiling(
-            requestedExposure,
-            exposureCeiling
-        );
-        const exposureLocked =
-            exposureCeiling !== null &&
-            (EXPOSURE_RANK[effectiveExposure] < EXPOSURE_RANK[requestedExposure] ||
-                exposureCeiling === 'none' ||
-                exposureCeiling === 'state');
-
-        const hasSupportCeiling =
-            managed?.LockedSupportPermissionCeiling !== undefined &&
-            managed.LockedSupportPermissionCeiling !== null;
-        const supportCeiling: SupportPermissionLevel | null = hasSupportCeiling
-            ? SupportPermissionLadder.NormalizeLevel(managed!.LockedSupportPermissionCeiling, 'Disabled')
-            : null;
-        const supportResolution = SupportPermissionLadder.Resolve({
-            BrandDefaultLevel: input.BrandDefaultSupportPermission,
-            UserRequestedLevel: input.UserRequestedSupportPermission,
-            EnterpriseCeiling: supportCeiling,
+        const managedResolution = ControlPolicyCascade.ResolveManagedPolicy({
+            ManagedPolicy: input.ManagedPolicy ?? null,
+            BrandDefaultExposure: input.BrandDefaultExposure,
+            UserRequestedExposure: input.UserRequestedExposure,
+            BrandDefaultSupportPermission: input.BrandDefaultSupportPermission,
+            UserRequestedSupportPermission: input.UserRequestedSupportPermission,
+            RequestedServerUrl: input.RequestedServerUrl,
+            BrandDefaultServerUrl: input.BrandDefaultServerUrl,
+            IsDesktopControl: false,
         });
-        const supportLocked = hasSupportCeiling;
-
-        const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
-            input.RequestedServerUrl,
-            input.BrandDefaultServerUrl,
-            managed
-        );
-
-        const managedPolicyActive = Boolean(
-            managed &&
-                ((managed.LockedServerUrl !== undefined && managed.LockedServerUrl !== null) ||
-                    (managed.AllowedServerUrls !== undefined && managed.AllowedServerUrls !== null) ||
-                    hasSupportCeiling ||
-                    hasExposureCeiling ||
-                    tenantOrgId)
-        );
 
         const runtimeSupportsDebugger = input.RuntimeSupportsDebuggerCDP !== false;
 
@@ -369,15 +161,16 @@ export class ControlModeCascade {
                 DebuggerPermitted: false,
                 AllowSwitchToDebuggerCDP: false,
                 EscalatedFromAuto: false,
-                EffectiveExposure: effectiveExposure,
-                ExposureLockedByManagedPolicy: exposureLocked,
-                EffectiveSupportPermission: supportResolution.EffectiveLevel,
-                SupportPermissionLockedByManagedPolicy: supportLocked,
-                EffectiveServerUrl: serverPolicy.EffectiveServerUrl,
-                ServerUrlAllowed: serverPolicy.ServerUrlAllowed,
-                ServerUrlLockedByManagedPolicy: serverPolicy.ServerUrlLockedByManagedPolicy,
-                TenantOrganizationID: tenantOrgId,
-                ManagedPolicyActive: managedPolicyActive,
+                EffectiveExposure: managedResolution.EffectiveExposure,
+                ExposureLockedByManagedPolicy: managedResolution.ExposureLockedByManagedPolicy,
+                EffectiveSupportPermission: managedResolution.EffectiveSupportPermission,
+                SupportPermissionLockedByManagedPolicy:
+                    managedResolution.SupportPermissionLockedByManagedPolicy,
+                EffectiveServerUrl: managedResolution.EffectiveServerUrl,
+                ServerUrlAllowed: managedResolution.ServerUrlAllowed,
+                ServerUrlLockedByManagedPolicy: managedResolution.ServerUrlLockedByManagedPolicy,
+                TenantOrganizationID: managedResolution.TenantOrganizationID,
+                ManagedPolicyActive: managedResolution.ManagedPolicyActive,
                 Reason: 'Current browser runtime does not expose chrome.debugger CDP (e.g. Firefox or Safari); locked to content-script mode.',
             };
         }
@@ -456,15 +249,16 @@ export class ControlModeCascade {
             DebuggerPermitted: debuggerPermitted,
             AllowSwitchToDebuggerCDP: debuggerPermitted,
             EscalatedFromAuto: escalatedFromAuto,
-            EffectiveExposure: effectiveExposure,
-            ExposureLockedByManagedPolicy: exposureLocked,
-            EffectiveSupportPermission: supportResolution.EffectiveLevel,
-            SupportPermissionLockedByManagedPolicy: supportLocked,
-            EffectiveServerUrl: serverPolicy.EffectiveServerUrl,
-            ServerUrlAllowed: serverPolicy.ServerUrlAllowed,
-            ServerUrlLockedByManagedPolicy: serverPolicy.ServerUrlLockedByManagedPolicy,
-            TenantOrganizationID: tenantOrgId,
-            ManagedPolicyActive: managedPolicyActive,
+            EffectiveExposure: managedResolution.EffectiveExposure,
+            ExposureLockedByManagedPolicy: managedResolution.ExposureLockedByManagedPolicy,
+            EffectiveSupportPermission: managedResolution.EffectiveSupportPermission,
+            SupportPermissionLockedByManagedPolicy:
+                managedResolution.SupportPermissionLockedByManagedPolicy,
+            EffectiveServerUrl: managedResolution.EffectiveServerUrl,
+            ServerUrlAllowed: managedResolution.ServerUrlAllowed,
+            ServerUrlLockedByManagedPolicy: managedResolution.ServerUrlLockedByManagedPolicy,
+            TenantOrganizationID: managedResolution.TenantOrganizationID,
+            ManagedPolicyActive: managedResolution.ManagedPolicyActive,
             Reason: reason,
         };
     }

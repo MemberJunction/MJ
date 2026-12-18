@@ -26,3 +26,7 @@ export * from './lib/login-region.component';
 // Lazy provider loader and session token detection (providers themselves live in subpath exports)
 export * from './lib/auth-provider-loader';
 export * from './lib/magic-link-session';
+
+// Native Electron desktop bridge detection and safeStorage auth delegation
+export * from './lib/desktop-bridge.types';
+export * from './lib/desktop-bridge.service';

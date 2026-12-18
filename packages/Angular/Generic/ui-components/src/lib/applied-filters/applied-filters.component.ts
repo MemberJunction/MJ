@@ -146,7 +146,7 @@ export interface AppliedFilter {
 
     /* Mobile: the chip row scrolls horizontally rather than wrapping, so it
        stays a single compact line. */
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       .mj-applied-filters {
         overflow-x: auto;
         flex-wrap: nowrap;

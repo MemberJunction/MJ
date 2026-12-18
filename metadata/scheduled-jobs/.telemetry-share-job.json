@@ -9,6 +9,12 @@
       "Status": "Disabled",
       "Configuration": {}
     },
-    "primaryKey": { "ID": "AD2B8341-0F32-422D-BF48-F137FAE85FC1" }
+    "primaryKey": {
+      "ID": "AD2B8341-0F32-422D-BF48-F137FAE85FC1"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:19.700Z",
+      "checksum": "41ae4dd1c55a33afae9b995b0daa8500742b976d30995184b2d77ab0fc58c566"
+    }
   }
 ]

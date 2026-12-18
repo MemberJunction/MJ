@@ -68,3 +68,19 @@
   line-height: 1.5;
   color: var(--mj-text-secondary);
 }
+
+@media (max-width: 768px) {
+  .notetaker-org-disabled-banner {
+    padding: var(--mj-space-4);
+  }
+
+  .notetaker-org-disabled-card {
+    width: 100%;
+    padding: var(--mj-space-4);
+    box-sizing: border-box;
+  }
+
+  .notetaker-confirm-actions {
+    flex-wrap: wrap;
+  }
+}
