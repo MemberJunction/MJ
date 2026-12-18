@@ -25,6 +25,8 @@ interface NotificationPreferenceViewModel {
   emailEnabled: boolean;
   /** Current state: SMS notifications enabled */
   smsEnabled: boolean;
+  /** Current state: Mobile/Web push notifications (Push channel) enabled */
+  pushEnabled: boolean;
   /** Current state: chat app direct messages (Messaging channel) enabled */
   messagingEnabled: boolean;
   /** Whether this preference has been modified by the user */
@@ -35,6 +37,8 @@ interface NotificationPreferenceViewModel {
   originalEmailEnabled: boolean;
   /** Original value for rollback: SMS enabled state */
   originalSmsEnabled: boolean;
+  /** Original value for rollback: Push enabled state */
+  originalPushEnabled: boolean;
   /** Original value for rollback: chat app direct messages enabled state */
   originalMessagingEnabled: boolean;
 }
@@ -149,6 +153,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         const inAppEnabled = existingPref?.InAppEnabled ?? type.DefaultInApp ?? true;
         const emailEnabled = existingPref?.EmailEnabled ?? type.DefaultEmail ?? false;
         const smsEnabled = existingPref?.SMSEnabled ?? type.DefaultSMS ?? false;
+        const pushEnabled = existingPref?.PushEnabled ?? type.DefaultPush ?? false;
         const messagingEnabled = existingPref?.MessagingEnabled ?? type.DefaultMessaging ?? false;
 
         return {
@@ -157,11 +162,13 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
           inAppEnabled,
           emailEnabled,
           smsEnabled,
+          pushEnabled,
           messagingEnabled,
           changed: false,
           originalInAppEnabled: inAppEnabled,
           originalEmailEnabled: emailEnabled,
           originalSmsEnabled: smsEnabled,
+          originalPushEnabled: pushEnabled,
           originalMessagingEnabled: messagingEnabled,
         };
       });
@@ -208,6 +215,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
       vm.inAppEnabled !== vm.originalInAppEnabled ||
       vm.emailEnabled !== vm.originalEmailEnabled ||
       vm.smsEnabled !== vm.originalSmsEnabled ||
+      vm.pushEnabled !== vm.originalPushEnabled ||
       vm.messagingEnabled !== vm.originalMessagingEnabled;
     this.HasChanges = this.ViewModels.some((v) => v.changed);
   }
@@ -244,12 +252,13 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         }
 
         // Set Enabled based on whether any channel is enabled
-        pref.Enabled = vm.inAppEnabled || vm.emailEnabled || vm.smsEnabled || vm.messagingEnabled;
+        pref.Enabled = vm.inAppEnabled || vm.emailEnabled || vm.smsEnabled || vm.pushEnabled || vm.messagingEnabled;
 
         // Set the boolean channel fields
         pref.InAppEnabled = vm.inAppEnabled;
         pref.EmailEnabled = vm.emailEnabled;
         pref.SMSEnabled = vm.smsEnabled;
+        pref.PushEnabled = vm.pushEnabled;
         pref.MessagingEnabled = vm.messagingEnabled;
         pref.TransactionGroup = transGroup;
         const queued = await pref.Save();
@@ -269,6 +278,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
           vm.originalInAppEnabled = vm.inAppEnabled;
           vm.originalEmailEnabled = vm.emailEnabled;
           vm.originalSmsEnabled = vm.smsEnabled;
+          vm.originalPushEnabled = vm.pushEnabled;
           vm.originalMessagingEnabled = vm.messagingEnabled;
           vm.changed = false;
         });
@@ -297,6 +307,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
       vm.inAppEnabled = vm.originalInAppEnabled;
       vm.emailEnabled = vm.originalEmailEnabled;
       vm.smsEnabled = vm.originalSmsEnabled;
+      vm.pushEnabled = vm.originalPushEnabled;
       vm.messagingEnabled = vm.originalMessagingEnabled;
       vm.changed = false;
     });

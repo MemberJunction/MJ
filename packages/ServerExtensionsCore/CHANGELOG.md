@@ -1,5 +1,43 @@
 # @memberjunction/server-extensions-core
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 83a7e6a: Add framework-agnostic public edge DTOs, hardened `PublicEdgeGuard` security controls (fail-closed CORS, `frame-ancestors` CSP, trusted proxy IP/geo extraction, atomic Redis Lua ZSET sliding-window rate limiter with in-memory fallback, hardened Turnstile and signed-timestamp honeypot verification, scoped `Anonymous`-only session tokens), and MagicLink `anonymous-embed` invite domain enforcement and lifecycle methods.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

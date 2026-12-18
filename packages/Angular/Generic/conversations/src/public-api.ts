@@ -36,7 +36,8 @@ export * from './lib/services/conversation-tasks-filter';
 export * from './lib/services/conversation-streaming.service';
 export * from './lib/services/dialog.service';
 export * from './lib/services/export.service';
-export * from './lib/services/notification.service';
+// NOTE: OS-level and in-app notifications live in `@memberjunction/ng-notifications`
+// (`OSNotificationService` and `MJNotificationService`).
 export * from './lib/services/toast.service';
 export * from './lib/services/mention-parser.service';
 // AI-aware mention suggestion engine (BaseSingleton — use MentionAutocompleteService.Instance).

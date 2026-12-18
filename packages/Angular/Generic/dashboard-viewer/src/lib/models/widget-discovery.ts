@@ -1,6 +1,11 @@
+/**
+ * Angular-layer widget discovery facade: delegates pure discovery builders, storage keys,
+ * and `UserInfoEngine` persistence helpers to `@memberjunction/dashboards-core`, while
+ * owning `DiscoverPluggableWidgets` (which defaults `BaseClass` to Angular's `BaseDashboardPart`).
+ */
 import { Metadata, RunView, type ApplicationInfo, type IMetadataProvider } from '@memberjunction/core';
 import { MJComponentEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { MJGlobal, OrdinalCompare, UUIDsEqual } from '@memberjunction/global';
+import { OrdinalCompare, UUIDsEqual } from '@memberjunction/global';
 import {
     ComponentEvent,
     ComponentEventParameter,
@@ -10,256 +15,125 @@ import {
     IsWidgetSurface,
     JsonObject,
     JsonValue,
-    MAX_WIDGET_SETTINGS_PAYLOAD_BYTES,
-    WidgetSettingsSchema,
-    WidgetSizeClass,
     WidgetSurface,
 } from '@memberjunction/interactive-component-types';
+import {
+    BuildCardGridOverridesStorageKey as CoreBuildCardGridOverridesStorageKey,
+    BuildWidgetDiscoveryFromCompiledClass as CoreBuildWidgetDiscoveryFromCompiledClass,
+    BuildWidgetDiscoveryFromSpec as CoreBuildWidgetDiscoveryFromSpec,
+    BuildWidgetPlacementStorageKey as CoreBuildWidgetPlacementStorageKey,
+    BuildWidgetPlacementUserStateScope as CoreBuildWidgetPlacementUserStateScope,
+    CARD_GRID_OVERRIDES_KEY_PREFIX as CORE_CARD_GRID_OVERRIDES_KEY_PREFIX,
+    CleanupPlacementsUserState as CoreCleanupPlacementsUserState,
+    CleanupPlacementUserState as CoreCleanupPlacementUserState,
+    DiscoverCompiledWidgets as CoreDiscoverCompiledWidgets,
+    LoadPlacementUserSettings as CoreLoadPlacementUserSettings,
+    ResolveUserInfoStore as CoreResolveUserInfoStore,
+    SavePlacementUserSettings as CoreSavePlacementUserSettings,
+    WIDGET_PLACEMENT_SCOPE_PREFIX as CORE_WIDGET_PLACEMENT_SCOPE_PREFIX,
+    WIDGET_USER_STATE_KEY_PREFIX as CORE_WIDGET_USER_STATE_KEY_PREFIX,
+    type BuildCompiledWidgetDiscoveryOptions as CoreBuildCompiledWidgetDiscoveryOptions,
+    type BuildSpecDiscoveryOptions as CoreBuildSpecDiscoveryOptions,
+    type WidgetBaseClassConstructor as CoreWidgetBaseClassConstructor,
+    type WidgetDiscoveryMetadata as CoreWidgetDiscoveryMetadata,
+    type WidgetUserSettingsStore as CoreWidgetUserSettingsStore,
+} from '@memberjunction/dashboards-core';
 import { BaseDashboardPart } from '../parts/base-dashboard-part';
 
-/**
- * Storage prefix matching `@memberjunction/react-runtime`'s user state root key
- * inside `MJ: User Settings` so runtime TSX widgets and compiled Angular widgets
- * share one governed per-user, per-placement persistence namespace.
- */
-export const WIDGET_USER_STATE_KEY_PREFIX = 'InteractiveComponents_UserState_Root/';
+export const WIDGET_USER_STATE_KEY_PREFIX = CORE_WIDGET_USER_STATE_KEY_PREFIX;
+export const WIDGET_PLACEMENT_SCOPE_PREFIX = CORE_WIDGET_PLACEMENT_SCOPE_PREFIX;
+export const CARD_GRID_OVERRIDES_KEY_PREFIX = CORE_CARD_GRID_OVERRIDES_KEY_PREFIX;
 
-/**
- * Scope prefix for dashboard widget placement user settings inside `UserInfoEngine`.
- */
-export const WIDGET_PLACEMENT_SCOPE_PREFIX = 'dashboard-widget-placement';
+export type WidgetDiscoveryMetadata = CoreWidgetDiscoveryMetadata;
+export type WidgetUserSettingsStore = CoreWidgetUserSettingsStore;
+export type BuildSpecDiscoveryOptions = CoreBuildSpecDiscoveryOptions;
+export type BuildCompiledWidgetDiscoveryOptions = CoreBuildCompiledWidgetDiscoveryOptions;
+export type WidgetBaseClassConstructor = CoreWidgetBaseClassConstructor;
 
-/**
- * Storage prefix for per-user Card Grid placement overrides inside `MJ: User Settings`.
- */
-export const CARD_GRID_OVERRIDES_KEY_PREFIX = 'Dashboard_CardGrid_Overrides/';
-
-/**
- * Discovery metadata for a dashboard widget (runtime TSX/JSX `MJ: Components` spec
- * or compiled Angular widget class registered via `MJGlobal.Instance.ClassFactory`).
- */
-export interface WidgetDiscoveryMetadata {
-    /** Stable unique identifier for discovery catalogs (e.g. `namespace/name` or `compiledClassName`). */
-    WidgetId: string;
-    /** Canonical widget name. */
-    Name: string;
-    /** Optional component namespace (for `MJ: Components` specs). */
-    Namespace?: string | null;
-    /** Optional semantic version (for `MJ: Components` specs). */
-    Version?: string | null;
-    /** User-facing display title. */
-    Title: string;
-    /** Short description shown in widget pickers. */
-    Description?: string;
-    /** Optional Font Awesome icon class (e.g. `fa-solid fa-chart-line`). */
-    Icon?: string;
-    /** Execution/packaging mode (`runtime-spec` vs `compiled-angular` under P13). */
-    Kind: 'runtime-spec' | 'compiled-angular';
-    /** Source language for runtime specs (`'jsx'` or `'tsx'`). */
-    Language?: 'jsx' | 'tsx';
-    /** Registered `BaseDashboardPart` ClassFactory key when `Kind === 'compiled-angular'`. */
-    CompiledWidgetClassName?: string;
-    /** Host surfaces supported by this widget. */
-    SupportedSurfaces: readonly WidgetSurface[];
-    /** Recommended default widget size class. */
-    DefaultSizeClass?: WidgetSizeClass;
-    /** Recommended default column span in a 12-column card grid. */
-    DefaultColSpan?: number;
-    /** Recommended default row span in a card grid. */
-    DefaultRowSpan?: number;
-    /** Declared widget input properties used for Gate G11 validation and input mapping. */
-    Properties?: readonly ComponentProperty[];
-    /** Declared widget output events used for Dashboard Properties & Wires parity with ComponentSpec. */
-    Events?: readonly ComponentEvent[];
-    /** Optional JSON Schema describing configurable per-placement user settings. */
-    SettingsSchema?: WidgetSettingsSchema;
-    /** Approval status from `MJ: Components` when applicable. */
-    ApprovalStatus?: MJComponentEntity['ApprovalStatus'];
-    /** When true, the widget renders its own header bar so Card Grid view mode suppresses `.card-grid-item__header`. */
-    SelfHeaded?: boolean;
-    /** Optional owning `MJ: Applications.ID` (`null` for global/custom parts). */
-    ApplicationID?: string | null;
-    /** Optional display name of the owning application (e.g., `'Home'`, `'AI'`, `'CRM'`). */
-    ApplicationName?: string | null;
-    /** Optional Font Awesome icon class of the owning application (e.g., `'fa-solid fa-robot'`). */
-    ApplicationIcon?: string | null;
-    /** Optional hex/CSS accent color of the owning application (e.g., `'#d32f2f'`). */
-    ApplicationColor?: string | null;
-    /** Optional domain category label (e.g., `'Operations'`, `'Workspace'`, `'Analytics'`). */
-    Category?: string | null;
-}
-
-/**
- * Subset of `UserInfoEngine` used by governed widget and layout user-state persistence.
- */
-export type WidgetUserSettingsStore = Pick<
-    UserInfoEngine,
-    'Config' | 'GetSetting' | 'SetSetting' | 'SetSettingDebounced' | 'DeleteSetting' | 'FlushPendingSettings'
->;
-
-/**
- * Optional metadata hints when building {@link WidgetDiscoveryMetadata} from a `ComponentSpec`.
- */
-export interface BuildSpecDiscoveryOptions {
-    Icon?: string;
-    SupportedSurfaces?: readonly WidgetSurface[];
-    DefaultSizeClass?: WidgetSizeClass;
-    DefaultColSpan?: number;
-    DefaultRowSpan?: number;
-    ApprovalStatus?: MJComponentEntity['ApprovalStatus'];
-    SettingsSchema?: WidgetSettingsSchema;
-    Events?: readonly ComponentEvent[];
-    Language?: 'jsx' | 'tsx';
-    SelfHeaded?: boolean;
-    ApplicationID?: string | null;
-    ApplicationName?: string | null;
-    ApplicationIcon?: string | null;
-    ApplicationColor?: string | null;
-    Category?: string | null;
-}
-
-/** Default column span for newly discovered runtime widgets in a 12-column grid. */
-const DEFAULT_RUNTIME_WIDGET_COL_SPAN = 4; // One-third width balances compact runtime cards cleanly in a 12-column grid
-/** Default column span for newly discovered compiled widgets in a 12-column grid. */
 const DEFAULT_COMPILED_WIDGET_COL_SPAN = 6; // Half-width card pairing cleanly on Home and Dashboard 12-column grids
-/** Default row span for discovered widgets without an explicit row height hint. */
 const DEFAULT_WIDGET_ROW_SPAN = 2; // Fits summary header plus compact list content
 
-/**
- * Builds a {@link WidgetDiscoveryMetadata} descriptor from a runtime `MJ: Components` specification.
- */
 export function BuildWidgetDiscoveryFromSpec(
     spec: ComponentSpec,
     options: BuildSpecDiscoveryOptions = {},
 ): WidgetDiscoveryMetadata {
-    const cleanNamespace = spec.namespace?.trim() || null;
-    const widgetId = cleanNamespace ? `${cleanNamespace}/${spec.name}` : spec.name;
-    const language: 'jsx' | 'tsx' = options.Language ?? (spec.language === 'tsx' ? 'tsx' : 'jsx');
-    return {
-        WidgetId: widgetId,
-        Name: spec.name,
-        Namespace: cleanNamespace,
-        Version: spec.version ?? null,
-        Title: spec.title || spec.name,
-        Description: spec.description,
-        Icon: options.Icon ?? 'fa-solid fa-cubes',
-        Kind: 'runtime-spec',
-        Language: language,
-        SupportedSurfaces: options.SupportedSurfaces ?? ['dashboard', 'home'],
-        DefaultSizeClass: options.DefaultSizeClass ?? 'md',
-        DefaultColSpan: options.DefaultColSpan ?? DEFAULT_RUNTIME_WIDGET_COL_SPAN,
-        DefaultRowSpan: options.DefaultRowSpan ?? DEFAULT_WIDGET_ROW_SPAN,
-        Properties: spec.properties ?? [],
-        Events: options.Events ?? spec.events ?? [],
-        SettingsSchema: options.SettingsSchema,
-        ApprovalStatus: options.ApprovalStatus,
-        ...(options.SelfHeaded !== undefined ? { SelfHeaded: options.SelfHeaded } : {}),
-        ...(options.ApplicationID !== undefined ? { ApplicationID: options.ApplicationID } : {}),
-        ...(options.ApplicationName !== undefined ? { ApplicationName: options.ApplicationName } : {}),
-        ...(options.ApplicationIcon !== undefined ? { ApplicationIcon: options.ApplicationIcon } : {}),
-        ...(options.ApplicationColor !== undefined ? { ApplicationColor: options.ApplicationColor } : {}),
-        ...(options.Category !== undefined ? { Category: options.Category } : {}),
-    };
+    return CoreBuildWidgetDiscoveryFromSpec(spec, options);
 }
 
-/**
- * Options for building {@link WidgetDiscoveryMetadata} for a compiled Angular widget class (P13).
- */
-export interface BuildCompiledWidgetDiscoveryOptions {
-    Name?: string;
-    Title: string;
-    Description?: string;
-    Icon?: string;
-    SupportedSurfaces?: readonly WidgetSurface[];
-    DefaultSizeClass?: WidgetSizeClass;
-    DefaultColSpan?: number;
-    DefaultRowSpan?: number;
-    Properties?: readonly ComponentProperty[];
-    Events?: readonly ComponentEvent[];
-    SettingsSchema?: WidgetSettingsSchema;
-    SelfHeaded?: boolean;
-    ApplicationID?: string | null;
-    ApplicationName?: string | null;
-    ApplicationIcon?: string | null;
-    ApplicationColor?: string | null;
-    Category?: string | null;
-}
-
-/**
- * Builds a {@link WidgetDiscoveryMetadata} descriptor for a compiled Angular widget registered
- * with `@RegisterClass(BaseDashboardPart, compiledWidgetClassName)` (P13).
- */
 export function BuildWidgetDiscoveryFromCompiledClass(
     compiledWidgetClassName: string,
     options: BuildCompiledWidgetDiscoveryOptions,
 ): WidgetDiscoveryMetadata {
-    return {
-        WidgetId: compiledWidgetClassName,
-        Name: options.Name ?? compiledWidgetClassName,
-        Title: options.Title,
-        Description: options.Description,
-        Icon: options.Icon ?? 'fa-solid fa-puzzle-piece',
-        Kind: 'compiled-angular',
-        CompiledWidgetClassName: compiledWidgetClassName,
-        SupportedSurfaces: options.SupportedSurfaces ?? ['dashboard'],
-        DefaultSizeClass: options.DefaultSizeClass ?? 'md',
-        DefaultColSpan: options.DefaultColSpan ?? DEFAULT_RUNTIME_WIDGET_COL_SPAN,
-        DefaultRowSpan: options.DefaultRowSpan ?? DEFAULT_WIDGET_ROW_SPAN,
-        Properties: options.Properties ?? [],
-        Events: options.Events ?? [],
-        SettingsSchema: options.SettingsSchema,
-        ...(options.SelfHeaded !== undefined ? { SelfHeaded: options.SelfHeaded } : {}),
-        ...(options.ApplicationID !== undefined ? { ApplicationID: options.ApplicationID } : {}),
-        ...(options.ApplicationName !== undefined ? { ApplicationName: options.ApplicationName } : {}),
-        ...(options.ApplicationIcon !== undefined ? { ApplicationIcon: options.ApplicationIcon } : {}),
-        ...(options.ApplicationColor !== undefined ? { ApplicationColor: options.ApplicationColor } : {}),
-        ...(options.Category !== undefined ? { Category: options.Category } : {}),
-    };
+    return CoreBuildWidgetDiscoveryFromCompiledClass(compiledWidgetClassName, options);
 }
 
-interface WidgetClassConstructorWithMetadata {
-    WidgetDiscoveryMetadata?: WidgetDiscoveryMetadata;
-}
-
-/**
- * Class constructor signature accepted by {@link DiscoverCompiledWidgets} (matches
- * concrete and abstract base classes such as `BaseDashboardPart`).
- */
-export type WidgetBaseClassConstructor = {
-    prototype: object;
-    name: string;
-};
-
-/**
- * Discovers compiled Angular widgets registered in `MJGlobal.Instance.ClassFactory` under the
- * provided base class (typically `BaseDashboardPart`) that expose `WidgetDiscoveryMetadata`
- * either on registration metadata (`@RegisterClassEx`) or as a static class property.
- */
 export function DiscoverCompiledWidgets(baseClass: WidgetBaseClassConstructor): WidgetDiscoveryMetadata[] {
-    const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(baseClass);
-    const seen = new Set<string>();
-    const results: WidgetDiscoveryMetadata[] = [];
-
-    for (const reg of registrations) {
-        const metaRecord = reg.Metadata as { widgetDiscovery?: WidgetDiscoveryMetadata } | undefined;
-        const ctorMeta = (reg.SubClass as WidgetClassConstructorWithMetadata | undefined)?.WidgetDiscoveryMetadata;
-        const candidate = metaRecord?.widgetDiscovery ?? ctorMeta;
-        if (!candidate || candidate.Kind !== 'compiled-angular') continue;
-        const key = candidate.CompiledWidgetClassName ?? reg.Key ?? candidate.WidgetId;
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        results.push({
-            ...candidate,
-            CompiledWidgetClassName: candidate.CompiledWidgetClassName ?? reg.Key ?? key,
-        });
-    }
-
-    return results;
+    return CoreDiscoverCompiledWidgets(baseClass);
 }
 
-/**
- * Projected row shape loaded by {@link DiscoverPluggableWidgets} via `RunView` (`ResultType: 'simple'`).
- */
+export function BuildWidgetPlacementUserStateScope(
+    placementId: string | null | undefined,
+    dashboardId?: string | null,
+): string | null {
+    return CoreBuildWidgetPlacementUserStateScope(placementId, dashboardId);
+}
+
+export function BuildWidgetPlacementStorageKey(
+    placementId: string | null | undefined,
+    dashboardId?: string | null,
+): string | null {
+    return CoreBuildWidgetPlacementStorageKey(placementId, dashboardId);
+}
+
+export function BuildCardGridOverridesStorageKey(dashboardId: string | null | undefined): string | null {
+    return CoreBuildCardGridOverridesStorageKey(dashboardId);
+}
+
+export function ResolveUserInfoStore(
+    provider?: IMetadataProvider | null,
+    overrideStore?: WidgetUserSettingsStore | null,
+): WidgetUserSettingsStore | null {
+    return CoreResolveUserInfoStore(provider, overrideStore);
+}
+
+export function LoadPlacementUserSettings(
+    placementId: string | null | undefined,
+    dashboardId?: string | null,
+    provider?: IMetadataProvider | null,
+    overrideStore?: WidgetUserSettingsStore | null,
+): Promise<JsonObject> {
+    return CoreLoadPlacementUserSettings(placementId, dashboardId, provider, overrideStore);
+}
+
+export function SavePlacementUserSettings(
+    placementId: string | null | undefined,
+    settings: JsonObject,
+    dashboardId?: string | null,
+    provider?: IMetadataProvider | null,
+    overrideStore?: WidgetUserSettingsStore | null,
+    options?: { immediate?: boolean },
+): Promise<boolean> {
+    return CoreSavePlacementUserSettings(placementId, settings, dashboardId, provider, overrideStore, options);
+}
+
+export function CleanupPlacementUserState(
+    placementId: string | null | undefined,
+    dashboardId?: string | null,
+    provider?: IMetadataProvider | null,
+    overrideStore?: WidgetUserSettingsStore | null,
+): Promise<boolean> {
+    return CoreCleanupPlacementUserState(placementId, dashboardId, provider, overrideStore);
+}
+
+export function CleanupPlacementsUserState(
+    placementIds: readonly string[],
+    dashboardId?: string | null,
+    provider?: IMetadataProvider | null,
+    overrideStore?: WidgetUserSettingsStore | null,
+): Promise<boolean> {
+    return CoreCleanupPlacementsUserState(placementIds, dashboardId, provider, overrideStore);
+}
+
 interface DiscoverableWidgetComponentRow {
     ID?: string;
     Name: string;
@@ -302,17 +176,9 @@ const DISCOVERABLE_WIDGET_COMPONENT_FIELDS: string[] = [
     'Specification',
 ];
 
-/**
- * Options for {@link DiscoverPluggableWidgets}.
- */
+/** Options for {@link DiscoverPluggableWidgets}. */
 export interface DiscoverPluggableWidgetsOptions {
-    /** Base class registered in `MJGlobal.Instance.ClassFactory` (defaults to {@link BaseDashboardPart}). */
     BaseClass?: WidgetBaseClassConstructor;
-    /**
-     * Optional explicit list of application IDs accessible to the current user.
-     * When omitted, user authorization is checked via `UserInfoEngine.Instance.UserHasApplicationAccess`
-     * when loaded. Global parts (`ApplicationID == null`) are always included.
-     */
     AccessibleApplicationIDs?: readonly string[] | null;
 }
 
@@ -329,14 +195,8 @@ interface RegistryDiscoveryResult {
 }
 
 /**
- * Discovers all pluggable dashboard parts available for `surface`, combining:
- * 1. Central `MJ: Components` registry rows (`Status = 'Published' AND ApprovalStatus = 'Approved' AND Type = 'Widget'`)
- *    for BOTH `ExecutionMode = 'Compiled'` (mapped via `DriverClass` so parts from unloaded lazy apps appear immediately)
- *    AND `ExecutionMode = 'Runtime'` (converted via {@link BuildWidgetDiscoveryFromSpec}), enriched with `ApplicationID`,
- *    `ApplicationName`, `ApplicationIcon`, `ApplicationColor`, and `Category`, and filtered by user app access.
- * 2. Local `ClassFactory` fallback via {@link DiscoverCompiledWidgets} for any compiled parts not yet registered in DB.
- *
- * DB rows take precedence over `ClassFactory` fallback on deduplication so app ownership, icons, and categories always win.
+ * Discovers all pluggable dashboard parts available for `surface`, combining DB `MJ: Components`
+ * registry rows and local Angular `ClassFactory` fallback registrations.
  */
 export async function DiscoverPluggableWidgets(
     provider?: IMetadataProvider | null,
@@ -365,7 +225,6 @@ export async function DiscoverPluggableWidgets(
         return !registryResult.BlockedCompiledClasses.has(key);
     });
 
-    // DB rows come first so ApplicationID/ApplicationName/Icon/Category always take precedence over bare ClassFactory fallback.
     return deduplicateAndSortWidgets([...registryResult.Widgets, ...compiledFallback]);
 }
 
@@ -377,9 +236,7 @@ async function loadPublishedApprovedRegistryParts(
 ): Promise<RegistryDiscoveryResult> {
     const empty: RegistryDiscoveryResult = { Widgets: [], BlockedCompiledClasses: new Set<string>() };
     const md = provider ?? Metadata.Provider;
-    if (!md) {
-        return empty;
-    }
+    if (!md) return empty;
 
     try {
         const rv = RunView.FromMetadataProvider(md);
@@ -392,9 +249,7 @@ async function loadPublishedApprovedRegistryParts(
             ResultType: 'simple',
         }, md.CurrentUser);
 
-        if (!result.Success || !Array.isArray(result.Results)) {
-            return empty;
-        }
+        if (!result.Success || !Array.isArray(result.Results)) return empty;
 
         const widgets: WidgetDiscoveryMetadata[] = [];
         const blockedCompiledClasses = new Set<string>();
@@ -404,9 +259,7 @@ async function loadPublishedApprovedRegistryParts(
             if (cleanAppId && !isApplicationAccessible(cleanAppId, md, explicitAccessibleAppIds)) {
                 if (row.ExecutionMode === 'Compiled') {
                     const blockedDriver = (row.DriverClass?.trim() || row.Name?.trim() || '').toLowerCase();
-                    if (blockedDriver) {
-                        blockedCompiledClasses.add(blockedDriver);
-                    }
+                    if (blockedDriver) blockedCompiledClasses.add(blockedDriver);
                 }
                 continue;
             }
@@ -431,17 +284,12 @@ function isApplicationAccessible(
     if (explicitAccessibleAppIds !== undefined && explicitAccessibleAppIds !== null) {
         return explicitAccessibleAppIds.some(id => UUIDsEqual(id, applicationId));
     }
-
     const appInfo = findApplicationInfo(applicationId, md);
-    if (appInfo && appInfo.Status && appInfo.Status !== 'Active') {
-        return false;
-    }
+    if (appInfo && appInfo.Status && appInfo.Status !== 'Active') return false;
 
     try {
         const engine = UserInfoEngine.Instance;
-        if (!engine || !engine.Loaded) {
-            return true;
-        }
+        if (!engine || !engine.Loaded) return true;
         if (typeof engine.IsPropertyPermissionConstrained === 'function'
             && engine.IsPropertyPermissionConstrained('_applicationRoles')) {
             if (!engine.IsPermissionConstrained && Array.isArray(engine.UserApplications) && engine.UserApplications.length > 0) {
@@ -457,15 +305,12 @@ function isApplicationAccessible(
     } catch {
         // Stripped test mocks or unloaded UserInfoEngine fall back to allowing active apps.
     }
-
     return true;
 }
 
 function findApplicationInfo(applicationId: string, md: IMetadataProvider): ApplicationInfo | null {
     const apps = md.Applications;
-    if (!Array.isArray(apps) || apps.length === 0) {
-        return null;
-    }
+    if (!Array.isArray(apps) || apps.length === 0) return null;
     return apps.find(app => UUIDsEqual(app.ID, applicationId)) ?? null;
 }
 
@@ -475,14 +320,8 @@ function resolveApplicationMetadata(
     md: IMetadataProvider,
 ): ResolvedApplicationMeta {
     if (!applicationId) {
-        return {
-            ApplicationID: null,
-            ApplicationName: null,
-            ApplicationIcon: null,
-            ApplicationColor: null,
-        };
+        return { ApplicationID: null, ApplicationName: null, ApplicationIcon: null, ApplicationColor: null };
     }
-
     const appInfo = findApplicationInfo(applicationId, md);
     return {
         ApplicationID: applicationId,
@@ -502,7 +341,6 @@ function convertComponentRowToDiscovery(
 
     const parsedJson = parseRawSpecJson(row.Specification);
     const executionMode: MJComponentEntity['ExecutionMode'] = row.ExecutionMode === 'Compiled' ? 'Compiled' : 'Runtime';
-
     if (executionMode === 'Compiled') {
         return convertCompiledComponentRow(row, parsedJson, appMeta, compiledByClass);
     }
@@ -585,9 +423,7 @@ function convertCompiledComponentRow(
 
 function parseRawSpecJson(rawSpec: string | null | undefined): JsonObject | null {
     const trimmed = rawSpec?.trim();
-    if (!trimmed) {
-        return null;
-    }
+    if (!trimmed) return null;
     try {
         const parsed: JsonObject | string | number | boolean | null = JSON.parse(trimmed);
         return IsJsonObject(parsed) ? parsed : null;
@@ -605,9 +441,7 @@ function parseSupportedSurfaces(
             .split(',')
             .map(s => s.trim().toLowerCase())
             .filter((s): s is WidgetSurface => IsWidgetSurface(s));
-        if (tokens.length > 0) {
-            return tokens;
-        }
+        if (tokens.length > 0) return tokens;
     }
 
     const specSurfaces = parsedSpec?.['supportedSurfaces'];
@@ -615,9 +449,7 @@ function parseSupportedSurfaces(
         const tokens = specSurfaces
             .map(s => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
             .filter((s): s is WidgetSurface => IsWidgetSurface(s));
-        if (tokens.length > 0) {
-            return tokens;
-        }
+        if (tokens.length > 0) return tokens;
     }
 
     return null;
@@ -627,9 +459,7 @@ function buildComponentSpecFromParsedJson(
     row: DiscoverableWidgetComponentRow,
     parsed: JsonObject | null,
 ): ComponentSpec | null {
-    if (!parsed) {
-        return null;
-    }
+    if (!parsed) return null;
     const name = readOptionalString(parsed, 'name') ?? row.Name.trim();
     if (!name) return null;
 
@@ -746,9 +576,7 @@ function deduplicateAndSortWidgets(widgets: readonly WidgetDiscoveryMetadata[]):
 
     for (const widget of widgets) {
         const key = `${widget.Kind}:${widget.WidgetId.trim().toLowerCase()}`;
-        if (!widget.WidgetId.trim() || seen.has(key)) {
-            continue;
-        }
+        if (!widget.WidgetId.trim() || seen.has(key)) continue;
         seen.add(key);
         deduped.push(widget);
     }
@@ -758,174 +586,4 @@ function deduplicateAndSortWidgets(widgets: readonly WidgetDiscoveryMetadata[]):
         || OrdinalCompare(a.WidgetId.toLowerCase(), b.WidgetId.toLowerCase()),
     );
     return deduped;
-}
-
-/**
- * Builds the deterministic, lowercased `UserStateScope` for a widget placement.
- * Returns `null` when `placementId` is blank so unnamed ephemeral placements skip persistence.
- */
-export function BuildWidgetPlacementUserStateScope(
-    placementId: string | null | undefined,
-    dashboardId?: string | null,
-): string | null {
-    const cleanPlacement = placementId?.trim().toLowerCase();
-    if (!cleanPlacement) return null;
-    const cleanDashboard = dashboardId?.trim().toLowerCase();
-    return cleanDashboard
-        ? `${WIDGET_PLACEMENT_SCOPE_PREFIX}/${cleanDashboard}/${cleanPlacement}`
-        : `${WIDGET_PLACEMENT_SCOPE_PREFIX}/${cleanPlacement}`;
-}
-
-/**
- * Builds the full `MJ: User Settings` key for a widget placement's `UserStateScope`.
- */
-export function BuildWidgetPlacementStorageKey(
-    placementId: string | null | undefined,
-    dashboardId?: string | null,
-): string | null {
-    const scope = BuildWidgetPlacementUserStateScope(placementId, dashboardId);
-    return scope ? `${WIDGET_USER_STATE_KEY_PREFIX}${scope}` : null;
-}
-
-/**
- * Builds the `MJ: User Settings` key for storing a user's Card Grid overrides for a dashboard.
- */
-export function BuildCardGridOverridesStorageKey(dashboardId: string | null | undefined): string | null {
-    const cleanId = dashboardId?.trim().toLowerCase();
-    return cleanId ? `${CARD_GRID_OVERRIDES_KEY_PREFIX}${cleanId}` : null;
-}
-
-/**
- * Resolves the `UserInfoEngine` store scoped to `provider` (or returns `null` when unavailable
- * in stripped test mocks).
- */
-export function ResolveUserInfoStore(
-    provider?: IMetadataProvider | null,
-    overrideStore?: WidgetUserSettingsStore | null,
-): WidgetUserSettingsStore | null {
-    if (overrideStore) return overrideStore;
-    if (provider && typeof UserInfoEngine?.GetProviderInstance === 'function') {
-        const instance = UserInfoEngine.GetProviderInstance<UserInfoEngine>(provider, UserInfoEngine) as UserInfoEngine | undefined;
-        if (instance && typeof instance.GetSetting === 'function') {
-            return instance;
-        }
-    }
-    const fallback = UserInfoEngine?.Instance as UserInfoEngine | undefined;
-    return fallback && typeof fallback.GetSetting === 'function' ? fallback : null;
-}
-
-/**
- * Loads per-placement widget `userSettings` via `UserInfoEngine` (never `localStorage`).
- * Returns `{}` when unset, unreadable, or invalid JSON.
- */
-export async function LoadPlacementUserSettings(
-    placementId: string | null | undefined,
-    dashboardId?: string | null,
-    provider?: IMetadataProvider | null,
-    overrideStore?: WidgetUserSettingsStore | null,
-): Promise<JsonObject> {
-    const key = BuildWidgetPlacementStorageKey(placementId, dashboardId);
-    if (!key) return {};
-
-    const store = ResolveUserInfoStore(provider, overrideStore);
-    if (!store) return {};
-    const user = provider?.CurrentUser;
-    if (user) {
-        await store.Config(false, user, provider ?? undefined);
-    }
-
-    const raw = store.GetSetting(key);
-    if (!raw) return {};
-
-    try {
-        const parsed: JsonObject | string | number | boolean | null = JSON.parse(raw);
-        return IsJsonObject(parsed) ? parsed : {};
-    } catch {
-        return {};
-    }
-}
-
-/**
- * Persists per-placement widget `userSettings` via `UserInfoEngine` (never `localStorage`),
- * enforcing `MAX_WIDGET_SETTINGS_PAYLOAD_BYTES` from `@memberjunction/interactive-component-types`.
- */
-export async function SavePlacementUserSettings(
-    placementId: string | null | undefined,
-    settings: JsonObject,
-    dashboardId?: string | null,
-    provider?: IMetadataProvider | null,
-    overrideStore?: WidgetUserSettingsStore | null,
-    options?: { immediate?: boolean },
-): Promise<boolean> {
-    const key = BuildWidgetPlacementStorageKey(placementId, dashboardId);
-    if (!key) return false;
-
-    const serialized = JSON.stringify(settings);
-    const byteLength = new TextEncoder().encode(serialized).byteLength;
-    if (byteLength > MAX_WIDGET_SETTINGS_PAYLOAD_BYTES) {
-        throw new Error(
-            `Widget userSettings payload (${byteLength} bytes) exceeds maximum allowed size of ${MAX_WIDGET_SETTINGS_PAYLOAD_BYTES} bytes.`,
-        );
-    }
-
-    const store = ResolveUserInfoStore(provider, overrideStore);
-    const user = provider?.CurrentUser;
-    if (!store || !user) return false;
-
-    await store.Config(false, user, provider ?? undefined);
-    if (options?.immediate) {
-        return store.SetSetting(key, serialized, user);
-    }
-    store.SetSettingDebounced(key, serialized, user);
-    return true;
-}
-
-/**
- * Deletes persisted per-placement user settings from `UserInfoEngine` when a placement is removed
- * or reset to default.
- */
-export async function CleanupPlacementUserState(
-    placementId: string | null | undefined,
-    dashboardId?: string | null,
-    provider?: IMetadataProvider | null,
-    overrideStore?: WidgetUserSettingsStore | null,
-): Promise<boolean> {
-    const key = BuildWidgetPlacementStorageKey(placementId, dashboardId);
-    if (!key) return true;
-
-    const store = ResolveUserInfoStore(provider, overrideStore);
-    if (!store) return true;
-    const user = provider?.CurrentUser;
-    if (user) {
-        await store.Config(false, user, provider ?? undefined);
-    }
-    await store.FlushPendingSettings();
-    return store.DeleteSetting(key);
-}
-
-/**
- * Deletes persisted per-placement user settings for multiple placements (e.g. during `ResetToDefault`).
- */
-export async function CleanupPlacementsUserState(
-    placementIds: readonly string[],
-    dashboardId?: string | null,
-    provider?: IMetadataProvider | null,
-    overrideStore?: WidgetUserSettingsStore | null,
-): Promise<boolean> {
-    if (placementIds.length === 0) return true;
-    const store = ResolveUserInfoStore(provider, overrideStore);
-    if (!store) return true;
-    const user = provider?.CurrentUser;
-    if (user) {
-        await store.Config(false, user, provider ?? undefined);
-    }
-    await store.FlushPendingSettings();
-
-    const keys = placementIds
-        .map(id => BuildWidgetPlacementStorageKey(id, dashboardId))
-        .filter((k): k is string => k !== null);
-    if (keys.length === 0) return true;
-
-    const results = await Promise.all(keys.map(k => store.DeleteSetting(k)));
-    return results.every(Boolean);
 }
