@@ -584,6 +584,36 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel, pluggable Challen
         expect(sentSms).toHaveLength(5);
     });
 
+    it('Major #3b: ignores caller-supplied DestinationHash so rotating hashes cannot bypass the default SMS bucket', async () => {
+        for (let i = 1; i <= 5; i += 1) {
+            const smuggled = {
+                ScopeKey: `tenantA:rotating:${i}`,
+                Channel: 'sms' as const,
+                Destination: '+15557776666',
+                Name: 'Pat',
+                DestinationHash: `caller-spoofed-hash-${i}`,
+                QuotaBuckets: [],
+            } as RequestChallengeVerificationInput;
+            const res = await workflow.RequestChallengeVerification(smuggled, makeCaller());
+            expect(res.Success).toBe(true);
+        }
+        // All 5 sends must share ONE server-computed bucket key, so a 6th with yet another spoofed hash is rate-limited
+        const sixthSmuggled = {
+            ScopeKey: 'tenantA:rotating:6',
+            Channel: 'sms' as const,
+            Destination: '+15557776666',
+            Name: 'Pat',
+            DestinationHash: 'caller-spoofed-hash-6',
+            QuotaBuckets: [],
+        } as RequestChallengeVerificationInput;
+        const sixth = await workflow.RequestChallengeVerification(sixthSmuggled, makeCaller());
+        expect(sixth.Success).toBe(false);
+        expect(sixth.ErrorCode).toBe('rate_limited');
+        const destBuckets = [...store.QuotaHistory.keys()].filter((k) => k.startsWith('sms-dest:'));
+        expect(destBuckets).toHaveLength(1);
+        expect(destBuckets[0]).not.toContain('caller-spoofed-hash');
+    });
+
     it('Major #4: catches store throws cleanly (returns persist_failed and never rolls back after send)', async () => {
         // ReserveChallenge throws
         const reserveSpy = store.ReserveChallenge.bind(store);

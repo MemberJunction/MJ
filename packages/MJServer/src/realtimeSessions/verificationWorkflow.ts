@@ -292,8 +292,6 @@ export interface RequestChallengeVerificationInput {
     Destination: string;
     /** Display name associated with the person being verified. */
     Name: string;
-    /** Optional SHA-256 hash of the destination supplied by the caller for indexed store lookups. */
-    DestinationHash?: string;
     /**
      * Optional live `AIAgentSession.ID` to bind at request time. The workflow authorizes access as
      * the **requesting** principal (`caller`), never as a system user. Only a session bound here
@@ -623,7 +621,9 @@ export class RealtimeSessionVerificationWorkflow {
             storedEmail = parsedEmail.Email;
         }
 
-        const destinationHash = input.DestinationHash ?? HashVerificationToken(normalizedDestination);
+        // Always compute the destination hash server-side from the normalised destination so a caller
+        // cannot bypass the built-in anti-pumping bucket by supplying rotating hashes.
+        const destinationHash = HashVerificationToken(normalizedDestination);
         const effectiveQuotaBuckets: ReadonlyArray<VerificationQuotaBucket> =
             input.Channel === 'sms' && callerBuckets.length === 0
                 ? [
