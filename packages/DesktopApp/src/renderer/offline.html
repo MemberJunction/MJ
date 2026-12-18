@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MemberJunction Desktop — Offline</title>
+  <link rel="stylesheet" href="app://mj-libs/ui/tokens.css" />
+  <link rel="stylesheet" href="app://mj-libs/ui/primitives.css" />
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--mj-bg-canvas);
+      color: var(--mj-text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .offline-titlebar {
+      height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px 0 82px;
+      border-bottom: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface);
+      -webkit-app-region: drag;
+      user-select: none;
+    }
+    .offline-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+    }
+    .offline-titlebar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      -webkit-app-region: no-drag;
+    }
+    .offline-container {
+      height: calc(100% - 42px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .offline-card {
+      width: 100%;
+      max-width: 480px;
+      padding: 28px;
+      border-radius: 14px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .offline-badge {
+      align-self: flex-start;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-secondary);
+    }
+    .offline-heading {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+    }
+    .offline-copy {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--mj-text-secondary);
+    }
+    .offline-status {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: var(--mj-bg-surface-sunken);
+      border: 1px solid var(--mj-border-subtle);
+      color: var(--mj-text-secondary);
+      word-break: break-word;
+    }
+    .offline-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+    }
+    .offline-btn {
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
+    }
+    .offline-btn-primary {
+      background: var(--mj-brand-primary);
+      border-color: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
+    }
+  </style>
+</head>
+<body>
+  <header class="offline-titlebar">
+    <span class="offline-title">MemberJunction Desktop</span>
+    <div class="offline-titlebar-actions">
+      <button id="offline-theme-btn" type="button" class="offline-btn" data-testid="offline-theme-toggle">Theme</button>
+    </div>
+  </header>
+  <main class="offline-container">
+    <section class="offline-card" role="status" aria-live="polite" data-testid="offline-shell-card">
+      <span class="offline-badge">Offline Mode</span>
+      <h1 class="offline-heading">Cannot reach your MemberJunction server</h1>
+      <p class="offline-copy">
+        Your network connection or configured MJAPI endpoint is currently unreachable.
+        Your local encrypted session remains protected in the OS keychain while offline.
+      </p>
+      <div id="offline-diagnostics" class="offline-status" data-testid="offline-diagnostics">
+        Checking network status...
+      </div>
+      <div class="offline-actions">
+        <button id="offline-retry-btn" type="button" class="offline-btn offline-btn-primary" data-testid="offline-retry-btn">
+          Retry Connection
+        </button>
+        <button id="offline-shell-btn" type="button" class="offline-btn" data-testid="offline-open-shell-btn">
+          Open Server Picker
+        </button>
+      </div>
+    </section>
+  </main>
+  <script src="./offline.js"></script>
+</body>
+</html>

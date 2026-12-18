@@ -209,7 +209,7 @@ Route map (file path → route):
 | `app/explorer/dashboard/[id].tsx` | `/explorer/dashboard/:id` |
 | `app/devchat.tsx`, `app/markdown-preview.tsx` | dev harness only |
 
-`typedRoutes` is enabled (`app.json`), and the URL scheme is `mjmobile://`.
+`typedRoutes` is enabled (`app.json`), and the URL scheme is `memberjunction://`.
 See [`SCREENS.md`](SCREENS.md) for the per-screen breakdown.
 
 ---

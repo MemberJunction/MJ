@@ -74,6 +74,7 @@ describe('WidgetHostProps, Bridge Normalization & ops.Execute Allowlist (AC-MOB-
             placementId: 'home-kpi-1',
             surfaceKind: 'home',
             settings: { refreshSec: 30 },
+            componentProps: { region: 'West' },
             onRecordOpenRequested: (req) => {
                 openedRecords.push(req);
             },
@@ -90,6 +91,7 @@ describe('WidgetHostProps, Bridge Normalization & ops.Execute Allowlist (AC-MOB-
             SavedUserSettings: {},
             OnSaveUserSettings: () => {},
             OnNotify: () => {},
+            ComponentProps: nativeProps.componentProps,
             sizeClass: 'wide',
             placementId: 'dash-chart-2',
             surfaceKind: 'dashboard',
@@ -99,6 +101,7 @@ describe('WidgetHostProps, Bridge Normalization & ops.Execute Allowlist (AC-MOB-
         };
 
         expect(domProps.placementId).toBe('dash-chart-2');
+        expect(domProps.ComponentProps).toEqual({ region: 'West' });
         expect(nativeProps.surfaceKind).toBe('home');
 
         const resolved = ResolveMobileWidgetHostProps(

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="acme-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F2A44" />
+      <stop offset="100%" stop-color="#1D4D73" />
+    </linearGradient>
+    <linearGradient id="acme-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F28A57" />
+      <stop offset="100%" stop-color="#E86F3A" />
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" ry="200" fill="url(#acme-bg)" />
+  <polygon points="512,216 768,728 656,728 512,436 368,728 256,728" fill="#FFFFFF" />
+  <circle cx="512" cy="648" r="76" fill="url(#acme-accent)" />
+</svg>

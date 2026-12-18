@@ -1,5 +1,11 @@
 # @memberjunction/ui-primitives-core
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 77c7987: Share Explorer's client tool dispatcher across chat and realtime. Standard widgets expose scoped navigation and inspection through ComponentUI. Realtime screen and camera indicators follow frame delivery, and shared input requires a live, verified grant. Fix realtime test loading in the xAI and ElevenLabs packages.
+
 ## 6.3.0-edge.5
 
 ### Minor Changes

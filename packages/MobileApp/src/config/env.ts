@@ -1,79 +1,221 @@
 import { Platform } from 'react-native';
+
 /**
  * Mobile app environment configuration.
  *
- * Mirrors MJ Explorer's environment.ts so the mobile app authenticates
- * against the same Auth0 tenant (and same MJAPI endpoint).
+ * All endpoint and identity provider settings are read from Expo public
+ * environment variables (`EXPO_PUBLIC_*`) so zero tenant IDs, client IDs,
+ * or personal endpoints are hardcoded in committed source. Copy `.env.example`
+ * to `.env` in `packages/MobileApp/` for local development.
  *
- * One-time Auth0 setup (already configured for the BlueCypress dev tenant):
+ * Auth0 native app setup (when using Auth0):
  *   - Application Type: Native
- *   - Allowed Callback URLs: `mjmobile://auth`
- *   - Allowed Logout URLs:   `mjmobile://auth`
+ *   - Allowed Callback URLs: `memberjunction://auth`
+ *   - Allowed Logout URLs:   `memberjunction://auth`
  *   - Refresh Token Rotation: enabled
- *   - Token Settings → Refresh Token Behavior: Rotating
+ *   - Token Settings -> Refresh Token Behavior: Rotating
+ *
+ * Microsoft Entra ID / MSAL setup (when using Microsoft):
+ *   - Platform: Mobile and desktop applications
+ *   - Redirect URI: `memberjunction://auth`
+ *   - Advanced settings: enable "Allow public client flows"
  */
+
+/** Standard default MJAPI GraphQL port when no explicit endpoint is provided. */
+export const DEFAULT_MJ_API_PORT = '4000';
+
+/** Default OAuth scopes requested for Auth0 login. */
+export const DEFAULT_AUTH0_SCOPES: readonly string[] = ['openid', 'profile', 'email', 'offline_access'];
+
+/** Default OAuth scopes requested for Microsoft Entra ID (MSAL) login. */
+export const DEFAULT_MSAL_SCOPES: readonly string[] = ['openid', 'profile', 'User.Read', 'offline_access'];
+
+/** Environment variable bag shape accepted by {@link ResolveMobileEnv}. */
+export type MobileEnvInput = Readonly<Record<string, string | undefined>>;
+
+/** Resolved runtime configuration for the mobile app. */
+export interface MobileEnvConfig {
+    /** MJAPI GraphQL HTTP endpoint (e.g. `http://localhost:4000/graphql`). */
+    readonly graphqlUrl: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** MJAPI GraphQL WebSocket endpoint (e.g. `ws://localhost:4000/graphql`). */
+    readonly graphqlWsUrl: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Explicit `EXPO_PUBLIC_MJ_GRAPHQL_URL` override when set (empty when falling back to local dev defaults). */
+    readonly ExplicitGraphqlUrl: string;
+    /** Explicit `EXPO_PUBLIC_MJ_GRAPHQL_WS_URL` override when set (empty when derived from HTTP URL). */
+    readonly ExplicitGraphqlWsUrl: string;
+    /** Auth0 tenant domain (empty when Auth0 is not configured). */
+    readonly auth0Domain: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Auth0 native application client ID (empty when Auth0 is not configured). */
+    readonly auth0ClientId: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Auth0 OAuth scopes. */
+    readonly auth0Scopes: readonly string[]; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Microsoft Entra ID tenant ID (empty when MSAL is not configured). */
+    readonly msalTenantId: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Microsoft Entra ID application client ID (empty when MSAL is not configured). */
+    readonly msalClientId: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Derived Microsoft Entra ID authority URL (empty when `msalTenantId` is unset). */
+    readonly msalAuthority: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** MSAL OAuth scopes. */
+    readonly msalScopes: readonly string[]; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Optional dev-only JWT sourced from `EXPO_PUBLIC_MJ_DEV_JWT` (empty in production). */
+    readonly devAuthToken: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Optional dev-only Auth0 refresh token sourced from `EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN`. */
+    readonly devAuth0RefreshToken: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Optional dev-only Auth0 access token sourced from `EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN`. */
+    readonly devAuth0AccessToken: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Optional dev-only Auth0 expiry epoch-ms sourced from `EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS`. */
+    readonly devAuth0ExpiresAtMs: number; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+}
+
+function readTrimmed(env: MobileEnvInput, key: string): string {
+    const raw = env[key];
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function parseScopes(raw: string, fallback: readonly string[]): readonly string[] {
+    if (!raw) return fallback;
+    const parsed = raw
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+    return parsed.length > 0 ? parsed : fallback;
+}
+
+/** Derives the matching `ws://` / `wss://` GraphQL subscription URL from an `http://` / `https://` endpoint. */
+export function DeriveMobileWsUrl(httpUrl: string): string {
+    return deriveWsUrl(httpUrl);
+}
+
+function deriveWsUrl(httpUrl: string): string {
+    if (/^https:\/\//i.test(httpUrl)) {
+        return httpUrl.replace(/^https:\/\//i, 'wss://');
+    }
+    if (/^http:\/\//i.test(httpUrl)) {
+        return httpUrl.replace(/^http:\/\//i, 'ws://');
+    }
+    return httpUrl;
+}
+
+function parseOptionalEpochMs(raw: string): number {
+    if (!raw) return 0;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 /**
- * Host that reaches the developer's machine from the running app.
+ * Resolves the default host that reaches a developer's local machine from the running app.
  *
- * The iOS Simulator shares the host's network stack, so `localhost` is the machine. An Android
- * emulator does not — `localhost` there is the emulator itself, and the special address `10.0.2.2`
- * is how it reaches the host. Without this the app builds and launches on Android and then fails
- * every request with an opaque `GraphQL Error (Code: unknown)`, which reads like a server problem
- * rather than a networking one.
- *
- * Overridable with `EXPO_PUBLIC_MJ_API_HOST` for a device on the same LAN, where neither default
- * applies and the machine's IP is needed.
+ * iOS Simulator shares the host network stack (`localhost`); Android emulators use `10.0.2.2`
+ * to reach the host loopback interface.
  */
-const LocalApiHost: string =
-  process.env.EXPO_PUBLIC_MJ_API_HOST ?? (Platform.OS === 'android' ? '10.0.2.2' : 'localhost');
+function defaultLocalApiHost(platformOs: string): string {
+    return platformOs === 'android' ? '10.0.2.2' : 'localhost';
+}
 
-export const Env = {
-  /** MJAPI GraphQL endpoint. */
-  graphqlUrl: `http://${LocalApiHost}:4001/graphql`,
+/**
+ * Resolves {@link MobileEnvConfig} from an environment variable record and platform OS.
+ *
+ * Pure helper so configuration precedence and missing-auth diagnostics can be verified
+ * deterministically in unit tests without mutating `process.env`.
+ */
+export function ResolveMobileEnv(
+    env: MobileEnvInput = typeof process !== 'undefined' && process.env ? process.env : {},
+    platformOs: string = Platform?.OS ?? 'ios',
+): MobileEnvConfig {
+    const localHost = readTrimmed(env, 'EXPO_PUBLIC_MJ_API_HOST') || defaultLocalApiHost(platformOs);
+    const localPort = readTrimmed(env, 'EXPO_PUBLIC_MJ_API_PORT') || DEFAULT_MJ_API_PORT;
+    const explicitGraphqlUrl = readTrimmed(env, 'EXPO_PUBLIC_MJ_GRAPHQL_URL');
+    const graphqlUrl = explicitGraphqlUrl || `http://${localHost}:${localPort}/graphql`;
+    const explicitWsUrl = readTrimmed(env, 'EXPO_PUBLIC_MJ_GRAPHQL_WS_URL');
+    const graphqlWsUrl = explicitWsUrl || deriveWsUrl(graphqlUrl);
 
-  /** WebSocket subscription endpoint. */
-  graphqlWsUrl: `ws://${LocalApiHost}:4001/graphql`,
+    const auth0Domain = readTrimmed(env, 'EXPO_PUBLIC_AUTH0_DOMAIN').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const auth0ClientId = readTrimmed(env, 'EXPO_PUBLIC_AUTH0_CLIENT_ID');
+    const auth0Scopes = parseScopes(readTrimmed(env, 'EXPO_PUBLIC_AUTH0_SCOPES'), DEFAULT_AUTH0_SCOPES);
 
-  // ---------------------------------------------------------------------
-  // Auth0 (primary mobile auth path)
-  // ---------------------------------------------------------------------
-  auth0Domain: 'bluecypress-dev.us.auth0.com',
-  auth0ClientId: 'uRNpH3B0sFKVc2yrfBGBalfiUphUK5JI',
-  auth0Scopes: ['openid', 'profile', 'email', 'offline_access'] as const,
+    const msalTenantId = readTrimmed(env, 'EXPO_PUBLIC_MSAL_TENANT_ID');
+    const msalClientId = readTrimmed(env, 'EXPO_PUBLIC_MSAL_CLIENT_ID');
+    const msalAuthority = msalTenantId ? `https://login.microsoftonline.com/${msalTenantId}` : '';
+    const msalScopes = parseScopes(readTrimmed(env, 'EXPO_PUBLIC_MSAL_SCOPES'), DEFAULT_MSAL_SCOPES);
 
-  // ---------------------------------------------------------------------
-  // MSAL (Azure AD) — preserved for future enablement; not on the boot path
-  // until the mobile redirect URI is registered in Azure AD.
-  // ---------------------------------------------------------------------
-  msalTenantId: 'ff10ade7-5d03-40a9-be28-cb7ab99670b1',
-  msalClientId: '7e6e6ecf-66ff-4733-9c60-1e6def949897',
-  get msalAuthority(): string {
-    return `https://login.microsoftonline.com/${this.msalTenantId}`;
-  },
-  msalScopes: ['openid', 'profile', 'User.Read', 'offline_access'] as const,
+    return {
+        graphqlUrl,
+        graphqlWsUrl,
+        ExplicitGraphqlUrl: explicitGraphqlUrl,
+        ExplicitGraphqlWsUrl: explicitWsUrl,
+        auth0Domain,
+        auth0ClientId,
+        auth0Scopes,
+        msalTenantId,
+        msalClientId,
+        msalAuthority,
+        msalScopes,
+        devAuthToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_JWT'),
+        devAuth0RefreshToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN'),
+        devAuth0AccessToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN'),
+        devAuth0ExpiresAtMs: parseOptionalEpochMs(readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS')),
+    };
+}
 
-  /**
-   * Optional dev JWT fallback for ad-hoc API testing and automated QA.
-   *
-   * Sourced from `EXPO_PUBLIC_MJ_DEV_JWT`, which Expo inlines at bundle time. Supplying it
-   * through the environment rather than pasting it here is deliberate: a token in source is one
-   * `git add -A` away from being published, and the previous instruction — "paste a token only in
-   * your local working copy" — depended entirely on the developer remembering to take it out.
-   *
-   * Unset in CI and production, where the value is simply an empty string and the normal OAuth
-   * flow runs.
-   */
-  devAuthToken: process.env.EXPO_PUBLIC_MJ_DEV_JWT ?? '',
+/** Returns `true` when both Auth0 domain and client ID are configured via `EXPO_PUBLIC_*`. */
+export function IsAuth0Configured(config: MobileEnvConfig = Env): boolean {
+    return config.auth0Domain.length > 0 && config.auth0ClientId.length > 0;
+}
 
-  /**
-   * Optional companions to `devAuthToken` for auto-refresh (dev-only). When both an
-   * id_token AND a refresh_token are provided, the app seeds expo-secure-store with
-   * the full bundle at boot and the standard Auth0 refresh path (auth0.ts →
-   * refreshAsync → PersistAuth0Tokens) takes over — same code the production OAuth
-   * login uses, so the token auto-renews like the Angular Auth0 SDK does. Leave
-   * empty in committed code.
-   */
-  devAuth0RefreshToken: '',
-  devAuth0AccessToken: '',
-  devAuth0ExpiresAtMs: 0,
-} as const;
+/** Returns `true` when both MSAL tenant ID and client ID are configured via `EXPO_PUBLIC_*`. */
+export function IsMsalConfigured(config: MobileEnvConfig = Env): boolean {
+    return config.msalTenantId.length > 0 && config.msalClientId.length > 0;
+}
+
+/**
+ * Asserts that Auth0 environment variables are configured, throwing a clear, actionable
+ * runtime error naming the required `EXPO_PUBLIC_*` keys when missing.
+ */
+export function AssertAuth0Configured(config: MobileEnvConfig = Env): void {
+    const missing: string[] = [];
+    if (!config.auth0Domain) missing.push('EXPO_PUBLIC_AUTH0_DOMAIN');
+    if (!config.auth0ClientId) missing.push('EXPO_PUBLIC_AUTH0_CLIENT_ID');
+    if (missing.length > 0) {
+        throw new Error(
+            `Auth0 sign-in is not configured. Set ${missing.join(' and ')} in packages/MobileApp/.env (see .env.example).`,
+        );
+    }
+}
+
+/**
+ * Asserts that Microsoft Entra ID (MSAL) environment variables are configured, throwing a
+ * clear, actionable runtime error naming the required `EXPO_PUBLIC_*` keys when missing.
+ */
+export function AssertMsalConfigured(config: MobileEnvConfig = Env): void {
+    const missing: string[] = [];
+    if (!config.msalTenantId) missing.push('EXPO_PUBLIC_MSAL_TENANT_ID');
+    if (!config.msalClientId) missing.push('EXPO_PUBLIC_MSAL_CLIENT_ID');
+    if (missing.length > 0) {
+        throw new Error(
+            `Microsoft sign-in is not configured. Set ${missing.join(' and ')} in packages/MobileApp/.env (see .env.example).`,
+        );
+    }
+}
+
+/**
+ * Active runtime environment configuration for the mobile app.
+ *
+ * Expo inlines `process.env.EXPO_PUBLIC_*` static accesses at bundle time, so reading them
+ * explicitly here guarantees Metro/Expo replaces each key in production bundles.
+ */
+export const Env: MobileEnvConfig = ResolveMobileEnv({
+    EXPO_PUBLIC_MJ_API_HOST: process.env.EXPO_PUBLIC_MJ_API_HOST,
+    EXPO_PUBLIC_MJ_API_PORT: process.env.EXPO_PUBLIC_MJ_API_PORT,
+    EXPO_PUBLIC_MJ_GRAPHQL_URL: process.env.EXPO_PUBLIC_MJ_GRAPHQL_URL,
+    EXPO_PUBLIC_MJ_GRAPHQL_WS_URL: process.env.EXPO_PUBLIC_MJ_GRAPHQL_WS_URL,
+    EXPO_PUBLIC_AUTH0_DOMAIN: process.env.EXPO_PUBLIC_AUTH0_DOMAIN,
+    EXPO_PUBLIC_AUTH0_CLIENT_ID: process.env.EXPO_PUBLIC_AUTH0_CLIENT_ID,
+    EXPO_PUBLIC_AUTH0_SCOPES: process.env.EXPO_PUBLIC_AUTH0_SCOPES,
+    EXPO_PUBLIC_MSAL_TENANT_ID: process.env.EXPO_PUBLIC_MSAL_TENANT_ID,
+    EXPO_PUBLIC_MSAL_CLIENT_ID: process.env.EXPO_PUBLIC_MSAL_CLIENT_ID,
+    EXPO_PUBLIC_MSAL_SCOPES: process.env.EXPO_PUBLIC_MSAL_SCOPES,
+    EXPO_PUBLIC_MJ_DEV_JWT: process.env.EXPO_PUBLIC_MJ_DEV_JWT,
+    EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN,
+    EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN,
+    EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS,
+});

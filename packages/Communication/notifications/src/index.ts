@@ -40,6 +40,9 @@ export {
     MessagingNotification,
     ChannelNotificationTarget,
     NotificationMessagingSender,
+    DesktopOSNotification,
+    NotificationDesktopOSDispatcher,
+    PushDispatchResult,
 } from './types';
 export {
     RegisterResourceSharedNotificationHandler,

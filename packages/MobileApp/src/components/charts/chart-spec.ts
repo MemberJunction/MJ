@@ -6,7 +6,7 @@
  * into the data layer. It normalizes the several loosely-shaped JSON payloads
  * agents emit for charts into a single `ChartSpec`.
  */
-import { Colors } from '@/theme/tokens';
+import { Colors, type MobileColorPalette } from '@/theme/tokens';
 
 /** Supported chart renderers. */
 export type ChartKind = 'bar' | 'line' | 'pie';
@@ -21,29 +21,35 @@ export type ChartSpec = {
     Data: ChartDatum[];
 };
 
+/** Build a categorical chart palette from a resolved {@link MobileColorPalette}. */
+export function BuildChartPalette(palette: MobileColorPalette): readonly string[] {
+    return [
+        palette.brand,
+        palette.agentResearch,
+        palette.agentAnalyst,
+        palette.agentForecaster,
+        palette.agentEmailDrafter,
+        palette.positive,
+        palette.warn,
+        palette.agentFallback,
+    ];
+}
+
 /**
  * Categorical color palette for multi-series/multi-slice charts, drawn from the
  * agent identity + status design tokens for on-brand, distinct hues.
  */
-export const ChartPalette: readonly string[] = [
-    Colors.brand,
-    Colors.agentResearch,
-    Colors.agentAnalyst,
-    Colors.agentForecaster,
-    Colors.agentEmailDrafter,
-    Colors.positive,
-    Colors.warn,
-    Colors.agentFallback,
-] as const;
+export const ChartPalette: readonly string[] = BuildChartPalette(Colors);
 
 /** Pick a palette color for the `index`-th series/slice (wraps around). */
-export function ChartColorAt(index: number): string {
-    return ChartPalette[index % ChartPalette.length];
+export function ChartColorAt(index: number, palette?: MobileColorPalette): string {
+    const active = palette ? BuildChartPalette(palette) : ChartPalette;
+    return active[index % active.length];
 }
 
 /** @deprecated Use {@link ChartColorAt}. */
-export function chartColorAt(index: number): string {
-    return ChartColorAt(index);
+export function chartColorAt(index: number, palette?: MobileColorPalette): string {
+    return ChartColorAt(index, palette);
 }
 
 /** Type guard for a plain (non-array, non-null) object. */
