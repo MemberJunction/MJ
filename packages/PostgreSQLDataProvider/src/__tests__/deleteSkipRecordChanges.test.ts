@@ -54,3 +54,22 @@ describe('GenerateDeleteSQL — SkipRecordChanges', () => {
         expect(r.fullSQL.toLowerCase()).not.toContain('delete_result');
     });
 });
+
+describe('GenerateDeleteSQL — Record Change snapshot', () => {
+    it('without a captured snapshot, the delete Record Change uses the old values', () => {
+        const host = makeHost() as Host & Record<string, unknown>;
+        let snapshotValues: unknown = null;
+        host.BuildRecordChangePayload = (_n: unknown, oldData: unknown) => {
+            snapshotValues = oldData;
+            return { entityID: 'e-1', recordID: 'ID|42', userID: 'u-1', source: null, fullRecordJSON: '{}', restoredFromID: null, restoreReason: null };
+        };
+        const withOldValues = {
+            ...(entity as unknown as Record<string, unknown>),
+            GetAll: (oldValues?: boolean) => (oldValues ? { ID: 42, Name: 'old' } : { ID: 42, Name: 'edited' }),
+        } as unknown as BaseEntity;
+
+        host.GenerateDeleteSQL(withOldValues, user);
+
+        expect(snapshotValues).toEqual({ ID: 42, Name: 'old' });
+    });
+});

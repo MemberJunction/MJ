@@ -56,6 +56,7 @@ vi.mock('../isolatedProvider.js', () => ({
 }));
 
 import type { UserInfo } from '@memberjunction/core';
+import { CommunicationEngine } from '@memberjunction/communication-engine';
 import type { MagicLinkConfig } from '../config.js';
 import { DecideAppAccessGrant, MagicLinkService } from '../auth/magicLink/MagicLinkService.js';
 
@@ -130,7 +131,6 @@ describe('open applications at redemption (#3537)', () => {
 describe('MagicLinkService invite email', () => {
     it('marks the invite email as containing secrets, so its link is not logged', async () => {
         const service = new MagicLinkService('https://api.example.com', makeConfig());
-        const { CommunicationEngine } = await import('@memberjunction/communication-engine');
         const send = vi.mocked(CommunicationEngine.Instance.SendSingleMessage);
         send.mockClear();
 
