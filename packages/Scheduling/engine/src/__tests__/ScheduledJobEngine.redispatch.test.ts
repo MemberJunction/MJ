@@ -376,7 +376,8 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     const singletons: Record<string, unknown> = {};
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
@@ -390,7 +391,9 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         BaseSingleton,
         ToEpochMs,
         UUIDSet,
-        MJGlobal: { Instance: { ClassFactory: { CreateInstance: () => sim.plugin } } },
+        UUIDMap,
+        RequiresSubclass,
+        MJGlobal: { Instance: { ClassFactory: FakeClassFactory(() => sim.plugin) } },
         RegisterClass: () => (target: unknown) => target,
         UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
     };

@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const executeScheduledJob = vi.fn();
 const engineConfig = vi.fn();
+const missingDriverReason = vi.fn();
 
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (_target: Function) => {},
@@ -23,7 +24,7 @@ vi.mock('@memberjunction/actions', () => ({
 vi.mock('@memberjunction/scheduling-engine', () => ({
     SchedulingEngine: {
         get Instance() {
-            return { Config: engineConfig, ExecuteScheduledJob: executeScheduledJob };
+            return { Config: engineConfig, ExecuteScheduledJob: executeScheduledJob, MissingDriverReason: missingDriverReason };
         },
     },
 }));
@@ -73,6 +74,7 @@ const outputs = (p: RunActionParams) =>
 beforeEach(() => {
     vi.clearAllMocks();
     engineConfig.mockResolvedValue(undefined);
+    missingDriverReason.mockReturnValue(null);
     executeScheduledJob.mockResolvedValue(completedRun);
 });
 
@@ -144,6 +146,16 @@ describe('failures a caller can act on are named', () => {
     it('refuses a job that is not Active, without touching the engine', async () => {
         const result = await new TestableAction({ ...activeJob, Status: 'Paused' }).Run(params());
         expect(result.ResultCode).toBe('VALIDATION_ERROR');
+        expect(executeScheduledJob).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('refuses a job whose driver this server does not have (Wait=%s), naming the driver', async (wait) => {
+        // #7922. With Wait=false the engine's refusal would only be logged, and the caller told 'STARTED'.
+        missingDriverReason.mockReturnValue("Driver 'ElectionSchedulerJob' is not registered on this server.");
+        const result = await new TestableAction(activeJob).Run(params([{ Name: 'Wait', Value: wait, Type: 'Input' }]));
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('VALIDATION_ERROR');
+        expect(result.Message).toContain('ElectionSchedulerJob');
         expect(executeScheduledJob).not.toHaveBeenCalled();
     });
 

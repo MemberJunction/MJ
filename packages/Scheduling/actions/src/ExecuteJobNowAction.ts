@@ -76,6 +76,17 @@ export class ExecuteScheduledJobNowAction extends BaseJobAction {
             const engine = SchedulingEngine.Instance;
             await engine.Config(false, params.ContextUser, params.Provider);
 
+            // Before the Wait branch: a background start only logs the engine's refusal, so the caller would
+            // be told the job had started when nothing ran (#7922).
+            const missingDriver = engine.MissingDriverReason(job);
+            if (missingDriver) {
+                return {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: `Cannot execute job '${job.Name}' on this server. ${missingDriver}`
+                };
+            }
+
             const wait = this.getBooleanParam(params, 'Wait', true);
             if (!wait) {
                 return this.startWithoutWaiting(engine, jobId, job.Name, params);

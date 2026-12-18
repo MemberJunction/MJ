@@ -167,7 +167,8 @@ const singletonStore: Record<string, unknown> = {};
 let createInstanceImpl: (base: unknown, driverClass: string) => unknown = () => undefined;
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -183,14 +184,11 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs, UUIDSet,
+        ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass,
         MJGlobal: {
             Instance: {
-                ClassFactory: {
-                    // Plain function (NOT a vi.fn) so it survives vi.clearAllMocks().
-                    // Delegates to createInstanceImpl, which beforeEach resets.
-                    CreateInstance: (base: unknown, driverClass: string) => createInstanceImpl(base, driverClass)
-                }
+                // Delegates to createInstanceImpl, which beforeEach resets.
+                ClassFactory: FakeClassFactory((base, driverClass) => createInstanceImpl(base, driverClass))
             }
         },
         RegisterClass: () => (target: unknown) => target,
