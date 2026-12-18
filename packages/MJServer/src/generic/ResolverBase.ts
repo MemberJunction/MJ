@@ -6,6 +6,7 @@ import {
   CompositeKey,
   DatabaseProviderBase,
   EntityFieldTSType,
+  EntityFieldInfo,
   EntityInfo,
   EntityPermissionType,
   EntitySaveOptions,
@@ -23,6 +24,8 @@ import {
   RunViewParams,
   RunViewResult,
   UserInfo,
+  IsRecordChangesEntity,
+  MaskRecordChangePayload,
 } from '@memberjunction/core';
 import { MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { SQLServerDataProvider, UserCache } from '@memberjunction/sqlserver-dataprovider';
@@ -138,6 +141,10 @@ export class ResolverBase {
       const md = provider ?? new Metadata();
       const entityInfo = md.EntityByName(entityName);
       if (!entityInfo) throw new Error(`Entity ${entityName} not found in metadata`);
+      // The generated resolvers read history with direct SQL, which the data provider's masking never sees.
+      if (IsRecordChangesEntity(entityInfo)) {
+        dataObject = MaskRecordChangePayload(dataObject, (id) => md.EntityByID(id));
+      }
       // const fields = entityInfo.Fields.filter((f) => f.Name !== f.CodeName || f.Name.startsWith('__mj_'));
       const mapper = new FieldMapper();
       entityInfo.Fields.forEach((f) => {
@@ -186,11 +193,35 @@ export class ResolverBase {
               dataObject[fieldName] = ENCRYPTED_SENTINEL;
             }
             // else: AllowDecryptInAPI=false and SendEncryptedValue=true - keep encrypted value as-is
+          } else {
+            // A value not in the encrypted format gets the same rule as FilterEncryptedFieldsForAPI
+            dataObject[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
           }
         }
       }
     }
     return dataObject;
+  }
+
+  /**
+   * The value an API caller gets for an encrypted field whose value is not in the encrypted
+   * format: the value itself when the field allows decryption in the API, its ciphertext when the
+   * field sends encrypted values, else the sentinel. Encryption failure gives the sentinel.
+   */
+  private async apiValueForClearEncryptedField(
+    field: EntityFieldInfo,
+    value: unknown,
+    fieldName: string,
+    contextUser?: UserInfo
+  ): Promise<unknown> {
+    if (field.AllowDecryptInAPI) return value;
+    if (!field.SendEncryptedValue || typeof value !== 'string' || !field.EncryptionKeyID) return ENCRYPTED_SENTINEL;
+    try {
+      return await EncryptionEngine.Instance.Encrypt(value, field.EncryptionKeyID, contextUser);
+    } catch (err) {
+      LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
+      return ENCRYPTED_SENTINEL;
+    }
   }
 
   /**
