@@ -171,21 +171,21 @@ describe('IntegrationDataService', () => {
 
   describe('ProgressJSON payload hygiene (targeted In Progress enrichment)', () => {
     function makeRunViewProvider(
-      responder: (params: RunViewParams) => RunViewResult<Record<string, unknown>>
+      responder: (params: RunViewParams) => RunViewResult<unknown>
     ): { provider: IRunViewProvider; calls: RunViewParams[] } {
       const calls: RunViewParams[] = [];
-      const provider: IRunViewProvider = {
+      const provider = {
         RunView: vi.fn(async (params: RunViewParams) => {
           calls.push(params);
           return responder(params);
-        }) as unknown as IRunViewProvider['RunView'],
+        }),
         RunViews: vi.fn(async (paramsList: RunViewParams[]) => {
           return paramsList.map(p => {
             calls.push(p);
             return responder(p);
           });
-        }) as unknown as IRunViewProvider['RunViews'],
-      };
+        }),
+      } as unknown as IRunViewProvider;
       return { provider, calls };
     }
 
