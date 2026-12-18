@@ -39,20 +39,20 @@ function htmlResponse(status: number): Response {
   });
 }
 
-function stubFetch(response: Response | Promise<Response>): ReturnType<typeof vi.fn> {
-  const fetchMock = vi.fn().mockResolvedValue(response);
+type FetchMock = ReturnType<typeof vi.fn<(url: string, init: RequestInit) => Promise<Response>>>;
+
+function stubFetch(response: Response | Promise<Response>): FetchMock {
+  const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>().mockImplementation(() => Promise.resolve(response));
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
 
-function requestInits(fetchMock: ReturnType<typeof vi.fn>): RequestInit[] {
-  const calls = fetchMock.mock.calls as ReadonlyArray<readonly [string, RequestInit]>;
-  return calls.map((call) => call[1]);
+function requestInits(fetchMock: FetchMock): RequestInit[] {
+  return fetchMock.mock.calls.map((call) => call[1]);
 }
 
 function warningText(): string {
-  const calls = vi.mocked(LogWarning).mock.calls as ReadonlyArray<readonly [string, string | undefined]>;
-  return calls.map((call) => call[0]).join('\n');
+  return vi.mocked(LogWarning).mock.calls.map((call) => call[0]).join('\n');
 }
 
 describe('connected-accounts-api', () => {
@@ -62,8 +62,8 @@ describe('connected-accounts-api', () => {
   });
 
   it('sends credentials include on every authenticated connected-account request', async () => {
-    const fetchMock = vi
-      .fn()
+    const fetchMock: FetchMock = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(jsonResponse({ providers: [] }, 200))
       .mockResolvedValueOnce(jsonResponse({ authorizeUrl: 'https://login.example.com/auth', launchUrl: null }, 200))
       .mockResolvedValueOnce(jsonResponse({ success: true, connectedAccountId: 'acct-1' }, 200))
@@ -85,8 +85,7 @@ describe('connected-accounts-api', () => {
     await DisconnectConnectedAccount(CONNECTION, 'github', 'GitHub', 'acct-1');
     await SetConnectedAccountOrgEnabled(CONNECTION, 'microsoft365', 'Microsoft 365', true);
 
-    const calls = fetchMock.mock.calls as ReadonlyArray<readonly [string, RequestInit]>;
-    expect(calls.map((call) => call[0])).toEqual([
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
       'https://api.example.com/oauth/connected-accounts/providers',
       'https://api.example.com/oauth/connected-accounts/microsoft365/start',
       'https://api.example.com/oauth/connected-accounts/github/connect-secret',
