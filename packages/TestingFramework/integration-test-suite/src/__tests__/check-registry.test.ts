@@ -612,7 +612,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'integration-schema-pipeline': 5,
         'jsontype-live-sync': 9,
         'jsontype-live-sync-client': 9,
-        'layered-base-views': 6,
+        'layered-base-views': 7,
         'list-from-query': 5,
         'list-refresh': 7,
         'lists': 4,
