@@ -459,6 +459,7 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
           SlideNumber: 1,
           Layout: 'TwoColumn',
           Title: 'Snapshot Provenance Check',
+          SpeakerNotes: '',
           Regions: [
             { RegionID: 'r-ok', Label: 'Verified', Kind: 'mj-block', MarkdownContent: '', BlockSpec: verifiedBlock },
             { RegionID: 'r-bad', Label: 'Tampered', Kind: 'mj-block', MarkdownContent: '', BlockSpec: tamperedBlock },
@@ -553,6 +554,7 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
           SlideNumber: 1,
           Layout: 'LiveDataSlide',
           Title: 'Protected Data',
+          SpeakerNotes: '',
           Regions: [
             { RegionID: 'r-fls', Label: 'Protected Chart', Kind: 'mj-block', MarkdownContent: '', BlockSpec: flsBlock },
           ],
