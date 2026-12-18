@@ -4050,7 +4050,6 @@ function isSqlCapableProvider(provider: unknown): provider is SqlCapableProvider
   );
 }
 
-/** Reads a deferred log's stored message. Undefined when it is missing or not valid JSON. */
 /**
  * Lays a per-recipient override over the send's payload. `Headers` and `TemplateData` are merged
  * key by key so an override adds to the caller's values; every other field is replaced.
@@ -4067,6 +4066,7 @@ function mergeMessagePayload(base: MessagePayload | undefined, override: Partial
   return merged;
 }
 
+/** Reads a deferred log's stored message. Undefined when it is missing or not valid JSON. */
 function parseDeferredPayload(raw: string | null | undefined): MessagePayload | undefined {
   if (!raw) return undefined;
   try {

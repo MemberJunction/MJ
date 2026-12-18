@@ -410,6 +410,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.Busy = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
+    this.WarningMessage = '';
     this.cdr.markForCheck();
     try {
       const payload = RequireCommsOpOutput(
@@ -419,7 +420,6 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to add Admin Block.');
       }
-      this.Busy = false;
       await this.Search();
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to add Admin Block.';
@@ -456,6 +456,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.Busy = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
+    this.WarningMessage = '';
     this.cdr.markForCheck();
     try {
       const payload = RequireCommsOpOutput(
@@ -465,7 +466,8 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to revoke suppression.');
       }
-      this.Busy = false;
+      // Busy stays set through the reload: the confirm dialog shows its processing state until
+      // it closes, so a second click cannot start another revoke.
       await this.Search();
       // Set after the reload: Search() clears the banners for the search it starts.
       if (payload.WarningMessage) {
@@ -489,6 +491,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.Busy = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
+    this.WarningMessage = '';
     this.EraseErrorMessage = '';
     this.cdr.markForCheck();
 
@@ -517,6 +520,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.Busy = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
+    this.WarningMessage = '';
     this.EraseErrorMessage = '';
     this.cdr.markForCheck();
 

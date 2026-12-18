@@ -90,8 +90,11 @@ export async function RenderPayloadTemplate(
   // An empty or blank value is "not supplied": it must not suppress the template's own content.
   const body = hasText(content.Body) ? content.Body : await renderContent(template, 'Text', data, contextUser, false);
   const htmlBody = hasText(content.HTMLBody) ? content.HTMLBody : await renderContent(template, 'HTML', data, contextUser, true);
+  // The caller's blank Body / HTMLBody are dropped rather than carried through: when the template
+  // has no content for that variant, the message must not go out with a whitespace-only part.
+  const { Body: _callerBody, HTMLBody: _callerHTMLBody, ...rest } = content;
   return {
-    ...content,
+    ...rest,
     Subject: hasText(content.Subject) ? content.Subject : template.Name,
     ...(body !== undefined ? { Body: body } : {}),
     ...(htmlBody !== undefined ? { HTMLBody: htmlBody } : {}),

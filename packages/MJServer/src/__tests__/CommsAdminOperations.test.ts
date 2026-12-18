@@ -229,6 +229,75 @@ describe('CommsAdminOperations', () => {
     expect(endpointEntity.SoftBounceCount).toBe(0);
   });
 
+  describe('CommsRevokeSuppression downstream credentials', () => {
+    function setUp(defaultCredentialID: string | null) {
+      const suppEntity = {
+        ID: 'supp-1', CommunicationEndpointID: 'ep-1', CommunicationSenderID: null, Reason: 'Hard Bounce',
+        Status: 'Active', RevokedAt: null as Date | null,
+        Load: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true),
+      };
+      const endpointEntity = {
+        ID: 'ep-1', NormalizedValue: 'user@example.com', Status: 'Bounced', SoftBounceCount: 2,
+        Load: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true),
+      };
+      const provider = makeProvider();
+      vi.spyOn(provider, 'GetEntityObject').mockImplementation(async (name: string) => {
+        if (name === 'MJ: Communication Suppressions') return suppEntity as never;
+        if (name === 'MJ: Communication Endpoints') return endpointEntity as never;
+        return { Save: vi.fn().mockResolvedValue(true) } as never;
+      });
+      vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: { EntityName?: string }) =>
+        ({
+          Success: true,
+          Results: params.EntityName === 'MJ: Communication Providers'
+            ? [{ ID: 'prov-sg', Name: 'SendGrid', DefaultCredentialID: defaultCredentialID }]
+            : [],
+        }) as never,
+      );
+      const removeSuppression = vi.fn().mockResolvedValue({ Success: true });
+      vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({ RemoveSuppression: removeSuppression } as never);
+      vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue();
+      const run = () =>
+        new CommsRevokeSuppressionServerOperation().ExecuteServer(
+          { SuppressionID: 'supp-1' },
+          { provider, user: makeUser({ ID: 'admin-42', Type: 'Owner' }), emitProgress: vi.fn() },
+        );
+      return { run, removeSuppression, suppEntity, endpointEntity };
+    }
+
+    it("clears downstream with the provider's default credential when the suppression has no sender", async () => {
+      const { run, removeSuppression } = setUp('cred-sg');
+      vi.spyOn(CredentialEngine.Instance, 'GetCredentialById').mockReturnValue({ ID: 'cred-sg', Name: 'SendGrid Main' } as never);
+      vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({ values: { apiKey: 'sg-key' } } as never);
+
+      const res = await run();
+      expect(res.Output).toMatchObject({ Success: true });
+      expect(res.Output?.WarningMessage).toBeUndefined();
+      expect(removeSuppression).toHaveBeenCalledWith('user@example.com', 'bounces', { apiKey: 'sg-key' });
+    });
+
+    it('reports an unresolvable credential as a warning and still restores the endpoint', async () => {
+      const { run, removeSuppression, suppEntity, endpointEntity } = setUp('cred-gone');
+      vi.spyOn(CredentialEngine.Instance, 'GetCredentialById').mockReturnValue(undefined as never);
+
+      const res = await run();
+      expect(res.Output?.Success).toBe(true);
+      expect(res.Output?.WarningMessage).toContain("SendGrid: Credential 'cred-gone' was not found");
+      expect(removeSuppression).not.toHaveBeenCalled();
+      expect(suppEntity.Status).toBe('Revoked');
+      expect(endpointEntity.Status).toBe('Active');
+    });
+  });
+
+  it('CommsInspectJurisdiction fails rather than answer from an engine cache that did not load', async () => {
+    vi.spyOn(CommunicationEngineBase.Instance, 'Loaded', 'get').mockReturnValue(false);
+    const res = await new CommsInspectJurisdictionServerOperation().ExecuteServer(
+      { JurisdictionID: 'US-CA' },
+      { provider: makeProvider(), user: makeUser({ ID: 'owner-1', Type: 'Owner' }), emitProgress: vi.fn() },
+    );
+    expect(res.Output).toMatchObject({ Success: false, ErrorMessage: 'Failed loading jurisdiction metadata' });
+  });
+
   it('CommsCreateSendingDomain forwards provisioning options and preserves existing DMARC record', async () => {
     const op = new CommsCreateSendingDomainServerOperation();
     const existingDmarc = {
@@ -1157,13 +1226,42 @@ describe('CommsAdminOperations', () => {
         async (name: string) => ({ values: { apiKey: `key-for-${name}` } }) as never,
       );
       const send = vi.spyOn(CommunicationEngine.Instance, 'SendSingleMessage').mockResolvedValue({ Success: true, Error: '' } as never);
-      const run = (CredentialID?: string) =>
-        new CommsSendTestMessageServerOperation().ExecuteServer(
-          { Mode: 'Send', ToAddress: 'a@example.com', FromAddress: 'noreply@example.com', ProviderID: 'prov-sg', Subject: 'Hi', Body: 'Hello', CredentialID },
-          { provider: makeProvider(), user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+      const run = (CredentialID?: string, sender?: { CommunicationProviderID: string | null; CredentialID: string | null }) => {
+        const provider = makeProvider();
+        if (sender) {
+          vi.spyOn(provider, 'GetEntityObject').mockResolvedValue(
+            { ID: 'sender-1', Name: 'Newsletter', FromEmail: null, FromName: null, Load: vi.fn().mockResolvedValue(true), ...sender } as never,
+          );
+        }
+        return new CommsSendTestMessageServerOperation().ExecuteServer(
+          {
+            Mode: 'Send', ToAddress: 'a@example.com', FromAddress: 'noreply@example.com', ProviderID: 'prov-sg',
+            Subject: 'Hi', Body: 'Hello', CredentialID, SenderID: sender ? 'sender-1' : undefined,
+          },
+          { provider, user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
         );
+      };
       return { run, send, getCredential };
     }
+
+    it('refuses a sender that belongs to a different provider', async () => {
+      const { run, send, getCredential } = setUp('cred-sg-default');
+      const res = await run(undefined, { CommunicationProviderID: 'prov-other', CredentialID: 'cred-openai' });
+      expect(res.Output?.Success).toBe(false);
+      expect(res.Output?.ErrorMessage).toContain("Sender 'Newsletter' belongs to a different communication provider than 'SendGrid'");
+      expect(getCredential).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("does not use the credential of a sender tied to no provider: the provider's default is used", async () => {
+      const { run, send } = setUp('cred-sg-default');
+      const sender = { CommunicationProviderID: null, CredentialID: 'cred-openai' };
+      expect((await run(undefined, sender)).Output?.Success).toBe(true);
+      expect(send.mock.calls[0][5]).toEqual({ apiKey: 'key-for-SendGrid Main' });
+      // Naming that sender's credential explicitly is refused too.
+      const named = await run('cred-openai', sender);
+      expect(named.Output?.ErrorMessage).toContain("is not bound to provider 'SendGrid'");
+    });
 
     it("refuses a credential that is not the provider's bound credential, without resolving or sending", async () => {
       const { run, send, getCredential } = setUp('cred-sg-default');

@@ -56,11 +56,14 @@ function makeRecord(
   const rec: MockRecord = {
     ID: (initial.ID as string | undefined) ?? `rec-${++idCounter}`,
     ...initial,
+    get PrimaryKey() {
+      return { KeyValuePairs: [{ FieldName: 'ID', Value: this.ID }] };
+    },
     GetAll() {
       const copy: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(this)) {
         if (typeof v !== 'function') {
-          copy[k] = v;
+          if (k !== 'PrimaryKey') copy[k] = v;
         }
       }
       return copy;
@@ -218,9 +221,12 @@ function createMockProvider(store: MockStore): IMetadataProvider {
       ErrorMessage: string;
     }> {
       const entityName = params.EntityName as keyof MockStore;
-      const rows = (store[entityName] ?? []).filter((r) =>
-        matchesFilter(r, params.ExtraFilter),
-      );
+      // Keyset paging as the real provider does it: rows after AfterKey, at most MaxRows.
+      const all = store[entityName] ?? [];
+      const afterID = params.AfterKey?.KeyValuePairs[0]?.Value;
+      const start = afterID === undefined ? 0 : all.findIndex((r) => r.ID === afterID) + 1;
+      const matching = all.slice(start).filter((r) => matchesFilter(r, params.ExtraFilter));
+      const rows = params.MaxRows ? matching.slice(0, params.MaxRows) : matching;
       const results =
         params.ResultType === 'simple'
           ? rows.map((r) => r.GetAll() as T)
@@ -1200,6 +1206,34 @@ describe('CommsActivityWorker', () => {
 
       expect(unrelated.RecipientAddress).toBe('someone-else@example.com');
       expect(unrelated.MessageContent).not.toBeNull();
+    });
+
+    it('scrubs every log of an endpoint with more than one page of history', async () => {
+      seedEndpoint();
+      const logs = Array.from({ length: 501 }, (_, i) =>
+        seedLog({ ID: `log-page-${i}`, CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS }),
+      );
+      const runView = vi.spyOn(CommunicationEngineBase.Instance.ProviderToUse, 'RunView');
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(501);
+      expect(logs.every((l) => l.RecipientAddress === null)).toBe(true);
+      const logReads = runView.mock.calls.map((c) => c[0]).filter((p) => p.EntityName === 'MJ: Communication Logs');
+      expect(logReads[0]).toMatchObject({ MaxRows: 500, BypassCache: true });
+      // The second page starts after the last row of the first.
+      expect(logReads[1].AfterKey?.KeyValuePairs[0].Value).toBe('log-page-499');
+    });
+
+    it('clears an empty-string sender address on a linked inbound log, so the log stops matching', async () => {
+      seedEndpoint();
+      const inbound = seedLog({ ID: 'log-empty-sender', CommunicationEndpointID: EP_ID, Direction: 'Receiving', SenderAddress: '' });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(inbound.SenderAddress).toBeNull();
+      const again = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(again.ScrubbedLogs).toBe(0);
     });
 
     it('clears the sender address of a linked inbound log on a retry by ID, when the address is already gone', async () => {

@@ -596,21 +596,20 @@ async function clearDownstreamSuppression(
     return undefined;
   }
   const warnings: string[] = [];
-  // The revocation is already committed: a missing or expired credential must not fail the
-  // operation or skip the endpoint restore that follows, so it becomes a warning.
-  let credentials: ProviderCredentialsBase | undefined;
-  try {
-    credentials = await resolveCredentialById(senderCredentialId, user, 'CommsAdmin', mdProvider);
-  } catch (ex) {
-    const msg = ex instanceof Error ? ex.message : String(ex);
-    LogError(`[CommsAdminOperations] Could not resolve the sender credential to clear a downstream suppression: ${msg}`);
-    return `Downstream suppression not cleared: ${msg}`;
-  }
-
   for (const pe of providerEntities) {
+    // The revocation is already committed: a missing or expired credential must not fail the
+    // operation or skip the endpoint restore that follows, so every failure here is a warning.
     try {
       const instance = CommunicationEngine.Instance.GetProvider(pe.Name);
       if (hasRemoveSuppression(instance)) {
+        // The sender's credential when the suppression is sender-scoped and the sender has one,
+        // otherwise this provider's own default. With neither, the provider uses its environment.
+        const credentials = await resolveCredentialById(
+          senderCredentialId || pe.DefaultCredentialID,
+          user,
+          'CommsAdmin',
+          mdProvider,
+        );
         const res = await instance.RemoveSuppression(endpoint.NormalizedValue, suppressionType, credentials);
         if (!res.Success && res.ErrorMessage) {
           warnings.push(`${pe.Name}: ${res.ErrorMessage}`);
@@ -1457,11 +1456,10 @@ function validateSendTestHeaders(input: CommsSendTestMessageInput): string {
 
 /**
  * Why a caller-named credential may not be used for this provider/sender, or `undefined` when it
- * may. A credential is accepted when it is the one bound to the sender (`CredentialID`) or to the
- * provider (`DefaultCredentialID`), or when it has the same credential type as one of those.
- * Communication providers declare no credential type of their own, so the bound credentials are
- * the only reference: with none bound, a caller-named credential is refused rather than letting an
- * unrelated secret (say, another vendor's API key) be handed to this provider's API.
+ * may. A credential is accepted only when it is the one bound to the sender (`CredentialID`) or to
+ * the provider (`DefaultCredentialID`). A matching credential type is not enough: unrelated
+ * vendors share the generic "API Key" type. With none bound, a caller-named credential is refused
+ * rather than letting an unrelated secret be handed to this provider's API.
  * Expects `CredentialEngine` to be configured.
  */
 function describeCredentialMismatch(
@@ -1581,7 +1579,16 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
       Provider: providerEntity,
       MessageType: messageType,
       TemplateData: templateData,
-      Credentials: await this.resolveCredentials(input.CredentialID, sender, providerEntity, echo, provider, user),
+      // A sender tied to no provider says nothing about which provider its credential is for,
+      // so its credential is only used when the sender belongs to the provider being sent through.
+      Credentials: await this.resolveCredentials(
+        input.CredentialID,
+        sender?.CommunicationProviderID ? sender : undefined,
+        providerEntity,
+        echo,
+        provider,
+        user,
+      ),
     };
   }
 

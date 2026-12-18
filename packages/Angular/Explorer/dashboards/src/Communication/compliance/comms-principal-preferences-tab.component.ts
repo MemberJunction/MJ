@@ -452,6 +452,9 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
 
   public async ToggleAuditLog(row: PrincipalPreferenceRow): Promise<void> {
     if (this.IsAuditExpanded(row.ID)) {
+      // Supersede a load still in flight, so its answer cannot fill the collapsed panel.
+      this.auditLoadSequence++;
+      this.IsLoadingAudit = false;
       this.ExpandedAuditPreferenceId = null;
       this.ExpandedAuditLogs = [];
       this.AuditErrorMessage = '';
