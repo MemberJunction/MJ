@@ -30,7 +30,7 @@
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/sql-dialect": "6.3.0-edge.6",
     "rxjs": "^7.8.2",
-    "zod": "^3.25.0",
+    "zod": "^4.6.6",
     "debug": "^4.4.3"
   },
   "repository": {
