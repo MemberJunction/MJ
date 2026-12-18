@@ -1,7 +1,7 @@
 /**
  * Builds the structured run report (`report.json`) and self-contained interactive dashboard
  * (`index.html`) for a collected regression results folder. Zero external dependencies — works
- * directly from an unzipped GitHub Actions artifact over `file://` as well as hosted HTTPS.
+ * directly from an unzipped GitHub Actions artifact over `file://`.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -439,8 +439,15 @@ export function RenderReportHtml(data) {
 <script>
 (function () {
   const DATA = JSON.parse(document.getElementById('mj-report-data').textContent);
+  function readStoredTheme() {
+    try { return localStorage.getItem('mj-report-theme'); } catch { return null; }
+  }
+  function saveStoredTheme(value) {
+    try { localStorage.setItem('mj-report-theme', value); } catch {}
+  }
+  const prefersDark = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
   const state = {
-    theme: localStorage.getItem('mj-report-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+    theme: readStoredTheme() || (prefersDark ? 'dark' : 'light'),
     target: DATA.Targets[0]?.Target || null,
     mainTab: 'failures',
     cluster: 'all',
@@ -609,12 +616,12 @@ export function RenderReportHtml(data) {
           if (steps.length === 0) {
             bodyHtml = runSwitch + '<div class="empty">No screenshots captured for this run. Check Diagnostics tab for browser and judge logs.</div>';
           } else {
-            const pills = steps.map((s, i) => '<button type="button" class="step-btn" data-step="' + i + '" aria-pressed="' + (i === Math.min(state.stepIdx, steps.length - 1)) + '">Step ' + s.Step + '</button>').join('');
+            const pills = steps.map((s, i) => '<button type="button" class="step-btn" data-step="' + i + '" aria-pressed="' + (i === Math.min(state.stepIdx, steps.length - 1)) + '">Step ' + esc(s.Step) + '</button>').join('');
             const actText = (step.Actions || []).map((a) => a.type + (a.text ? ' "' + a.text + '"' : a.key ? ' ' + a.key : '')).join('; ') || 'no action';
             bodyHtml = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">' + runSwitch + '<span style="font-size:12px;color:var(--fg-muted);">Click screenshot to enlarge (←/→ keys)</span></div>' +
               '<div class="step-strip">' + pills + '</div>' +
               '<div class="shot-card">' +
-                (step.ImagePath ? '<img id="active-shot" src="' + esc(step.ImagePath) + '" alt="Step ' + step.Step + '" />' : '<div class="empty">No image file for this step.</div>') +
+                (step.ImagePath ? '<img id="active-shot" src="' + esc(step.ImagePath) + '" alt="Step ' + esc(step.Step) + '" />' : '<div class="empty">No image file for this step.</div>') +
                 '<div class="shot-meta">' +
                   '<div><strong>URL:</strong> <code>' + esc(step.Url || '—') + '</code></div>' +
                   '<div><strong>Actions:</strong> <code>' + esc(actText) + '</code></div>' +
@@ -625,7 +632,7 @@ export function RenderReportHtml(data) {
         } else if (state.inspTab === 'diag') {
           const errs = sel.BrowserErrors.length === 0
             ? '<div class="diag-row">No non-auth browser console errors captured.</div>'
-            : sel.BrowserErrors.flatMap((e) => e.messages.map((m) => '<div class="diag-row diag-row--err">Step ' + e.step + ' — ' + esc(m) + '</div>')).join('');
+            : sel.BrowserErrors.flatMap((e) => e.messages.map((m) => '<div class="diag-row diag-row--err">Step ' + esc(e.step) + ' — ' + esc(m) + '</div>')).join('');
           const crits = sel.Criteria.length === 0
             ? ''
             : '<div><strong style="font-size:12px;color:var(--fg-muted);text-transform:uppercase;">Expected Criteria</strong><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">' +
@@ -719,7 +726,7 @@ export function RenderReportHtml(data) {
       '</nav>' + tabHtml;
 
     app.querySelectorAll('[data-target]').forEach((b) => b.onclick = () => { state.target = b.dataset.target; state.cluster = 'all'; state.selectedFailure = null; render(); });
-    app.querySelector('#theme-btn').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('mj-report-theme', state.theme); document.documentElement.dataset.theme = state.theme; render(); };
+    app.querySelector('#theme-btn').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveStoredTheme(state.theme); document.documentElement.dataset.theme = state.theme; render(); };
     app.querySelectorAll('[data-mt]').forEach((b) => b.onclick = () => { state.mainTab = b.dataset.mt; render(); });
     app.querySelectorAll('[data-cluster]').forEach((b) => b.onclick = () => { state.cluster = b.dataset.cluster; render(); });
     const fs = app.querySelector('#fail-search'); if (fs) fs.oninput = (e) => { state.search = e.target.value; render(); app.querySelector('#fail-search')?.focus(); };

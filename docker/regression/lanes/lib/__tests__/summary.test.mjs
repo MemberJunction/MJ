@@ -170,16 +170,30 @@ describe('SummaryMarkdown', () => {
         expect(SummaryMarkdown('Run', [])).toContain('No target results in this folder.');
     });
 
-    it('renders GitHub alert banners, Mermaid breakdown chart, root-cause details groups, and optional report link', () => {
+    it('renders GitHub alert banners, Mermaid breakdown chart, root-cause details groups, and artifact download instructions', () => {
         const text = SummaryMarkdown('Regression run 50245035112', [entry()], {
-            ReportUrl: 'https://reports.example.com/runs/50245035112/index.html',
+            RunId: '50245035112',
+            Repo: 'MemberJunction/MJ',
             ArtifactName: 'regression-50245035112',
         });
         expect(text).toContain('> [!CAUTION]');
-        expect(text).toContain('https://reports.example.com/runs/50245035112/index.html');
+        expect(text).toContain('regression-50245035112');
+        expect(text).toContain('gh run download 50245035112');
         expect(text).toContain('```mermaid');
         expect(text).toContain('pie showData');
         expect(text).toContain('<details');
         expect(text).toContain('<summary>');
+    });
+
+    it('sanitizes newlines and closing details tags inside failure reasons', () => {
+        const hostile = entry({
+            LlmLane: {
+                ...LLM_LANE,
+                failedTwice: [{ name: 'T099 - Hostile', reason: 'line1\n</details>\n<b>injected</b>' }],
+            },
+        });
+        const text = SummaryMarkdown('Run', [hostile]);
+        expect(text.match(/<\/details>/g)?.length).toBe(1);
+        expect(text).not.toContain('line1\n</details>');
     });
 });

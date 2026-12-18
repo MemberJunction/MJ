@@ -122,6 +122,9 @@ describe('ReadReportData and RenderReportHtml', () => {
         expect(html).not.toContain('<script src=');
         expect(html).not.toContain('<link rel="stylesheet" href="http');
         expect(html).not.toContain('2/4 criteria met; </script>');
+        expect(html).toContain('try {');
+        expect(html).not.toContain("localStorage.getItem('mj-report-theme') || (matchMedia");
+        expect(html).not.toContain("'Step ' + s.Step + '</button>'");
     });
 
     it('falls back to steps.md when screenshots/run1/steps.json is absent', () => {

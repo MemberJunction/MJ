@@ -182,13 +182,19 @@ export function ResolveFKLookupStrategy(
     }
     try {
       const resolution = factory.TryCreateInstance<FKLookupStrategy>(FKLookupStrategy, key);
-      if (resolution.Resolved && resolution.Instance instanceof FKLookupStrategy) {
-        return resolution.Instance;
+      if (resolution.Resolved && resolution.Instance) {
+        if (resolution.Instance instanceof FKLookupStrategy) {
+          return resolution.Instance;
+        }
+        console.warn(
+          `Resolved FKLookupStrategy for key '${key}' is not an instance of FKLookupStrategy; falling back to default lookup.`
+        );
       }
     } catch (err) {
       console.error(
         `Failed to instantiate FKLookupStrategy for key '${key}': ` +
-          `${err instanceof Error ? err.message : String(err)}`
+          `${err instanceof Error ? err.message : String(err)}`,
+        err
       );
     }
   }

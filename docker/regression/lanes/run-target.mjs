@@ -10,7 +10,7 @@
  *           copies the newest run record of the target and the results it names into <dir>/<t>/.
  *           The default source is ${REGRESSION_TARGETS_DIR:-~/.cache/mj-regression-targets}/<t>.
  *           --since skips older records; --exit is the exit code that run-target.sh gave.
- *   summary --dir <dir> [--run-id <id>] [--repo <owner/repo>] [--artifact-name <name>] [--report-url <url>]
+ *   summary --dir <dir> [--run-id <id>] [--repo <owner/repo>] [--artifact-name <name>]
  *           prints the Markdown summary of the collected targets.
  *   report  --dir <dir> [--out <index.html>] [--json-out <report.json>] [--run-id <id>] [--repo <owner/repo>] [--artifact-name <name>]
  *           writes the self-contained HTML dashboard (default <dir>/index.html) and machine-readable report.json.
@@ -36,7 +36,7 @@ const { positionals, values } = parseArgs({
         'script-exit': { type: 'string' }, 'llm-exit': { type: 'string' },
         source: { type: 'string' }, since: { type: 'string' }, exit: { type: 'string' }, dir: { type: 'string' },
         'out-body': { type: 'string' }, 'run-url': { type: 'string' },
-        'json-out': { type: 'string' }, 'run-id': { type: 'string' }, 'artifact-name': { type: 'string' }, 'report-url': { type: 'string' },
+        'json-out': { type: 'string' }, 'run-id': { type: 'string' }, 'artifact-name': { type: 'string' },
     },
 });
 
@@ -71,18 +71,22 @@ function collect() {
 }
 
 function failureErrorsByTarget(dir) {
-    const reportData = ReadReportData(dir);
     const byTarget = new Map();
-    for (const target of reportData.Targets) {
-        const byTest = new Map();
-        for (const f of target.Failures) {
-            const stepReasonings = [...(f.Runs?.run2 ?? []), ...(f.Runs?.run1 ?? [])]
-                .map((s) => s.Reasoning)
-                .filter((r) => typeof r === 'string' && r.trim().length > 0)
-                .slice(-4);
-            byTest.set(f.Name, { browserErrors: f.BrowserErrors ?? [], stepReasonings });
+    try {
+        const reportData = ReadReportData(dir);
+        for (const target of reportData.Targets) {
+            const byTest = new Map();
+            for (const f of target.Failures) {
+                const stepReasonings = [...(f.Runs?.run2 ?? []), ...(f.Runs?.run1 ?? [])]
+                    .map((s) => s?.Reasoning)
+                    .filter((r) => typeof r === 'string' && r.trim().length > 0)
+                    .slice(-4);
+                byTest.set(f.Name, { browserErrors: f.BrowserErrors ?? [], stepReasonings });
+            }
+            byTarget.set(target.Target, byTest);
         }
-        byTarget.set(target.Target, byTest);
+    } catch (err) {
+        console.error(`run-target: warning: could not read failure packages for summary clustering (${err.message})`);
     }
     return byTarget;
 }
@@ -95,7 +99,6 @@ function summary() {
         RunId: values['run-id'],
         Repo: values.repo,
         ArtifactName: values['artifact-name'],
-        ReportUrl: values['report-url'],
         FailureErrorsByTarget: failureErrorsByTarget(dir),
     }));
 }

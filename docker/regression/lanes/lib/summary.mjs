@@ -107,8 +107,16 @@ export function LaneCounts(lane, kind) {
     return { Passed: passedAll - passedOnRetry, PassedOnRetry: passedOnRetry, FailedTwice: lane.failedTwice?.length ?? 0, NotRun: lane.notRun?.length ?? 0 };
 }
 
+function sanitizeInlineMarkdown(text) {
+    return String(text ?? '')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
 function cut(text) {
-    return text.length > REASON_LENGTH ? `${text.slice(0, REASON_LENGTH)}…` : text;
+    const clean = sanitizeInlineMarkdown(text);
+    return clean.length > REASON_LENGTH ? `${clean.slice(0, REASON_LENGTH)}…` : clean;
 }
 
 function resultLine(code) {
@@ -154,7 +162,7 @@ function failedLines(entry, errorsByTest) {
         out.push(`<summary><strong>${cluster.label}</strong> (${items.length} ${items.length === 1 ? 'test' : 'tests'})</summary>`);
         out.push('');
         for (const { name, reason } of items) {
-            out.push(`- ${name} — ${cut(reason ?? '')}`);
+            out.push(`- ${sanitizeInlineMarkdown(name)} — ${cut(reason ?? '')}`);
         }
         out.push('');
         out.push('</details>', '');
@@ -255,7 +263,7 @@ function alertKind(overall) {
 
 /**
  * The Markdown summary of the collected targets of one run (the entries of `ReadCollected`):
- * GitHub alert banner, optional interactive report/artifact links, Mermaid breakdown, lane counts,
+ * GitHub alert banner, artifact download instructions, Mermaid breakdown, lane counts,
  * root-cause-clustered failures, tests not run by app, Open Apps status and app gaps.
  */
 export function SummaryMarkdown(title, entries, options = {}) {
@@ -264,9 +272,7 @@ export function SummaryMarkdown(title, entries, options = {}) {
     const overall = OverallExit(entries.map((entry) => TargetExit(entry.Manifest, entry.Record)));
     lines.push(`> [!${alertKind(overall)}]`);
     lines.push(`> Result: exit ${overall}, ${OVERALL_MEANINGS[overall]}.`);
-    if (options.ReportUrl) {
-        lines.push(`> Interactive report: [Open Interactive Report](${options.ReportUrl})`);
-    } else if (options.ArtifactName) {
+    if (options.ArtifactName) {
         lines.push(`> Download artifact \`${options.ArtifactName}\` and open \`index.html\` for interactive screenshots, failure clusters, and diagnostics.`);
     }
     if (options.RunId && options.ArtifactName) {

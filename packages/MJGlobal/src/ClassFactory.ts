@@ -6,20 +6,10 @@
  * and we will dynamically instantiate that sub-class from that point forward
  ******************************************************************************************************/
 
-import { AreClassesRelated, GetClassName, GetRootClass, IsRootClass, MJ_CLASS_NAME_SYMBOL } from './ClassUtils';
+import { ClassNamesAreMangled } from './BaseSingleton';
+import { AreClassesRelated, GetClassName, GetRootClass, HasStampedClassName, IsRootClass } from './ClassUtils';
 import { ClassRequiresSubclass } from './RequiresSubclass';
 import { ClassIsOptionalKeyedSpecialization } from './OptionalKeyedSpecialization';
-
-/** True when a production minifier renamed classes (ClassFactory itself is the probe). */
-function classNamesAreMangled(): boolean {
-    return ClassFactory.name !== 'ClassFactory';
-}
-
-/** True when the class carries an explicit own-property unminified name stamp. */
-function hasStampedName(ctor: object): boolean {
-    return Object.prototype.hasOwnProperty.call(ctor, MJ_CLASS_NAME_SYMBOL)
-        || Object.prototype.hasOwnProperty.call(ctor, '__mjClassName');
-}
 
 const ctorIds = new WeakMap<Function, number>();
 let nextCtorId = 1;
@@ -30,7 +20,7 @@ let nextCtorId = 1;
  * so unrelated unstamped base classes that share a minified name never collide.
  */
 function classBucketKey(cls: unknown): string {
-    if (typeof cls === 'function' && classNamesAreMangled() && !hasStampedName(cls)) {
+    if (typeof cls === 'function' && ClassNamesAreMangled() && !HasStampedClassName(cls)) {
         let id = ctorIds.get(cls);
         if (id === undefined) {
             id = nextCtorId++;

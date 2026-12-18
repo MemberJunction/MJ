@@ -139,6 +139,14 @@ describe('formatDiagnosticsDigest', () => {
         expect(out.length).toBeLessThanOrEqual(120);
     });
 
+    it('drops a trailing high surrogate so truncation never leaves a broken surrogate pair', () => {
+        // 'pageerror: ab' is 13 chars; '😀' occupies indices 13..14; cap 15 slices to 14 chars (splitting '😀')
+        const out = FormatDiagnosticsDigest([ev({ type: 'pageerror', message: 'ab😀cd' })], 15);
+        expect(out).toBe('pageerror: ab…');
+        const beforeEllipsis = out.charCodeAt(out.length - 2);
+        expect(beforeEllipsis < 0xd800 || beforeEllipsis > 0xdbff).toBe(true);
+    });
+
     it('preserves capture order (oldest first)', () => {
         const out = FormatDiagnosticsDigest([
             ev({ type: 'pageerror', message: 'first' }),

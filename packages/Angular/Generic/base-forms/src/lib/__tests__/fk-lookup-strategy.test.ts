@@ -2,7 +2,7 @@
  * Tests for the foreign-key lookup strategy seam: how a registration is resolved for a given
  * host entity / field / related entity, and the base class's own defaults.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { GetClassName, MJGlobal } from '@memberjunction/global';
 import {
   FKLookupStrategy,
@@ -68,18 +68,37 @@ describe('ResolveFKLookupStrategy', () => {
     }
   });
 
-  it('returns null instead of throwing when a registered strategy constructor fails', () => {
+  it('returns null and logs the error object when a registered strategy constructor fails', () => {
+    const boom = new Error('constructor exploded');
     class BrokenStrategy extends FKLookupStrategy {
       constructor() {
         super();
-        throw new Error('constructor exploded');
+        throw boom;
       }
       public async Lookup(): Promise<FKLookupGroup[]> {
         return [];
       }
     }
-    MJGlobal.Instance.ClassFactory.Register(FKLookupStrategy, BrokenStrategy, 'Broken Entity');
-    expect(ResolveFKLookupStrategy('Host', 'FieldID', 'Broken Entity')).toBeNull();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      MJGlobal.Instance.ClassFactory.Register(FKLookupStrategy, BrokenStrategy, 'Broken Entity');
+      expect(ResolveFKLookupStrategy('Host', 'FieldID', 'Broken Entity')).toBeNull();
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('broken entity'), boom);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('returns null and logs a warning when a resolved instance is not an FKLookupStrategy', () => {
+    class UnrelatedClass {}
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      MJGlobal.Instance.ClassFactory.Register(FKLookupStrategy, UnrelatedClass, 'Mismatched Entity');
+      expect(ResolveFKLookupStrategy('Host', 'FieldID', 'Mismatched Entity')).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('mismatched entity'));
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 
