@@ -12,6 +12,8 @@
  *   - `Communications.EraseEndpointPII`
  *   - `Communications.SendTestMessage`
  *   - `Communications.InspectJurisdiction`
+ *   - `Communications.GetLogAggregates`
+ *   - `Communications.TransitionPrincipalPreference`
  */
 import { promises as dns } from 'node:dns';
 import {
@@ -33,24 +35,33 @@ import {
   type CommsBlockEndpointOutput,
   type CommsEraseEndpointPIIInput,
   type CommsEraseEndpointPIIOutput,
+  type CommsGetLogAggregatesInput,
+  type CommsGetLogAggregatesOutput,
   type CommsInspectJurisdictionInput,
   type CommsInspectJurisdictionOutput,
   type CommsJurisdictionEffectiveRegime,
+  type CommsLogTrendBucket,
+  type CommsProviderLogAggregate,
   type CommsRevokeSuppressionInput,
+  type CommsRunLogAggregate,
   type CommsSendingDomainAuthOutput,
   type CommsSendingDomainInput,
   type CommsSendTestMessageInput,
   type CommsSendTestMessageOutput,
   type CommsSimulateComplianceGateInput,
   type CommsSimulateComplianceGateOutput,
+  type CommsTransitionPrincipalPreferenceInput,
+  type CommsTransitionPrincipalPreferenceOutput,
   CommunicationsBlockEndpointOperation,
   CommunicationsCreateSendingDomainOperation,
   CommunicationsDeleteSendingDomainOperation,
   CommunicationsEraseEndpointPIIOperation,
+  CommunicationsGetLogAggregatesOperation,
   CommunicationsInspectJurisdictionOperation,
   CommunicationsRevokeSuppressionOperation,
   CommunicationsSendTestMessageOperation,
   CommunicationsSimulateComplianceGateOperation,
+  CommunicationsTransitionPrincipalPreferenceOperation,
   CommunicationsVerifySendingDomainOperation,
   MJCommunicationComplianceRegimeEntity,
   MJCommunicationComplianceRegimeJurisdictionEntity,
@@ -100,6 +111,10 @@ export const COMMS_ERASE_ENDPOINT_PII_KEY = 'Communications.EraseEndpointPII';
 export const COMMS_SEND_TEST_MESSAGE_KEY = 'Communications.SendTestMessage';
 /** Operation key for inspecting a jurisdiction's transitive rollup, effective regimes, and timezones. */
 export const COMMS_INSPECT_JURISDICTION_KEY = 'Communications.InspectJurisdiction';
+/** Operation key for computing server-side count_only log, activity, provider, and run aggregations. */
+export const COMMS_GET_LOG_AGGREGATES_KEY = 'Communications.GetLogAggregates';
+/** Operation key for atomically transitioning a principal preference state and writing its audit log. */
+export const COMMS_TRANSITION_PRINCIPAL_PREFERENCE_KEY = 'Communications.TransitionPrincipalPreference';
 
 // The comms admin input/output types are defined in @memberjunction/core-entities; import them from there.
 
@@ -111,6 +126,18 @@ const SIMULATION_MAX_SUPPRESSIONS = 500;
 const MAX_LIVE_DNS_RECORDS = 25;
 /** Per-record live DNS lookup timeout in milliseconds to prevent hung resolvers from blocking workers. */
 const LIVE_DNS_LOOKUP_TIMEOUT_MS = 5_000;
+/** Default lookback window in hours for Communications log aggregates when WindowHours is omitted. */
+const DEFAULT_LOG_AGGREGATE_WINDOW_HOURS = 24;
+/** Maximum lookback window in hours (30 days) for Communications log aggregates to bound bucket counts. */
+const MAX_LOG_AGGREGATE_WINDOW_HOURS = 720;
+/** Maximum ProviderIDs accepted per log-aggregate request to bound batched count_only queries. */
+const MAX_AGGREGATE_PROVIDER_IDS = 100;
+/** Maximum RunIDs accepted per log-aggregate request to bound batched count_only queries. */
+const MAX_AGGREGATE_RUN_IDS = 100;
+/** Milliseconds per hour used for hourly trend bucket boundaries. */
+const AGGREGATE_MS_PER_HOUR = 60 * 60 * 1000;
+/** Milliseconds per day used for daily trend bucket boundaries. */
+const AGGREGATE_MS_PER_DAY = 24 * AGGREGATE_MS_PER_HOUR;
 
 /**
  * An admin write that failed in a way the caller should be told about. Thrown inside a
@@ -1700,6 +1727,453 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
       Timezones: timezones,
       EffectiveRegimes: effectiveRegimes,
     };
+  }
+}
+
+type PrincipalPreferenceTransitionSpec = {
+  NextState: MJCommunicationPrincipalPreferenceEntity['State'];
+  AuditAction: MJCommunicationConsentAuditLogEntity['Action'];
+  SetConfirmedAt: boolean;
+};
+
+function resolvePrincipalPreferenceTransition(
+  action: CommsTransitionPrincipalPreferenceInput['Action'] | string | undefined,
+): PrincipalPreferenceTransitionSpec | null {
+  switch (action) {
+    case 'Confirm':
+      return { NextState: 'Opted In', AuditAction: 'Confirmed', SetConfirmedAt: true };
+    case 'Revoke':
+      return { NextState: 'Opted Out', AuditAction: 'Revoked', SetConfirmedAt: false };
+    case 'OptIn':
+      return { NextState: 'Opted In', AuditAction: 'Updated', SetConfirmedAt: false };
+    default:
+      return null;
+  }
+}
+
+function serializePrincipalPreferenceSnapshot(pref: MJCommunicationPrincipalPreferenceEntity): string {
+  return JSON.stringify({
+    State: pref.State,
+    OptInMethod: pref.OptInMethod,
+    ConfirmedAt: pref.ConfirmedAt instanceof Date ? pref.ConfirmedAt.toISOString() : pref.ConfirmedAt,
+    ConsentSource: pref.ConsentSource,
+  });
+}
+
+/** Server implementation of `Communications.TransitionPrincipalPreference`. */
+@RegisterClass(BaseRemotableOperation, COMMS_TRANSITION_PRINCIPAL_PREFERENCE_KEY)
+export class CommsTransitionPrincipalPreferenceServerOperation extends CommunicationsTransitionPrincipalPreferenceOperation {
+  protected override async Authorize(
+    _input: CommsTransitionPrincipalPreferenceInput,
+    user: UserInfo,
+    context?: RemoteOpServerContext,
+  ): Promise<boolean> {
+    assertCommsAdmin(user, context?.provider);
+    return true;
+  }
+
+  protected override async InternalExecute(
+    input: CommsTransitionPrincipalPreferenceInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<CommsTransitionPrincipalPreferenceOutput> {
+    const prefId = (input.PrincipalPreferenceID ?? '').trim();
+    if (!prefId) {
+      return { Success: false, ErrorMessage: 'PrincipalPreferenceID is required' };
+    }
+    const spec = resolvePrincipalPreferenceTransition(input.Action);
+    if (!spec) {
+      return {
+        Success: false,
+        ErrorMessage: `Unsupported Action '${String(input.Action)}'. Expected 'Confirm', 'Revoke', or 'OptIn'.`,
+      };
+    }
+
+    const pref = await provider.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
+      'MJ: Communication Principal Preferences',
+      user,
+    );
+    if (!(await pref.Load(prefId))) {
+      return { Success: false, ErrorMessage: `Principal preference '${prefId}' not found` };
+    }
+
+    const now = new Date();
+    const previousSnapshot = serializePrincipalPreferenceSnapshot(pref);
+
+    try {
+      // State mutation and append-only consent audit log commit together, or both roll back.
+      const auditId = await RunInEntityTransaction(asTransactionalProvider(provider), async () => {
+        pref.State = spec.NextState;
+        pref.ConsentSource = 'Admin';
+        pref.ChangedByUserID = user.ID;
+        if (spec.SetConfirmedAt) {
+          pref.ConfirmedAt = now;
+        }
+        if (!(await pref.Save())) {
+          throw new AdminWriteFailedError(
+            pref.LatestResult?.CompleteMessage || 'Failed to save principal preference',
+          );
+        }
+
+        const audit = await provider.GetEntityObject<MJCommunicationConsentAuditLogEntity>(
+          'MJ: Communication Consent Audit Logs',
+          user,
+        );
+        audit.CommunicationSuppressionID = null;
+        audit.CommunicationPrincipalPreferenceID = pref.ID;
+        audit.Action = spec.AuditAction;
+        audit.Source = 'Admin';
+        audit.PreviousValue = previousSnapshot;
+        audit.NewValue = serializePrincipalPreferenceSnapshot(pref);
+        audit.ChangedByUserID = user.ID;
+        audit.ChangedAt = now;
+
+        if (!(await audit.Save())) {
+          throw new AdminWriteFailedError(
+            audit.LatestResult?.CompleteMessage || 'Failed to write consent audit log',
+          );
+        }
+        return audit.ID;
+      });
+
+      return {
+        Success: true,
+        PrincipalPreferenceID: pref.ID,
+        State: pref.State,
+        ConfirmedAt: pref.ConfirmedAt instanceof Date ? pref.ConfirmedAt.toISOString() : null,
+        ConsentSource: pref.ConsentSource,
+        ChangedByUserID: pref.ChangedByUserID,
+        ConsentAuditLogID: auditId,
+      };
+    } catch (ex) {
+      if (ex instanceof AdminWriteFailedError) {
+        return { Success: false, ErrorMessage: ex.message };
+      }
+      throw ex;
+    }
+  }
+}
+
+const COMPLIANCE_BLOCKED_SQL_PREDICATE =
+  "(ComplianceDecision IS NOT NULL AND (LOWER(ComplianceDecision) = 'blocked' OR LOWER(ComplianceDecision) LIKE '%\"decision\":\"blocked\"%' OR LOWER(ComplianceDecision) LIKE '%\"decision\": \"blocked\"%'))";
+
+function clampAggregateWindowHours(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_LOG_AGGREGATE_WINDOW_HOURS;
+  }
+  return Math.min(MAX_LOG_AGGREGATE_WINDOW_HOURS, Math.max(1, Math.round(raw)));
+}
+
+function normalizeUniqueIds(raw: string[] | undefined, maxCount: number): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of raw) {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function buildTrendBucketRanges(
+  windowStart: Date,
+  now: Date,
+  windowHours: number,
+): Array<{ Start: Date; End: Date }> {
+  const ranges: Array<{ Start: Date; End: Date }> = [];
+  const hourly = windowHours <= DEFAULT_LOG_AGGREGATE_WINDOW_HOURS;
+  const current = new Date(windowStart);
+  if (hourly) {
+    current.setMinutes(0, 0, 0);
+  } else {
+    current.setUTCHours(0, 0, 0, 0);
+  }
+  const stepMs = hourly ? AGGREGATE_MS_PER_HOUR : AGGREGATE_MS_PER_DAY;
+  while (current <= now) {
+    const start = new Date(current);
+    const end = new Date(start.getTime() + stepMs);
+    ranges.push({ Start: start, End: end });
+    if (hourly) {
+      current.setHours(current.getHours() + 1);
+    } else {
+      current.setUTCDate(current.getUTCDate() + 1);
+    }
+  }
+  return ranges;
+}
+
+function countQuery(entityName: string, extraFilter: string): RunViewParams {
+  return {
+    EntityName: entityName,
+    ExtraFilter: extraFilter,
+    ResultType: 'count_only',
+  };
+}
+
+function readCount(results: ReadonlyArray<{ Success: boolean; TotalRowCount?: number }>, index: number): number {
+  const res = results[index];
+  return res?.Success ? (res.TotalRowCount ?? 0) : 0;
+}
+
+async function executeMonitorLogAggregates(
+  input: CommsGetLogAggregatesInput,
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<CommsGetLogAggregatesOutput> {
+  const windowHours = clampAggregateWindowHours(input.WindowHours);
+  const now = new Date();
+  const windowStart = new Date(now.getTime() - windowHours * AGGREGATE_MS_PER_HOUR);
+  const windowStartIso = EscapeSQLString(windowStart.toISOString());
+  const dryRunClause = input.IncludeDryRun ? '' : ' AND IsDryRun = 0';
+  const baseLogFilter = `MessageDate >= '${windowStartIso}'${dryRunClause}`;
+  const baseActFilter = `OccurredAt >= '${windowStartIso}'`;
+  const providerIds = normalizeUniqueIds(input.ProviderIDs, MAX_AGGREGATE_PROVIDER_IDS);
+  const bucketRanges = buildTrendBucketRanges(windowStart, now, windowHours);
+
+  const queries: RunViewParams[] = [
+    // 0..8: log KPIs & channel counts
+    countQuery('MJ: Communication Logs', baseLogFilter),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Direction = 'Sending'`),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Direction = 'Sending' AND Status = 'Failed'`),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Direction = 'Receiving'`),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND ${COMPLIANCE_BLOCKED_SQL_PREDICATE}`),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Status = 'Failed'`),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Status = 'Failed' AND ${COMPLIANCE_BLOCKED_SQL_PREDICATE}`),
+    countQuery('MJ: Communication Logs', `${baseLogFilter} AND LOWER(CommunicationProviderMessageType) LIKE '%sms%'`),
+    countQuery(
+      'MJ: Communication Logs',
+      `${baseLogFilter} AND (LOWER(CommunicationProviderMessageType) LIKE '%push%' OR LOWER(CommunicationProviderMessageType) LIKE '%expo%')`,
+    ),
+    // 9..17: engagement activity funnel counts
+    countQuery('MJ: Communication Activities', baseActFilter),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND IsMachineEvent = 1`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Delivered'`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Opened' AND IsMachineEvent = 0`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Clicked' AND IsMachineEvent = 0`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Unsubscribed'`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Soft Bounce'`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Hard Bounce'`),
+    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Spam Complaint'`),
+  ];
+
+  const providerOffset = queries.length;
+  for (const providerId of providerIds) {
+    const escaped = EscapeSQLString(providerId);
+    queries.push(
+      countQuery('MJ: Communication Logs', `${baseLogFilter} AND CommunicationProviderID = '${escaped}'`),
+      countQuery('MJ: Communication Logs', `${baseLogFilter} AND CommunicationProviderID = '${escaped}' AND Status = 'Failed'`),
+    );
+  }
+
+  const bucketOffset = queries.length;
+  for (const range of bucketRanges) {
+    const startIso = EscapeSQLString(range.Start.toISOString());
+    const endIso = EscapeSQLString(range.End.toISOString());
+    const rangeFilter = `MessageDate >= '${startIso}' AND MessageDate < '${endIso}'${dryRunClause}`;
+    queries.push(
+      countQuery('MJ: Communication Logs', rangeFilter),
+      countQuery('MJ: Communication Logs', `${rangeFilter} AND Status = 'Failed'`),
+    );
+  }
+
+  const rv = RunView.FromMetadataProvider(provider);
+  const results = await rv.RunViews(queries, user);
+  if (results[0] && !results[0].Success) {
+    return {
+      Success: false,
+      Scope: 'Monitor',
+      ErrorMessage: results[0].ErrorMessage || 'Failed to compute monitor log aggregates',
+    };
+  }
+
+  const totalLogs = readCount(results, 0);
+  const outboundCount = readCount(results, 1);
+  const outboundFailedCount = readCount(results, 2);
+  const inboundCount = readCount(results, 3);
+  const complianceBlockedCount = readCount(results, 4);
+  const totalFailedCount = readCount(results, 5);
+  const failedComplianceBlockedCount = readCount(results, 6);
+  const smsCount = readCount(results, 7);
+  const pushCount = readCount(results, 8);
+  const emailCount = Math.max(0, totalLogs - smsCount - pushCount);
+
+  const providerAggregates: CommsProviderLogAggregate[] = providerIds.map((providerId, i) => ({
+    ProviderID: providerId,
+    SentCount: readCount(results, providerOffset + i * 2),
+    FailedCount: readCount(results, providerOffset + i * 2 + 1),
+    EventCount: 0,
+  }));
+
+  const trendBuckets: CommsLogTrendBucket[] = bucketRanges.map((range, i) => ({
+    TimestampISO: range.Start.toISOString(),
+    TotalCount: readCount(results, bucketOffset + i * 2),
+    FailedCount: readCount(results, bucketOffset + i * 2 + 1),
+  }));
+
+  return {
+    Success: true,
+    Scope: 'Monitor',
+    WindowStartISO: windowStart.toISOString(),
+    MonitorMetrics: {
+      OutboundCount: outboundCount,
+      OutboundFailedCount: outboundFailedCount,
+      InboundCount: inboundCount,
+      ComplianceBlockedCount: complianceBlockedCount,
+      ProviderFailedCount: Math.max(0, totalFailedCount - failedComplianceBlockedCount),
+      TotalActivityCount: readCount(results, 9),
+      MachineEventCount: readCount(results, 10),
+      DeliveredCount: readCount(results, 11),
+      OpenedCount: readCount(results, 12),
+      ClickedCount: readCount(results, 13),
+      UnsubscribedCount: readCount(results, 14),
+      SoftBounceCount: readCount(results, 15),
+      HardBounceCount: readCount(results, 16),
+      SpamComplaintCount: readCount(results, 17),
+    },
+    ChannelVolume: {
+      EmailCount: emailCount,
+      SmsCount: smsCount,
+      PushCount: pushCount,
+      TotalCount: totalLogs,
+    },
+    TrendBuckets: trendBuckets,
+    ProviderAggregates: providerAggregates,
+  };
+}
+
+async function executeProviderLogAggregates(
+  input: CommsGetLogAggregatesInput,
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<CommsGetLogAggregatesOutput> {
+  const windowHours = clampAggregateWindowHours(input.WindowHours);
+  const windowStart = new Date(Date.now() - windowHours * AGGREGATE_MS_PER_HOUR);
+  const windowStartIso = EscapeSQLString(windowStart.toISOString());
+  const providerIds = normalizeUniqueIds(input.ProviderIDs, MAX_AGGREGATE_PROVIDER_IDS);
+
+  if (providerIds.length === 0) {
+    return {
+      Success: true,
+      Scope: 'Providers',
+      WindowStartISO: windowStart.toISOString(),
+      ProviderAggregates: [],
+    };
+  }
+
+  const queries: RunViewParams[] = [];
+  for (const providerId of providerIds) {
+    const escaped = EscapeSQLString(providerId);
+    queries.push(
+      countQuery('MJ: Communication Logs', `MessageDate >= '${windowStartIso}' AND CommunicationProviderID = '${escaped}'`),
+      countQuery(
+        'MJ: Communication Logs',
+        `MessageDate >= '${windowStartIso}' AND CommunicationProviderID = '${escaped}' AND Status = 'Failed'`,
+      ),
+      countQuery(
+        'MJ: Communication Provider Events',
+        `ReceivedAt >= '${windowStartIso}' AND CommunicationProviderID = '${escaped}'`,
+      ),
+    );
+  }
+
+  const rv = RunView.FromMetadataProvider(provider);
+  const results = await rv.RunViews(queries, user);
+  const providerAggregates: CommsProviderLogAggregate[] = providerIds.map((providerId, i) => ({
+    ProviderID: providerId,
+    SentCount: readCount(results, i * 3),
+    FailedCount: readCount(results, i * 3 + 1),
+    EventCount: readCount(results, i * 3 + 2),
+  }));
+
+  return {
+    Success: true,
+    Scope: 'Providers',
+    WindowStartISO: windowStart.toISOString(),
+    ProviderAggregates: providerAggregates,
+  };
+}
+
+async function executeRunLogAggregates(
+  input: CommsGetLogAggregatesInput,
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<CommsGetLogAggregatesOutput> {
+  const runIds = normalizeUniqueIds(input.RunIDs, MAX_AGGREGATE_RUN_IDS);
+  if (runIds.length === 0) {
+    return {
+      Success: true,
+      Scope: 'Runs',
+      RunAggregates: [],
+    };
+  }
+
+  const queries: RunViewParams[] = [];
+  for (const runId of runIds) {
+    const escaped = EscapeSQLString(runId);
+    queries.push(
+      countQuery('MJ: Communication Logs', `CommunicationRunID = '${escaped}'`),
+      countQuery('MJ: Communication Logs', `CommunicationRunID = '${escaped}' AND Status = 'Complete'`),
+      countQuery('MJ: Communication Logs', `CommunicationRunID = '${escaped}' AND Status = 'Failed'`),
+      countQuery('MJ: Communication Logs', `CommunicationRunID = '${escaped}' AND Status IN ('Pending', 'In-Progress')`),
+    );
+  }
+
+  const rv = RunView.FromMetadataProvider(provider);
+  const results = await rv.RunViews(queries, user);
+  const runAggregates: CommsRunLogAggregate[] = runIds.map((runId, i) => ({
+    RunID: runId,
+    Total: readCount(results, i * 4),
+    Complete: readCount(results, i * 4 + 1),
+    Failed: readCount(results, i * 4 + 2),
+    Pending: readCount(results, i * 4 + 3),
+  }));
+
+  return {
+    Success: true,
+    Scope: 'Runs',
+    RunAggregates: runAggregates,
+  };
+}
+
+/** Server implementation of `Communications.GetLogAggregates`. */
+@RegisterClass(BaseRemotableOperation, COMMS_GET_LOG_AGGREGATES_KEY)
+export class CommsGetLogAggregatesServerOperation extends CommunicationsGetLogAggregatesOperation {
+  protected override async Authorize(
+    _input: CommsGetLogAggregatesInput,
+    user: UserInfo,
+  ): Promise<boolean> {
+    if (!user) {
+      throw new RemoteOperationError('UNAUTHORIZED', 'Authentication required');
+    }
+    return true;
+  }
+
+  protected override async InternalExecute(
+    input: CommsGetLogAggregatesInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<CommsGetLogAggregatesOutput> {
+    switch (input.Scope) {
+      case 'Monitor':
+        return executeMonitorLogAggregates(input, provider, user);
+      case 'Providers':
+        return executeProviderLogAggregates(input, provider, user);
+      case 'Runs':
+        return executeRunLogAggregates(input, provider, user);
+      default:
+        return {
+          Success: false,
+          Scope: 'Monitor',
+          ErrorMessage: `Unsupported Scope '${String(input.Scope)}'. Expected 'Monitor', 'Providers', or 'Runs'.`,
+        };
+    }
   }
 }
 

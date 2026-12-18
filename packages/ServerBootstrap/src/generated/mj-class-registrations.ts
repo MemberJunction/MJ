@@ -2314,7 +2314,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (37 classes)
+// @memberjunction/server (39 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2327,12 +2327,14 @@ import {
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
     CommsEraseEndpointPIIServerOperation,
+    CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
+    CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -4198,12 +4200,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
     CommsEraseEndpointPIIServerOperation,
+    CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
+    CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -4222,12 +4226,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
-    SynthesizeArtifactFromSourcesServerOperation,
-    WorkflowEnrollmentWorkHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    SynthesizeArtifactFromSourcesServerOperation,
+    WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
@@ -4264,7 +4268,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1816;
+export const CLASS_REGISTRATIONS_COUNT = 1818;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

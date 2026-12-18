@@ -5,21 +5,19 @@ import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type {
+  CommsTransitionPrincipalPreferenceInput,
+  CommsTransitionPrincipalPreferenceOutput,
   MJCommunicationConsentAuditLogEntity,
   MJCommunicationPrincipalPreferenceEntity,
 } from '@memberjunction/core-entities';
-import type { CommsAdminLoadedMetadata } from './communications-admin.types';
+import {
+  ExecuteCommsRemoteOp,
+  type CommsAdminLoadedMetadata,
+} from './communications-admin.types';
 
 type PrincipalPreferenceState = MJCommunicationPrincipalPreferenceEntity['State'];
 type PrincipalPreferenceStateFilter = '' | PrincipalPreferenceState;
-type ConsentAuditAction = MJCommunicationConsentAuditLogEntity['Action'];
-
-interface PreferenceSnapshot {
-  State: PrincipalPreferenceState;
-  ConfirmedAt: Date | null;
-  ConsentSource: MJCommunicationPrincipalPreferenceEntity['ConsentSource'];
-  ChangedByUserID: string | null;
-}
+type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action'];
 
 @Component({
   selector: 'mj-comms-principal-preferences-tab',
@@ -336,15 +334,15 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
   }
 
   public async ConfirmPreference(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
-    await this.transitionPreferenceState(row, 'Opted In', 'Confirmed', true, 'Confirmed double opt-in consent.');
+    await this.transitionPreferenceState(row, 'Confirm', 'Confirmed double opt-in consent.');
   }
 
   public async RevokePreference(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
-    await this.transitionPreferenceState(row, 'Opted Out', 'Revoked', false, 'Revoked principal consent.');
+    await this.transitionPreferenceState(row, 'Revoke', 'Revoked principal consent.');
   }
 
   public async OptInPreference(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
-    await this.transitionPreferenceState(row, 'Opted In', 'Updated', false, 'Opted principal back in.');
+    await this.transitionPreferenceState(row, 'OptIn', 'Opted principal back in.');
   }
 
   public async ToggleAuditLog(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
@@ -384,9 +382,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
 
   private async transitionPreferenceState(
     row: MJCommunicationPrincipalPreferenceEntity,
-    nextState: PrincipalPreferenceState,
-    auditAction: ConsentAuditAction,
-    setConfirmedAt: boolean,
+    action: PrincipalPreferenceAction,
     successText: string,
   ): Promise<void> {
     this.BusyPreferenceId = row.ID;
@@ -394,68 +390,41 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
     this.StatusMessage = '';
     this.cdr.markForCheck();
 
-    const prior = this.captureSnapshot(row);
-    const previousJson = this.serializeSnapshot(row);
-    let preferenceSaved = false;
     try {
-      const now = new Date();
-      row.State = nextState;
-      row.ConsentSource = 'Admin';
-      row.ChangedByUserID = this.ProviderToUse.CurrentUser?.ID ?? null;
-      if (setConfirmedAt) {
-        row.ConfirmedAt = now;
+      const output = await ExecuteCommsRemoteOp<
+        CommsTransitionPrincipalPreferenceInput,
+        CommsTransitionPrincipalPreferenceOutput
+      >(this.ProviderToUse, 'Communications.TransitionPrincipalPreference', {
+        PrincipalPreferenceID: row.ID,
+        Action: action,
+      });
+
+      if (!output.Success) {
+        throw new Error(output.ErrorMessage || 'Failed to update principal preference.');
       }
 
-      if (!(await row.Save())) {
-        throw new Error(row.LatestResult?.CompleteMessage || 'Failed to save principal preference.');
+      if (output.State) {
+        row.State = output.State;
       }
-      preferenceSaved = true;
+      if (output.ConfirmedAt !== undefined) {
+        row.ConfirmedAt = output.ConfirmedAt ? new Date(output.ConfirmedAt) : null;
+      }
+      if (output.ConsentSource !== undefined) {
+        row.ConsentSource = output.ConsentSource as MJCommunicationPrincipalPreferenceEntity['ConsentSource'];
+      }
+      if (output.ChangedByUserID !== undefined) {
+        row.ChangedByUserID = output.ChangedByUserID;
+      }
 
-      await this.appendAuditLog(row, auditAction, previousJson, this.serializeSnapshot(row), now);
       this.StatusMessage = successText;
       if (this.IsAuditExpanded(row.ID)) {
         await this.loadAuditLogsForPreference(row.ID);
       }
     } catch (err) {
-      if (!preferenceSaved) {
-        this.restoreSnapshot(row, prior);
-        this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update principal preference.';
-      } else {
-        const auditErr = err instanceof Error ? err.message : 'Failed to write consent audit log.';
-        this.ErrorMessage = `Preference state was saved, but the consent audit log failed to record (${auditErr}). Refreshing from server.`;
-        await this.LoadPreferences();
-      }
+      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update principal preference.';
     } finally {
       this.BusyPreferenceId = null;
       this.cdr.markForCheck();
-    }
-  }
-
-  private async appendAuditLog(
-    row: MJCommunicationPrincipalPreferenceEntity,
-    action: ConsentAuditAction,
-    previousValue: string,
-    newValue: string,
-    changedAt: Date,
-  ): Promise<void> {
-    const provider = this.ProviderToUse;
-    const audit = await provider.GetEntityObject<MJCommunicationConsentAuditLogEntity>(
-      'MJ: Communication Consent Audit Logs',
-      provider.CurrentUser,
-    );
-    audit.CommunicationSuppressionID = null;
-    audit.CommunicationPrincipalPreferenceID = row.ID;
-    audit.Action = action;
-    audit.Source = 'Admin';
-    audit.PreviousValue = previousValue;
-    audit.NewValue = newValue;
-    audit.ChangedByUserID = provider.CurrentUser?.ID ?? null;
-    audit.ChangedAt = changedAt;
-
-    if (!(await audit.Save())) {
-      throw new Error(
-        `Preference updated, but failed to write consent audit log: ${audit.LatestResult?.CompleteMessage || 'unknown error'}`,
-      );
     }
   }
 
@@ -485,30 +454,5 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
       this.IsLoadingAudit = false;
       this.cdr.markForCheck();
     }
-  }
-
-  private captureSnapshot(row: MJCommunicationPrincipalPreferenceEntity): PreferenceSnapshot {
-    return {
-      State: row.State,
-      ConfirmedAt: row.ConfirmedAt,
-      ConsentSource: row.ConsentSource,
-      ChangedByUserID: row.ChangedByUserID,
-    };
-  }
-
-  private restoreSnapshot(row: MJCommunicationPrincipalPreferenceEntity, snap: PreferenceSnapshot): void {
-    row.State = snap.State;
-    row.ConfirmedAt = snap.ConfirmedAt;
-    row.ConsentSource = snap.ConsentSource;
-    row.ChangedByUserID = snap.ChangedByUserID;
-  }
-
-  private serializeSnapshot(row: MJCommunicationPrincipalPreferenceEntity): string {
-    return JSON.stringify({
-      State: row.State,
-      OptInMethod: row.OptInMethod,
-      ConfirmedAt: row.ConfirmedAt instanceof Date ? row.ConfirmedAt.toISOString() : row.ConfirmedAt,
-      ConsentSource: row.ConsentSource,
-    });
   }
 }

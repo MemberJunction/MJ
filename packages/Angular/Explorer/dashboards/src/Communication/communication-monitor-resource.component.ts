@@ -5,8 +5,14 @@ import {
     MJCommunicationProviderEntity,
     MJCommunicationActivityEntity,
     MJCommunicationSendingDomainEntity,
+    type CommsChannelVolumeSummary,
+    type CommsGetLogAggregatesInput,
+    type CommsGetLogAggregatesOutput,
+    type CommsLogTrendBucket,
+    type CommsMonitorLogMetrics,
+    type CommsProviderLogAggregate,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { IndexByUUID, RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import {
     BaseResourceComponent,
     FlushPendingUserJsonSetting,
@@ -15,6 +21,7 @@ import {
 } from '@memberjunction/ng-shared';
 import { CompositeKey, type IMetadataProvider, RunView, RunViewResult } from '@memberjunction/core';
 import { TimeSeriesConfig } from '../AI/components/charts/time-series-chart.component';
+import { ExecuteCommsRemoteOp } from './compliance/communications-admin.types';
 
 type MonitorLogRow = Pick<
     MJCommunicationLogEntity,
@@ -32,7 +39,6 @@ type MonitorLogRow = Pick<
 >;
 
 type MonitorProviderRow = Pick<MJCommunicationProviderEntity, 'ID' | 'Name' | 'Status'>;
-type MonitorActivityRow = Pick<MJCommunicationActivityEntity, 'ID' | 'EventType' | 'IsMachineEvent' | 'OccurredAt'>;
 type SendingDomainRow = Pick<
     MJCommunicationSendingDomainEntity,
     'ID' | 'Domain' | 'Status' | 'CommunicationProvider' | 'LastVerifiedAt' | 'VerifiedAt'
@@ -295,8 +301,6 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
             this.cdr.detectChanges();
 
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const windowStart = new Date(Date.now() - this.WindowHours * CommunicationMonitorResourceComponent.MS_PER_HOUR);
-            const windowStartIso = EscapeSQLString(windowStart.toISOString());
             const dryRunClause = this.IncludeDryRun ? '' : ' AND IsDryRun = 0';
             const recentFilter = this.IncludeDryRun ? '' : 'IsDryRun = 0';
             const logFields = [
@@ -325,22 +329,9 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
                     ResultType: 'simple',
                 },
                 {
-                    EntityName: 'MJ: Communication Logs',
-                    ExtraFilter: `MessageDate >= '${windowStartIso}'${dryRunClause}`,
-                    OrderBy: 'MessageDate ASC',
-                    Fields: logFields,
-                    ResultType: 'simple',
-                },
-                {
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name ASC',
                     Fields: ['ID', 'Name', 'Status'],
-                    ResultType: 'simple',
-                },
-                {
-                    EntityName: 'MJ: Communication Activities',
-                    ExtraFilter: `OccurredAt >= '${windowStartIso}'`,
-                    Fields: ['ID', 'EventType', 'IsMachineEvent', 'OccurredAt'],
                     ResultType: 'simple',
                 },
                 {
@@ -356,7 +347,19 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
                 },
             ]);
 
-            this.applyLoadResults(results, windowStart);
+            const providers = results[3]?.Success ? (results[3].Results as MonitorProviderRow[]) : [];
+            const aggregateOutput = await ExecuteCommsRemoteOp<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput>(
+                this.ProviderToUse,
+                'Communications.GetLogAggregates',
+                {
+                    Scope: 'Monitor',
+                    WindowHours: this.WindowHours,
+                    IncludeDryRun: this.IncludeDryRun,
+                    ProviderIDs: providers.map((p) => p.ID),
+                },
+            );
+
+            this.applyLoadResults(results, aggregateOutput);
         } catch (error) {
             console.error('Error loading monitor data:', error);
         } finally {
@@ -535,14 +538,12 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         };
     }
 
-    private applyLoadResults(results: RunViewResult[], windowStart: Date): void {
+    private applyLoadResults(results: RunViewResult[], aggregate: CommsGetLogAggregatesOutput): void {
         const [
             scheduledQueueResult,
             pendingResult,
             recentResult,
-            windowLogsResult,
             providersResult,
-            activitiesResult,
             domainsResult,
             pendingOptInResult,
         ] = results;
@@ -552,86 +553,75 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         nextStats.pending = pendingResult.Success ? (pendingResult.TotalRowCount ?? 0) : 0;
 
         this.RecentLogs = recentResult.Success ? (recentResult.Results as MonitorLogRow[]) : [];
-        const windowLogs = windowLogsResult.Success ? (windowLogsResult.Results as MonitorLogRow[]) : [];
-        const activities = activitiesResult.Success ? (activitiesResult.Results as MonitorActivityRow[]) : [];
         const providers = providersResult.Success ? (providersResult.Results as MonitorProviderRow[]) : [];
         const domains = domainsResult.Success ? (domainsResult.Results as SendingDomainRow[]) : [];
         const pendingOptIn = pendingOptInResult.Success ? (pendingOptInResult.TotalRowCount ?? 0) : 0;
 
-        this.computeLogStats(nextStats, windowLogs);
-        this.computeActivityMetrics(nextStats, activities);
+        if (aggregate.Success && aggregate.MonitorMetrics) {
+            this.applyMonitorMetrics(nextStats, aggregate.MonitorMetrics);
+        } else {
+            this.HasActivityData = false;
+            this.MachineEventCount = 0;
+            this.FunnelStages = [];
+        }
+
         this.Stats = nextStats;
-        this.ChartData = this.processTrendData(windowLogs, windowStart);
-        this.ChannelBreakdown = this.buildChannelBreakdown(windowLogs);
-        this.ProviderHealth = this.buildProviderHealth(providers, windowLogs);
+        this.ChartData = this.mapTrendBuckets(aggregate.TrendBuckets ?? []);
+        this.ChannelBreakdown = this.buildChannelBreakdown(aggregate.ChannelVolume);
+        this.ProviderHealth = this.buildProviderHealth(providers, aggregate.ProviderAggregates ?? []);
         this.computeDomainAlerts(domains, pendingOptIn);
     }
 
-    private computeLogStats(stats: MonitorStats, logs: MonitorLogRow[]): void {
-        const outbound = logs.filter((l) => l.Direction === 'Sending');
-        const inbound = logs.filter((l) => l.Direction === 'Receiving');
-        const outboundFailed = outbound.filter((l) => l.Status === 'Failed').length;
-        const complianceBlocked = logs.filter((l) => this.IsComplianceBlocked(l)).length;
-        const providerFailed = logs.filter((l) => l.Status === 'Failed' && !this.IsComplianceBlocked(l)).length;
-
-        stats.liveOutbound = outbound.length;
-        stats.inboundReceived = inbound.length;
-        stats.totalSent = outbound.length;
-        stats.complianceBlocked = complianceBlocked;
-        stats.providerFailed = providerFailed;
-        stats.failed = complianceBlocked + providerFailed;
-        stats.deliveryRate = outbound.length > 0
-            ? parseFloat((((outbound.length - outboundFailed) / outbound.length) * 100).toFixed(1))
+    private applyMonitorMetrics(stats: MonitorStats, m: CommsMonitorLogMetrics): void {
+        stats.liveOutbound = m.OutboundCount;
+        stats.inboundReceived = m.InboundCount;
+        stats.totalSent = m.OutboundCount;
+        stats.complianceBlocked = m.ComplianceBlockedCount;
+        stats.providerFailed = m.ProviderFailedCount;
+        stats.failed = m.ComplianceBlockedCount + m.ProviderFailedCount;
+        stats.deliveryRate = m.OutboundCount > 0
+            ? parseFloat((((m.OutboundCount - m.OutboundFailedCount) / m.OutboundCount) * 100).toFixed(1))
             : 100;
-    }
 
-    private computeActivityMetrics(stats: MonitorStats, activities: MonitorActivityRow[]): void {
-        this.HasActivityData = activities.length > 0;
-        this.MachineEventCount = activities.filter((a) => a.IsMachineEvent).length;
+        this.HasActivityData = m.TotalActivityCount > 0;
+        this.MachineEventCount = m.MachineEventCount;
 
-        const counts = new Map<MJCommunicationActivityEntity['EventType'], number>();
-        for (const a of activities) {
-            if (a.IsMachineEvent && (a.EventType === 'Opened' || a.EventType === 'Clicked')) {
-                continue;
-            }
-            counts.set(a.EventType, (counts.get(a.EventType) ?? 0) + 1);
-        }
+        stats.deliveredCount = m.DeliveredCount;
+        stats.openedCount = m.OpenedCount;
+        stats.clickedCount = m.ClickedCount;
+        stats.softBounces = m.SoftBounceCount;
+        stats.hardBounces = m.HardBounceCount;
+        stats.spamComplaints = m.SpamComplaintCount;
 
-        const delivered = counts.get('Delivered') ?? 0;
-        const opened = counts.get('Opened') ?? 0;
-        const clicked = counts.get('Clicked') ?? 0;
-        const unsubscribed = counts.get('Unsubscribed') ?? 0;
-        const softBounce = counts.get('Soft Bounce') ?? 0;
-        const hardBounce = counts.get('Hard Bounce') ?? 0;
-        const spam = counts.get('Spam Complaint') ?? 0;
+        const engagementBase = m.DeliveredCount > 0 ? m.DeliveredCount : stats.liveOutbound;
+        stats.openRate = engagementBase > 0 ? parseFloat(((m.OpenedCount / engagementBase) * 100).toFixed(1)) : 0;
+        stats.clickRate = engagementBase > 0 ? parseFloat(((m.ClickedCount / engagementBase) * 100).toFixed(1)) : 0;
 
-        stats.deliveredCount = delivered;
-        stats.openedCount = opened;
-        stats.clickedCount = clicked;
-        stats.softBounces = softBounce;
-        stats.hardBounces = hardBounce;
-        stats.spamComplaints = spam;
-
-        const engagementBase = delivered > 0 ? delivered : stats.liveOutbound;
-        stats.openRate = engagementBase > 0 ? parseFloat(((opened / engagementBase) * 100).toFixed(1)) : 0;
-        stats.clickRate = engagementBase > 0 ? parseFloat(((clicked / engagementBase) * 100).toFixed(1)) : 0;
-
-        const bounceBase = delivered + softBounce + hardBounce > 0
-            ? delivered + softBounce + hardBounce
+        const bounceBase = m.DeliveredCount + m.SoftBounceCount + m.HardBounceCount > 0
+            ? m.DeliveredCount + m.SoftBounceCount + m.HardBounceCount
             : stats.liveOutbound;
         stats.bounceSpamRate = bounceBase > 0
-            ? parseFloat((((softBounce + hardBounce + spam) / bounceBase) * 100).toFixed(1))
+            ? parseFloat((((m.SoftBounceCount + m.HardBounceCount + m.SpamComplaintCount) / bounceBase) * 100).toFixed(1))
             : 0;
 
-        const funnelBase = Math.max(delivered, opened, clicked, unsubscribed, softBounce, hardBounce, spam, 1);
+        const funnelBase = Math.max(
+            m.DeliveredCount,
+            m.OpenedCount,
+            m.ClickedCount,
+            m.UnsubscribedCount,
+            m.SoftBounceCount,
+            m.HardBounceCount,
+            m.SpamComplaintCount,
+            1,
+        );
         this.FunnelStages = [
-            this.buildFunnelStage('Delivered', 'Delivered', delivered, funnelBase, 'fa-solid fa-check-double', 'primary'),
-            this.buildFunnelStage('Opened', 'Opened (Human)', opened, funnelBase, 'fa-solid fa-envelope-open', 'success'),
-            this.buildFunnelStage('Clicked', 'Clicked (Human)', clicked, funnelBase, 'fa-solid fa-arrow-pointer', 'success'),
-            this.buildFunnelStage('Unsubscribed', 'Unsubscribed', unsubscribed, funnelBase, 'fa-solid fa-user-minus', 'neutral'),
-            this.buildFunnelStage('Soft Bounce', 'Soft Bounce', softBounce, funnelBase, 'fa-solid fa-rotate-left', 'warning'),
-            this.buildFunnelStage('Hard Bounce', 'Hard Bounce', hardBounce, funnelBase, 'fa-solid fa-circle-xmark', 'error'),
-            this.buildFunnelStage('Spam Complaint', 'Spam Complaint', spam, funnelBase, 'fa-solid fa-flag', 'error'),
+            this.buildFunnelStage('Delivered', 'Delivered', m.DeliveredCount, funnelBase, 'fa-solid fa-check-double', 'primary'),
+            this.buildFunnelStage('Opened', 'Opened (Human)', m.OpenedCount, funnelBase, 'fa-solid fa-envelope-open', 'success'),
+            this.buildFunnelStage('Clicked', 'Clicked (Human)', m.ClickedCount, funnelBase, 'fa-solid fa-arrow-pointer', 'success'),
+            this.buildFunnelStage('Unsubscribed', 'Unsubscribed', m.UnsubscribedCount, funnelBase, 'fa-solid fa-user-minus', 'neutral'),
+            this.buildFunnelStage('Soft Bounce', 'Soft Bounce', m.SoftBounceCount, funnelBase, 'fa-solid fa-rotate-left', 'warning'),
+            this.buildFunnelStage('Hard Bounce', 'Hard Bounce', m.HardBounceCount, funnelBase, 'fa-solid fa-circle-xmark', 'error'),
+            this.buildFunnelStage('Spam Complaint', 'Spam Complaint', m.SpamComplaintCount, funnelBase, 'fa-solid fa-flag', 'error'),
         ];
     }
 
@@ -663,62 +653,26 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         };
     }
 
-    private processTrendData(logs: MonitorLogRow[], startTime: Date): HourlyBucket[] {
-        return this.WindowHours <= CommunicationMonitorResourceComponent.DEFAULT_WINDOW_HOURS
-            ? this.buildHourlyBuckets(logs, startTime)
-            : this.buildDailyBuckets(logs, startTime);
-    }
-
-    private buildHourlyBuckets(logs: MonitorLogRow[], startTime: Date): HourlyBucket[] {
-        const buckets: HourlyBucket[] = [];
-        const now = new Date();
-        const current = new Date(startTime);
-        current.setMinutes(0, 0, 0);
-
-        while (current <= now) {
-            const bucketStart = new Date(current);
-            const bucketEnd = new Date(current.getTime() + CommunicationMonitorResourceComponent.MS_PER_HOUR);
-            buckets.push(this.createTrendBucket(logs, bucketStart, bucketEnd));
-            current.setHours(current.getHours() + 1);
-        }
-        return buckets;
-    }
-
-    private buildDailyBuckets(logs: MonitorLogRow[], startTime: Date): HourlyBucket[] {
-        const buckets: HourlyBucket[] = [];
-        const now = new Date();
-        const current = new Date(startTime);
-        current.setUTCHours(0, 0, 0, 0);
-
-        while (current <= now) {
-            const bucketStart = new Date(current);
-            const bucketEnd = new Date(current.getTime() + CommunicationMonitorResourceComponent.MS_PER_DAY);
-            buckets.push(this.createTrendBucket(logs, bucketStart, bucketEnd));
-            current.setUTCDate(current.getUTCDate() + 1);
-        }
-        return buckets;
-    }
-
-    private createTrendBucket(logs: MonitorLogRow[], bucketStart: Date, bucketEnd: Date): HourlyBucket {
-        const bucketLogs = logs.filter((l) => {
-            const d = new Date(l.MessageDate);
-            return d >= bucketStart && d < bucketEnd;
-        });
-        return {
-            timestamp: bucketStart,
-            executions: bucketLogs.length,
-            errors: bucketLogs.filter((l) => l.Status === 'Failed').length,
+    private mapTrendBuckets(buckets: CommsLogTrendBucket[]): HourlyBucket[] {
+        return buckets.map((b) => ({
+            timestamp: new Date(b.TimestampISO),
+            executions: b.TotalCount,
+            errors: b.FailedCount,
             cost: 0,
             tokens: 0,
             avgTime: 0,
-        };
+        }));
     }
 
-    private buildProviderHealth(providers: MonitorProviderRow[], logs: MonitorLogRow[]): ProviderHealth[] {
+    private buildProviderHealth(
+        providers: MonitorProviderRow[],
+        aggregates: CommsProviderLogAggregate[],
+    ): ProviderHealth[] {
+        const byProviderId = IndexByUUID(aggregates, (a) => a.ProviderID);
         return providers.map((p) => {
-            const providerLogs = logs.filter((l) => l.CommunicationProvider === p.Name);
-            const sent = providerLogs.length;
-            const failed = providerLogs.filter((l) => l.Status === 'Failed').length;
+            const agg = byProviderId.Get(p.ID);
+            const sent = agg?.SentCount ?? 0;
+            const failed = agg?.FailedCount ?? 0;
             const rate = sent > 0 ? parseFloat((((sent - failed) / sent) * 100).toFixed(1)) : 100;
 
             return {
@@ -733,49 +687,35 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         });
     }
 
-    private buildChannelBreakdown(logs: MonitorLogRow[]): ChannelBreakdown[] {
-        const total = logs.length;
-        if (total === 0) return [];
+    private buildChannelBreakdown(summary: CommsChannelVolumeSummary | undefined): ChannelBreakdown[] {
+        if (!summary || summary.TotalCount === 0) return [];
 
-        let emailCount = 0;
-        let smsCount = 0;
-        let pushCount = 0;
-        for (const l of logs) {
-            const type = (l.CommunicationProviderMessageType || '').toLowerCase();
-            if (type.includes('sms')) {
-                smsCount++;
-            } else if (type.includes('push') || type.includes('expo')) {
-                pushCount++;
-            } else {
-                emailCount++;
-            }
-        }
-
+        const total = summary.TotalCount;
         const channels: ChannelBreakdown[] = [];
-        if (emailCount > 0) {
+        if (summary.EmailCount > 0) {
             channels.push({
                 Name: 'Email',
                 IconClass: 'fa-solid fa-envelope',
-                Count: emailCount,
-                Percentage: Math.round((emailCount / total) * 100),
+                Count: summary.EmailCount,
+                Percentage: Math.round((summary.EmailCount / total) * 100),
                 ColorClass: 'email',
             });
         }
-        if (smsCount > 0) {
+        if (summary.SmsCount > 0) {
             channels.push({
                 Name: 'SMS',
                 IconClass: 'fa-solid fa-comment-sms',
-                Count: smsCount,
-                Percentage: Math.round((smsCount / total) * 100),
+                Count: summary.SmsCount,
+                Percentage: Math.round((summary.SmsCount / total) * 100),
                 ColorClass: 'sms',
             });
         }
-        if (pushCount > 0) {
+        if (summary.PushCount > 0) {
             channels.push({
                 Name: 'Push',
                 IconClass: 'fa-solid fa-mobile-screen-button',
-                Count: pushCount,
-                Percentage: Math.round((pushCount / total) * 100),
+                Count: summary.PushCount,
+                Percentage: Math.round((summary.PushCount / total) * 100),
                 ColorClass: 'push',
             });
         }

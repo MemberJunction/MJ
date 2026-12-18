@@ -284,18 +284,22 @@ describe('Communications Admin Dashboard Components', () => {
     expect(searchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('CommsPrincipalPreferencesTabComponent confirms pending consent, writes audit log, and rolls back on failure', async () => {
+  it('CommsPrincipalPreferencesTabComponent delegates transitions to Communications.TransitionPrincipalPreference and preserves state on failure', async () => {
     const tab = new CommsPrincipalPreferencesTabComponent();
-    const savedAudits: Array<Partial<MJCommunicationConsentAuditLogEntity>> = [];
-    const getEntityObject = vi.fn().mockImplementation(async () => {
-      const audit: Partial<MJCommunicationConsentAuditLogEntity> & { Save: ReturnType<typeof vi.fn> } = {
-        Save: vi.fn().mockResolvedValue(true),
-      };
-      savedAudits.push(audit);
-      return audit;
+    const routeSpy = vi.fn().mockResolvedValueOnce({
+      Success: true,
+      Output: {
+        Success: true,
+        PrincipalPreferenceID: 'pp-1',
+        State: 'Opted In',
+        ConfirmedAt: '2026-12-18T12:00:00.000Z',
+        ConsentSource: 'Admin',
+        ChangedByUserID: 'user-admin-1',
+        ConsentAuditLogID: 'audit-1',
+      },
     });
     Object.defineProperty(tab, 'ProviderToUse', {
-      get: () => ({ CurrentUser: { ID: 'user-admin-1' }, GetEntityObject: getEntityObject }),
+      get: () => ({ CurrentUser: { ID: 'user-admin-1' }, RouteOperation: routeSpy }),
     });
 
     const pendingRow = {
@@ -310,24 +314,31 @@ describe('Communications Admin Dashboard Components', () => {
       ConfirmedAt: null,
       ConsentSource: 'Signup Form',
       ChangedByUserID: null,
-      Save: vi.fn().mockResolvedValue(true),
     } as Partial<MJCommunicationPrincipalPreferenceEntity> as MJCommunicationPrincipalPreferenceEntity;
 
     tab.Preferences = [pendingRow];
     await tab.ConfirmPreference(pendingRow);
 
+    expect(routeSpy).toHaveBeenCalledWith('Communications.TransitionPrincipalPreference', {
+      PrincipalPreferenceID: 'pp-1',
+      Action: 'Confirm',
+    });
     expect(pendingRow.State).toBe('Opted In');
     expect(pendingRow.ConfirmedAt).toBeInstanceOf(Date);
-    expect(savedAudits).toHaveLength(1);
-    expect(savedAudits[0].Action).toBe('Confirmed');
-    expect(savedAudits[0].Source).toBe('Admin');
-    expect(savedAudits[0].CommunicationPrincipalPreferenceID).toBe('pp-1');
+    expect(pendingRow.ConsentSource).toBe('Admin');
+    expect(pendingRow.ChangedByUserID).toBe('user-admin-1');
 
-    // Rollback check when Save() returns false
-    (pendingRow.Save as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false);
+    // Failure check when remote operation returns Success: false
+    routeSpy.mockResolvedValueOnce({
+      Success: true,
+      Output: {
+        Success: false,
+        ErrorMessage: 'Failed to save audit log',
+      },
+    });
     await tab.RevokePreference(pendingRow);
     expect(pendingRow.State).toBe('Opted In');
-    expect(tab.ErrorMessage).toContain('Failed to save');
+    expect(tab.ErrorMessage).toContain('Failed to save audit log');
   });
 
   it('CommsSendingDomainsTabComponent resolves credential names from Metadata.Credentials', () => {

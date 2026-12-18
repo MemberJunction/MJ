@@ -220,5 +220,57 @@
     "primaryKey": {
       "ID": "24F714C3-0EE3-4FBB-B7AB-E511308FD54E"
     }
+  },
+  {
+    "fields": {
+      "Name": "Get Communications Log Aggregates",
+      "OperationKey": "Communications.GetLogAggregates",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Computes server-side count_only log, activity, provider, and bulk-run aggregations for the Communications Monitor, Providers, and Runs dashboards without transferring raw log rows to the client.",
+      "InputTypeName": "CommsGetLogAggregatesInput",
+      "InputTypeDefinition": "@file:types/comms-get-log-aggregates.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "CommsGetLogAggregatesOutput",
+      "OutputTypeDefinition": "@file:types/comms-get-log-aggregates.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "18F28CCD-9954-4E75-8776-B52E711248DD"
+    },
+    "sync": {
+      "lastModified": "2026-12-18T16:06:33.322Z",
+      "checksum": "8aa2db8e7e741ec85bbfeb4bb8f3f1b46be93e12c908c2a38c0bbe6b841f5221"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Transition Communications Principal Preference",
+      "OperationKey": "Communications.TransitionPrincipalPreference",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Atomically updates a CommunicationPrincipalPreference state and appends the corresponding CommunicationConsentAuditLog entry inside a single entity transaction.",
+      "InputTypeName": "CommsTransitionPrincipalPreferenceInput",
+      "InputTypeDefinition": "@file:types/comms-transition-principal-preference.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "CommsTransitionPrincipalPreferenceOutput",
+      "OutputTypeDefinition": "@file:types/comms-transition-principal-preference.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "AE1259B2-2E1E-4F55-B6BF-0D3979F48FD8"
+    },
+    "sync": {
+      "lastModified": "2026-12-18T16:06:33.345Z",
+      "checksum": "59b04d5b5e07ae70a6c6c3927e7dc81edc2138d75c9be02d3dd25360b0474ad9"
+    }
   }
 ]

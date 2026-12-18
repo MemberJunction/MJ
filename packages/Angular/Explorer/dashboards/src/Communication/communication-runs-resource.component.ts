@@ -1,6 +1,11 @@
 import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
-import { ResourceData, MJCommunicationRunEntity, MJCommunicationLogEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, GroupByUUID, RegisterClass, UUIDMap } from '@memberjunction/global';
+import {
+    ResourceData,
+    MJCommunicationRunEntity,
+    type CommsGetLogAggregatesInput,
+    type CommsGetLogAggregatesOutput,
+} from '@memberjunction/core-entities';
+import { EscapeSQLString, RegisterClass, UUIDMap } from '@memberjunction/global';
 import {
     BaseResourceComponent,
     FlushPendingUserJsonSetting,
@@ -9,6 +14,7 @@ import {
 } from '@memberjunction/ng-shared';
 import { CompositeKey, type IMetadataProvider, RunView } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
+import { ExecuteCommsRemoteOp } from './compliance/communications-admin.types';
 
 type RunStatus = MJCommunicationRunEntity['Status'];
 type RunStatusFilter = '' | RunStatus;
@@ -27,8 +33,6 @@ type RunTimelineRow = Pick<
     | 'DeliveryGuarantee'
     | 'User'
 >;
-
-type RunLogSummaryRow = Pick<MJCommunicationLogEntity, 'ID' | 'CommunicationRunID' | 'Status'>;
 
 interface RunLogCounts {
     Total: number;
@@ -229,7 +233,7 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
                 ? Math.round((this.Summary.completed / totalCompleted) * 100)
                 : 100;
 
-            await this.loadRunLogCounts(rv, this.Runs);
+            await this.loadRunLogCounts(this.Runs);
         } catch (error) {
             console.error('Error loading runs:', error);
         } finally {
@@ -306,45 +310,31 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
         });
     }
 
-    private async loadRunLogCounts(rv: RunView, runs: RunTimelineRow[]): Promise<void> {
+    private async loadRunLogCounts(runs: RunTimelineRow[]): Promise<void> {
         this.runCountsByRunId.Clear();
         if (runs.length === 0) {
             return;
         }
 
-        const inClause = runs.map((r) => `'${EscapeSQLString(r.ID)}'`).join(',');
-        const logsResult = await rv.RunView<RunLogSummaryRow>({
-            EntityName: 'MJ: Communication Logs',
-            ExtraFilter: `CommunicationRunID IN (${inClause})`,
-            Fields: ['ID', 'CommunicationRunID', 'Status'],
-            ResultType: 'simple',
-        });
-
-        if (!logsResult.Success) {
+        const output = await ExecuteCommsRemoteOp<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput>(
+            this.ProviderToUse,
+            'Communications.GetLogAggregates',
+            {
+                Scope: 'Runs',
+                RunIDs: runs.map((r) => r.ID),
+            },
+        );
+        if (!output.Success || !output.RunAggregates) {
             return;
         }
 
-        const grouped = GroupByUUID(logsResult.Results, (row) => row.CommunicationRunID);
-        for (const run of runs) {
-            const rows = grouped.Get(run.ID) ?? [];
-            this.runCountsByRunId.Set(run.ID, this.aggregateRunLogRows(rows));
+        for (const agg of output.RunAggregates) {
+            this.runCountsByRunId.Set(agg.RunID, {
+                Total: agg.Total,
+                Complete: agg.Complete,
+                Failed: agg.Failed,
+                Pending: agg.Pending,
+            });
         }
-    }
-
-    private aggregateRunLogRows(rows: RunLogSummaryRow[]): RunLogCounts {
-        let complete = 0;
-        let failed = 0;
-        let pending = 0;
-        for (const row of rows) {
-            if (row.Status === 'Complete') complete++;
-            else if (row.Status === 'Failed') failed++;
-            else if (row.Status === 'Pending' || row.Status === 'In-Progress') pending++;
-        }
-        return {
-            Total: rows.length,
-            Complete: complete,
-            Failed: failed,
-            Pending: pending,
-        };
     }
 }

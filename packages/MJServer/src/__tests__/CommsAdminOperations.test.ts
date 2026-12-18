@@ -5,9 +5,11 @@ import { TemplateEngineServer } from '@memberjunction/templates';
 import {
   CommsBlockEndpointServerOperation,
   CommsCreateSendingDomainServerOperation,
+  CommsGetLogAggregatesServerOperation,
   CommsInspectJurisdictionServerOperation,
   CommsRevokeSuppressionServerOperation,
   CommsSendTestMessageServerOperation,
+  CommsTransitionPrincipalPreferenceServerOperation,
   CommsVerifySendingDomainServerOperation,
   VerifyDnsRecordsLive,
 } from '../operations/CommsAdminOperations.js';
@@ -608,5 +610,176 @@ describe('CommsAdminOperations', () => {
         ActiveRuleCount: 2,
       }),
     ]);
+  });
+
+  it('CommsTransitionPrincipalPreference updates state and writes audit log in one transaction, rolling back on audit failure', async () => {
+    const op = new CommsTransitionPrincipalPreferenceServerOperation();
+    const owner = makeUser({ ID: 'owner-1', Type: 'Owner' });
+    const ordinary = makeUser({ ID: 'user-2', Type: 'User', UserRoles: [{ RoleID: 'role-ui', RoleName: 'UI' }] });
+    const commitSpy = vi.fn(async () => undefined);
+    const rollbackSpy = vi.fn(async () => undefined);
+    const savedAudits: Record<string, unknown>[] = [];
+    let failAuditSave = false;
+
+    const pref: Record<string, unknown> = {
+      ID: 'pp-1',
+      State: 'Pending',
+      OptInMethod: 'Double',
+      ConsentSource: 'Signup Form',
+      ConfirmedAt: null as Date | null,
+      ChangedByUserID: null as string | null,
+      LatestResult: { CompleteMessage: '' },
+      Load: vi.fn(async (id: string) => id === 'pp-1'),
+      Save: vi.fn(async () => true),
+    };
+
+    const provider = {
+      ...makeProvider([{ Name: 'Communications: Admin', Roles: [{ RoleID: 'role-dev', Type: 'Allow' }] }]),
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: vi.fn(async () => ({
+        Commit: commitSpy,
+        Rollback: rollbackSpy,
+      })),
+      GetEntityObject: vi.fn(async (name: string) => {
+        if (name === 'MJ: Communication Principal Preferences') {
+          return pref;
+        }
+        const audit: Record<string, unknown> = {
+          ID: 'audit-1',
+          LatestResult: { CompleteMessage: failAuditSave ? 'Audit write failed' : '' },
+          Save: vi.fn(async () => {
+            if (failAuditSave) return false;
+            savedAudits.push({ ...audit });
+            return true;
+          }),
+        };
+        return audit;
+      }),
+    } as unknown as IMetadataProvider;
+
+    const denied = await op.ExecuteServer(
+      { PrincipalPreferenceID: 'pp-1', Action: 'Confirm' },
+      { provider, user: ordinary, emitProgress: vi.fn() },
+    );
+    expect(denied.Success).toBe(false);
+
+    // Success path commits both preference and audit row
+    const okRes = await op.ExecuteServer(
+      { PrincipalPreferenceID: 'pp-1', Action: 'Confirm' },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(okRes.Success).toBe(true);
+    expect(okRes.Output).toMatchObject({
+      Success: true,
+      PrincipalPreferenceID: 'pp-1',
+      State: 'Opted In',
+      ConsentSource: 'Admin',
+      ChangedByUserID: 'owner-1',
+      ConsentAuditLogID: 'audit-1',
+    });
+    expect(okRes.Output?.ConfirmedAt).toBeTruthy();
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    expect(rollbackSpy).not.toHaveBeenCalled();
+    expect(savedAudits).toHaveLength(1);
+    expect(savedAudits[0]).toMatchObject({
+      CommunicationPrincipalPreferenceID: 'pp-1',
+      Action: 'Confirmed',
+      Source: 'Admin',
+      ChangedByUserID: 'owner-1',
+    });
+
+    // Audit failure triggers rollback and returns Success: false
+    failAuditSave = true;
+    const failRes = await op.ExecuteServer(
+      { PrincipalPreferenceID: 'pp-1', Action: 'Revoke' },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(failRes.Success).toBe(true);
+    expect(failRes.Output).toMatchObject({
+      Success: false,
+      ErrorMessage: 'Audit write failed',
+    });
+    expect(rollbackSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('CommsGetLogAggregates runs count_only queries server-side for Monitor, Providers, and Runs scopes', async () => {
+    const op = new CommsGetLogAggregatesServerOperation();
+    const provider = makeProvider();
+    const user = makeUser({ ID: 'user-1', Type: 'User' });
+
+    const runViewsSpy = vi.spyOn(RunView.prototype, 'RunViews');
+
+    // Runs scope
+    runViewsSpy.mockResolvedValueOnce([
+      { Success: true, Results: [], TotalRowCount: 10 },
+      { Success: true, Results: [], TotalRowCount: 7 },
+      { Success: true, Results: [], TotalRowCount: 2 },
+      { Success: true, Results: [], TotalRowCount: 1 },
+    ] as never);
+
+    const runsRes = await op.ExecuteServer(
+      { Scope: 'Runs', RunIDs: ['run-1'] },
+      { provider, user, emitProgress: vi.fn() },
+    );
+    expect(runsRes.Success).toBe(true);
+    expect(runsRes.Output?.RunAggregates).toEqual([
+      { RunID: 'run-1', Total: 10, Complete: 7, Failed: 2, Pending: 1 },
+    ]);
+    const runsQueries = runViewsSpy.mock.calls[0][0];
+    expect(runsQueries.every((q) => q.ResultType === 'count_only')).toBe(true);
+
+    // Providers scope
+    runViewsSpy.mockResolvedValueOnce([
+      { Success: true, Results: [], TotalRowCount: 40 },
+      { Success: true, Results: [], TotalRowCount: 3 },
+      { Success: true, Results: [], TotalRowCount: 12 },
+    ] as never);
+
+    const provRes = await op.ExecuteServer(
+      { Scope: 'Providers', WindowHours: 24, ProviderIDs: ['prov-sg'] },
+      { provider, user, emitProgress: vi.fn() },
+    );
+    expect(provRes.Success).toBe(true);
+    expect(provRes.Output?.ProviderAggregates).toEqual([
+      { ProviderID: 'prov-sg', SentCount: 40, FailedCount: 3, EventCount: 12 },
+    ]);
+    const provQueries = runViewsSpy.mock.calls[1][0];
+    expect(provQueries.every((q) => q.ResultType === 'count_only')).toBe(true);
+
+    // Monitor scope
+    runViewsSpy.mockImplementationOnce(async (queries) =>
+      queries.map((_, idx) => ({
+        Success: true,
+        Results: [],
+        TotalRowCount: idx === 0 ? 50 : idx === 1 ? 45 : idx === 2 ? 5 : idx === 3 ? 5 : idx === 4 ? 2 : idx === 5 ? 6 : idx === 6 ? 2 : idx === 7 ? 10 : idx === 8 ? 5 : idx === 9 ? 30 : idx === 10 ? 4 : idx === 11 ? 25 : idx === 12 ? 12 : idx === 13 ? 3 : 1,
+      })) as never,
+    );
+
+    const monRes = await op.ExecuteServer(
+      { Scope: 'Monitor', WindowHours: 24, IncludeDryRun: false, ProviderIDs: ['prov-sg'] },
+      { provider, user, emitProgress: vi.fn() },
+    );
+    expect(monRes.Success).toBe(true);
+    expect(monRes.Output?.MonitorMetrics).toMatchObject({
+      OutboundCount: 45,
+      OutboundFailedCount: 5,
+      InboundCount: 5,
+      ComplianceBlockedCount: 2,
+      ProviderFailedCount: 4,
+      TotalActivityCount: 30,
+      MachineEventCount: 4,
+      DeliveredCount: 25,
+      OpenedCount: 12,
+      ClickedCount: 3,
+    });
+    expect(monRes.Output?.ChannelVolume).toEqual({
+      EmailCount: 35,
+      SmsCount: 10,
+      PushCount: 5,
+      TotalCount: 50,
+    });
+    expect(monRes.Output?.TrendBuckets?.length).toBeGreaterThanOrEqual(24);
+    const monQueries = runViewsSpy.mock.calls[2][0];
+    expect(monQueries.every((q) => q.ResultType === 'count_only')).toBe(true);
   });
 });

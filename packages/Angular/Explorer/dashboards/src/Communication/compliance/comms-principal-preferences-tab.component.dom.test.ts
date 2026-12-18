@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
+import type { IMetadataProvider, IRemoteOperationProvider, RunViewParams } from '@memberjunction/core';
 import type {
+  CommsTransitionPrincipalPreferenceOutput,
   MJCommunicationConsentAuditLogEntity,
   MJCommunicationPreferenceEntity,
   MJCommunicationPrincipalPreferenceEntity,
@@ -63,8 +64,8 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
   function buildProvider(
     prefs: MJCommunicationPrincipalPreferenceEntity[],
     auditRows: Partial<MJCommunicationConsentAuditLogEntity>[] = [],
+    transitionOutput?: CommsTransitionPrincipalPreferenceOutput,
   ) {
-    const savedAudits: Record<string, unknown>[] = [];
     const fakeProvider = CreateFakeProvider({
       currentUser: { ID: 'admin-1', Name: 'Admin', Type: 'Owner' },
       runViewResults: (params: RunViewParams) => {
@@ -76,20 +77,22 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
         }
         return [];
       },
-    });
-    const providerObj = fakeProvider as IMetadataProvider & {
-      GetEntityObject: (name: string) => Promise<Record<string, unknown>>;
-    };
-    providerObj.GetEntityObject = vi.fn(async () => {
-      const audit: Record<string, unknown> = {
-        Save: vi.fn(async () => {
-          savedAudits.push({ ...audit });
-          return true;
-        }),
-      };
-      return audit;
-    });
-    return { provider: providerObj, savedAudits };
+    }) as IMetadataProvider & Partial<IRemoteOperationProvider>;
+
+    const routeSpy = vi.fn(async () => ({
+      Success: true,
+      Output: transitionOutput ?? {
+        Success: true,
+        PrincipalPreferenceID: prefs[0]?.ID ?? 'pp-1',
+        State: 'Opted In' as const,
+        ConfirmedAt: '2026-12-18T12:00:00.000Z',
+        ConsentSource: 'Admin',
+        ChangedByUserID: 'admin-1',
+        ConsentAuditLogID: 'audit-1',
+      },
+    }));
+    fakeProvider.RouteOperation = routeSpy as unknown as IRemoteOperationProvider['RouteOperation'];
+    return { provider: fakeProvider, routeSpy };
   }
 
   it('renders consent summary counts and principal preference rows from RunView', async () => {
@@ -148,9 +151,9 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     expect(fixture.nativeElement.textContent).toContain('maya-lin');
   });
 
-  it('confirms a Pending preference, updates the DOM pill, and writes an audit row', async () => {
+  it('confirms a Pending preference via transactional remote operation and updates the DOM pill', async () => {
     const pendingRow = makePrincipalPref({ ID: 'pp-pending', RecordID: 'lead-7', State: 'Pending' });
-    const { provider, savedAudits } = buildProvider([pendingRow]);
+    const { provider, routeSpy } = buildProvider([pendingRow]);
 
     const fixture = await RenderComponentFixture(CommsPrincipalPreferencesTabComponent, {
       inputs: { Provider: provider, Metadata: makeEmptyMetadata() },
@@ -166,9 +169,12 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
+    expect(routeSpy).toHaveBeenCalledWith('Communications.TransitionPrincipalPreference', {
+      PrincipalPreferenceID: 'pp-pending',
+      Action: 'Confirm',
+    });
     expect(pendingRow.State).toBe('Opted In');
     expect(pendingRow.ConfirmedAt).toBeInstanceOf(Date);
-    expect(savedAudits).toHaveLength(1);
     expect(fixture.nativeElement.textContent).toContain('Opted In: 1');
     expect(fixture.nativeElement.textContent).toContain('Pending Confirmation: 0');
   });

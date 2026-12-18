@@ -319,6 +319,83 @@ export interface CommsEraseEndpointPIIOutput {
   ErrorMessage?: string;
 }
 
+/** Input for `Communications.GetLogAggregates` (server-side count_only aggregations for Monitor, Providers, and Bulk Runs). */
+export interface CommsGetLogAggregatesInput {
+  /** Which dashboard surface's aggregations to compute. */
+  Scope: 'Monitor' | 'Providers' | 'Runs';
+  /** Lookback window in hours for `Monitor` and `Providers` scopes (defaults to 24, clamped to 1..720). */
+  WindowHours?: number;
+  /** When true in `Monitor` scope, includes dry-run log rows; otherwise restricts to live rows (`IsDryRun = 0`). */
+  IncludeDryRun?: boolean;
+  /** Provider IDs to aggregate in `Monitor` or `Providers` scope. */
+  ProviderIDs?: string[];
+  /** Communication Run IDs to aggregate in `Runs` scope. */
+  RunIDs?: string[];
+}
+
+/** Hourly or daily trend bucket returned by `Communications.GetLogAggregates` (`Scope: 'Monitor'`). */
+export interface CommsLogTrendBucket {
+  TimestampISO: string;
+  TotalCount: number;
+  FailedCount: number;
+}
+
+/** Channel volume summary returned by `Communications.GetLogAggregates` (`Scope: 'Monitor'`). */
+export interface CommsChannelVolumeSummary {
+  EmailCount: number;
+  SmsCount: number;
+  PushCount: number;
+  TotalCount: number;
+}
+
+/** Per-provider log and ingress-event summary returned by `Communications.GetLogAggregates`. */
+export interface CommsProviderLogAggregate {
+  ProviderID: string;
+  SentCount: number;
+  FailedCount: number;
+  EventCount: number;
+}
+
+/** Per-run log status breakdown returned by `Communications.GetLogAggregates` (`Scope: 'Runs'`). */
+export interface CommsRunLogAggregate {
+  RunID: string;
+  Total: number;
+  Complete: number;
+  Failed: number;
+  Pending: number;
+}
+
+/** Monitor-scope KPI and engagement funnel metrics returned by `Communications.GetLogAggregates`. */
+export interface CommsMonitorLogMetrics {
+  OutboundCount: number;
+  OutboundFailedCount: number;
+  InboundCount: number;
+  ComplianceBlockedCount: number;
+  ProviderFailedCount: number;
+  TotalActivityCount: number;
+  MachineEventCount: number;
+  DeliveredCount: number;
+  OpenedCount: number;
+  ClickedCount: number;
+  UnsubscribedCount: number;
+  SoftBounceCount: number;
+  HardBounceCount: number;
+  SpamComplaintCount: number;
+}
+
+/** Output of `Communications.GetLogAggregates`. */
+export interface CommsGetLogAggregatesOutput {
+  Success: boolean;
+  Scope: 'Monitor' | 'Providers' | 'Runs';
+  WindowStartISO?: string;
+  MonitorMetrics?: CommsMonitorLogMetrics;
+  ChannelVolume?: CommsChannelVolumeSummary;
+  TrendBuckets?: CommsLogTrendBucket[];
+  ProviderAggregates?: CommsProviderLogAggregate[];
+  RunAggregates?: CommsRunLogAggregate[];
+  ErrorMessage?: string;
+}
+
 /** Input for `Communications.InspectJurisdiction`. */
 export interface CommsInspectJurisdictionInput {
   /** Jurisdiction UUID or Code (e.g., 'US-CA') to inspect. */
@@ -432,6 +509,26 @@ export interface CommsSimulateComplianceGateOutput {
   Reason?: string;
   Detail?: string;
   ResultJSON?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Communications.TransitionPrincipalPreference` (atomic state transition + consent audit log write). */
+export interface CommsTransitionPrincipalPreferenceInput {
+  /** Primary key of the `MJ: Communication Principal Preferences` record to update. */
+  PrincipalPreferenceID: string;
+  /** Requested consent state transition (`Confirm`, `Revoke`, or `OptIn`). */
+  Action: 'Confirm' | 'Revoke' | 'OptIn';
+}
+
+/** Output of `Communications.TransitionPrincipalPreference`. */
+export interface CommsTransitionPrincipalPreferenceOutput {
+  Success: boolean;
+  PrincipalPreferenceID?: string;
+  State?: 'Opted In' | 'Opted Out' | 'Pending';
+  ConfirmedAt?: string | null;
+  ConsentSource?: string | null;
+  ChangedByUserID?: string | null;
+  ConsentAuditLogID?: string;
   ErrorMessage?: string;
 }
 
@@ -2879,6 +2976,22 @@ export class CommunicationsEraseEndpointPIIOperation extends BaseRemotableOperat
 }
 
 // ============================================================
+// Communications.GetLogAggregates — Get Communications Log Aggregates
+// ============================================================
+/**
+ * Get Communications Log Aggregates
+ * Computes server-side count_only log, activity, provider, and bulk-run aggregations for the Communications Monitor, Providers, and Runs dashboards without transferring raw log rows to the client.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.GetLogAggregates'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsGetLogAggregatesOperation extends BaseRemotableOperation<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput> {
+    public readonly OperationKey = "Communications.GetLogAggregates";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_35c8176eeb96105b";
+}
+
+// ============================================================
 // Communications.InspectJurisdiction — Inspect Communications Jurisdiction
 // ============================================================
 /**
@@ -2940,6 +3053,22 @@ export class CommunicationsSimulateComplianceGateOperation extends BaseRemotable
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_8dce789f9745b4a6";
+}
+
+// ============================================================
+// Communications.TransitionPrincipalPreference — Transition Communications Principal Preference
+// ============================================================
+/**
+ * Transition Communications Principal Preference
+ * Atomically updates a CommunicationPrincipalPreference state and appends the corresponding CommunicationConsentAuditLog entry inside a single entity transaction.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.TransitionPrincipalPreference'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsTransitionPrincipalPreferenceOperation extends BaseRemotableOperation<CommsTransitionPrincipalPreferenceInput, CommsTransitionPrincipalPreferenceOutput> {
+    public readonly OperationKey = "Communications.TransitionPrincipalPreference";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_820f0d4478b66f54";
 }
 
 // ============================================================

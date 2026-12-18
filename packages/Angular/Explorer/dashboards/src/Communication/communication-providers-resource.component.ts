@@ -2,14 +2,13 @@ import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEm
 import {
     ResourceData,
     MJCommunicationProviderEntity,
-    MJCommunicationLogEntity,
     MJAIBridgeAgentIdentityEntity,
     MJCredentialEntity,
-    MJCommunicationProviderEventEntity,
+    type CommsGetLogAggregatesInput,
+    type CommsGetLogAggregatesOutput,
+    type CommsProviderLogAggregate,
 } from '@memberjunction/core-entities';
 import {
-    EscapeSQLString,
-    GroupByUUID,
     IndexByUUID,
     RegisterClass,
     UUIDMap,
@@ -23,11 +22,10 @@ import {
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
 import { type IMetadataProvider, RunView, CompositeKey } from '@memberjunction/core';
+import { ExecuteCommsRemoteOp } from './compliance/communications-admin.types';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
-type ProviderLogSummaryRow = Pick<MJCommunicationLogEntity, 'ID' | 'CommunicationProviderID' | 'Status'>;
 type ProviderCredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive' | 'CredentialType'>;
-type ProviderEventRow = Pick<MJCommunicationProviderEventEntity, 'ID' | 'CommunicationProviderID'>;
 type CredentialBindStatus = 'Active' | 'Inactive' | 'Unbound';
 type ComplianceTabTarget = 'senders' | 'domains';
 
@@ -180,21 +178,11 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             this.cdr.detectChanges();
 
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const yesterday = new Date();
-            yesterday.setDate(yesterday.getDate() - 1);
-            const yesterdayIso = EscapeSQLString(yesterday.toISOString());
-
-            const [providersResult, logsResult, identitiesResult, credentialsResult, eventsResult] = await rv.RunViews([
+            const [providersResult, identitiesResult, credentialsResult] = await rv.RunViews([
                 {
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name ASC',
                     ResultType: 'entity_object',
-                },
-                {
-                    EntityName: 'MJ: Communication Logs',
-                    ExtraFilter: `MessageDate >= '${yesterdayIso}'`,
-                    Fields: ['ID', 'CommunicationProviderID', 'Status'],
-                    ResultType: 'simple',
                 },
                 {
                     EntityName: 'MJ: AI Bridge Agent Identities',
@@ -207,34 +195,37 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
                     Fields: ['ID', 'Name', 'IsActive', 'CredentialType'],
                     ResultType: 'simple',
                 },
-                {
-                    EntityName: 'MJ: Communication Provider Events',
-                    ExtraFilter: `ReceivedAt >= '${yesterdayIso}'`,
-                    Fields: ['ID', 'CommunicationProviderID'],
-                    ResultType: 'simple',
-                },
             ]);
 
             this.credentials = credentialsResult.Success ? (credentialsResult.Results as ProviderCredentialRow[]) : [];
-            const logs = logsResult.Success ? (logsResult.Results as ProviderLogSummaryRow[]) : [];
-            const events = eventsResult.Success ? (eventsResult.Results as ProviderEventRow[]) : [];
-
-            const logsByProvider = GroupByUUID(logs, (l) => l.CommunicationProviderID);
-            const eventsByProvider = GroupByUUID(events, (e) => e.CommunicationProviderID);
             const credentialsById = IndexByUUID(this.credentials);
+            const providers = providersResult.Success ? (providersResult.Results as MJCommunicationProviderEntity[]) : [];
 
+            const aggregatesByProvider = new UUIDMap<CommsProviderLogAggregate>();
             this.eventCountByProviderId.Clear();
-            for (const [providerId, providerEvents] of eventsByProvider) {
-                this.eventCountByProviderId.Set(providerId, providerEvents.length);
+            if (providers.length > 0) {
+                const aggOutput = await ExecuteCommsRemoteOp<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput>(
+                    this.ProviderToUse,
+                    'Communications.GetLogAggregates',
+                    {
+                        Scope: 'Providers',
+                        WindowHours: 24,
+                        ProviderIDs: providers.map((p) => p.ID),
+                    },
+                );
+                if (aggOutput.Success && aggOutput.ProviderAggregates) {
+                    for (const agg of aggOutput.ProviderAggregates) {
+                        aggregatesByProvider.Set(agg.ProviderID, agg);
+                        this.eventCountByProviderId.Set(agg.ProviderID, agg.EventCount);
+                    }
+                }
             }
 
             if (providersResult.Success) {
-                const providers = providersResult.Results as MJCommunicationProviderEntity[];
                 this.ProviderCards = providers.map((p) =>
                     this.buildProviderCard(
                         p,
-                        logsByProvider.Get(p.ID) ?? [],
-                        eventsByProvider.Get(p.ID)?.length ?? 0,
+                        aggregatesByProvider.Get(p.ID) ?? null,
                         credentialsById,
                     ),
                 );
@@ -412,12 +403,12 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     private buildProviderCard(
         provider: MJCommunicationProviderEntity,
-        providerLogs: ProviderLogSummaryRow[],
-        eventCount24h: number,
+        aggregate: CommsProviderLogAggregate | null,
         credentialsById: UUIDMap<ProviderCredentialRow>,
     ): ProviderCardData {
-        const sent = providerLogs.length;
-        const failed = providerLogs.filter((l) => l.Status === 'Failed').length;
+        const sent = aggregate?.SentCount ?? 0;
+        const failed = aggregate?.FailedCount ?? 0;
+        const eventCount24h = aggregate?.EventCount ?? 0;
         const rate = sent > 0 ? parseFloat((((sent - failed) / sent) * 100).toFixed(1)) : 100;
         const boundCredential = provider.DefaultCredentialID ? credentialsById.Get(provider.DefaultCredentialID) ?? null : null;
 
