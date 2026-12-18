@@ -105,6 +105,7 @@
     "@memberjunction/clustering-engine": "6.3.0-edge.6",
     "@memberjunction/codegen-lib": "6.3.0-edge.6",
     "@memberjunction/communication-engine": "6.3.0-edge.6",
+    "@memberjunction/communication-expo-push": "6.3.0-edge.6",
     "@memberjunction/communication-ms-graph": "6.3.0-edge.6",
     "@memberjunction/communication-sendgrid": "6.3.0-edge.6",
     "@memberjunction/communication-types": "6.3.0-edge.6",

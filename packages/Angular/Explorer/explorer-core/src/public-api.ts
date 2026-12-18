@@ -53,6 +53,7 @@ export * from './lib/services/startup-validation.service'
 
 // Server connectivity
 export * from './lib/services/server-connectivity.service'
+export * from './lib/services/desktop-shell-integration.service'
 export * from './lib/server-connectivity/server-connectivity-banner.component'
 export * from './lib/template-user/template-user-banner.component';
 

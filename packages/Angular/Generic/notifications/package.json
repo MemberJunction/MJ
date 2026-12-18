@@ -30,6 +30,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.6",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.6",
     "tslib": "^2.8.1",
     "rxjs": "^7.8.2"
   },

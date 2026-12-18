@@ -18,7 +18,7 @@ import { AttachmentPicker } from '@/components/AttachmentPicker';
 import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
-import { SendMessage, GetConversationDetailStatus, type SendProgress } from '@/data/services/agents';
+import { SendMessage, type SendProgress } from '@/data/services/agents';
 import { AttachCapturedFile, ComposeMessageWithAttachment, type CapturedAttachment } from '@/data/services/attachments';
 import { GetDefaultAgentId } from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
@@ -31,7 +31,9 @@ import { FindActiveTrigger, ApplyMention, MentionedAgentId, SerializeDraft, type
 import { MentionSuggestions } from '@/chat/mentions/MentionSuggestions';
 import { MJComposer } from '@/chat/composer/MJComposer';
 import { useConversation, useConversations } from '@/hooks/useConversations';
-import { ChatColors, Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseConversationStreaming } from '@/hooks/useConversationStreaming';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileChatColorPalette, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * How long to keep the composer blocked on an agent run before releasing the UI.
@@ -74,6 +76,8 @@ function delay(ms: number): Promise<void> {
  * Mockup: `plans/mobile-app-react-native/html/chat-thread.html`.
  */
 export default function ChatThreadScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { id, autosend, autosendAttachment } = useLocalSearchParams<{ id: string; autosend?: string; autosendAttachment?: string }>();
     const { Data: data, Loading: loading, Error: error, Refresh: refresh } = useConversation(id);
     const { Conversations: allConversations, Refresh: refreshList } = useConversations();
@@ -85,7 +89,48 @@ export default function ChatThreadScreen() {
     const [sendError, setSendError] = useState<string | null>(null);
     const scrollRef = useRef<ScrollView>(null);
 
-    const view = useMemo(() => (data ? AdaptConversation(data) : null), [data]);
+    const {
+        ProgressMessage: streamedProgress,
+        StreamedText: streamedText,
+        TrackMessage: trackStreamingMessage,
+        StopTracking: stopStreamingMessage,
+        TailNow: tailNow,
+    } = UseConversationStreaming({
+        ConversationId: id,
+        OnReplyComplete: (event) => {
+            setStalled(false);
+            if (event.success === false) {
+                setSendError(event.errorMessage ?? 'The agent could not complete this request.');
+            }
+            void refresh();
+            void refreshList();
+        },
+        OnReconcile: () => {
+            void refresh();
+            void refreshList();
+        },
+    });
+
+    const view = useMemo(() => (data ? AdaptConversation(data, Colors) : null), [data, Colors]);
+
+    // Reset per-thread transient UI state when switching threads in-place via RecentsStrip.
+    const autoSentRef = useRef(false);
+    useEffect(() => {
+        setSending(false);
+        setStalled(false);
+        setProgress(null);
+        setPendingUserText(null);
+        setSendError(null);
+        autoSentRef.current = false;
+    }, [id]);
+
+    // Attach streaming/completion tracking if we open or return to a thread with an already In-Progress AI reply.
+    useEffect(() => {
+        const activeReply = view?.messages.find((m) => m.kind === 'agent' && m.Status === 'In-Progress');
+        if (activeReply) {
+            trackStreamingMessage(activeReply.id);
+        }
+    }, [view, trackStreamingMessage]);
 
     const handleSend = useCallback(async (text: string, attachment: CapturedAttachment | null = null) => {
         if (!id || !text.trim()) return;
@@ -94,22 +139,18 @@ export default function ChatThreadScreen() {
         setStalled(false);
         setPendingUserText(text.trim());
         setProgress({ CurrentStep: 'starting', message: 'Sending…' });
+        let acceptedAiMessageId: string | undefined;
         try {
             let attachmentWarning: string | null = null;
             const send = SendMessage({
                 conversationId: id,
                 text: text.trim(),
-                // The Profile screen's default-agent picker was write-only: it stored a choice
-                // that nothing ever read, so every message went to the runtime's own default
-                // regardless. Passing it as the explicit agent is what makes that setting mean
-                // something. Unset leaves resolution to the runtime's chain.
                 agentId: GetDefaultAgentId(),
                 onProgress: (p) => setProgress(p),
-                // Uploads the file in the window between the user's row existing and the agent
-                // reading it. It has to be this exact window: earlier and there is no row to hang
-                // the attachment off, later and the agent has already answered a message it could
-                // not see the attachment on. A failed upload degrades to a warning rather than
-                // failing the turn — the text is worth sending either way.
+                onReplyAccepted: (aiId) => {
+                    acceptedAiMessageId = aiId;
+                    trackStreamingMessage(aiId);
+                },
                 onUserMessageSaved: attachment
                     ? async (userMessageId) => {
                           const stored = await AttachCapturedFile(attachment, userMessageId);
@@ -120,13 +161,6 @@ export default function ChatThreadScreen() {
                     : undefined,
             });
 
-            // `SendMessage` resolves only when the agent run finishes, which is what lets this
-            // screen show a real reply rather than a placeholder. The failure mode is the app being
-            // backgrounded, or the status socket dropping: the promise then never settles, and the
-            // composer stays disabled behind a bubble that spins for the rest of the session.
-            //
-            // The run does not need this screen — it is server-side and keeps going — so on a
-            // timeout the UI is released and told to refresh, rather than the turn being cancelled.
             const outcome = await Promise.race([
                 send.then((r) => ({ kind: 'done' as const, r })),
                 delay(AGENT_RUN_WATCHDOG_MS).then(() => ({ kind: 'stalled' as const })),
@@ -135,13 +169,14 @@ export default function ChatThreadScreen() {
             if (outcome.kind === 'stalled') {
                 setStalled(true);
                 setPendingUserText(null);
+                // Reconcile over HTTP via ConversationTail instead of blind polling.
+                await tailNow(acceptedAiMessageId);
                 await refresh();
                 void refreshList();
-                // Fold the eventual result back in whenever it lands, so a slow-but-successful run
-                // still updates the thread without the user doing anything.
                 void send
                     .then(async () => {
                         setStalled(false);
+                        stopStreamingMessage(acceptedAiMessageId);
                         await refresh();
                         void refreshList();
                     })
@@ -151,23 +186,13 @@ export default function ChatThreadScreen() {
 
             const result = outcome.r;
             if (attachmentWarning) setSendError(attachmentWarning);
-            // The user message + in-progress AI bubble now exist server-side; show them.
             setPendingUserText(null);
+            stopStreamingMessage(result.AiMessageId ?? acceptedAiMessageId);
             await refresh();
             void refreshList();
             if (!result.success) {
                 setSendError(result.errorMessage ?? 'Send failed.');
                 return;
-            }
-            // `processMessage` resolves only once the run has completed — the fire-and-forget
-            // helper awaits the push-status WebSocket, which delivers reliably on this client
-            // under Expo SDK 54 (verified: "Completion event received"). The 2.5s x 24 polling
-            // loop this replaces existed because that WebSocket used to be unreliable here.
-            if (result.AiMessageId) {
-                const status = await GetConversationDetailStatus(result.AiMessageId).catch(() => null);
-                if (status === 'Error') setSendError('The agent could not complete this request.');
-                await refresh();
-                void refreshList();
             }
         } catch (e) {
             setSendError(e instanceof Error ? e.message : String(e));
@@ -176,12 +201,11 @@ export default function ChatThreadScreen() {
             setProgress(null);
             setPendingUserText(null);
         }
-    }, [id, refresh, refreshList]);
+    }, [id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
 
     // Optional deep-link auto-send: /chat/<id>?autosend=<text> sends once on open,
     // running the full send flow (working indicator + agent run + refresh). Useful for
     // deep links / QA without manual typing.
-    const autoSentRef = useRef(false);
     useEffect(() => {
         if (autosend && !autoSentRef.current && view && !sending) {
             autoSentRef.current = true;
@@ -202,11 +226,11 @@ export default function ChatThreadScreen() {
     // Recents strip = top 5 most recent conversations excluding the active one
     const recentChips = useMemo(() => {
         if (!allConversations) return [];
-        const summaries = allConversations.map(AdaptConversationToSummary);
+        const summaries = allConversations.map((c) => AdaptConversationToSummary(c, Colors));
         return summaries
             .filter((s) => s.Id !== id)
             .slice(0, 5);
-    }, [allConversations, id]);
+    }, [allConversations, id, Colors]);
 
     if (!view) {
         const stillLoading = loading;
@@ -302,7 +326,7 @@ export default function ChatThreadScreen() {
                         </View>
                     ) : null}
 
-                    {/* Live progress while the agent works */}
+                    {/* Live streaming tokens or progress while the agent works */}
                     {sending ? (
                         <View style={styles.agentMsg}>
                             <View style={styles.agentLine}>
@@ -311,7 +335,11 @@ export default function ChatThreadScreen() {
                                 </View>
                                 <Text style={styles.agentName}>Working…</Text>
                             </View>
-                            {progress?.message ? <Text style={styles.progressText}>{progress.message}</Text> : null}
+                            {streamedText ? (
+                                <MarkdownView value={streamedText} style={styles.msgBodyWrap} />
+                            ) : (streamedProgress || progress?.message) ? (
+                                <Text style={styles.progressText}>{streamedProgress ?? progress?.message}</Text>
+                            ) : null}
                         </View>
                     ) : null}
 
@@ -351,6 +379,8 @@ function ChatHeader({ title, participants, messageCount, live }: {
     messageCount: number;
     live: boolean;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.header}>
             {/*
@@ -397,6 +427,8 @@ type RecentChip = ReturnType<typeof AdaptConversationToSummary>;
  * swapping threads without growing the back stack.
  */
 function RecentsStrip({ activeId, chips }: { activeId: string; chips: RecentChip[] }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <ScrollView
             horizontal
@@ -442,10 +474,12 @@ function MessageRenderer({
     /** The conversation's artifacts, so a card can show a name and version without another read. */
     artifacts: MJConversationArtifactEntity[];
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     if (message.kind === 'user') {
         return (
             <View style={styles.userMsgWrap}>
-                <Text style={styles.userMsg}>{parseUserMessage(message.text)}</Text>
+                <Text style={styles.userMsg}>{parseUserMessage(message.text, styles.mention)}</Text>
             </View>
         );
     }
@@ -509,10 +543,10 @@ function ArtifactTypeFor(artifacts: MJConversationArtifactEntity[], id: string):
 }
 
 /** Splits user text on `@mention` tokens and wraps mentions in emphasized `<Text>`. */
-function parseUserMessage(text: string): React.ReactNode {
+function parseUserMessage(text: string, mentionStyle: { fontWeight: '600'; color: string }): React.ReactNode {
     const parts = text.split(/(@\w+)/g);
     return parts.map((part, idx) => {
-        if (part.startsWith('@')) return <Text key={idx} style={styles.mention}>{part}</Text>;
+        if (part.startsWith('@')) return <Text key={idx} style={mentionStyle}>{part}</Text>;
         return part;
     });
 }
@@ -523,6 +557,8 @@ function parseUserMessage(text: string): React.ReactNode {
  * (`/artifacts/[id]`) for this conversation.
  */
 function ArtifactDockHandle({ conversationId, count }: { conversationId: string; count: number }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     if (count === 0) return null;
     return (
         <Pressable
@@ -540,7 +576,7 @@ function ArtifactDockHandle({ conversationId, count }: { conversationId: string;
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     notFound: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
     notFoundTitle: { fontSize: 18, fontWeight: Type.semibold, color: Colors.ink },

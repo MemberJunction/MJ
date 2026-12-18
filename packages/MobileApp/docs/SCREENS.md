@@ -2,7 +2,7 @@
 
 Every route in `app/**`, built from the actual code. Routing is **Expo Router**
 (file-based): a file's path *is* its route, and `[param]` segments are dynamic.
-The URL scheme is `mjmobile://`.
+The URL scheme is `memberjunction://`.
 
 Data reaches screens through the hook → service → MJ object model chain
 (see [`ARCHITECTURE.md`](ARCHITECTURE.md)); rendering is covered in
@@ -176,7 +176,7 @@ Data reaches screens through the hook → service → MJ object model chain
   (`simple` result, title/subtitle projection). Pull-to-refresh re-runs the view.
 - **Key components:** `RecordCard`.
 - **Interactions:** tap card → `/explorer/record/[id]` (id + entity); FAB →
-  `/new-conversation` ("Ask Skip").
+  `/new-conversation` ("Ask Agent about these").
 - **Mockup:** `entity-records.html`.
 
 ### `app/explorer/record/[id].tsx` — Record detail — `/explorer/record/:id`
@@ -185,7 +185,7 @@ Data reaches screens through the hook → service → MJ object model chain
 - **Data:** `useRecordDetail(entity, id)` → `loadRecordDetail` uses
   `GetEntityObject(entity)` + `InnerLoad(CompositeKey.FromID(id))`, projecting
   displayable fields.
-- **Interactions:** "Ask Skip" → `/new-conversation`.
+- **Interactions:** "Ask about this <entity>" → `/new-conversation`.
 - **Mockup:** `record-detail.html`.
 
 ### `app/explorer/queries.tsx` — Query picker — `/explorer/queries`
@@ -199,7 +199,7 @@ Data reaches screens through the hook → service → MJ object model chain
 - **Data:** `useQueryRun(id)` → `runQuery` uses **`RunQuery`** (not RunView),
   returning `{ columns, rows, rowCount, success, errorMessage }`. Auto-runs on
   mount; re-runnable.
-- **Interactions:** error state offers "Try again"; success offers "Ask Skip"
+- **Interactions:** error state offers "Try again"; success offers "Ask Agent about these results"
   → `/new-conversation`.
 - **Mockup:** `query-run.html`.
 

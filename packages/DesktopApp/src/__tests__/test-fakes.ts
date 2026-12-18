@@ -5,12 +5,16 @@
 
 import type { JsonValue } from '@memberjunction/interactive-component-types';
 import type {
+    DesktopMediaAccessStatus,
+    DesktopMediaPermissionKind,
     DesktopPlatform,
     DisplayBounds,
     ElectronAlwaysOnTopLevel,
     ElectronAppEventName,
     ElectronAppEventPayload,
     ElectronAppHost,
+    ElectronApplicationMenuHost,
+    ElectronApplicationMenuItem,
     ElectronAppPathName,
     ElectronAutoUpdaterCheckResult,
     ElectronAutoUpdaterEventName,
@@ -20,8 +24,13 @@ import type {
     ElectronBrowserWindowFactory,
     ElectronBrowserWindowOptions,
     ElectronContextBridgeHost,
+    ElectronDesktopCapturerHost,
+    ElectronDesktopCapturerOptions,
     ElectronDisplay,
+    ElectronDisplayMediaGrant,
+    ElectronDisplayMediaRequestDetails,
     ElectronGlobalShortcutHost,
+    ElectronIpcInvokeContext,
     ElectronIpcMainHost,
     ElectronIpcRendererHost,
     ElectronNotificationFactory,
@@ -33,10 +42,14 @@ import type {
     ElectronRelaunchOptions,
     ElectronSafeStorageHost,
     ElectronScreenHost,
+    ElectronSessionPermissionRequest,
+    ElectronSessionPermissionsHost,
     ElectronShellExternalHost,
+    ElectronSystemPreferencesHost,
     ElectronTrayHost,
     ElectronTrayMenuItem,
     ElectronWindowEventName,
+    RawDesktopCaptureSource,
 } from '../contracts/electron-host.js';
 
 export class FakeElectronAppHost implements ElectronAppHost {
@@ -132,8 +145,13 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
     public Visible: boolean;
     public Focused = false;
     public Destroyed = false;
+    public Minimized = false;
+    public Maximized = false;
+    public FullScreen = false;
     public AlwaysOnTop: boolean;
     public AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
+    public IgnoreMouseEvents = false;
+    public ForwardMouseEvents = false;
     private bounds: DisplayBounds;
     private readonly listeners = new Map<ElectronWindowEventName, Set<() => void>>();
 
@@ -203,6 +221,31 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
         this.AlwaysOnTopLevel = level;
     }
 
+    public SetIgnoreMouseEvents(ignore: boolean, options?: { Forward?: boolean }): void {
+        this.IgnoreMouseEvents = ignore;
+        this.ForwardMouseEvents = options?.Forward ?? false;
+    }
+
+    public Minimize(): void {
+        this.Minimized = true;
+    }
+
+    public Maximize(): void {
+        this.Maximized = true;
+    }
+
+    public Unmaximize(): void {
+        this.Maximized = false;
+    }
+
+    public IsMaximized(): boolean {
+        return this.Maximized;
+    }
+
+    public IsFullScreen(): boolean {
+        return this.FullScreen;
+    }
+
     public Send(channel: string, payload: JsonValue): void {
         this.SentMessages.push({ Channel: channel, Payload: payload });
     }
@@ -234,6 +277,7 @@ export class FakeBrowserWindowFactory implements ElectronBrowserWindowFactory {
 
 export class FakeScreenHost implements ElectronScreenHost {
     public Displays: ElectronDisplay[];
+    public CursorPoint: { X: number; Y: number } = { X: 0, Y: 0 };
 
     constructor(displays?: ElectronDisplay[]) {
         this.Displays = displays ?? [
@@ -269,6 +313,10 @@ export class FakeScreenHost implements ElectronScreenHost {
                 bounds.Y < d.Bounds.Y + d.Bounds.Height
         );
         return match ?? this.GetPrimaryDisplay();
+    }
+
+    public GetCursorScreenPoint(): { readonly X: number; readonly Y: number } {
+        return { X: this.CursorPoint.X, Y: this.CursorPoint.Y };
     }
 }
 
@@ -553,18 +601,38 @@ export class FakeShellExternalHost implements ElectronShellExternalHost {
     }
 }
 
+export class FakeApplicationMenuHost implements ElectronApplicationMenuHost {
+    public InstalledTemplate: readonly ElectronApplicationMenuItem[] = [];
+
+    public SetApplicationMenu(template: readonly ElectronApplicationMenuItem[]): void {
+        this.InstalledTemplate = template;
+    }
+
+    public GetApplicationMenuLabels(): readonly string[] {
+        return this.InstalledTemplate
+            .map((item) => item.Label)
+            .filter((label): label is string => typeof label === 'string' && label.length > 0);
+    }
+}
+
 export class FakeIpcMainHost implements ElectronIpcMainHost {
-    public readonly Invocations: Array<{ Channel: string; Payload?: JsonValue }> = [];
+    public readonly Invocations: Array<{ Channel: string; Payload?: JsonValue; Context?: ElectronIpcInvokeContext }> = [];
     public readonly RemovedHandlers: string[] = [];
     private readonly handlers = new Map<
         string,
-        (payload: JsonValue | undefined) => Promise<JsonValue | void> | JsonValue | void
+        (
+            payload: JsonValue | undefined,
+            context?: ElectronIpcInvokeContext
+        ) => Promise<JsonValue | void> | JsonValue | void
     >();
     private readonly listeners = new Map<string, Set<(payload: JsonValue | undefined) => void>>();
 
     public Handle(
         channel: string,
-        listener: (payload: JsonValue | undefined) => Promise<JsonValue | void> | JsonValue | void
+        listener: (
+            payload: JsonValue | undefined,
+            context?: ElectronIpcInvokeContext
+        ) => Promise<JsonValue | void> | JsonValue | void
     ): void {
         this.handlers.set(channel, listener);
     }
@@ -589,18 +657,99 @@ export class FakeIpcMainHost implements ElectronIpcMainHost {
         return Array.from(this.handlers.keys());
     }
 
-    public async Invoke(channel: string, payload?: JsonValue): Promise<JsonValue | void> {
-        this.Invocations.push({ Channel: channel, Payload: payload });
+    public async Invoke(
+        channel: string,
+        payload?: JsonValue,
+        context?: ElectronIpcInvokeContext
+    ): Promise<JsonValue | void> {
+        this.Invocations.push({ Channel: channel, Payload: payload, Context: context });
         const handler = this.handlers.get(channel);
         if (!handler) {
             throw new Error(`No IPC handler registered for channel "${channel}".`);
         }
-        return handler(payload);
+        return handler(payload, context);
     }
 
     public Emit(channel: string, payload?: JsonValue): void {
         for (const listener of Array.from(this.listeners.get(channel) ?? [])) {
             listener(payload);
         }
+    }
+}
+
+export class FakeDesktopCapturerHost implements ElectronDesktopCapturerHost {
+    public Sources: RawDesktopCaptureSource[] = [];
+    public GetSourcesCalls: ElectronDesktopCapturerOptions[] = [];
+    public ShouldThrow = false;
+
+    public async GetSources(options: ElectronDesktopCapturerOptions): Promise<readonly RawDesktopCaptureSource[]> {
+        this.GetSourcesCalls.push(options);
+        if (this.ShouldThrow) {
+            throw new Error('Simulated desktopCapturer failure');
+        }
+        return this.Sources;
+    }
+}
+
+export class FakeSystemPreferencesHost implements ElectronSystemPreferencesHost {
+    public StatusByKind: Record<DesktopMediaPermissionKind, DesktopMediaAccessStatus> = {
+        microphone: 'not-determined',
+        camera: 'not-determined',
+        screen: 'not-determined',
+    };
+    public AskResultByKind: Record<'microphone' | 'camera', boolean> = {
+        microphone: true,
+        camera: true,
+    };
+    public AskCalls: Array<'microphone' | 'camera'> = [];
+    public AccessibilityTrusted = false;
+    public AccessibilityPromptCalls: boolean[] = [];
+
+    public GetMediaAccessStatus(kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus {
+        return this.StatusByKind[kind];
+    }
+
+    public async AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean> {
+        this.AskCalls.push(kind);
+        const granted = this.AskResultByKind[kind];
+        this.StatusByKind[kind] = granted ? 'granted' : 'denied';
+        return granted;
+    }
+
+    public IsTrustedAccessibilityClient(prompt: boolean): boolean {
+        this.AccessibilityPromptCalls.push(prompt);
+        return this.AccessibilityTrusted;
+    }
+}
+
+export class FakeSessionPermissionsHost implements ElectronSessionPermissionsHost {
+    public PermissionRequestHandler: ((request: ElectronSessionPermissionRequest) => Promise<boolean> | boolean) | null =
+        null;
+    public PermissionCheckHandler: ((request: ElectronSessionPermissionRequest) => boolean) | null = null;
+    public DisplayMediaRequestHandler:
+        | ((request: ElectronDisplayMediaRequestDetails, respond: (grant: ElectronDisplayMediaGrant) => void) => Promise<void> | void)
+        | null = null;
+
+    public SetPermissionRequestHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => Promise<boolean> | boolean) | null
+    ): void {
+        this.PermissionRequestHandler = handler;
+    }
+
+    public SetPermissionCheckHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => boolean) | null
+    ): void {
+        this.PermissionCheckHandler = handler;
+    }
+
+    public SetDisplayMediaRequestHandler(
+        handler:
+            | ((
+                  request: ElectronDisplayMediaRequestDetails,
+                  respond: (grant: ElectronDisplayMediaGrant) => void
+              ) => Promise<void> | void)
+            | null
+    ): void {
+        this.DisplayMediaRequestHandler = handler;
     }
 }

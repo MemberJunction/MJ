@@ -15,3 +15,4 @@ export {
     type UpdateBannerPresentation,
 } from './update-banner-controller';
 export { UpdateBanner, type UpdateBannerProps } from './UpdateBanner';
+export { HardUpdateModal, type HardUpdateModalProps } from './HardUpdateModal';

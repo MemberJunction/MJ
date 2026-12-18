@@ -1,0 +1,38 @@
+[
+  {
+    "fields": {
+      "Name": "Expo Push",
+      "Description": "Expo Push Notification Service provider for delivering mobile push notifications to registered iOS and Android devices.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": false,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": false,
+      "SupportsReplying": false,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Push",
+            "Name": "Push",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F0BAE2D1-43B4-4CAC-9FF2-14AEC8886058"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "99C3BD92-CB0D-44E9-905A-DFB0F602443B"
+    }
+  }
+]
