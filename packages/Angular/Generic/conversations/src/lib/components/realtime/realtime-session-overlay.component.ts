@@ -572,7 +572,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public PreviewOpened = false;
 
   public readonly TabControl = inject(RealtimeTabControlService);
-  private readonly desktopControl = inject(RealtimeDesktopControlService);
+  public readonly DesktopControl = inject(RealtimeDesktopControlService);
+  public EndingCall = false;
   private cdr = inject(ChangeDetectorRef);
 
   /**
@@ -1224,6 +1225,29 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       const host: HTMLElement = this.hostRef.nativeElement;
       host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
     }, { injector: this.injector });
+  }
+
+  /** Pending agent screen-share ask so compact/floating call bubbles always display it even if ScreenShare is in a tab. */
+  public get PendingScreenShareAsk(): { Channel: RealtimeScreenShareChannel; Reason: string | null } | null {
+    if (this.IsReviewing || this.Ui.surfaceOnly || this.CaptureStates.Screen.Status === 'on' || this.CaptureStates.Screen.Status === 'starting') {
+      return null;
+    }
+    const channel = this.SurfaceStage.PluginFor(REALTIME_SCREEN_SHARE_CHANNEL_NAME);
+    if (!(channel instanceof RealtimeScreenShareChannel) || channel.Model.View.Status !== 'asked') {
+      return null;
+    }
+    return { Channel: channel, Reason: channel.Model.View.Reason };
+  }
+
+  /** User accepted the floating screen-share prompt. */
+  public OnApproveScreenShareAsk(): void {
+    this.OnShareRequested({ Kind: 'display' });
+  }
+
+  /** User dismissed the floating screen-share prompt. */
+  public OnDeclineScreenShareAsk(): void {
+    this.PendingScreenShareAsk?.Channel.Model.Decline();
+    this.cdr.markForCheck();
   }
 
   /** Stop sharing from the source chip, minimized preview or composer. */
@@ -2091,9 +2115,19 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** App-bar / strip End: tear the session down, then notify the host. */
   public async OnEndCall(): Promise<void> {
+    if (this.EndingCall) {
+      return;
+    }
+    this.EndingCall = true;
+    this.cdr.markForCheck();
     this.ControlInvoked.emit('end');
-    await this.realtime.EndRealtimeSession();
-    this.Ended.emit();
+    try {
+      await this.realtime.EndRealtimeSession();
+      this.Ended.emit();
+    } finally {
+      this.EndingCall = false;
+      this.cdr.markForCheck();
+    }
   }
 
   /** Maps the realtime state onto the hero orb's `data-state` (active turn-states only). */

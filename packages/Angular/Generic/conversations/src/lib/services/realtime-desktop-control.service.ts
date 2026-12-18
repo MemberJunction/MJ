@@ -1,5 +1,5 @@
 import { Injectable, OnDestroy } from '@angular/core';
-import { combineLatest, Subscription } from 'rxjs';
+import { BehaviorSubject, combineLatest, type Observable, Subscription } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
 import { RealtimeSessionService } from './realtime-session.service';
 
@@ -21,6 +21,13 @@ const MAX_LEASE_DURATION_MS = 1_800_000; // Maximum 30-minute selectable lease d
 type DesktopControlLevel = 'SeeOnly' | 'CoBrowseHighlight' | 'ActWithApproval' | 'ActSupervised';
 type DesktopMouseButton = 'left' | 'right' | 'middle';
 
+export interface DesktopControlUiState {
+  Available: boolean;
+  LeaseStatus: string | null;
+  AccessibilityGranted: boolean;
+  Pending: boolean;
+}
+
 /**
  * Minimal structural subset of Electron's `window.mjDesktopBridge.Control` API.
  * Strictly feature-detected at runtime so plain web browsers remain completely inert.
@@ -32,6 +39,7 @@ export interface DesktopControlBridgeLike {
   RequestAccessibility(): Promise<boolean>;
   ExecuteAction(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
   SetScreenShareState(active: boolean): Promise<Record<string, unknown>>;
+  OnStateChanged?(listener: (payload: Record<string, unknown>) => void): () => void;
 }
 
 interface DesktopBridgeWindowLike {
@@ -166,6 +174,8 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private readonly bridge: DesktopControlBridgeLike | null;
   private readonly subscription: Subscription | null = null;
   private readonly stateSubscription: Subscription | null = null;
+  private readonly bridgeUnsub: (() => void) | null = null;
+  private readonly uiState$: BehaviorSubject<DesktopControlUiState>;
   private registered = false;
   private isListening = false;
   private screenShareActive = false;
@@ -174,10 +184,23 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private wasActive = false;
   private requestSeq = 0;
 
+  /** Reactive UI state for rendering user-initiated desktop control affordances inside Electron. */
+  public readonly State$: Observable<DesktopControlUiState>;
+
   constructor(private readonly session: RealtimeSessionService) {
     this.bridge = ResolveDesktopControlBridge();
+    this.uiState$ = new BehaviorSubject<DesktopControlUiState>({
+      Available: this.bridge !== null,
+      LeaseStatus: null,
+      AccessibilityGranted: false,
+      Pending: false,
+    });
+    this.State$ = this.uiState$.asObservable();
     if (!this.bridge) {
       return;
+    }
+    if (typeof this.bridge.OnStateChanged === 'function') {
+      this.bridgeUnsub = this.bridge.OnStateChanged((snapshot) => this.applyBridgeSnapshot(snapshot));
     }
     this.subscription = combineLatest([this.session.Active$, this.session.Captures$]).subscribe(([active, captures]) => {
       this.onSessionState(active, captures.Screen.Status === 'on');
@@ -195,13 +218,92 @@ export class RealtimeDesktopControlService implements OnDestroy {
     return this.bridge !== null;
   }
 
+  /** User-initiated request to open the native Electron desktop control consent dialog. */
+  public async RequestControl(reason = 'Assist with your desktop task.'): Promise<void> {
+    const bridge = this.bridge;
+    if (!bridge || this.uiState$.value.Pending) {
+      return;
+    }
+    this.uiState$.next({ ...this.uiState$.value, Pending: true });
+    try {
+      const sessionId = this.session.CurrentAgentSessionId ?? `realtime-${Date.now()}`;
+      const lease = await bridge.RequestLease({
+        RequestId: this.nextRequestId(),
+        SessionId: sessionId,
+        RequesterName: this.session.CurrentAgentName || 'Assistant',
+        RequesterKind: 'agent',
+        RequestedLevel: 'ActSupervised',
+        RequestedDurationMs: DEFAULT_LEASE_DURATION_MS,
+        Reason: reason,
+      });
+      const status = typeof lease['Status'] === 'string' ? lease['Status'] : null;
+      this.uiState$.next({ ...this.uiState$.value, LeaseStatus: status, Pending: false });
+      void this.refreshBridgeState();
+    } catch {
+      this.uiState$.next({ ...this.uiState$.value, Pending: false });
+    }
+  }
+
+  /** Immediately revokes any active desktop control lease on user request. */
+  public async StopControl(): Promise<void> {
+    const bridge = this.bridge;
+    if (!bridge) {
+      return;
+    }
+    try {
+      const snap = await bridge.Stop('user-stop');
+      this.applyBridgeSnapshot(snap);
+    } catch {
+      this.uiState$.next({ ...this.uiState$.value, LeaseStatus: null });
+    }
+  }
+
   public ngOnDestroy(): void {
     this.subscription?.unsubscribe();
     this.stateSubscription?.unsubscribe();
+    this.bridgeUnsub?.();
     this.unregister();
     if (this.bridge && this.wasActive) {
       void this.bridge.Stop('session-ended').catch(() => {});
     }
+  }
+
+  private nextRequestId(): string {
+    return typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `ctrl-${Date.now()}-${++this.requestSeq}`;
+  }
+
+  private async refreshBridgeState(): Promise<void> {
+    if (!this.bridge) {
+      return;
+    }
+    try {
+      const snap = await this.bridge.GetState();
+      this.applyBridgeSnapshot(snap);
+    } catch {
+      // Keep last known UI state on transient bridge read errors.
+    }
+  }
+
+  private applyBridgeSnapshot(snapshot: Record<string, unknown>): void {
+    const activeLease = snapshot['ActiveLease'] as Record<string, unknown> | null | undefined;
+    const pendingLease = snapshot['PendingLease'] as Record<string, unknown> | null | undefined;
+    const leaseStatus =
+      typeof activeLease?.['Status'] === 'string'
+        ? activeLease['Status']
+        : typeof pendingLease?.['Status'] === 'string'
+          ? pendingLease['Status']
+          : null;
+    const accessibilityGranted =
+      typeof snapshot['AccessibilityGranted'] === 'boolean'
+        ? snapshot['AccessibilityGranted']
+        : this.uiState$.value.AccessibilityGranted;
+    this.uiState$.next({
+      ...this.uiState$.value,
+      LeaseStatus: leaseStatus,
+      AccessibilityGranted: accessibilityGranted,
+    });
   }
 
   private announceIfNeeded(): void {
@@ -228,6 +330,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
     if (screenOn !== this.screenShareActive) {
       this.screenShareActive = screenOn;
       void bridge.SetScreenShareState(screenOn).catch(() => {});
+      if (screenOn) {
+        void this.refreshBridgeState();
+      }
       if (screenOn && active && this.registered) {
         this.session.SendContextNote(
           'Screen sharing is now active. You may use ContextTool action "ControlDesktop" to check status, request control consent, and perform approved desktop actions.',
@@ -313,12 +418,8 @@ export class RealtimeDesktopControlService implements OnDestroy {
             ? params['reason'].trim().slice(0, 240)
             : 'Assist with your desktop task.';
         const sessionId = this.session.CurrentAgentSessionId ?? `realtime-${Date.now()}`;
-        const requestId =
-          typeof globalThis.crypto?.randomUUID === 'function'
-            ? globalThis.crypto.randomUUID()
-            : `ctrl-${Date.now()}-${++this.requestSeq}`;
         const lease = await bridge.RequestLease({
-          RequestId: requestId,
+          RequestId: this.nextRequestId(),
           SessionId: sessionId,
           RequesterName: this.session.CurrentAgentName || 'Assistant',
           RequesterKind: 'agent',

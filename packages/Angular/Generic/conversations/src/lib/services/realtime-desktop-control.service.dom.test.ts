@@ -146,6 +146,12 @@ describe('RealtimeDesktopControlService', () => {
     expect(snap['ScreenshotBytes']).toBe(4);
     expect(snap['ScreenshotBase64']).toBeUndefined();
 
+    // User-initiated RequestControl and StopControl work directly through the bridge
+    await service.RequestControl('Share desktop assistance');
+    expect(bridge.RequestLease).toHaveBeenCalledTimes(2);
+    await service.StopControl();
+    expect(bridge.Stop).toHaveBeenCalledWith('user-stop');
+
     // Ending the call unregisters the tool and stops the control lease
     session.Active$.next(false);
     expect(session.UnregisterAppClientTools).toHaveBeenCalledWith('realtime.desktop-control');
