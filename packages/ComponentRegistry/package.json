@@ -35,7 +35,7 @@
     "mssql": "^12.2.0",
     "cosmiconfig": "9.0.0",
     "dotenv": "^17.2.4",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

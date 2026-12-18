@@ -102,7 +102,7 @@
     "pg-query-stream": "~4.8.0",
     "recast": "^0.23.11",
     "simple-git": "^3.30.0",
-    "zod": "^3.25.0",
+    "zod": "^4.6.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/core-entities-server": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",

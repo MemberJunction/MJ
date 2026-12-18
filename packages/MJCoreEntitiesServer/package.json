@@ -67,7 +67,7 @@
     "@memberjunction/templates": "6.3.0-edge.6",
     "nunjucks": "3.2.4",
     "rxjs": "~7.8.1",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "repository": {
     "type": "git",
