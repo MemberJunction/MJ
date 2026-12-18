@@ -1,6 +1,6 @@
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, registerEnumType } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, KeyValuePair, LogError, Metadata, TransactionVariable, TransactionGroupBase, BaseEntity, EntityDeleteOptions, EntitySaveOptions } from '@memberjunction/core';
+import { CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, KeyValuePair, LogError, Metadata, ProjectEntityValuesForUser, RecordChangeMetadataSource, TransactionVariable, TransactionGroupBase, BaseEntity, EntityDeleteOptions, EntitySaveOptions, UserInfo } from '@memberjunction/core';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -179,17 +179,17 @@ export class TransactionResolver extends ResolverBase {
 
             // Nothing is written before Submit(), so returning here leaves the database unchanged.
             if (refused) {
-                return await this.PrepareReturnValue(false, entityObjects, objectValues, group);
+                return await this.PrepareReturnValue(false, entityObjects, objectValues, group, md, context.userPayload.userRecord);
             }
 
             // after all that, we are ready to roll, so let's run the TG
             if (await tg.Submit()) {
                 // success!
-                return await this.PrepareReturnValue(true, entityObjects, objectValues, group);
+                return await this.PrepareReturnValue(true, entityObjects, objectValues, group, md, context.userPayload.userRecord);
             }
             else {
                 // failure, send back the results
-                return await this.PrepareReturnValue(false, entityObjects, objectValues, group);
+                return await this.PrepareReturnValue(false, entityObjects, objectValues, group, md, context.userPayload.userRecord);
             }
         } 
         catch (err) {
@@ -356,7 +356,14 @@ export class TransactionResolver extends ResolverBase {
         }
     }
 
-    protected async PrepareReturnValue(success: boolean, entityObjects: BaseEntity[], objectValues: any[], group: TransactionInputType): Promise<TransactionOutputType> {
+    protected async PrepareReturnValue(
+        success: boolean,
+        entityObjects: BaseEntity[],
+        objectValues: any[],
+        group: TransactionInputType,
+        provider: RecordChangeMetadataSource,
+        user: UserInfo
+    ): Promise<TransactionOutputType> {
         const jsonResults = [];
         for (let i = 0; i < group.Items.length; i++) {
             const item = group.Items[i];
@@ -364,8 +371,9 @@ export class TransactionResolver extends ResolverBase {
                 jsonResults.push(JSON.stringify(objectValues[i]));
             }
             else {
-                // create or update, return what is in the database
-                jsonResults.push(await entityObjects[i].GetDataObjectJSON());
+                // create or update, return what is in the database, projected for the caller
+                const saved = await entityObjects[i].GetDataObject();
+                jsonResults.push(JSON.stringify(ProjectEntityValuesForUser(provider, entityObjects[i].EntityInfo, saved, user)));
             }
         }
 
