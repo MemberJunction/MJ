@@ -2,6 +2,7 @@
 "@memberjunction/ai-agents": patch
 "@memberjunction/desktop-app": patch
 "@memberjunction/ng-conversations": patch
+"@memberjunction/server": patch
 ---
 
 Wire opt-in OS desktop control end to end for realtime voice sessions running inside Electron (`app://mj-shell` and external `--url` launches):

@@ -134,7 +134,7 @@ const TOOL_SCHEMA: JSONObject = {
     preferredModels: {
       type: 'array',
       items: { type: 'string' },
-      description: 'Optional preferred vision planner model names for "run_goal" (default ["Gemini 4 Hydrogen"]).',
+      description: 'Optional preferred vision planner model names for "run_goal" (default ["Gemini 3.5 Flash-Lite", "Gemini 4 Hydrogen"]).',
     },
     x: { type: 'number', description: 'Logical X coordinate.' },
     y: { type: 'number', description: 'Logical Y coordinate.' },
@@ -213,6 +213,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private lastSessionId: string | null = null;
   private announcedSessionId: string | null = null;
   private wasActive = false;
+  private goalRunning = false;
   private requestSeq = 0;
 
   /** Reactive UI state for rendering user-initiated desktop control affordances inside Electron. */
@@ -481,6 +482,13 @@ export class RealtimeDesktopControlService implements OnDestroy {
       }
 
       if (op === 'run_goal') {
+        if (this.goalRunning) {
+          return {
+            Success: false,
+            AlreadyRunning: true,
+            ErrorMessage: 'A desktop control goal is already running. Wait for it to finish before starting another.',
+          };
+        }
         if (!this.screenShareActive) {
           return {
             Success: false,
@@ -500,23 +508,28 @@ export class RealtimeDesktopControlService implements OnDestroy {
         const rawModels = Array.isArray(params['preferredModels'])
           ? params['preferredModels'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
           : undefined;
-        const goalResult = await RunDesktopControlGoal({
-          Goal: goal,
-          Bridge: bridge,
-          Provider: rawProvider,
-          MaxSteps: rawMaxSteps,
-          PreferredModels: rawModels,
-        });
-        return {
-          Success: goalResult.Success,
-          Status: goalResult.Status,
-          StepsExecuted: goalResult.StepsExecuted,
-          ModelName: goalResult.ModelName,
-          Summary: goalResult.Summary,
-          ...(!goalResult.Success ? { ErrorMessage: goalResult.Summary } : {}),
-          ...(goalResult.LastActiveWindow ? { LastActiveWindow: goalResult.LastActiveWindow } : {}),
-          Steps: goalResult.Steps,
-        };
+        this.goalRunning = true;
+        try {
+          const goalResult = await RunDesktopControlGoal({
+            Goal: goal,
+            Bridge: bridge,
+            Provider: rawProvider,
+            MaxSteps: rawMaxSteps,
+            PreferredModels: rawModels,
+          });
+          return {
+            Success: goalResult.Success,
+            Status: goalResult.Status,
+            StepsExecuted: goalResult.StepsExecuted,
+            ModelName: goalResult.ModelName,
+            Summary: goalResult.Summary,
+            ...(!goalResult.Success ? { ErrorMessage: goalResult.Summary } : {}),
+            ...(goalResult.LastActiveWindow ? { LastActiveWindow: goalResult.LastActiveWindow } : {}),
+            Steps: goalResult.Steps,
+          };
+        } finally {
+          this.goalRunning = false;
+        }
       }
 
       if (op === 'stop') {

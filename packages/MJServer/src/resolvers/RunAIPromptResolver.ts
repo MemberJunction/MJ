@@ -560,7 +560,8 @@ export class RunAIPromptResolver extends ResolverBase {
     }
 
     /**
-     * This model's Active INFERENCE-PROVIDER vendors, highest `Priority` first — the rows that can
+     * This model's Active INFERENCE-PROVIDER vendors, lowest numeric `Priority` first (so direct
+     * vendors like priority `1` precede aggregators like priority `50`) — the rows that can
      * actually serve it.
      *
      * Uses `AIEngine.IsInferenceProvider`, the same memoized predicate `AIPromptRunner` selects with,
@@ -572,7 +573,7 @@ export class RunAIPromptResolver extends ResolverBase {
         const vendors = AIEngine.Instance.ModelVendorsByModelID.get(model.ID) ?? model.ModelVendors ?? [];
         return vendors
             .filter(v => v.Status === 'Active' && AIEngine.Instance.IsInferenceProvider(v) && !!v.DriverClass)
-            .sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
+            .sort((a, b) => (a.Priority ?? Number.MAX_SAFE_INTEGER) - (b.Priority ?? Number.MAX_SAFE_INTEGER));
     }
     
     /**

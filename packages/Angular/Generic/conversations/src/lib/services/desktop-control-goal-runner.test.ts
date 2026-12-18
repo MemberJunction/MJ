@@ -70,7 +70,7 @@ describe('RunDesktopControlGoal', () => {
     expect(result.ModelName).toBe('Gemini 4 Hydrogen');
     expect(executeGql).toHaveBeenCalledTimes(2);
     const firstVars = executeGql.mock.calls[0][1] as Record<string, unknown>;
-    expect(firstVars['preferredModels']).toEqual(['Gemini 4 Hydrogen']);
+    expect(firstVars['preferredModels']).toEqual(['Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen']);
     expect(firstVars['responseFormat']).toBe('JSON');
     expect(bridge.ExecuteAction).toHaveBeenCalledWith({
       Kind: 'click',

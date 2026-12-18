@@ -144,10 +144,10 @@ describe('selectModelForSimplePrompt (#3532)', () => {
     delete process.env['AI_VENDOR_API_KEY__DEVELOPERONLYLLM'];
   });
 
-  it('prefers the highest-priority vendor whose key actually resolves', async () => {
+  it('prefers the lowest-numeric-Priority (direct) vendor whose key actually resolves', async () => {
     stubEngine([model({ ModelVendors: [
-      vendor({ DriverClass: 'NoKeyLLM', Priority: 99 }),   // higher priority, no key in the env
-      vendor({ DriverClass: 'GeminiLLM', Priority: 10 }),
+      vendor({ DriverClass: 'NoKeyLLM', Priority: 1 }),    // preferred direct vendor, no key in the env
+      vendor({ DriverClass: 'GeminiLLM', Priority: 50 }),
     ] })]);
 
     const choice = await select(resolver).selectModelForSimplePrompt(undefined, 'highest', {});
@@ -155,15 +155,14 @@ describe('selectModelForSimplePrompt (#3532)', () => {
     expect(choice.DriverClass).toBe('GeminiLLM');
   });
 
-  it('picks the higher-PRIORITY vendor when both could serve the model', async () => {
-    // Two working providers for one model is the normal case (a model available direct and via a
-    // gateway). Priority is the deployment saying which it wants; ignoring it means the answer
-    // depends on row order, so the same request can hit a different provider after a data edit.
+  it('picks the lower-numeric-Priority (direct) vendor when both could serve the model', async () => {
+    // Two working providers for one model is the normal case (a model available direct at Priority 1
+    // and via a gateway/aggregator like OpenRouter at Priority 50). Lower numeric Priority wins.
     process.env['AI_VENDOR_API_KEY__PRIMARYLLM'] = 'sk-primary';
     process.env['AI_VENDOR_API_KEY__SECONDARYLLM'] = 'sk-secondary';
     stubEngine([model({ ModelVendors: [
-      vendor({ DriverClass: 'SecondaryLLM', APIName: 'via-gateway', Priority: 1 }),
-      vendor({ DriverClass: 'PrimaryLLM', APIName: 'direct', Priority: 99 }),
+      vendor({ DriverClass: 'SecondaryLLM', APIName: 'via-gateway', Priority: 50 }),
+      vendor({ DriverClass: 'PrimaryLLM', APIName: 'direct', Priority: 1 }),
     ] })]);
 
     const choice = await select(resolver).selectModelForSimplePrompt(undefined, 'highest', {});

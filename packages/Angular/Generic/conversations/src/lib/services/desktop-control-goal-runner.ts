@@ -10,7 +10,7 @@
  * needs_user, stopped/paused, or step cap — returning one truthful outcome to narrate.
  */
 
-const DEFAULT_PLANNER_MODELS: readonly string[] = ['Gemini 4 Hydrogen'];
+const DEFAULT_PLANNER_MODELS: readonly string[] = ['Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen'];
 const DEFAULT_MAX_STEPS = 8; // Bounded autonomous step budget per voice-delegated goal for responsive voice turn-around
 const HARD_MAX_STEPS = 25; // Upper safety cap on steps per single run_goal call
 const MAX_HISTORY_ITEMS = 8; // Keep prompt compact with most recent executed steps
