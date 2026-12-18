@@ -41,5 +41,9 @@ export * from './widgets/integration-drift-alerts-widget.component';
 export * from './widgets/integration-connector-health-widget.component';
 export * from './widgets/integration-active-ops-widget.component';
 
+// Flat file import wizard (end-user multi-entity CSV/TSV/XLSX import)
+export * from './components/flat-file-import/flat-file-import-wizard.component';
+export * from './components/flat-file-import/flat-file-import.helpers';
+
 // Module
 export * from './integration.module';
