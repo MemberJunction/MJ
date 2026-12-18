@@ -2925,6 +2925,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Everything about the per-row denied set, the payload treatment, and the fail-closed decision
      * lives in {@link RecordChangeFieldSecurityProjector}; this is only the RunView wiring.
      *
+     * A request whose entity cannot be resolved without I/O (only a `ViewID` or `ViewName`) is
+     * projected too.
+     *
      * Runs at all four RunView projection points, matching the main projection: both cache-hit
      * paths and both cache-miss paths. The cache-hit path is not optional — it is the exact path
      * the original cross-user leak runs through, an unrestricted user warming a full-width slot
@@ -2947,29 +2950,41 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (!rows?.length || !contextUser || params.ResultType === 'entity_object') {
             return rows;
         }
-        if (!RecordChangeFieldSecurityProjector.IsRecordChangesEntity(this.ResolveRunViewEntitySync(params))) {
+        const entity = this.ResolveRunViewEntitySync(params);
+        if (entity && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entity)) {
             return rows;
         }
+        // An entity that does not resolve here may be Record Changes. The projector decides per
+        // row from the row's own EntityID; rows that carry no payload column come back untouched.
         return new RecordChangeFieldSecurityProjector(this, contextUser).ProjectRows(rows);
     }
 
     /**
-     * Returns true when a narrow `Fields` list on `MJ: Record Changes` selects a payload column
-     * (`ChangesJSON`, `FullRecordJSON`, `ChangesDescription`) without `EntityID`, so the query must
-     * fetch `EntityID` for per-row payload projection and then strip it back out.
+     * When a narrow `Fields` list on `MJ: Record Changes` selects a payload column (`ChangesJSON`,
+     * `FullRecordJSON`, `ChangesDescription`) without `EntityID`, returns the Record Changes entity,
+     * so the query fetches `EntityID` for per-row payload projection and then strips it back out.
+     * Returns undefined otherwise. A request naming only a stored view looks up the view's entity.
      */
-    private static needsRecordChangeEntityIDForProjection(
+    private async recordChangeEntityNeedingEntityID(
         entity: EntityInfo | null | undefined,
-        fields: string[] | null | undefined
-    ): boolean {
-        if (!fields || fields.length === 0 || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entity)) {
-            return false;
+        params: RunViewParams,
+        contextUser?: UserInfo
+    ): Promise<EntityInfo | undefined> {
+        const fields = params.Fields;
+        if (!fields || fields.length === 0) {
+            return undefined;
         }
         const lower = new Set(fields.map(f => f.trim().toLowerCase()));
-        if (lower.has(RecordChangeEntityIDField.toLowerCase())) {
-            return false;
+        if (lower.has(RecordChangeEntityIDField.toLowerCase()) || !RecordChangePayloadFields.some(f => lower.has(f.toLowerCase()))) {
+            return undefined;
         }
-        return RecordChangePayloadFields.some(f => lower.has(f.toLowerCase()));
+        let target = entity ?? this.ResolveRunViewEntitySync(params);
+        if (!target && (params.ViewID || params.ViewName)) {
+            // The stored view's entity, as EntityStatusCheck already looked up for this run.
+            const viewEntityName = await RunView.GetEntityNameFromRunViewParams(params, this, contextUser);
+            target = viewEntityName ? this.EntityByName(viewEntityName) : undefined;
+        }
+        return RecordChangeFieldSecurityProjector.IsRecordChangesEntity(target) ? target : undefined;
     }
 
     /**
@@ -3076,10 +3091,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // A narrow Record Changes query that selects payload columns without EntityID also fetches
         // EntityID, so the payload projection can run per row; PostRunView strips it back out.
         const narrowEntity = !(entity && (willCache || widenForEntityObject)) && params.ResultType !== 'entity_object'
-            ? (entity ?? this.ResolveRunViewEntitySync(params))
+            ? await this.recordChangeEntityNeedingEntityID(entity, params, contextUser)
             : undefined;
-        const injectedEntityID = !!narrowEntity && ProviderBase.needsRecordChangeEntityIDForProjection(narrowEntity, params.Fields);
-        if (injectedEntityID && narrowEntity) {
+        const injectedEntityID = !!narrowEntity;
+        if (narrowEntity) {
             params.Fields = [...params.Fields!, RecordChangeEntityIDField];
             // Platform contract: explicit Fields always include the primary key(s).
             if (callerRequestedFields) {
@@ -3289,8 +3304,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     callerFieldsMap.set(i, callerFields);
                 }
             } else if (param.ResultType !== 'entity_object') {
-                const narrowEntity = batchEntity ?? this.ResolveRunViewEntitySync(param);
-                if (narrowEntity && ProviderBase.needsRecordChangeEntityIDForProjection(narrowEntity, param.Fields)) {
+                const narrowEntity = await this.recordChangeEntityNeedingEntityID(batchEntity, param, contextUser);
+                if (narrowEntity) {
                     param.Fields = [...param.Fields!, RecordChangeEntityIDField];
                     // Platform contract: explicit Fields always include the primary key(s).
                     if (callerFields) {
