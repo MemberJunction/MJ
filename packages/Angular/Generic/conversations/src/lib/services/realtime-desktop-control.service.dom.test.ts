@@ -121,6 +121,7 @@ describe('RealtimeDesktopControlService', () => {
     expect(req['Success']).toBe(true);
     expect(bridge.RequestLease).toHaveBeenCalledWith(
       expect.objectContaining({
+        RequestId: expect.stringMatching(/\S+/),
         SessionId: 'session-123',
         RequesterName: 'Support Agent',
         RequesterKind: 'agent',

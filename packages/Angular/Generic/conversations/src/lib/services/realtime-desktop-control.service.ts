@@ -172,6 +172,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private lastSessionId: string | null = null;
   private announcedSessionId: string | null = null;
   private wasActive = false;
+  private requestSeq = 0;
 
   constructor(private readonly session: RealtimeSessionService) {
     this.bridge = ResolveDesktopControlBridge();
@@ -312,7 +313,12 @@ export class RealtimeDesktopControlService implements OnDestroy {
             ? params['reason'].trim().slice(0, 240)
             : 'Assist with your desktop task.';
         const sessionId = this.session.CurrentAgentSessionId ?? `realtime-${Date.now()}`;
+        const requestId =
+          typeof globalThis.crypto?.randomUUID === 'function'
+            ? globalThis.crypto.randomUUID()
+            : `ctrl-${Date.now()}-${++this.requestSeq}`;
         const lease = await bridge.RequestLease({
+          RequestId: requestId,
           SessionId: sessionId,
           RequesterName: this.session.CurrentAgentName || 'Assistant',
           RequesterKind: 'agent',
