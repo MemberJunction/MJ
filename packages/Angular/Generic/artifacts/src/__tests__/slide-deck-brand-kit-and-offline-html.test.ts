@@ -703,6 +703,16 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       BodyFont: 'Inter',
       LegalName: 'Northstar Systems LLC',
     });
+    resolved.AssetSnapshot = [
+      {
+        AssetID: '44444444-4444-4444-8444-444444444444',
+        FileID: '44444444-4444-4444-8444-444444444445',
+        AssetType: 'Logo',
+        Name: 'Northstar Primary Logo',
+        IsPrimary: true,
+        PublicURL: 'https://cdn.northstar.example/logo-dark.png',
+      },
+    ];
     vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([resolved.BrandKit]);
     const resolveSpy = vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockResolvedValue(resolved);
 
@@ -732,13 +742,24 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       expect(sessionMetaSpy).toHaveBeenCalledTimes(1);
     }
 
-    // Exporting offline HTML now reports BrandKitApplied: true
+    // Exporting offline HTML now reports BrandKitApplied: true and auto-inlines external logo URLs
     URL.createObjectURL = vi.fn(() => 'blob:branded-offline');
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    const exported = comp.OnExportOfflineHtml();
+    const logoPngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x01]);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(logoPngBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    const exported = await comp.OnExportOfflineHtml();
     expect(exported.BrandKitApplied).toBe(true);
+    expect(exported.EmbeddedImageCount).toBeGreaterThanOrEqual(1);
+    expect(exported.Html).toContain('data:image/png;base64,');
+    expect(exported.Html).not.toContain('https://cdn.northstar.example/logo-dark.png');
     expect(comp.LastExportedOfflineHtmlSummary?.BrandKitApplied).toBe(true);
+    expect(comp.LastExportedOfflineHtmlSummary?.EmbeddedImageCount).toBeGreaterThanOrEqual(1);
 
     // Switching back to a Theme Preset clears SelectedBrandKitID cleanly
     comp.OnSelectThemePreset('slate-minimal');
@@ -756,5 +777,94 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     expect(resolveSpy).not.toHaveBeenCalled();
 
     comp.ngOnDestroy();
+  });
+
+  it('auto-fetches and base64-inlines external brand logos and slide images while failing soft on unsafe or broken assets', async () => {
+    const exportService = new SlideDeckExportService();
+    const logoUrl = 'https://cdn.northstar.example/logo.png';
+    const photoUrl = 'https://cdn.northstar.example/stage-photo.jpg';
+    const preEmbeddedUrl = 'https://cdn.northstar.example/already-embedded.png';
+    const svgUrl = 'https://cdn.northstar.example/unsafe-vector.svg';
+    const hugeUrl = 'https://cdn.northstar.example/huge.png';
+    const missingUrl = 'https://cdn.northstar.example/missing.png';
+
+    const deck: SlideDeckSpec = {
+      ...SlideDeckEngine.Instance.CreateDefaultDeck('Conference Keynote', 'deck-inline-assets'),
+      Master: {
+        ...SlideDeckEngine.Instance.CreateDefaultDeck('Conference Keynote', 'deck-inline-assets').Master,
+        OrganizationName: 'Northstar Systems',
+        LogoUrl: logoUrl,
+      },
+      Slides: [
+        {
+          SlideID: 'slide-assets-1',
+          SlideNumber: 1,
+          Layout: 'TwoColumn',
+          Title: 'Visual Proof',
+          SpeakerNotes: 'All visuals render without venue Wi-Fi.',
+          Regions: [
+            { RegionID: 'r-photo', Label: 'Stage Photo', Kind: 'image', MarkdownContent: '', ImageUrl: photoUrl, ImageAlt: 'Stage photo' },
+            { RegionID: 'r-dup', Label: 'Repeated Photo', Kind: 'image', MarkdownContent: '', ImageUrl: photoUrl, ImageAlt: 'Repeated' },
+            { RegionID: 'r-pre', Label: 'Pre-Embedded', Kind: 'image', MarkdownContent: '', ImageUrl: preEmbeddedUrl, ImageAlt: 'Pre-embedded' },
+            { RegionID: 'r-svg', Label: 'SVG Blocked', Kind: 'image', MarkdownContent: '', ImageUrl: svgUrl, ImageAlt: 'SVG blocked' },
+            { RegionID: 'r-huge', Label: 'Oversized Blocked', Kind: 'image', MarkdownContent: '', ImageUrl: hugeUrl, ImageAlt: 'Oversized' },
+            { RegionID: 'r-missing', Label: 'Broken Blocked', Kind: 'image', MarkdownContent: '', ImageUrl: missingUrl, ImageAlt: 'Missing' },
+          ],
+        },
+      ],
+    };
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const requestedUrls: string[] = [];
+
+    const mockFetch: typeof fetch = vi.fn(async (input: string | URL | Request): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      if (url === logoUrl) {
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png; charset=binary' } });
+      }
+      if (url === photoUrl) {
+        // Exercises magic-byte JPEG sniffing when server sends application/octet-stream
+        return new Response(jpegBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+      }
+      if (url === svgUrl) {
+        return new Response('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', {
+          status: 200,
+          headers: { 'content-type': 'image/svg+xml' },
+        });
+      }
+      if (url === hugeUrl) {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'content-type': 'image/png', 'content-length': '99999999' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const preSuppliedDataUri = 'data:image/png;base64,iVBORw0KGgo=';
+    const pkg = await exportService.ExportToStandaloneHtmlPackageAsync(deck, new Map(), null, {
+      StrictOffline: true,
+      AutoInlineExternalAssets: true,
+      MaxAssetBytes: 1024,
+      AssetFetchImpl: mockFetch,
+      EmbedAssetsAsDataUri: {
+        [preEmbeddedUrl]: preSuppliedDataUri,
+      },
+    });
+
+    // Deduplicated fetch: photoUrl fetched once, preEmbeddedUrl not re-fetched
+    expect(requestedUrls.filter((u) => u === photoUrl)).toHaveLength(1);
+    expect(requestedUrls).not.toContain(preEmbeddedUrl);
+
+    // Logo PNG, sniffed JPEG, and pre-embedded PNG are all inlined as safe raster base64
+    expect(pkg.Html).toContain('data:image/png;base64,');
+    expect(pkg.Html).toContain('data:image/jpeg;base64,');
+    expect(pkg.Html).toContain(preSuppliedDataUri);
+    // StrictOffline guarantees zero external URLs or SVG data URIs leak into the downloaded HTML
+    expect(pkg.Html).not.toContain('https://cdn.northstar.example/');
+    expect(pkg.Html).not.toContain('image/svg+xml');
+    expect(pkg.EmbeddedImageCount).toBe(4); // logo + 2 photo regions + pre-embedded
   });
 });

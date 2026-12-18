@@ -4530,7 +4530,7 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     if (key === 'html-offline') {
-      this.OnExportOfflineHtml();
+      await this.OnExportOfflineHtml();
       return;
     }
     if (key === 'pdf-print') {
@@ -7139,7 +7139,7 @@ export class SlideDeckArtifactViewerComponent
         this.OnExportPptx();
         break;
       case 'export-html':
-        this.OnExportOfflineHtml();
+        void this.OnExportOfflineHtml();
         break;
       case 'export-pdf':
         this.OnExportPdf();
@@ -8814,15 +8814,16 @@ export class SlideDeckArtifactViewerComponent
 
   /**
    * Exports the presentation as a self-contained single-file offline HTML5 presentation (`.html`)
-   * with zero external dependencies, frozen viewer-scoped data snapshots, and Brand Kit styling.
+   * with zero external dependencies, frozen viewer-scoped data snapshots, Brand Kit styling,
+   * and base64-inlined brand logos and slide images.
    */
-  public OnExportOfflineHtml(): StandaloneHtmlExportPackage {
+  public async OnExportOfflineHtml(): Promise<StandaloneHtmlExportPackage> {
     const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
     const verification = this.collectExportVerificationContext(deckToExport);
     const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
     const exportViewer = this.getSafeCurrentUser();
     const exportProvider = this.getSafeProvider();
-    const pkg = this.exportService.DownloadStandaloneHtml(
+    const pkg = await this.exportService.DownloadStandaloneHtmlAsync(
       deckToExport,
       this.blockResultsByBlockId,
       fileName,
@@ -8830,6 +8831,7 @@ export class SlideDeckArtifactViewerComponent
       {
         IncludeSpeakerNotes: true,
         StrictOffline: true,
+        AutoInlineExternalAssets: true,
         VerifiedBlockIds: verification.VerifiedBlockIds,
         VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
         HostArtifactID: verification.HostArtifactId ?? null,
@@ -8838,14 +8840,16 @@ export class SlideDeckArtifactViewerComponent
         Provider: exportProvider,
       },
     );
-    this.LastExportedOfflineHtmlSummary = {
-      SlideCount: pkg.SlideCount,
-      FrozenBlockCount: pkg.FrozenBlockCount,
-      EmbeddedImageCount: pkg.EmbeddedImageCount,
-      BrandKitApplied: pkg.BrandKitApplied,
-      ByteLength: new TextEncoder().encode(pkg.Html).byteLength,
-    };
-    this.cdr.markForCheck();
+    if (!this.isComponentDestroyed) {
+      this.LastExportedOfflineHtmlSummary = {
+        SlideCount: pkg.SlideCount,
+        FrozenBlockCount: pkg.FrozenBlockCount,
+        EmbeddedImageCount: pkg.EmbeddedImageCount,
+        BrandKitApplied: pkg.BrandKitApplied,
+        ByteLength: new TextEncoder().encode(pkg.Html).byteLength,
+      };
+      this.cdr.markForCheck();
+    }
     return pkg;
   }
 

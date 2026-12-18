@@ -2,8 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    BrandKitEngine,
     ConversationEngine,
+    MJBrandEntity,
+    MJBrandKitEntity,
+    MJBrandKitVersionEntity,
     MJConversationEntity,
+    ResolvedBrandKit,
     SlideDeckEngine,
 } from '@memberjunction/core-entities';
 import { SlideDeckToolLibrary } from '../artifact-tools/SlideDeckToolLibrary';
@@ -476,5 +481,190 @@ describe('SlideDeckToolLibrary', () => {
         );
         expect(badTransition.success).toBe(false);
         expect(badTransition.errorMessage).toContain('Invalid slide transition');
+    });
+
+    it('lists MJ: Brand Kits and applies a resolved Brand Kit with editorial guidance via list_brand_kits and apply_brand_kit', async () => {
+        const kitId = '44444444-4444-4444-8444-444444444444';
+        const inactiveKitId = '55555555-5555-4555-8555-555555555555';
+        const brandId = '66666666-6666-4666-8666-666666666666';
+        const versionId = '77777777-7777-4777-8777-777777777777';
+
+        const activeKit = {
+            ID: kitId,
+            Name: 'Northstar Brand Kit',
+            Description: 'Primary corporate kit',
+            BrandID: brandId,
+            CompanyID: null,
+            IsDefault: true,
+            Status: 'Active',
+            CurrentPublishedVersionID: versionId,
+        } as MJBrandKitEntity;
+
+        const inactiveKit = {
+            ID: inactiveKitId,
+            Name: 'Retired Brand Kit',
+            Description: 'Archived kit',
+            BrandID: brandId,
+            CompanyID: null,
+            IsDefault: false,
+            Status: 'Inactive',
+            CurrentPublishedVersionID: null,
+        } as MJBrandKitEntity;
+
+        const brand = {
+            ID: brandId,
+            Name: 'Northstar Systems',
+            Configuration: JSON.stringify({
+                Legal: { ComplianceFooter: '© 2026 Northstar Systems LLC' },
+            }),
+        } as MJBrandEntity;
+
+        const version = {
+            ID: versionId,
+            BrandKitID: kitId,
+            VersionNumber: 2,
+            Status: 'Published',
+        } as MJBrandKitVersionEntity;
+
+        const resolvedKit: ResolvedBrandKit = {
+            Brand: brand,
+            BrandKit: activeKit,
+            BrandKitVersion: version,
+            IsPinnedVersion: true,
+            VersionNumber: 2,
+            Configuration: {
+                Style: {
+                    Palette: [
+                        { Name: 'Primary', Value: '#0F766E' },
+                        { Name: 'Accent', Value: '#F59E0B' },
+                    ],
+                    Typography: [
+                        { Role: 'Heading', FontFamily: 'Montserrat, sans-serif' },
+                        { Role: 'Body', FontFamily: 'Inter, sans-serif' },
+                    ],
+                },
+                EditorialVoice: {
+                    ToneTraits: ['Direct', 'Analytical'],
+                    BannedPhrases: ['synergy'],
+                    PreferredTerms: { customers: 'members' },
+                },
+                NeverInvent: ['Unverified ARR numbers'],
+            },
+            Style: {
+                Palette: [
+                    { Name: 'Primary', Value: '#0F766E' },
+                    { Name: 'Accent', Value: '#F59E0B' },
+                ],
+                Typography: [
+                    { Role: 'Heading', FontFamily: 'Montserrat, sans-serif' },
+                    { Role: 'Body', FontFamily: 'Inter, sans-serif' },
+                ],
+            },
+            Voice: null,
+            EditorialVoice: {
+                ToneTraits: ['Direct', 'Analytical'],
+                BannedPhrases: ['synergy'],
+                PreferredTerms: { customers: 'members' },
+            },
+            GenerationPolicy: {
+                AllowGeneratedImages: true,
+                AllowGeneratedVideo: false,
+                AllowSyntheticPeople: false,
+                AvoidSubjects: [],
+            },
+            NeverInvent: ['Unverified ARR numbers'],
+            WebTokens: null,
+            CanonConceptRefs: [],
+            AssetSnapshot: [
+                {
+                    AssetID: '88888888-8888-4888-8888-888888888888',
+                    FileID: '88888888-8888-4888-8888-888888888889',
+                    AssetType: 'Logo',
+                    Name: 'Primary Logo',
+                    IsPrimary: true,
+                    PublicURL: 'https://cdn.northstar.example/logo.png',
+                },
+            ],
+        };
+
+        const configSpy = vi.spyOn(BrandKitEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([activeKit, inactiveKit]);
+        vi.spyOn(BrandKitEngine.Instance, 'GetBrand').mockImplementation((id) => (id === brandId ? brand : null));
+        const resolveSpy = vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockResolvedValue(resolvedKit);
+
+        const baseDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Executive Briefing', 'deck-bk-tool');
+        const raw = SlideDeckEngine.Instance.SerializeDeckSpec(baseDeck);
+        const owner = makeUser(ownerId, 'Owner');
+        const ctx = { contextUser: owner, ownerUserId: ownerId, actorUserId: ownerId };
+
+        // Tool list advertises both Brand Kit tools
+        const toolNames = lib.GetToolList().map((t) => t.name);
+        expect(toolNames).toContain('list_brand_kits');
+        expect(toolNames).toContain('apply_brand_kit');
+
+        // list_brand_kits hides inactive kits by default and includes them when requested
+        const listRes = await lib.InvokeTool('list_brand_kits', {}, raw, ctx);
+        expect(listRes.success).toBe(true);
+        expect(configSpy).toHaveBeenCalledWith(false, owner, undefined);
+        const listData = listRes.data as { count: number; brandKits: Array<{ brandKitId: string; name: string; brandName: string | null }> };
+        expect(listData.count).toBe(1);
+        expect(listData.brandKits[0]).toMatchObject({
+            brandKitId: kitId,
+            name: 'Northstar Brand Kit',
+            brandName: 'Northstar Systems',
+        });
+
+        const listAllRes = await lib.InvokeTool('list_brand_kits', { includeInactive: true }, raw, ctx);
+        expect((listAllRes.data as { count: number }).count).toBe(2);
+
+        // apply_brand_kit resolves by case-insensitive brandKitName and pins brandKitVersionId
+        const applyRes = await lib.InvokeTool(
+            'apply_brand_kit',
+            { brandKitName: 'northstar brand kit', brandKitVersionId: versionId },
+            raw,
+            ctx
+        );
+        expect(applyRes.success).toBe(true);
+        expect(resolveSpy).toHaveBeenCalledWith({
+            brandKitId: kitId,
+            brandId: undefined,
+            brandKitVersionId: versionId,
+            companyId: undefined,
+        });
+        const applyData = applyRes.data as {
+            brandKitId: string;
+            brandKitVersionId: string | null;
+            isPinnedVersion: boolean;
+            editorialGuidance: { ToneTraits: string[]; BannedPhrases: string[]; NeverInvent: string[] };
+            updatedContent: string;
+        };
+        expect(applyData.brandKitId).toBe(kitId);
+        expect(applyData.brandKitVersionId).toBe(versionId);
+        expect(applyData.isPinnedVersion).toBe(true);
+        expect(applyData.editorialGuidance.ToneTraits).toEqual(['Direct', 'Analytical']);
+        expect(applyData.editorialGuidance.BannedPhrases).toEqual(['synergy']);
+        expect(applyData.editorialGuidance.NeverInvent).toEqual(['Unverified ARR numbers']);
+
+        const parsedUpdated = SlideDeckEngine.Instance.ParseDeckSpec(applyData.updatedContent);
+        expect(parsedUpdated.Theme.BrandKitID).toBe(kitId);
+        expect(parsedUpdated.Theme.PrimaryColor.toUpperCase()).toBe('#0F766E');
+        expect(parsedUpdated.Master.LogoUrl).toBe('https://cdn.northstar.example/logo.png');
+
+        // Explicit unknown brandKitName fails cleanly instead of silently applying a default kit
+        resolveSpy.mockClear();
+        const missingNameRes = await lib.InvokeTool('apply_brand_kit', { brandKitName: 'Does Not Exist' }, raw, ctx);
+        expect(missingNameRes.success).toBe(false);
+        expect(missingNameRes.errorMessage).toContain('Does Not Exist');
+        expect(resolveSpy).not.toHaveBeenCalled();
+
+        // Stale expectedRevisionHash is rejected
+        const staleRes = await lib.InvokeTool(
+            'apply_brand_kit',
+            { brandKitId: kitId, expectedRevisionHash: 'stale-hash' },
+            raw,
+            ctx
+        );
+        expect(staleRes.success).toBe(false);
+        expect(staleRes.errorMessage).toContain('Stale revision hash');
     });
 });

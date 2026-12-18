@@ -118,7 +118,7 @@ describe('Slides export menu', () => {
         const pptx = vi.spyOn(viewer, 'OnExportPptx').mockReturnValue(Object.create(null) as SlideDeckPptxPackage);
         const offlineHtml = vi
             .spyOn(viewer, 'OnExportOfflineHtml')
-            .mockReturnValue(Object.create(null) as StandaloneHtmlExportPackage);
+            .mockResolvedValue(Object.create(null) as StandaloneHtmlExportPackage);
         const pdf = vi.spyOn(viewer, 'OnExportPdf').mockReturnValue('');
 
         expect(keysOf(viewer)).toEqual(['pptx', 'html-offline', 'pdf-print']);
