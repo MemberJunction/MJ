@@ -1669,6 +1669,9 @@ importers:
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.5
         version: link:../../Credentials/Engine
+      '@memberjunction/document-parsing':
+        specifier: 6.3.0-edge.5
+        version: link:../../DocumentParsing
       '@memberjunction/global':
         specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
@@ -1947,6 +1950,9 @@ importers:
       '@memberjunction/ai-mistral':
         specifier: 6.3.0-edge.5
         version: link:../Mistral
+      '@memberjunction/ai-nvidia':
+        specifier: 6.3.0-edge.5
+        version: link:../Nvidia
       '@memberjunction/ai-ollama':
         specifier: 6.3.0-edge.5
         version: link:../Ollama
@@ -2381,6 +2387,31 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/AI/Providers/Nvidia:
+    dependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.5
+        version: link:../../Core
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.5
+        version: link:../../../MJGlobal
+    devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.5
+        version: link:../../../UnitTesting
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      ts-node-dev:
+        specifier: ^2.0.0
+        version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/AI/Providers/Ollama:
     dependencies:
@@ -12759,6 +12790,9 @@ importers:
 
   packages/DocumentParsing:
     dependencies:
+      '@napi-rs/canvas':
+        specifier: '>=0.1.50'
+        version: 0.1.90
       exceljs:
         specifier: ^4.4.0
         version: 4.4.0
@@ -12768,6 +12802,9 @@ importers:
       pdf-parse:
         specifier: ^1.1.4
         version: 1.1.4
+      pdfjs-dist:
+        specifier: ^4.10.38
+        version: 4.10.38
     devDependencies:
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.5
@@ -17179,6 +17216,9 @@ importers:
       '@memberjunction/ai-mistral':
         specifier: 6.3.0-edge.5
         version: link:../AI/Providers/Mistral
+      '@memberjunction/ai-nvidia':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/Providers/Nvidia
       '@memberjunction/ai-ollama':
         specifier: 6.3.0-edge.5
         version: link:../AI/Providers/Ollama
@@ -17606,6 +17646,9 @@ importers:
       '@memberjunction/ai-mistral':
         specifier: 6.3.0-edge.5
         version: link:../AI/Providers/Mistral
+      '@memberjunction/ai-nvidia':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/Providers/Nvidia
       '@memberjunction/ai-ollama':
         specifier: 6.3.0-edge.5
         version: link:../AI/Providers/Ollama
@@ -18311,6 +18354,9 @@ importers:
       '@memberjunction/ai-inception':
         specifier: 6.3.0-edge.5
         version: link:../../AI/Providers/Inception
+      '@memberjunction/ai-nvidia':
+        specifier: 6.3.0-edge.5
+        version: link:../../AI/Providers/Nvidia
       '@memberjunction/ai-openai':
         specifier: 6.3.0-edge.5
         version: link:../../AI/Providers/OpenAI
@@ -41715,7 +41761,6 @@ snapshots:
       '@napi-rs/canvas-linux-x64-musl': 0.1.90
       '@napi-rs/canvas-win32-arm64-msvc': 0.1.90
       '@napi-rs/canvas-win32-x64-msvc': 0.1.90
-    optional: true
 
   '@napi-rs/nice-android-arm-eabi@1.1.1':
     optional: true

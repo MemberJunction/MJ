@@ -2,6 +2,9 @@ export * from './generic/baseModel'
 export * from './generic/baseLLM';
 export * from './generic/baseImage';
 export * from './generic/baseReranker';
+export * from './generic/baseDocumentParser';
+export * from './generic/documentParser.types';
+export * from './generic/documentParserFormats';
 export * from './generic/baseDecision';
 export * from './generic/baseSystemOneDecision';
 export * from './generic/chat.types';

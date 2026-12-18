@@ -22,6 +22,11 @@ export interface ExtractorCascadeInputs {
     ContentTypeExtractorKey?: string | null;
     /** `ContentFileType.ExtractorKey`. */
     FileTypeExtractorKey?: string | null;
+    /**
+     * When true (used for non-text/image formats), skip wildcard `'*'` extractors so a higher-priority
+     * generic fallback never shadows a lower-priority extractor that explicitly supports the format.
+     */
+    RequireExplicitMatch?: boolean;
 }
 
 /** The selected extractor and its key. */
@@ -43,11 +48,16 @@ export function SelectExtractor(inputs: ExtractorCascadeInputs): SelectedExtract
         inputs.ContentTypeExtractorKey,
         inputs.FileTypeExtractorKey,
     ];
+    const lowerType = inputs.FileType.toLowerCase();
     for (const key of rungs) {
         const extractor = key ? BaseContentExtractor.Resolve(key) : null;
-        if (key && extractor?.Supports(inputs.FileType)) {
-            return { Extractor: extractor, Key: key };
+        if (!key || !extractor?.Supports(inputs.FileType)) {
+            continue;
         }
+        if (inputs.RequireExplicitMatch && !extractor.SupportedFileTypes.some((t) => t.toLowerCase() === lowerType)) {
+            continue;
+        }
+        return { Extractor: extractor, Key: key };
     }
     return null;
 }

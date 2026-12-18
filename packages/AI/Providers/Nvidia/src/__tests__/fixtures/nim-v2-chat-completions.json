@@ -1,0 +1,27 @@
+{
+  "id": "cmpl-nim-nemotron-2.0-fixture",
+  "model": "nvidia/nemotron-parse-2.0",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_parse_1",
+            "type": "function",
+            "function": {
+              "name": "markdown_bbox",
+              "arguments": "[{\"bbox\":{\"xmin\":0.08,\"ymin\":0.02,\"xmax\":0.92,\"ymax\":0.05},\"text\":\"ACME Annual Report 2026\",\"type\":\"Page-header\"},{\"bbox\":{\"xmin\":0.10,\"ymin\":0.09,\"xmax\":0.88,\"ymax\":0.14},\"text\":\"# Financial Highlights\",\"type\":\"Title\"},{\"bbox\":{\"xmin\":0.10,\"ymin\":0.18,\"xmax\":0.52,\"ymax\":0.21},\"text\":\"## Quarterly Revenue\",\"type\":\"Section-header\"},{\"bbox\":{\"xmin\":0.10,\"ymin\":0.23,\"xmax\":0.90,\"ymax\":0.42},\"text\":\"\\\\begin{tabular}{lcc}\\\\hline Quarter & Revenue & Margin \\\\\\\\ \\\\hline Q1 & \\\\$12.4M & 42\\\\% \\\\\\\\ Q2 & \\\\$14.1M & 45\\\\% \\\\\\\\ \\\\hline\\\\end{tabular}\",\"type\":\"Table\"},{\"bbox\":{\"xmin\":0.10,\"ymin\":0.45,\"xmax\":0.88,\"ymax\":0.68},\"text\":\"| Month | Growth |\\n| --- | --- |\\n| Jan | 5% |\\n| Feb | 8% |\",\"type\":\"Chart\"},{\"bbox\":{\"xmin\":0.45,\"ymin\":0.94,\"xmax\":0.55,\"ymax\":0.97},\"text\":\"Page 1\",\"type\":\"Page-footer\"}]"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 1152,
+    "completion_tokens": 238
+  }
+}

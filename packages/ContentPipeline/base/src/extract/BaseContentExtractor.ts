@@ -4,6 +4,7 @@
  * @module @memberjunction/content-pipeline-base
  */
 
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { ResolvedConfidenceScale } from '../ConfidenceScale.js';
 import { DiscoveredField, PipelineStageRequest } from '../discover/SourceDriver.js';
 import { ResolvedPipelineTuning } from '../PipelineTuning.js';
@@ -48,6 +49,10 @@ export interface ExtractRequest {
      * `Options`, each layer overriding the last. Empty when none is set.
      */
     Options?: Readonly<Record<string, unknown>>;
+    /** The user this extraction runs as, for extractors that call `AIEngine` or MJ Credentials. */
+    ContextUser?: UserInfo;
+    /** The run's metadata provider, for extractors that read MJ metadata. */
+    Provider?: IMetadataProvider;
     /** Fires when the run is asked to stop. */
     Signal: AbortSignal;
     /** Report progress during a long read. */
@@ -78,6 +83,11 @@ export interface ContentBlock {
     FileType?: string;
     /** Extra or custom columns on `MJ: Content Items` for the child record this block produces. */
     Columns?: Record<string, unknown>;
+    /**
+     * Non-persisted stage/extractor extensions attached to the resulting `WorkingRecord`
+     * (e.g. `{ DocumentLayout: { regions: [...] } }` for downstream stages and citation highlighting).
+     */
+    Extensions?: Record<string, Record<string, unknown>>;
     /** Explicit request for downstream pipeline work on the child record this block produces. */
     Request?: PipelineStageRequest;
     /**

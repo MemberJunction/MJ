@@ -1,0 +1,189 @@
+[
+  {
+    "fields": {
+      "Name": "Nemotron 3.5 Parse",
+      "Description": "NVIDIA Nemotron 3.5 Parse (0.63B vision-encoder-decoder document parser, licensed under OpenMDW-1.1 with CC-BY-4.0 tokenizer; commercial use permitted). Extracts reading-order Markdown, semantic layout classes (including Table and Chart), and 0..1 page-relative bounding boxes from single page images. Available hosted via NVIDIA API (sends pages off-box) or kept fully local via a self-hosted NIM container or vLLM server.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Document Parser",
+      "PowerRank": 85,
+      "IsActive": true,
+      "SpeedRank": 0,
+      "CostRank": 0,
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=NVIDIA",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "8301B11C-D6F8-4809-B813-C935FE3FF967"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=NVIDIA",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "NvidiaNimDocumentParser",
+            "APIName": "nvidia/nemotron-3.5-parse",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "BBB74562-2F76-4FE2-A99E-B4887DB4A1C7"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Self-Hosted OpenAI-Compatible",
+            "Priority": 2,
+            "Status": "Active",
+            "DriverClass": "OpenAICompatibleDocumentParser",
+            "APIName": "nvidia/Nemotron-3.5-Parse",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "D5E3C096-FB32-42A9-A77A-051A2A9D438F"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E846D545-0E19-47B9-AF12-02650B26B15F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Nemotron Parse 2.0",
+      "Description": "NVIDIA Nemotron Parse 2.0 (905M C-RADIO ViT-H + mBART document parser, licensed under OpenMDW-1.1 with CC-BY-4.0 tokenizer; commercial use permitted). Extracts reading-order Markdown, semantic layout classes (including Chart), multilingual text, and 0..1 page-relative bounding boxes. Hosted via NVIDIA API (off-box egress) or self-hosted locally via NIM / vLLM.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Document Parser",
+      "PowerRank": 80,
+      "IsActive": true,
+      "SpeedRank": 0,
+      "CostRank": 0,
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=NVIDIA",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "C4211F3A-5A3E-447C-8DD8-385C419EB25B"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=NVIDIA",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "NvidiaNimDocumentParser",
+            "APIName": "nvidia/nemotron-parse-2.0",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "374D2808-590F-4060-82A3-BFE8EC59F03D"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Self-Hosted OpenAI-Compatible",
+            "Priority": 2,
+            "Status": "Active",
+            "DriverClass": "OpenAICompatibleDocumentParser",
+            "APIName": "nvidia/NVIDIA-Nemotron-Parse-2.0",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "077F3208-EF72-4A75-AE35-8E383AC691E6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "ECF62727-CAD6-4A81-B40D-A1C5B47073AD"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GLM-OCR (Ollama)",
+      "Description": "Compact (~0.9B) local OCR and document layout model served through Ollama (ollama run glm-ocr). Produces reading-order Markdown with headings and tables without bounding boxes. Keeps all document pages strictly local with zero cloud data egress.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Document Parser",
+      "PowerRank": 55,
+      "IsActive": true,
+      "SpeedRank": 0,
+      "CostRank": 0,
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "F1D141C2-1A3E-4C4C-9FC5-1E18F6388128"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Ollama",
+            "Priority": 10,
+            "Status": "Active",
+            "DriverClass": "OllamaDocumentParser",
+            "APIName": "glm-ocr",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "70FD1DC5-BD3A-4FD6-AF13-33861448257B"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "97CDAF92-EE5F-4C24-A054-C5A894A5DCB5"
+    }
+  }
+]

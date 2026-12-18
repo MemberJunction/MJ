@@ -1,0 +1,277 @@
+[
+  {
+    "fields": {
+      "Name": "Parse Document Layout",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Parse scanned PDFs and page images (PNG, JPEG, TIFF) into reading-order Markdown, normalized semantic layout elements (Title, SectionHeader, Table, Chart, etc.), and optional 0..1 page-relative bounding boxes using any configured Document Parser AI model (NVIDIA NIM, self-hosted vLLM, or local Ollama). In default Fallback mode, born-digital PDFs use their embedded text layer with zero model calls.",
+      "DriverClass": "__ParseDocumentLayout",
+      "Type": "Custom",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FileURL",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "HTTP/HTTPS URL of the PDF or image file to parse",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A55A08FB-84D8-4AE0-81F6-E269F5FE1824"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FileID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "MJ Storage File ID (MJ: Files.ID) of the PDF or image to parse",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F1CC7C70-868A-4661-B7AD-42E90A7ED895"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Content",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Base64-encoded bytes (or data URL) of the PDF or image to parse",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "97618147-6D0A-4CA4-998B-2B34E17DDEE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FileType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit file type hint (pdf, png, jpg, jpeg, tiff); auto-detected from bytes/headers when omitted",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5CC5EFCD-D247-45A9-B49C-A516ACA12753"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Pages",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional 1-based page range for PDFs (e.g. '1-5' or '1,3,5-8')",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5E25ACBE-3AD9-41A0-B5C5-F7930C35425F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Mode",
+            "DefaultValue": "Fallback",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Parsing mode: 'Fallback' (default; read PDF text layer first, call model only when empty) or 'Always' (always run layout parser model)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "77AC5AF6-E7D2-4CFF-9A2E-DFCAADB9D606"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ModelName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: AI Models.Name override for the Document Parser model to use",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "575BFCE3-F174-498F-90A5-0C9E99299A02"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeBoundingBoxes",
+            "DefaultValue": "true",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether to include normalized 0..1 page-relative bounding boxes on parsed elements",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1600EECE-C581-4EAF-92E2-D8B84CA77FB1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPages",
+            "DefaultValue": "25",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of pages allowed to be parsed in one call (default 25)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A97842A1-BDCC-4543-8442-DDE65DF67982"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Markdown",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Reading-order Markdown extracted from the document"
+          },
+          "primaryKey": {
+            "ID": "D7C4CD5B-1B0B-4474-8257-5C973F29E126"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Elements",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Normalized layout elements (PageNumber, Class, VendorClass, Text, optional BoundingBox)"
+          },
+          "primaryKey": {
+            "ID": "B13D8EAD-344F-4862-96A0-6D77C78BECB5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PageCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of pages processed"
+          },
+          "primaryKey": {
+            "ID": "B463F084-EE0C-4340-AAFE-1D3E161CC1AB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UsedModel",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name of the Document Parser model used, or null when satisfied from the PDF text layer"
+          },
+          "primaryKey": {
+            "ID": "25FEE2BD-EFD9-4971-9AD4-ECB513B0526C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UsedTextLayer",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when text was extracted directly from the PDF text layer without invoking an AI model"
+          },
+          "primaryKey": {
+            "ID": "8857DEFF-46D8-435E-9073-1B1BCA436640"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "Description": "Document layout parsed successfully"
+          },
+          "primaryKey": {
+            "ID": "4266AAF3-E86F-4F75-BD53-6C06603A3C5C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "Description": "Missing required input source (FileURL, FileID, or Content), ContextUser, or invalid parameter value"
+          },
+          "primaryKey": {
+            "ID": "34CCCB48-8B14-49EC-B99D-17F5BFF5031B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_PARSER_CONFIGURED",
+            "Description": "No active Document Parser AI model has credentials or endpoint configuration available"
+          },
+          "primaryKey": {
+            "ID": "A4F43275-DFE8-45BD-BB87-DA5C9DD10EAD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNSUPPORTED_FILE_TYPE",
+            "Description": "Input file type is not supported (expected pdf, png, jpg, jpeg, or tiff)"
+          },
+          "primaryKey": {
+            "ID": "1FBDDC0A-C290-46A8-BD5A-F32501F9BC0F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PAGE_LIMIT_EXCEEDED",
+            "Description": "Requested document pages exceed MaxPages"
+          },
+          "primaryKey": {
+            "ID": "93D2396C-3CDD-495E-92B5-349755FF7201"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARSER_ERROR",
+            "Description": "Document layout parsing failed due to a rasterizer, network, or provider error"
+          },
+          "primaryKey": {
+            "ID": "DE2137AB-FA2A-4F7E-8C49-F5D263F2324B"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "720FB2D3-1691-4EB6-9BF6-8914639AA36D"
+    }
+  }
+]

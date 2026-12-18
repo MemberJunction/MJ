@@ -31,6 +31,7 @@
     "@memberjunction/ai-engine-base": "6.3.0-edge.5",
     "@memberjunction/ai-gemini": "6.3.0-edge.5",
     "@memberjunction/ai-inception": "6.3.0-edge.5",
+    "@memberjunction/ai-nvidia": "6.3.0-edge.5",
     "@memberjunction/ai-openai": "6.3.0-edge.5",
     "@memberjunction/ai-openrouter": "6.3.0-edge.5",
     "@memberjunction/ai-prompts": "6.3.0-edge.5",

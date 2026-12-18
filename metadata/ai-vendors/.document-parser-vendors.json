@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "Name": "Self-Hosted OpenAI-Compatible",
+      "Description": "Self-hosted OpenAI-compatible inference endpoints (such as vLLM serving NVIDIA Nemotron Parse 2.0 or 3.5, or LiteLLM) configured via an API Key with Endpoint credential or VLLM_BASE_URL. Keeps all document pages strictly local to your infrastructure with no third-party data egress.",
+      "CredentialTypeID": "@lookup:MJ: Credential Types.Name=API Key with Endpoint"
+    },
+    "primaryKey": {
+      "ID": "1CC7C601-4AEC-4F1E-BB4C-B57B4424C5A6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Ollama",
+      "Description": "Local Ollama inference server (default http://localhost:11434, configurable via an API Key with Endpoint credential or OLLAMA_BASE_URL / OLLAMA_HOST). Runs local vision and OCR models (such as glm-ocr or ibm/granite-docling) with no API key required and zero cloud data egress.",
+      "CredentialTypeID": "@lookup:MJ: Credential Types.Name=API Key with Endpoint"
+    },
+    "primaryKey": {
+      "ID": "5449164C-2062-496D-983E-EF7B1291889C"
+    }
+  }
+]

@@ -191,10 +191,7 @@ export class ExtractStage extends BasePipelineStage {
     ): Promise<ReadOutcome> {
         const rules = await this.detection(context).Rules();
         const fileType = this.resolveFileType(record, content, nameHint, rules.Signatures, source.Confidence);
-        if (rules.NonTextFileTypes.has(fileType)) {
-            record.Propose('Modality', this.modalityFor(fileType), source.Confidence.Modality, `${EXTRACT_STAGE}.Signature`);
-            return { Kind: 'NonText', FileType: fileType };
-        }
+        const isNonText = rules.NonTextFileTypes.has(fileType);
         const lowerFileType = fileType.toLowerCase();
         const selected = SelectExtractor({
             FileType: fileType,
@@ -203,8 +200,15 @@ export class ExtractStage extends BasePipelineStage {
             SourceExtractorKey: source.SourceExtractors?.[lowerFileType] ?? source.SourceExtractorKey,
             ContentTypeExtractorKey: source.TypeExtractors?.[lowerFileType] ?? source.ContentTypeExtractorKey,
             FileTypeExtractorKey: rules.ExtractorByFileType.get(fileType),
+            // Non-text file types (e.g. PNG/JPG/TIFF) only route to an extractor that explicitly
+            // declares support for that format, never to a wildcard '*' fallback.
+            RequireExplicitMatch: isNonText,
         });
         if (!selected) {
+            if (isNonText) {
+                record.Propose('Modality', this.modalityFor(fileType), source.Confidence.Modality, `${EXTRACT_STAGE}.Signature`);
+                return { Kind: 'NonText', FileType: fileType };
+            }
             return { Kind: 'NoExtractor', FileType: fileType };
         }
         const tuning = TuningFor(source.Layers);
@@ -220,6 +224,8 @@ export class ExtractStage extends BasePipelineStage {
             Confidence: source.Confidence,
             ArchiveBudget: budget,
             Options: this.extractorOptions(selected.Key, source, context),
+            ContextUser: context.ContextUser,
+            Provider: context.Provider,
             Signal: context.Signal,
             ReportProgress: (m) => context.ReportProgress(m),
         });
@@ -626,6 +632,7 @@ export class ExtractStage extends BasePipelineStage {
         // After the block Title: within one run the first proposal keeps a tie, so a Fields Title replaces it only when more confident.
         this.proposeFields(record, block.Fields, `${EXTRACT_STAGE}.Block`);
         this.applyExtractExtensions(record, block.Columns, block.Request);
+        this.applyBlockExtensions(record, block.Extensions);
     }
 
     /**
@@ -673,6 +680,7 @@ export class ExtractStage extends BasePipelineStage {
             this.setColumns(child, { ExtractorKeyOverride: block.ExtractorKeyOverride });
         }
         this.applyExtractExtensions(child, block.Columns, block.Request);
+        this.applyBlockExtensions(child, block.Extensions);
         return child;
     }
 
@@ -707,6 +715,24 @@ export class ExtractStage extends BasePipelineStage {
         }
         if (request) {
             record.SetExtension('Pipeline', 'request', request);
+        }
+    }
+
+    /** Attach non-persisted extractor extensions (e.g. `DocumentLayout.regions`) onto a record. */
+    private applyBlockExtensions(
+        record: WorkingRecord,
+        extensions: Record<string, Record<string, unknown>> | undefined,
+    ): void {
+        if (!extensions) {
+            return;
+        }
+        for (const [namespace, entries] of Object.entries(extensions)) {
+            if (!entries || typeof entries !== 'object') {
+                continue;
+            }
+            for (const [key, value] of Object.entries(entries)) {
+                record.SetExtension(namespace, key, value);
+            }
         }
     }
 

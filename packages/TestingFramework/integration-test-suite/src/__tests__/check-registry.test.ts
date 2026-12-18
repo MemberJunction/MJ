@@ -180,6 +180,7 @@ import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
 import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
 import { DocumentStructureChecks } from '../checks/document-structure.checks';
+import { DocumentLayoutParsingChecks } from '../checks/document-layout-parsing.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -425,6 +426,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
         ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME/XML gating, CWRS world questions/benchmark, and live-model smoke check (IT241)
+        ['document-layout-parsing', DocumentLayoutParsingChecks, 4], // DLP1-DLP4 Document Parser model type/vendor/model metadata & ClassFactory parity, Parse Document Layout NO_PARSER_CONFIGURED/validation/PDF text-layer fallback, seeded mock BaseDocumentParser E2E action run, and DocumentLayoutExtractor section splitting + regions + PDF opt-in invariant (IT242)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -622,6 +624,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
+        'document-layout-parsing': 4,
         'document-structure': 10,
         'messaging-apps': 7,
         'metadata-consistency': 8,
@@ -856,7 +859,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(353);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(354);
     });
 });
 
@@ -1009,6 +1012,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'docs-semantic-graph.DSG6',
         'docs-slides-sheets-library.DSL3',
         'docs-slides-sheets-library.DSL8',
+        'document-layout-parsing.DLP3',
+        'document-layout-parsing.DLP4',
         'document-structure.DS1',
         'document-structure.DS10',
         'document-structure.DS2',

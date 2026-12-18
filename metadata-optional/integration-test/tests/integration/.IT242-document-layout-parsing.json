@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT242 - Document Layout Parsing: Metadata, Action, Extractor and Image Routing",
+    "Description": "Verifies the provider-agnostic document layout parsing stack against the live database, real AIEngine, real ActionEngineServer, real ClassFactory, and real KnowledgeHubMetadataEngine: DLP1 validates seeded Document Parser model type, vendors (NVIDIA, Self-Hosted OpenAI-Compatible, Ollama), models (Nemotron 3.5 Parse, Nemotron Parse 2.0, GLM-OCR (Ollama)), BaseDocumentParser/BaseContentExtractor registrations, and Parse Document Layout / PDF Extractor action metadata; DLP2 verifies Parse Document Layout returns NO_PARSER_CONFIGURED on an image when unconfigured (proving local opt-in drivers never probe localhost unconfigured), rejects missing/unsupported inputs, and uses the PDF text layer in Fallback mode with zero model calls; DLP3 (RequiresMutation) runs Parse Document Layout end-to-end against a seeded deterministic mock BaseDocumentParser model; DLP4 (RequiresMutation) runs DocumentLayoutExtractor end-to-end verifying section splitting, PageHeader/PageFooter removal, Markdown tables, DocumentLayout.regions bounding boxes, and the opt-in PDF ExtractorKey invariant.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "DLP1-DLP2 deterministic read-only checks and DLP3-DLP4 self-cleaning mutating checks pass on real DB metadata, engines, and ClassFactory."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "document-layout-parsing"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "B52F71D8-FEBC-4FFF-9493-AB2653B77EBD"
+  }
+}

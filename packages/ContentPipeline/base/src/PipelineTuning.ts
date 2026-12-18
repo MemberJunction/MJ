@@ -45,20 +45,34 @@ export interface PipelineTuning {
      * (`DiscoverRequest.Deadline`); the next walk carries on from it. Unset means no deadline.
      */
     DiscoverWalkBudgetMs?: number;
+    /**
+     * Most pages `DocumentLayout` may rasterize and send to a layout parser model for one document.
+     * No default: an extractor that needs a page cap refuses rather than sending unbounded pages to a model.
+     */
+    MaxDocumentLayoutPages?: number;
+    /** Concurrent page calls `DocumentLayout` may issue per document. Default 2. */
+    DocumentLayoutConcurrency?: number;
 }
 
 /** A run's tuning with defaults applied; knobs without a default are null when unset. */
 export type ResolvedPipelineTuning = Required<
-    Omit<PipelineTuning, 'MaxBlockCharacters' | 'MaxArchiveMembers' | 'MaxArchiveBytes' | 'DiscoverWalkBudgetMs'>
+    Omit<
+        PipelineTuning,
+        'MaxBlockCharacters' | 'MaxArchiveMembers' | 'MaxArchiveBytes' | 'DiscoverWalkBudgetMs' | 'MaxDocumentLayoutPages'
+    >
 > & {
     MaxBlockCharacters: number | null;
     MaxArchiveMembers: number | null;
     MaxArchiveBytes: number | null;
     DiscoverWalkBudgetMs: number | null;
+    MaxDocumentLayoutPages: number | null;
 };
 
 /** Defaults for the knobs that have one. */
-export const DefaultPipelineTuning: Omit<ResolvedPipelineTuning, 'MaxArchiveMembers' | 'MaxArchiveBytes' | 'DiscoverWalkBudgetMs'> = {
+export const DefaultPipelineTuning: Omit<
+    ResolvedPipelineTuning,
+    'MaxArchiveMembers' | 'MaxArchiveBytes' | 'DiscoverWalkBudgetMs' | 'MaxDocumentLayoutPages'
+> = {
     ProgressEveryItems: 25,
     MinimumPrintableRatio: 0.85,
     EmptyPageTextChars: DEFAULT_EMPTY_PAGE_TEXT_CHARS,
@@ -68,6 +82,7 @@ export const DefaultPipelineTuning: Omit<ResolvedPipelineTuning, 'MaxArchiveMemb
     ClockSkewOverlapMs: 60_000,
     RetryBackoffBaseMs: 60_000,
     RetryBackoffMaxMs: 3_600_000,
+    DocumentLayoutConcurrency: 2,
 };
 
 /** Whether a configured value sets anything: not null, undefined or a blank string. */
@@ -110,6 +125,8 @@ export function ResolveTuning(...configurations: (Readonly<Record<string, unknow
         RetryBackoffBaseMs: PositiveInteger(raw.RetryBackoffBaseMs) ?? DefaultPipelineTuning.RetryBackoffBaseMs,
         RetryBackoffMaxMs: PositiveInteger(raw.RetryBackoffMaxMs) ?? DefaultPipelineTuning.RetryBackoffMaxMs,
         DiscoverWalkBudgetMs: PositiveInteger(raw.DiscoverWalkBudgetMs),
+        MaxDocumentLayoutPages: PositiveInteger(raw.MaxDocumentLayoutPages),
+        DocumentLayoutConcurrency: PositiveInteger(raw.DocumentLayoutConcurrency) ?? DefaultPipelineTuning.DocumentLayoutConcurrency,
     };
 }
 

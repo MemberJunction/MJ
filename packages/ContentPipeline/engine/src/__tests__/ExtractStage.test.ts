@@ -475,3 +475,76 @@ describe('ExtractStage — failure classification', () => {
         expect(record.GetExtension<string>('Pipeline', 'checksum')).toMatch(/^[0-9a-f]{64}$/);
     });
 });
+
+@RegisterClass(BaseContentExtractor, 'test-image-layout')
+class ImageLayoutTestExtractor extends BaseContentExtractor {
+    public readonly Key = 'test-image-layout';
+    public readonly SupportedFileTypes = ['pdf', 'png', 'jpg', 'jpeg', 'tiff'];
+    public async Extract(_request: ExtractRequest): Promise<ExtractResult> {
+        return {
+            Blocks: [
+                {
+                    Key: 'p1-s1',
+                    Title: 'Scanned Invoice',
+                    Text: '# Scanned Invoice\n\nTotal: $420',
+                    Extensions: {
+                        DocumentLayout: {
+                            regions: [{ PageNumber: 1, Class: 'Title', BoundingBox: { X: 0.1, Y: 0.1, Width: 0.5, Height: 0.05 } }],
+                        },
+                    },
+                },
+            ],
+        };
+    }
+}
+
+@RegisterClass(BaseContentExtractor, 'test-wildcard-plain')
+class WildcardPlainTestExtractor extends BaseContentExtractor {
+    public readonly Key = 'test-wildcard-plain';
+    public readonly SupportedFileTypes = ['*'];
+    public async Extract(_request: ExtractRequest): Promise<ExtractResult> {
+        return { Blocks: [{ Text: 'should never be called on png' }] };
+    }
+}
+
+describe('ExtractStage — non-text image routing to explicit extractors', () => {
+    it('routes a PNG to multi-modal NonText unchanged when no image extractor is selected', async () => {
+        expect(ImageLayoutTestExtractor).toBeDefined();
+        expect(WildcardPlainTestExtractor).toBeDefined();
+        stubFetch('png-bytes');
+        const record = itemAt('https://x.test/photo.png');
+        const outcome = await new ExtractStage().Run(record, contextWith({ SupportsMultiModal: true }));
+        expect(outcome.Status).toBe('Complete');
+        expect(outcome.Message).toContain('multi-modal');
+        expect(record.Get('Text')).toBeNull();
+        expect(record.Get('Modality')).toBe('image');
+    });
+
+    it('keeps a PNG on the NonText path even when a wildcard extractor is configured on the source', async () => {
+        stubFetch('png-bytes');
+        const record = itemAt('https://x.test/photo.png');
+        const outcome = await new ExtractStage().Run(
+            record,
+            contextWith({ SupportsMultiModal: true, ExtractorKey: 'test-wildcard-plain' }),
+        );
+        expect(outcome.Status).toBe('Complete');
+        expect(outcome.Message).toContain('multi-modal');
+        expect(record.Get('Text')).toBeNull();
+    });
+
+    it('extracts a PNG and preserves DocumentLayout.regions when an explicit image extractor is selected in the cascade', async () => {
+        stubFetch('png-bytes');
+        const record = itemAt('https://x.test/invoice.png');
+        const outcome = await new ExtractStage().Run(
+            record,
+            contextWith({ SupportsMultiModal: true, ExtractorKey: 'test-image-layout' }),
+        );
+        expect(outcome.Status).toBe('Complete');
+        expect(outcome.Message).toContain('test-image-layout');
+        expect(record.Get('Text')).toBe('# Scanned Invoice\n\nTotal: $420');
+        expect(record.Get('Title')).toBe('Scanned Invoice');
+        expect(record.GetExtension('DocumentLayout', 'regions')).toEqual([
+            { PageNumber: 1, Class: 'Title', BoundingBox: { X: 0.1, Y: 0.1, Width: 0.5, Height: 0.05 } },
+        ]);
+    });
+});

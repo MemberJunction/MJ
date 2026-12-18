@@ -19,7 +19,16 @@
   "dependencies": {
     "exceljs": "^4.4.0",
     "mammoth": "^1.11.0",
-    "pdf-parse": "^1.1.4"
+    "pdf-parse": "^1.1.4",
+    "pdfjs-dist": "^4.10.38"
+  },
+  "peerDependencies": {
+    "@napi-rs/canvas": ">=0.1.50"
+  },
+  "peerDependenciesMeta": {
+    "@napi-rs/canvas": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@memberjunction/unit-testing": "6.3.0-edge.5",
