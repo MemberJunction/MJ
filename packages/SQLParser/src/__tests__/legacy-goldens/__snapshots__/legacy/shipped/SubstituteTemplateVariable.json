@@ -23,6 +23,7 @@
   "shipped/SQL/demos/recent-entity-changes.sql": {"$patch":{"keep":[397,36],"text":"'golden'"}},
   "shipped/SQL/demos/user-activity-summary.pg.sql": null,
   "shipped/SQL/demos/user-activity-summary.sql": null,
+  "shipped/SQL/entity-records-by-tag.pg.sql": {"$patch":{"keep":[385,83],"text":"'golden'"}},
   "shipped/SQL/entity-records-by-tag.sql": {"$patch":{"keep":[437,79],"text":"'golden'"}},
   "shipped/SQL/external-change-detection/detect-creations.pg.sql": {"$patch":{"keep":[91,389],"text":"'golden'"}},
   "shipped/SQL/external-change-detection/detect-creations.sql": {"$patch":{"keep":[86,385],"text":"'golden'"}},
@@ -82,6 +83,8 @@
   "shipped/SQL/server-installed-version-history.sql": null,
   "shipped/SQL/tag-aggregates.pg.sql": null,
   "shipped/SQL/tag-aggregates.sql": null,
+  "shipped/SQL/tag-distribution-for-entity.pg.sql": {"$patch":{"keep":[737,117],"text":"'golden'"}},
   "shipped/SQL/tag-distribution-for-entity.sql": {"$patch":{"keep":[707,105],"text":"'golden'"}},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[659,82],"text":"'golden'"}},
   "shipped/SQL/tags-for-entity-record.sql": {"$patch":{"keep":[656,78],"text":"'golden'"}}
 }
