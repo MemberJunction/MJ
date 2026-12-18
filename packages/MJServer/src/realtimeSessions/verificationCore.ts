@@ -31,7 +31,7 @@
 
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { HashToken } from '../auth/magicLink/magicLinkCore.js';
-import type { IdentityVerificationPolicy, ResolvedIdentityVerificationPolicy } from './verificationPolicy.js';
+import type { IdentityVerificationPolicy, ResolvedIdentityVerificationPolicy, VerificationChannel } from './verificationPolicy.js';
 
 /** Prefix of a verification link token (mirrors `mj_ml_` / `mj_sk_`). */
 export const VERIFICATION_TOKEN_PREFIX = 'mj_rv_';
@@ -60,6 +60,10 @@ export interface PendingVerification {
     ExpiresAt: string;
     /** Wrong code entries so far. */
     CodeAttempts: number;
+    /** Delivery channel used for this verification (absent on legacy email records). */
+    Channel?: VerificationChannel;
+    /** Masked last 4 digits of the verified phone destination when `Channel === 'sms'`. */
+    PhoneLast4?: string;
 }
 
 /** The proven identity of a verified session. */
@@ -70,6 +74,10 @@ export interface VerifiedIdentity {
     VerifiedAt: string;
     /** How it was proven. */
     Method: 'link' | 'code';
+    /** Delivery channel used for this verification (absent on legacy email records). */
+    Channel?: VerificationChannel;
+    /** Masked last 4 digits of the verified phone destination when `Channel === 'sms'`. */
+    PhoneLast4?: string;
 }
 
 /** The whole verification state of one session (the value of `Config.identityVerification`). */
@@ -242,6 +250,52 @@ const TOKEN_PATTERN = new RegExp(`^${VERIFICATION_TOKEN_PREFIX}([0-9a-f]{32})_[0
 export function ParseVerificationToken(token: string): ParsedVerificationToken | null {
     const match = typeof token === 'string' ? TOKEN_PATTERN.exec(token) : null;
     return match ? { AgentSessionID: expandUUID(match[1]) } : null;
+}
+
+/**
+ * Generates an opaque 256-bit verification link token for store-backed verification challenges
+ * looked up by `TokenHash` (no session id embedded in the token).
+ *
+ * @param prefix - token prefix (defaults to {@link VERIFICATION_TOKEN_PREFIX})
+ */
+export function GenerateOpaqueVerificationToken(prefix: string = VERIFICATION_TOKEN_PREFIX): string {
+    return `${prefix}${randomBytes(32).toString('hex')}`;
+}
+
+/**
+ * Checks whether `token` matches the opaque 256-bit token shape produced by
+ * {@link GenerateOpaqueVerificationToken}. Structural check only — validity is decided by
+ * constant-time hash lookup.
+ */
+export function IsWellFormedOpaqueVerificationToken(
+    token: string,
+    prefix: string = VERIFICATION_TOKEN_PREFIX,
+): boolean {
+    if (typeof token !== 'string' || !token.startsWith(prefix)) {
+        return false;
+    }
+    const suffix = token.slice(prefix.length);
+    return /^[0-9a-f]{64}$/.test(suffix);
+}
+
+const REDACT_EMAIL_PATTERN = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}/g;
+const REDACT_PHONE_PATTERN = /\+?\d[\d\s().-]{5,}\d/g;
+
+/**
+ * Redacts phone numbers and email addresses from untrusted communication-provider error text
+ * before writing to server logs. Never return raw provider errors to end-users or models.
+ */
+export function RedactProviderErrorText(raw: string | undefined | null): string {
+    if (!raw || typeof raw !== 'string') {
+        return 'unknown provider error';
+    }
+    const sanitized = raw
+        .replace(REDACT_EMAIL_PATTERN, '[redacted-email]')
+        .replace(REDACT_PHONE_PATTERN, '[redacted-phone]')
+        // eslint-disable-next-line no-control-regex -- strip control chars from untrusted provider strings
+        .replace(/[\u0000-\u001F\u007F]/g, ' ')
+        .trim();
+    return sanitized.length > 0 ? sanitized.slice(0, 300) : 'unknown provider error';
 }
 
 /** Generates a uniformly random numeric code of {@link VERIFICATION_CODE_LENGTH} digits. */

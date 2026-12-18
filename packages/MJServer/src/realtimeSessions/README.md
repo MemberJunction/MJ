@@ -171,8 +171,9 @@ Add new event types by extending `RealtimeSessionEventPayloadMap` (declaration m
 |---|---|
 | `sessionAccess.ts`, `subscriptionAuthorization.ts` | The authorization decision and its subscription/event gates (pure, decorator-free). |
 | `RealtimeSessionEventService.ts` | Publisher + cross-instance fan-out hook. |
-| `verificationPolicy.ts`, `verificationCore.ts` | Policy resolution; token/code/state/hash/expiry logic (pure). |
-| `verificationWorkflow.ts` | The operations, written against injected ports. |
+| `verificationPolicy.ts`, `verificationCore.ts` | Policy resolution (`ParseEmailAddress`, `ParsePhoneDestination`); token/code/state/hash/expiry/redaction logic (pure). |
+| `verificationChallengeStore.ts` | Tenant-neutral, time-window-bounded pluggable challenge & lockout storage port (`VerificationChallengeStore`). |
+| `verificationWorkflow.ts` | Email + SMS verification orchestration against injected ports (`SessionConfig` default or pluggable `ChallengeStore`). |
 | `SessionVerificationPortsBase.ts` | Config-free production ports (session IO, trusted writes, publish, audit). |
 | `RealtimeSessionVerificationService.ts` | Binds the ports to server configuration; process singleton. |
 | `verifyLinkRouter.ts`, `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The config-free verify-link router factory, its `/realtime/verify` wrapper, and the leak-free HTML pages. |

@@ -140,10 +140,14 @@ export abstract class SessionVerificationPortsBase implements VerificationPorts 
         if (!writer || !type) {
             // The audit type ships as metadata (a release seed); without it, fall back to the server log so
             // the verification is still recorded somewhere durable-ish rather than silently unaudited.
+            const fallbackTarget =
+                entry.Channel === 'sms' && entry.PhoneLast4
+                    ? `phone ***${entry.PhoneLast4}`
+                    : entry.Email;
             LogError(
                 `RealtimeSessionVerification: audit entry not written for session ${entry.AgentSessionID} ` +
                     `(${writer ? `audit log type '${REALTIME_IDENTITY_VERIFIED_AUDIT_TYPE}' is not seeded` : 'no service principal'}): ` +
-                    `${entry.Email} via ${entry.Method}.`,
+                    `${fallbackTarget} via ${entry.Channel ?? 'email'}/${entry.Method}.`,
             );
             return;
         }
@@ -155,9 +159,23 @@ export abstract class SessionVerificationPortsBase implements VerificationPorts 
             row.Status = 'Success';
             row.EntityID = sessionEntityId ?? null;
             row.RecordID = entry.AgentSessionID;
-            row.Description = `Realtime session verified ${entry.Email} by ${entry.Method === 'link' ? 'emailed link' : 'typed code'}.`;
+            const targetLabel =
+                entry.Channel === 'sms' && entry.PhoneLast4
+                    ? `phone ***${entry.PhoneLast4}`
+                    : entry.Email;
+            const methodLabel =
+                entry.Channel === 'sms'
+                    ? entry.Method === 'link'
+                        ? 'SMS link'
+                        : 'SMS code'
+                    : entry.Method === 'link'
+                      ? 'emailed link'
+                      : 'typed code';
+            row.Description = `Realtime session verified ${targetLabel} by ${methodLabel}.`;
             row.Details = JSON.stringify({
                 email: entry.Email,
+                ...(entry.Channel ? { channel: entry.Channel } : {}),
+                ...(entry.PhoneLast4 ? { phoneLast4: entry.PhoneLast4 } : {}),
                 method: entry.Method,
                 ipAddress: entry.ClientIp ?? null,
                 maxSessionDeadlineIso: entry.MaxSessionDeadlineIso ?? null,

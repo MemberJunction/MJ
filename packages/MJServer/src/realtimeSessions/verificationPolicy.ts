@@ -307,6 +307,38 @@ export function EvaluateEmailDomainPolicy(domain: string, policy: ResolvedIdenti
     return { Allowed: true };
 }
 
+/** Supported delivery channels for mid-session and out-of-band identity verification. */
+export type VerificationChannel = 'email' | 'sms';
+
+/** Outcome of {@link ParsePhoneDestination}. */
+export type ParsedPhone = { Ok: true; Phone: string; Last4: string } | { Ok: false };
+
+/** Allowed input characters before stripping visual separators: leading `+`, digits, ASCII spaces, dashes, parentheses, dots (no newlines/tabs/control chars). */
+const RAW_PHONE_ALLOWED_PATTERN = /^\+[0-9 ().\-]+$/;
+/** Strict E.164 pattern after stripping separators: `+` followed by country code `[1-9]` and 6–14 digits (7–15 digits total). */
+const E164_PHONE_PATTERN = /^\+[1-9]\d{6,14}$/;
+
+/**
+ * Normalises and validates an international phone destination to strict E.164 format (`+[1-9]\d{6,14}`).
+ *
+ * Rejects control characters, newlines, tabs, letters, missing leading `+`, and invalid lengths so
+ * untrusted caller input cannot inject headers or route to unexpected destinations.
+ */
+export function ParsePhoneDestination(raw: string): ParsedPhone {
+    if (typeof raw !== 'string' || /[\r\n\t]/.test(raw)) {
+        return { Ok: false };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || !RAW_PHONE_ALLOWED_PATTERN.test(trimmed)) {
+        return { Ok: false };
+    }
+    const normalized = `+${trimmed.slice(1).replace(/[ ().\-]/g, '')}`;
+    if (!E164_PHONE_PATTERN.test(normalized)) {
+        return { Ok: false };
+    }
+    return { Ok: true, Phone: normalized, Last4: normalized.slice(-4) };
+}
+
 /**
  * Tightens a session deadline: returns the earlier of the existing deadline (ISO) and `candidateMs`,
  * as an ISO string. Used at mint so a configured unverified cap never LOOSENS a deadline another rule

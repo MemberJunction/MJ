@@ -21,6 +21,31 @@
  */
 
 import { EscapeHtml } from '../auth/magicLink/redeemLanding.js';
+import type { VerificationChannel } from './verificationPolicy.js';
+
+/** Inputs to {@link BuildVerificationSms}. */
+export interface VerificationSmsInput {
+    /** The six-digit verification code. */
+    Code: string;
+    /** Optional full magic-link URL for one-tap browser verification. */
+    LinkUrl?: string;
+    /** Minutes the code and optional link stay valid. */
+    TtlMinutes: number;
+    /** Optional short sender/brand label (sanitised to a single line). */
+    BrandName?: string;
+}
+
+/**
+ * Builds a concise, scanner-safe verification SMS body.
+ * Never embeds recipient PII or phone numbers.
+ */
+export function BuildVerificationSms(input: VerificationSmsInput): string {
+    const brand = (input.BrandName ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const prefix = brand ? `${brand}: ` : '';
+    const ttl = `${input.TtlMinutes} minute${input.TtlMinutes === 1 ? '' : 's'}`;
+    const linkPart = input.LinkUrl?.trim() ? ` Or confirm here: ${input.LinkUrl.trim()}` : '';
+    return `${prefix}Your verification code is ${input.Code}.${linkPart} Expires in ${ttl}. If you did not request this, ignore this message.`;
+}
 
 /** Inputs to {@link BuildVerificationEmail}. */
 export interface VerificationEmailInput {
@@ -102,8 +127,24 @@ ${bodyInner}
  *
  * @param token - the raw token, embedded in a hidden form field (never in the POST URL)
  * @param actionPath - the same-origin path the form POSTs to
+ * @param channel - delivery channel (`'email'` default keeps byte-identical copy; `'sms'` uses channel-neutral identity copy)
  */
-export function BuildVerifyConfirmHtml(token: string, actionPath: string): string {
+export function BuildVerifyConfirmHtml(
+    token: string,
+    actionPath: string,
+    channel: VerificationChannel = 'email',
+): string {
+    if (channel === 'sms') {
+        return page(
+            'Confirm your identity',
+            `    <h1>Confirm your identity</h1>
+    <p>Press the button to confirm. Then return to your conversation.</p>
+    <form method="POST" action="${EscapeHtml(actionPath)}">
+      <input type="hidden" name="token" value="${EscapeHtml(token)}">
+      <button type="submit">Confirm my identity</button>
+    </form>`,
+        );
+    }
     return page(
         'Confirm your email',
         `    <h1>Confirm your email address</h1>
@@ -139,11 +180,17 @@ export function BuildVerifyFailureHtml(): string {
 /**
  * The page shown when the server hit a fault while recording a verification (the link was valid but
  * nothing was saved, so trying the link again is correct). Only a holder of a valid token can reach it.
+ *
+ * @param channel - delivery channel (`'email'` default keeps byte-identical copy; `'sms'` uses message-neutral copy)
  */
-export function BuildVerifyErrorHtml(): string {
+export function BuildVerifyErrorHtml(channel: VerificationChannel = 'email'): string {
+    const prompt =
+        channel === 'sms'
+            ? 'Please open the link from your message again in a moment.'
+            : 'Please open the link from your email again in a moment.';
     return page(
         'Something went wrong',
         `    <h1>We could not complete this just now</h1>
-    <p>Please open the link from your email again in a moment.</p>`,
+    <p>${prompt}</p>`,
     );
 }
