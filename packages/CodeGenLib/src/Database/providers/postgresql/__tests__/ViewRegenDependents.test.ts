@@ -63,60 +63,99 @@ describe('PostgreSQL view regeneration: dependents removed by DROP ... CASCADE',
         expect(sql).toContain('reloptions  TEXT[]');
     });
 
-    it('captures and replays exact dependent routine proacl grants (clearing default-privilege grants and PUBLIC) using managed-PG-safe catalogs', () => {
+    it('captures and replays exact dependent view, matview, and routine ACLs using managed-PG-safe catalogs', () => {
         const sql = block();
         // Temp tables are dropped cleanly before creation so schema changes never collide in one transaction.
+        const dropDepsIdx = sql.indexOf('DROP TABLE IF EXISTS pg_temp._vw_regen_deps;');
+        const createDepsIdx = sql.indexOf('CREATE TEMP TABLE _vw_regen_deps (');
         const dropFnIdx = sql.indexOf('DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;');
         const createFnIdx = sql.indexOf('CREATE TEMP TABLE _vw_regen_fn_deps (');
+        expect(dropDepsIdx).toBeGreaterThan(-1);
+        expect(createDepsIdx).toBeGreaterThan(dropDepsIdx);
         expect(dropFnIdx).toBeGreaterThan(-1);
         expect(createFnIdx).toBeGreaterThan(dropFnIdx);
+        expect(sql).toContain('relispop    BOOLEAN');
+        expect(sql).toContain('grants_sql  TEXT[]');
         expect(sql).toContain('identity_args TEXT');
         expect(sql).toContain('prokind       CHAR(1)');
         expect(sql).toContain('grants_sql    TEXT[]');
 
-        // Effective target ACL uses acldefault so proacl IS NULL also gets an explicit target.
-        expect(sql).toContain("pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner)))");
-        expect(sql).toContain('WHERE g.grantee <> pp.proowner');
-        expect(sql).toContain("quote_ident(pn.nspname) || '.' || quote_ident(pp.proname)");
-        expect(sql).toContain('pg_catalog.pg_get_userbyid(g.grantee)');
-        expect(sql).toContain('pg_catalog.pg_get_function_identity_arguments(pp.oid)');
-        expect(sql).toContain('WITH GRANT OPTION');
-        expect(sql).toContain("CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
+        // Dependent view capture uses acldefault('r', ...) without a hardcoded privilege allowlist so all relation privileges (including MAINTAIN) and WITH GRANT OPTION survive.
+        const viewCaptureStart = sql.indexOf('INSERT INTO _vw_regen_deps');
+        const fnCaptureStart = sql.indexOf('INSERT INTO _vw_regen_fn_deps');
+        const viewCapture = sql.slice(viewCaptureStart, fnCaptureStart);
+        expect(viewCapture).toContain("pg_catalog.aclexplode(coalesce(dc.relacl, pg_catalog.acldefault('r', dc.relowner)))");
+        expect(viewCapture).toContain('WHERE g.grantee <> dc.relowner');
+        expect(viewCapture).toContain("CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END");
+        expect(viewCapture).toContain('WITH GRANT OPTION');
+        expect(viewCapture).toContain("rtrim(btrim(pg_catalog.pg_get_viewdef(dc.oid), E' \\t\\r\\n'), ';')");
+        expect(viewCapture).not.toContain("WHERE g.privilege IN (");
 
-        // Post-create exact ACL reset revokes all non-owner grantees (PUBLIC and default-privilege roles) before GRANTs.
+        // Dependent routine capture uses acldefault('f', ...), captures both functions and procedures, and builds GRANT statements with identity arguments.
+        const preflightStart = sql.indexOf('SELECT r.oid INTO v_current_user_oid');
+        const fnCapture = sql.slice(fnCaptureStart, preflightStart);
+        expect(fnCapture).toContain("pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner)))");
+        expect(fnCapture).toContain('WHERE g.grantee <> pp.proowner');
+        expect(fnCapture).toContain("WHERE pp.prokind IN ('f', 'p')");
+        expect(fnCapture).toContain("CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END");
+        expect(fnCapture).toContain("quote_ident(pn.nspname) || '.' || quote_ident(pp.proname)");
+        expect(fnCapture).toContain("'(' || pg_catalog.pg_get_function_identity_arguments(pp.oid) || ')'");
+        expect(fnCapture).toContain("CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END");
+        expect(fnCapture).toContain('WITH GRANT OPTION');
+
+        // Dependent view replay: owner-safe matview refresh (WITH NO DATA -> OWNER TO -> REFRESH), exact revoke loop (PUBLIC + roles), then GRANTs.
+        const viewReplayIdx = sql.indexOf('FROM _vw_regen_deps ORDER BY depth, view_name LOOP');
         const fnReplayIdx = sql.indexOf('FROM _vw_regen_fn_deps LOOP');
-        expect(fnReplayIdx).toBeGreaterThan(-1);
+        expect(viewReplayIdx).toBeGreaterThan(-1);
+        expect(fnReplayIdx).toBeGreaterThan(viewReplayIdx);
+        const viewReplay = sql.slice(viewReplayIdx, fnReplayIdx);
+        const viewOwnerAlter = viewReplay.indexOf('ALTER %s %I.%I OWNER TO %I');
+        const mvRefresh = viewReplay.indexOf('REFRESH MATERIALIZED VIEW %I.%I');
+        const viewRevokePublic = viewReplay.indexOf('REVOKE ALL ON TABLE %I.%I FROM PUBLIC');
+        const viewRevokeRole = viewReplay.indexOf('REVOKE ALL ON TABLE %I.%I FROM %I');
+        const viewGrantExec = viewReplay.indexOf('EXECUTE v_grant_stmt;');
+        expect(viewReplay).toContain("CASE WHEN rec.relispop AND rec.owner_oid = v_current_user_oid THEN '' ELSE ' WITH NO DATA' END");
+        expect(viewOwnerAlter).toBeGreaterThan(-1);
+        expect(mvRefresh).toBeGreaterThan(viewOwnerAlter);
+        expect(viewRevokePublic).toBeGreaterThan(mvRefresh);
+        expect(viewRevokeRole).toBeGreaterThan(viewRevokePublic);
+        expect(viewGrantExec).toBeGreaterThan(viewRevokeRole);
+
+        // Routine replay: CREATE -> OWNER TO -> exact revoke loop (PUBLIC + roles) -> GRANTs.
         const fnReplay = sql.slice(fnReplayIdx);
         const defExec = fnReplay.indexOf('EXECUTE rec.definition;');
+        const fnOwnerAlter = fnReplay.indexOf('ALTER %s %I.%I(%s) OWNER TO %I');
         const revokePublic = fnReplay.indexOf('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
         const revokeRole = fnReplay.indexOf('REVOKE ALL ON %s %I.%I(%s) FROM %I');
         const grantExec = fnReplay.indexOf('EXECUTE v_grant_stmt;');
         expect(defExec).toBeGreaterThan(-1);
-        expect(revokePublic).toBeGreaterThan(defExec);
+        expect(fnOwnerAlter).toBeGreaterThan(defExec);
+        expect(revokePublic).toBeGreaterThan(fnOwnerAlter);
         expect(revokeRole).toBeGreaterThan(revokePublic);
         expect(grantExec).toBeGreaterThan(revokeRole);
+        expect(fnReplay).toContain("CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
 
         // Managed PostgreSQL (RDS/Azure/Cloud SQL) restricts pg_authid; ::regrole double-quotes mixed-case names.
-        const fnSectionStart = sql.indexOf('INSERT INTO _vw_regen_fn_deps');
-        const fnSection = sql.slice(fnSectionStart);
-        expect(fnSection).not.toContain('pg_authid');
-        expect(fnSection).not.toContain('::regrole');
+        const depsSection = sql.slice(viewCaptureStart);
+        expect(depsSection).not.toContain('pg_authid');
+        expect(depsSection).not.toContain('::regrole');
     });
 
-    it('guards against ownership transfer before DROP CASCADE and restores original owners after recreate', () => {
+    it('guards against non-inheriting or unrelated owners with USAGE before DROP CASCADE, restores target/dependent owners, and safely formats % in names', () => {
         const sql = block();
-        const preflightIdx = sql.indexOf("NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'MEMBER')");
-        const raiseIdx = sql.indexOf('refusing 42P16 CASCADE because current_user');
+        const targetOwnerCheck = sql.indexOf("NOT pg_catalog.pg_has_role(current_user, v_target_owner_oid, 'USAGE')");
+        const viewOwnerCheck = sql.indexOf("NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'USAGE')");
+        const fnOwnerCheck = sql.indexOf("NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'USAGE')");
+        const raiseIdx = sql.indexOf("RAISE EXCEPTION 'vw_regen(%.%): refusing 42P16 CASCADE because current_user (%) cannot restore ownership for: %'");
         const dropIdx = sql.indexOf('DROP VIEW IF EXISTS');
-        expect(preflightIdx).toBeGreaterThan(-1);
-        expect(raiseIdx).toBeGreaterThan(preflightIdx);
-        expect(dropIdx).toBeGreaterThan(raiseIdx);
+        const targetOwnerRestore = sql.indexOf("ALTER VIEW %I.%I OWNER TO %I', 's1', 'vwWidgets', v_target_owner_name");
 
-        // Owner restoration runs after recreate and before ACL replay.
-        const fnReplay = sql.slice(sql.indexOf('FROM _vw_regen_fn_deps LOOP'));
-        const ownerAlter = fnReplay.indexOf('ALTER %s %I.%I(%s) OWNER TO %I');
-        const revokeIdx = fnReplay.indexOf('FOR v_revoke_grantee IN');
-        expect(ownerAlter).toBeGreaterThan(-1);
-        expect(revokeIdx).toBeGreaterThan(ownerAlter);
+        expect(targetOwnerCheck).toBeGreaterThan(-1);
+        expect(viewOwnerCheck).toBeGreaterThan(targetOwnerCheck);
+        expect(fnOwnerCheck).toBeGreaterThan(viewOwnerCheck);
+        expect(raiseIdx).toBeGreaterThan(fnOwnerCheck);
+        expect(dropIdx).toBeGreaterThan(raiseIdx);
+        expect(targetOwnerRestore).toBeGreaterThan(dropIdx);
+        expect(sql).not.toContain("'MEMBER'");
     });
 });
