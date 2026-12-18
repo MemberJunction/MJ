@@ -60,9 +60,12 @@ function entryFieldNames(key: string, value: unknown): string[] {
     return names;
 }
 
-/** One payload entry with its encrypted values masked, or null when nothing needed masking. */
-function maskEntry(value: unknown, storedFormAllowed: boolean): unknown | null {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+/**
+ * One payload entry with its encrypted values masked, or null when nothing needed masking. Only a
+ * `ChangesJSON` entry is a `{ field, oldValue, newValue }` object; any other value is masked whole.
+ */
+function maskEntry(value: unknown, storedFormAllowed: boolean, isChangesJSON: boolean): unknown | null {
+    if (!isChangesJSON || typeof value !== 'object' || value === null || Array.isArray(value)) {
         return needsMask(value, storedFormAllowed) ? ENCRYPTED_SENTINEL : null;
     }
     const entry = value as Record<string, unknown>;
@@ -82,7 +85,7 @@ function maskEntry(value: unknown, storedFormAllowed: boolean): unknown | null {
  * A JSON payload column with the encrypted fields masked. A column that is not a JSON object is
  * withheld; the original string comes back when nothing changed.
  */
-function maskJSONColumn(raw: unknown, names: EncryptedFieldNames): { Value: unknown; Masked: boolean } {
+function maskJSONColumn(raw: unknown, names: EncryptedFieldNames, isChangesJSON: boolean): { Value: unknown; Masked: boolean } {
     if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) {
         return { Value: raw, Masked: false };
     }
@@ -102,7 +105,7 @@ function maskJSONColumn(raw: unknown, names: EncryptedFieldNames): { Value: unkn
         if (!fields.some(f => names.All.has(f))) {
             continue;
         }
-        const next = maskEntry(payload[key], fields.some(f => names.StoredFormAllowed.has(f)));
+        const next = maskEntry(payload[key], fields.some(f => names.StoredFormAllowed.has(f)), isChangesJSON);
         if (next !== null) {
             payload[key] = next;
             masked = true;
@@ -158,7 +161,7 @@ export function MaskRecordChangePayload<T extends Record<string, unknown>>(
     let changed = false;
     let maskedChange = false;
     for (const column of JSON_PAYLOAD_COLUMNS.filter(c => c in row)) {
-        const result = maskJSONColumn(row[column], names);
+        const result = maskJSONColumn(row[column], names, column === 'ChangesJSON');
         if (!result.Masked) {
             continue;
         }

@@ -68,6 +68,15 @@ describe('MaskRecordChangePayload', () => {
         expect(full).toEqual({ Values: CIPHERTEXT, Token: ENCRYPTED_SENTINEL });
     });
 
+    it('masks an object value of an encrypted field in the record snapshot whole', () => {
+        const row = historyRow(SECRETS_ID, {}, { Name: 'b', Token: { oldValue: null, secret: CLEAR } });
+
+        const masked = MaskRecordChangePayload(row, byID);
+
+        expect(String(masked['FullRecordJSON'])).not.toContain(CLEAR);
+        expect(JSON.parse(String(masked['FullRecordJSON'])).Token).toBe(ENCRYPTED_SENTINEL);
+    });
+
     it('leaves a row of an entity without encrypted fields as it is', () => {
         const row = historyRow(PLAIN_ID, { Name: { field: 'Name', oldValue: 'a', newValue: CLEAR } }, { Name: CLEAR });
 
