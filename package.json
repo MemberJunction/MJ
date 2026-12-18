@@ -191,7 +191,7 @@
     "@typescript-eslint/parser": "7.12.0",
     "@vitest/coverage-v8": "^4.0.18",
     "baseline-browser-mapping": "^2.9.19",
-    "browserslist": "4.28.1",
+    "browserslist": "4.28.7",
     "caniuse-lite": "^1.0.30001764",
     "cpy-cli": "^5.0.0",
     "dotenv": "^17.2.4",
@@ -234,7 +234,7 @@
     "overrides": {
       "xlsx": "file:vendor/xlsx-0.20.3.tgz",
       "@types/node": "24.10.11",
-      "browserslist": "4.28.1",
+      "browserslist": "4.28.7",
       "caniuse-lite": "^1.0.30001764",
       "rimraf": "^5.0.10",
       "glob": "^10.5.0",
