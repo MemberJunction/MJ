@@ -506,6 +506,11 @@ export class FakeCommsDb {
     return this.table(entityName).map((row) => ({ ...row }));
   }
 
+  /** Changes every stored row of an entity in place: an out-of-band write, with no event and no save. */
+  public WriteRows(entityName: string, changes: FakeRow): void {
+    this.table(entityName).forEach((row) => Object.assign(row, changes));
+  }
+
   /** Makes matching `RunView` calls return `{ Success: false }` — it never throws, like the real one. */
   public FailRunView(entityName: string, options: FailureOptions<RunViewParams> = {}): void {
     this.runViewFailures.push({

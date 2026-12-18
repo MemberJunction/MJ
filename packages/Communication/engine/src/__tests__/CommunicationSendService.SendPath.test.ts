@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { MessagePayload, RecipientSendTarget, SendingEnvelope, SendRecipientOutcome, CommunicationSendResult } from '@memberjunction/communication-types';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
+import { DefaultCommunicationPrincipal } from '../DefaultCommunicationPrincipal';
 import { CommunicationSendService, VerifyOpenPixelSignature, VerifyTrackingSignature } from '../CommunicationSendService';
 import {
   ENTITY,
@@ -498,30 +499,73 @@ describe('CommunicationSendService.Send — deferral and scheduling', () => {
     expect(String(logFor(alice)?.ErrorMessage)).toContain('Spam Complaint');
   });
 
-  it('leaves a due log Pending when its principal driver is not registered here, and sends it once it is', async () => {
-    // #7922's shape in this sweep: claiming first and resolving the driver second turned a message
-    // another server could send into a permanent failure.
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-06-01T12:00:00Z'));
+  describe('when the principal driver is not registered here (#7922)', () => {
+    /** Change the principal's row the way a migration does: in the database only, with no cache event. */
+    function writePrincipalRow(driverClass: string | null): void {
+      db.WriteRows(ENTITY.Principals, { DriverClass: driverClass });
+    }
+
+    /** One message to a principal and one to a plain address, both due. */
+    async function twoDueMessages(): Promise<{ alice: FakeRow; bob: FakeRow }> {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-06-01T12:00:00Z'));
+      const alice = SeedPrincipal(db, 'contact-1', 'alice@example.com');
+      const bob = SeedEndpoint(db, 'bob@example.com');
+      await send([{ Principal: alice.Ref }, toAddress('bob@example.com')], envelope('Operational', { ScheduledAt: new Date('2026-06-01T13:00:00Z') }));
+      vi.setSystemTime(new Date('2026-06-01T13:30:00Z'));
+      return { alice: alice.Endpoint, bob };
+    }
+
+    const sweep = () => service.ProcessDueScheduledLogs(users.CallerUser, () => provider.AsProvider());
+    let reload: MockInstance<typeof CommunicationEngineBase.Instance.Config>;
+
+    beforeEach(() => {
+      // The harness pins the cached principals, so a reload has to replace the pinned value.
+      const engine = CommunicationEngineBase.Instance;
+      reload = vi.spyOn(engine, 'Config').mockImplementation(async () => {
+        vi.spyOn(engine, 'Principals', 'get').mockReturnValue(db.Rows(ENTITY.Principals) as unknown as typeof engine.Principals);
+      });
+    });
+
+    it('leaves the log Pending, though the principal row changed after this server loaded it, and sends it once the driver is there', async () => {
+      // Claiming first and resolving the driver second turned a message another server could send into
+      // a permanent failure, or sent it through the default driver.
+      const { alice, bob } = await twoDueMessages();
+
+      writePrincipalRow('NotDeployedHereYet');
+      expect(await sweep()).toEqual({ Processed: 1, Sent: 1, Failed: 0, Redeferred: 0 });
+      expect(logFor(alice)?.Status).toBe('Pending');
+      expect(logFor(bob)?.Status).toBe('Complete');
+
+      writePrincipalRow('FakeCommsPrincipalDriver');
+      expect(await sweep()).toEqual({ Processed: 1, Sent: 1, Failed: 0, Redeferred: 0 });
+      expect(logFor(alice)?.Status).toBe('Complete');
+    });
+
+    it('claims nothing when the principals cannot be read', async () => {
+      const { alice, bob } = await twoDueMessages();
+      db.FailRunView(ENTITY.Principals);
+      await expect(sweep()).rejects.toThrow(/principals/i);
+      expect([logFor(alice)?.Status, logFor(bob)?.Status]).toEqual(['Pending', 'Pending']);
+    });
+
+    it('does not reload the metadata while the principals are unchanged', async () => {
+      await twoDueMessages();
+      await sweep();
+      expect(reload).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([null, '', '   '])('uses the default principal driver when DriverClass is %j, not whichever was registered last', async (blank) => {
     const alice = SeedPrincipal(db, 'contact-1', 'alice@example.com');
-    const bob = SeedEndpoint(db, 'bob@example.com');
-    const scheduled = envelope('Operational', { ScheduledAt: new Date('2026-06-01T13:00:00Z') });
-    await send([{ Principal: alice.Ref }, toAddress('bob@example.com')], scheduled);
+    const engine = CommunicationEngineBase.Instance;
+    vi.spyOn(engine, 'Principals', 'get').mockReturnValue([{ ...engine.Principals[0], DriverClass: blank } as (typeof engine.Principals)[number]]);
+    const byDefaultDriver = vi.spyOn(DefaultCommunicationPrincipal.prototype, 'ResolveEndpoints').mockResolvedValue(new Map());
 
-    const principals = CommunicationEngineBase.Instance.Principals;
-    const withDriver = vi.spyOn(CommunicationEngineBase.Instance, 'Principals', 'get');
-    withDriver.mockReturnValue([{ ...principals[0], DriverClass: 'NotDeployedHereYet' } as (typeof principals)[number]]);
-    vi.setSystemTime(new Date('2026-06-01T13:30:00Z'));
+    await service.ResolveEndpoints([alice.Ref], IDS.ChannelEmail, users.CallerUser);
 
-    const behind = await service.ProcessDueScheduledLogs(users.CallerUser, () => provider.AsProvider());
-    expect(behind).toEqual({ Processed: 1, Sent: 1, Failed: 0, Redeferred: 0 });
-    expect(logFor(alice.Endpoint)?.Status).toBe('Pending');
-    expect(logFor(bob)?.Status).toBe('Complete');
-
-    withDriver.mockReturnValue(principals);
-    const upToDate = await service.ProcessDueScheduledLogs(users.CallerUser, () => provider.AsProvider());
-    expect(upToDate).toEqual({ Processed: 1, Sent: 1, Failed: 0, Redeferred: 0 });
-    expect(logFor(alice.Endpoint)?.Status).toBe('Complete');
+    expect(byDefaultDriver).toHaveBeenCalledTimes(1);
+    byDefaultDriver.mockRestore();
   });
 
   it('does not report a recipient as Deferred when its Pending log could not be saved', async () => {
