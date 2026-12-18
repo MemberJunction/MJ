@@ -1,6 +1,10 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import { BehaviorSubject, combineLatest, type Observable, Subscription } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
+import {
+  IsDesktopGoalPromptProvider,
+  RunDesktopControlGoal,
+} from './desktop-control-goal-runner';
 import { RealtimeSessionService } from './realtime-session.service';
 
 const DESKTOP_CONTROL_NOTE =
@@ -9,12 +13,13 @@ const DESKTOP_CONTROL_NOTE =
   '(never pass empty params {}). Never call action "request_accessibility" directly; always pass { action: "ControlDesktop", params: { operation: "request_accessibility" } }. ' +
   'Never say you cannot control the desktop before calling ControlDesktop with { operation: "status" }. ' +
   'To operate the computer: (1) call status, (2) if screenShareActive is false, open channel "ScreenShare" so the user can share, ' +
-  '(3) if accessibilityGranted is false, call ControlDesktop { operation: "request_accessibility" }, (4) when requesting control to act directly, ' +
-  'call ControlDesktop { operation: "request_control", level: "ActSupervised", durationMinutes: 5, reason: "..." } ' +
-  '(do NOT pick ActWithApproval — there is no per-click approval modal, so clicks fail in that mode; only the user can approve the consent dialog), ' +
-  '(5) once the lease is active, strongly prefer keyboard shortcuts (e.g. Meta+space for Spotlight, type_text, Return, Tab, Escape), ' +
-  'get_active_window, and get_accessibility_tree over guessing (x, y) click coordinates — especially across multiple monitors where raw coordinates may hit the wrong display. ' +
-  'If an action reports the lease is paused, tell the user their mouse move paused control and wait for them to resume.';
+  '(3) if accessibilityGranted is false, call ControlDesktop { operation: "request_accessibility" }, (4) re-check status: if ActiveLease.Status is ALREADY "active" ' +
+  '(for example, because the user enabled control in the screen-share picker), do NOT call request_control again; otherwise call ' +
+  'ControlDesktop { operation: "request_control", level: "ActSupervised", durationMinutes: 5, reason: "..." } ' +
+  '(only the user can approve the consent dialog), and (5) once the lease is active, ALWAYS prefer ' +
+  'ControlDesktop { operation: "run_goal", goal: "<clear goal description>" } so the vision planner takes one screenshot per step, ' +
+  'executes accurately on the shared monitor, and verifies visually until done. NEVER narrate clicks or claim a task succeeded unless the tool result confirms it. ' +
+  'If an action or run_goal reports the lease is paused, tell the user their mouse move paused control and wait for them to resume.';
 
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
@@ -90,6 +95,7 @@ const TOOL_SCHEMA: JSONObject = {
         'status',
         'request_accessibility',
         'request_control',
+        'run_goal',
         'snapshot',
         'get_active_window',
         'get_accessibility_tree',
@@ -116,6 +122,19 @@ const TOOL_SCHEMA: JSONObject = {
     reason: {
       type: 'string',
       description: 'Short user-facing reason shown in the desktop consent dialog.',
+    },
+    goal: {
+      type: 'string',
+      description: 'Clear task description for operation "run_goal" (executed step-by-step by the vision planner LLM).',
+    },
+    maxSteps: {
+      type: 'number',
+      description: 'Optional step limit for operation "run_goal" (default 12, max 25).',
+    },
+    preferredModels: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional preferred vision planner model names for "run_goal" (default ["Gemini 4 Hydrogen"]).',
     },
     x: { type: 'number', description: 'Logical X coordinate.' },
     y: { type: 'number', description: 'Logical Y coordinate.' },
@@ -418,6 +437,16 @@ export class RealtimeDesktopControlService implements OnDestroy {
       }
 
       if (op === 'request_control') {
+        const currentState = await bridge.GetState();
+        const existingLease = currentState['ActiveLease'] as Record<string, unknown> | null | undefined;
+        if (existingLease?.['Status'] === 'active') {
+          return {
+            Success: true,
+            AlreadyActive: true,
+            Lease: existingLease,
+            Message: 'Desktop control lease is already active on the shared display. Proceed directly with run_goal.',
+          };
+        }
         const rawLevel = typeof params['level'] === 'string' ? params['level'] : 'ActSupervised';
         const level: DesktopControlLevel = VALID_LEVELS.has(rawLevel) ? (rawLevel as DesktopControlLevel) : 'ActSupervised';
         const durationMinutes =
@@ -446,6 +475,44 @@ export class RealtimeDesktopControlService implements OnDestroy {
             lease['Status'] === 'pending'
               ? 'Consent dialog opened on the user’s desktop. Wait for the user to approve before running input actions.'
               : `Control request status: ${String(lease['Status'] ?? 'unknown')}`,
+        };
+      }
+
+      if (op === 'run_goal') {
+        if (!this.screenShareActive) {
+          return {
+            Success: false,
+            ErrorCode: 'screen_share_required',
+            ErrorMessage: 'Start screen sharing before running desktop control goals.',
+          };
+        }
+        const goal = typeof params['goal'] === 'string' ? params['goal'].trim() : '';
+        if (!goal) {
+          return { Success: false, ErrorMessage: 'goal is required for operation "run_goal".' };
+        }
+        const rawProvider = this.session.Provider;
+        if (!IsDesktopGoalPromptProvider(rawProvider)) {
+          return { Success: false, ErrorMessage: 'GraphQL AI provider is unavailable for desktop control planning.' };
+        }
+        const rawMaxSteps = typeof params['maxSteps'] === 'number' && Number.isFinite(params['maxSteps']) ? params['maxSteps'] : undefined;
+        const rawModels = Array.isArray(params['preferredModels'])
+          ? params['preferredModels'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+          : undefined;
+        const goalResult = await RunDesktopControlGoal({
+          Goal: goal,
+          Bridge: bridge,
+          Provider: rawProvider,
+          MaxSteps: rawMaxSteps,
+          PreferredModels: rawModels,
+        });
+        return {
+          Success: goalResult.Success,
+          Status: goalResult.Status,
+          StepsExecuted: goalResult.StepsExecuted,
+          ModelName: goalResult.ModelName,
+          Summary: goalResult.Summary,
+          ...(goalResult.LastActiveWindow ? { LastActiveWindow: goalResult.LastActiveWindow } : {}),
+          Steps: goalResult.Steps,
         };
       }
 

@@ -791,7 +791,7 @@ export class DesktopControlHostManager {
 
     private resolveTargetPoint(x: number, y: number, space?: 'global' | 'shared-display'): DesktopCursorPoint {
         const bounds = this.sharedDisplayBounds;
-        if (space === 'shared-display' && bounds && bounds.Width > 0 && bounds.Height > 0) {
+        if (space !== 'global' && bounds && bounds.Width > 0 && bounds.Height > 0) {
             const clampedX = Math.max(bounds.X, Math.min(bounds.X + bounds.Width - 1, Math.round(bounds.X + x)));
             const clampedY = Math.max(bounds.Y, Math.min(bounds.Y + bounds.Height - 1, Math.round(bounds.Y + y)));
             return { X: clampedX, Y: clampedY };
@@ -983,6 +983,7 @@ export class DesktopControlHostManager {
             AlwaysOnTopLevel: 'floating',
             SkipTaskbar: true,
             Resizable: false,
+            Focusable: false,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
