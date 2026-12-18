@@ -16,8 +16,8 @@ describe('Data Explorer chat FAB pager clearance', () => {
     const css = readFileSync(join(here, 'data-explorer-dashboard.component.css'), 'utf8');
     const html = readFileSync(join(here, 'data-explorer-dashboard.component.html'), 'utf8');
 
-    it('marks the entity canvas when the record detail drawer is open', () => {
-        expect(html).toContain('[class.dx-record-detail-open]="State.detailPanelOpen"');
+    it('marks the entity canvas only when the record detail drawer is actually visible', () => {
+        expect(html).toContain('[class.dx-record-detail-open]="State.detailPanelOpen && SelectedRecord !== null"');
     });
 
     it('clears the desktop bubble only while the drawer is closed', () => {
