@@ -292,6 +292,7 @@ export class RunOwnershipService {
 
     private lastProgressWriteMs = 0;
     private progressWriteInFlight: Promise<void> | null = null;
+    private renewInFlightPromise: Promise<void> | null = null;
     private pendingProgressJSON: string | null = null;
     private pendingProgressIntervalMs = 5_000;
     private progressFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -319,10 +320,7 @@ export class RunOwnershipService {
 
         if (this.progressWriteInFlight) {
             if (force) {
-                await this.progressWriteInFlight;
-                if (this.pendingProgressJSON != null) {
-                    await this.flushPendingProgressNow();
-                }
+                await this.FlushProgress();
             }
             return;
         }
@@ -343,23 +341,28 @@ export class RunOwnershipService {
         }
     }
 
-    /** Waits for any in-flight progress write and flushes the latest pending snapshot immediately. */
+    /** Waits for any in-flight progress write or heartbeat renewal and flushes the latest pending snapshot immediately. */
     public async FlushProgress(): Promise<void> {
         if (this.fenceToken == null) return;
-        if (this.progressFlushTimer) {
-            clearTimeout(this.progressFlushTimer);
-            this.progressFlushTimer = null;
-        }
-        if (this.progressWriteInFlight) {
-            await this.progressWriteInFlight;
-        }
-        if (this.pendingProgressJSON != null) {
-            await this.flushPendingProgressNow();
+        while (this.progressWriteInFlight || this.renewInFlightPromise || this.pendingProgressJSON != null) {
+            if (this.progressFlushTimer) {
+                clearTimeout(this.progressFlushTimer);
+                this.progressFlushTimer = null;
+            }
+            if (this.progressWriteInFlight) {
+                await this.progressWriteInFlight;
+            }
+            if (this.renewInFlightPromise) {
+                await this.renewInFlightPromise;
+            }
+            if (this.pendingProgressJSON != null && !this.progressWriteInFlight) {
+                await this.flushPendingProgressNow();
+            }
         }
     }
 
     private async flushPendingProgressNow(): Promise<void> {
-        if (this.fenceToken == null || this.pendingProgressJSON == null) return;
+        if (this.fenceToken == null || this.pendingProgressJSON == null || this.progressWriteInFlight) return;
         if (this.progressFlushTimer) {
             clearTimeout(this.progressFlushTimer);
             this.progressFlushTimer = null;
@@ -416,37 +419,42 @@ export class RunOwnershipService {
             return; // never stack renewals behind a slow DB
         }
         this.renewInFlight = true;
-        try {
-            const progress = opts?.progressSupplier ? opts.progressSupplier() : null;
-            const result = await this.Renew(progress);
-            if (!result.Renewed) {
-                if (!this.lostNotified) {
-                    this.lostNotified = true;
-                    LogStatusEx({
-                        message: `[RunOwnership] Lease for run ${this.runID.substring(0, 8)} NOT renewed ` +
-                            `(token/fence mismatch — reclaimed by another holder). Aborting locally.`,
-                        category: 'IntegrationEngine',
-                    });
-                    opts?.onLost?.();
+        const runRenew = (async () => {
+            try {
+                const progress = opts?.progressSupplier ? opts.progressSupplier() : null;
+                const result = await this.Renew(progress);
+                if (!result.Renewed) {
+                    if (!this.lostNotified) {
+                        this.lostNotified = true;
+                        LogStatusEx({
+                            message: `[RunOwnership] Lease for run ${this.runID.substring(0, 8)} NOT renewed ` +
+                                `(token/fence mismatch — reclaimed by another holder). Aborting locally.`,
+                            category: 'IntegrationEngine',
+                        });
+                        opts?.onLost?.();
+                    }
+                    this.StopHeartbeat(); // no point renewing a lost lease
+                    return;
                 }
-                this.StopHeartbeat(); // no point renewing a lost lease
-                return;
+                if (result.CancelRequested && !this.cancelNotified) {
+                    this.cancelNotified = true;
+                    opts?.onCancelRequested?.();
+                }
+            } catch (error) {
+                // Best-effort: a transient renewal failure must never fault the sync.
+                // The lease covers ~3 intervals, so one failed tick is survivable.
+                LogErrorEx({
+                    message: `[RunOwnership] Lease renewal failed for run ${this.runID.substring(0, 8)} (non-fatal)`,
+                    category: 'IntegrationEngine',
+                    error: error instanceof Error ? error : undefined,
+                });
+            } finally {
+                this.renewInFlight = false;
+                this.renewInFlightPromise = null;
             }
-            if (result.CancelRequested && !this.cancelNotified) {
-                this.cancelNotified = true;
-                opts?.onCancelRequested?.();
-            }
-        } catch (error) {
-            // Best-effort: a transient renewal failure must never fault the sync.
-            // The lease covers ~3 intervals, so one failed tick is survivable.
-            LogErrorEx({
-                message: `[RunOwnership] Lease renewal failed for run ${this.runID.substring(0, 8)} (non-fatal)`,
-                category: 'IntegrationEngine',
-                error: error instanceof Error ? error : undefined,
-            });
-        } finally {
-            this.renewInFlight = false;
-        }
+        })();
+        this.renewInFlightPromise = runRenew;
+        await runRenew;
     }
 
     /**

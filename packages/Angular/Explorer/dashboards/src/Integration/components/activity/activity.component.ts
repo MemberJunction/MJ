@@ -158,10 +158,11 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
       OrderBy: 'StartedAt DESC',
       MaxRows: 200,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results.map(r => ({
+    const runs = await this.dataService.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(r => ({
       ...r,
       TotalRecords: this.dataService.ResolveEffectiveTotalRecords(r),
     }));

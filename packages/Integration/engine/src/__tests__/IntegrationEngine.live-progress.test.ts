@@ -734,4 +734,425 @@ describe('IntegrationEngine live progress reporting (P1–P5 & A1–A10)', () =>
         // Push map must emit live progress ticks with Phase === 'Push'
         expect(updates.some(u => u.EntityMapID === 'em-push' && u.Phase === 'Push' && u.RecordsCreatedInCurrentMap === 2)).toBe(true);
     });
+
+    it('EnqueueSync writes an initial Status=Queued ProgressJSON snapshot before Save', async () => {
+        const runId = await engine.EnqueueSync('ci-enqueue', user, 'Scheduled');
+        expect(runId).toBeTruthy();
+        const saved = savedRuns[savedRuns.length - 1];
+        expect(saved?.['Status']).toBe('Queued');
+        expect(typeof saved?.['ProgressJSON']).toBe('string');
+        const snap = JSON.parse(String(saved?.['ProgressJSON'])) as SyncProgressSnapshot;
+        expect(snap.Status).toBe('Queued');
+        expect(snap.CurrentEntity).toBe('Queued');
+        expect(snap.TriggerType).toBe('Scheduled');
+    });
+
+    it('GetSyncProgressAsync still returns Queued progress even if a queued row has an expired claim lease', async () => {
+        mockRunViewFn.mockResolvedValueOnce({
+            Success: true,
+            Results: [{
+                ID: 'run-queued-lapsed',
+                Status: 'Queued',
+                ProgressJSON: JSON.stringify({
+                    StartedAt: '2026-06-01T10:00:00Z',
+                    CurrentEntity: 'Queued',
+                    EntityMapsTotal: 0,
+                    EntityMapsCompleted: 0,
+                    RecordsProcessed: 0,
+                    RecordsCreated: 0,
+                    RecordsUpdated: 0,
+                    RecordsErrored: 0,
+                    RecordsSkipped: 0,
+                    TriggerType: 'Manual',
+                    Status: 'Queued',
+                }),
+                LeaseExpiresAt: '2020-01-01T00:00:00Z',
+                StartedAt: '2026-06-01T10:00:00Z',
+                ConfigData: JSON.stringify({ triggerType: 'Manual', options: null }),
+            }],
+        });
+
+        const snap = await IntegrationEngine.GetSyncProgressAsync('ci-queued', user);
+        expect(snap).toBeDefined();
+        expect(snap?.RunID).toBe('run-queued-lapsed');
+        expect(snap?.Status).toBe('Queued');
+    });
+
+    it('worker claim promotion syncs ProgressJSON onto existingRun before Save', async () => {
+        const maps = [makeMap('em-1', 'contacts', 'Contacts'), makeMap('em-2', 'accounts', 'Accounts')];
+        const connector = makeConnector(async () => ({ Records: makeRecords('c', 1), HasMore: false }));
+
+        const queuedRun = createMockEntity({
+            ID: 'run-worker-1',
+            _entityName: 'MJ: Company Integration Runs',
+            CompanyIntegrationID: 'ci-1',
+            Status: 'Queued',
+            StartedAt: new Date('2026-06-01T09:00:00Z'),
+            ConfigData: JSON.stringify({ triggerType: 'Manual', options: null }),
+            ProgressJSON: null,
+        });
+
+        const { Metadata } = await import('@memberjunction/core');
+        const origGetEntity = Metadata.Provider.GetEntityObject;
+        let firstRunReturned = false;
+        vi.spyOn(Metadata.Provider, 'GetEntityObject').mockImplementation(async (entityName: string, ctxUser?: UserInfo) => {
+            if (entityName === 'MJ: Company Integration Runs' && !firstRunReturned) {
+                firstRunReturned = true;
+                return queuedRun as unknown as never;
+            }
+            return origGetEntity.call(Metadata.Provider, entityName, ctxUser);
+        });
+
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [makeCompanyIntegration()] },
+            { Success: true, Results: maps },
+            { Success: true, Results: [makeIntegration()] },
+            { Success: true, Results: [{ DriverClass: 'TestConnector' }] },
+        ]);
+        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+            if (params['EntityName'] === 'MJ: Company Integration Field Maps') {
+                return {
+                    Success: true,
+                    Results: [{ SourceFieldName: 'Name', DestinationFieldName: 'Name', Direction: 'Both', Status: 'Active', Priority: 0 }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const orig = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
+        try {
+            const res = await engine.ExecuteQueuedRun('run-worker-1', user);
+            expect(res.Success).toBe(true);
+        } finally {
+            ConnectorFactory.Resolve = orig;
+            vi.restoreAllMocks();
+        }
+
+        // First save is the worker claim promotion (Queued -> In Progress); it MUST carry synced ProgressJSON
+        const promotionSave = savedRuns[0];
+        expect(promotionSave?.['Status']).toBe('In Progress');
+        expect(typeof promotionSave?.['ProgressJSON']).toBe('string');
+        const promoSnap = JSON.parse(String(promotionSave?.['ProgressJSON'])) as SyncProgressSnapshot;
+        expect(promoSnap.Status).toBe('In Progress');
+        expect(promoSnap.EntityMapsTotal).toBe(2);
+        expect(promoSnap.RunID).toBe('run-worker-1');
+    });
+
+    it('failRun flushes in-flight progress and syncs ProgressJSON onto run before Save', async () => {
+        const maps = [makeMap('em-1', 'contacts', 'Contacts')];
+        const connector = makeConnector(async () => ({ Records: makeRecords('c', 1), HasMore: false }));
+
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [makeCompanyIntegration()] },
+            { Success: true, Results: maps },
+            { Success: true, Results: [makeIntegration()] },
+            { Success: true, Results: [{ DriverClass: 'TestConnector' }] },
+        ]);
+        mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
+
+        // Force executeEntityMaps to throw after progress has started so failRun handles the failure
+        vi.spyOn(
+            engine as unknown as { executeEntityMaps: () => Promise<unknown> },
+            'executeEntityMaps'
+        ).mockRejectedValueOnce(new Error('catastrophic-sync-crash'));
+
+        const events: string[] = [];
+        const { Metadata } = await import('@memberjunction/core');
+        const prov = Metadata.Provider as unknown as { ExecuteSQL: ReturnType<typeof vi.fn> };
+        const origExec = prov.ExecuteSQL;
+        let resolveProgressWrite: (() => void) | null = null;
+        prov.ExecuteSQL = vi.fn(async (sql: string, ...rest: unknown[]) => {
+            if (typeof sql === 'string' && sql.includes('ProgressJSON')) {
+                events.push('progress-write-start');
+                await new Promise<void>(resolve => {
+                    resolveProgressWrite = resolve;
+                    setTimeout(() => {
+                        events.push('progress-write-end');
+                        resolve();
+                    }, 30);
+                });
+                return [];
+            }
+            return origExec(sql, ...rest);
+        });
+
+        const origGetEntity = Metadata.Provider.GetEntityObject;
+        vi.spyOn(Metadata.Provider, 'GetEntityObject').mockImplementation(async (entityName: string, ctxUser?: UserInfo) => {
+            const ent = await origGetEntity.call(Metadata.Provider, entityName, ctxUser) as unknown as ReturnType<typeof createMockEntity>;
+            if (entityName === 'MJ: Company Integration Runs') {
+                const origSave = ent.Save;
+                ent.Save = vi.fn(async () => {
+                    if (ent.Status === 'Failed') {
+                        events.push('fail-run-save');
+                    }
+                    return origSave();
+                });
+            }
+            return ent as unknown as never;
+        });
+
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const origResolve = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
+        try {
+            await expect(engine.RunSync('ci-1', user, 'Manual')).rejects.toThrow('catastrophic-sync-crash');
+        } finally {
+            resolveProgressWrite?.();
+            ConnectorFactory.Resolve = origResolve;
+            prov.ExecuteSQL = origExec;
+            vi.restoreAllMocks();
+        }
+
+        // FlushProgress must wait for the in-flight progress write to finish BEFORE failRun's Save runs
+        const endIdx = events.indexOf('progress-write-end');
+        const saveIdx = events.indexOf('fail-run-save');
+        expect(endIdx).toBeGreaterThanOrEqual(0);
+        expect(saveIdx).toBeGreaterThan(endIdx);
+
+        const failedSave = savedRuns[savedRuns.length - 1];
+        expect(failedSave?.['Status']).toBe('Failed');
+        expect(typeof failedSave?.['ProgressJSON']).toBe('string');
+        const failedSnap = JSON.parse(String(failedSave?.['ProgressJSON'])) as SyncProgressSnapshot;
+        expect(failedSnap.EntityMapsTotal).toBe(1);
+    });
+
+    it('finalizeRun flushes in-flight progress writes before full-row run.Save()', async () => {
+        const maps = [makeMap('em-1', 'contacts', 'Contacts')];
+        const connector = makeConnector(async () => ({ Records: makeRecords('c', 2), HasMore: false }));
+
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [makeCompanyIntegration()] },
+            { Success: true, Results: maps },
+            { Success: true, Results: [makeIntegration()] },
+            { Success: true, Results: [{ DriverClass: 'TestConnector' }] },
+        ]);
+        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+            if (params['EntityName'] === 'MJ: Company Integration Field Maps') {
+                return {
+                    Success: true,
+                    Results: [{ SourceFieldName: 'Name', DestinationFieldName: 'Name', Direction: 'Both', Status: 'Active', Priority: 0 }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const events: string[] = [];
+        const { Metadata } = await import('@memberjunction/core');
+        const prov = Metadata.Provider as unknown as { ExecuteSQL: ReturnType<typeof vi.fn> };
+        const origExec = prov.ExecuteSQL;
+        prov.ExecuteSQL = vi.fn(async (sql: string, ...rest: unknown[]) => {
+            if (typeof sql === 'string' && sql.includes('ProgressJSON')) {
+                events.push('progress-write-start');
+                await new Promise<void>(resolve => setTimeout(() => {
+                    events.push('progress-write-end');
+                    resolve();
+                }, 25));
+                return [];
+            }
+            return origExec(sql, ...rest);
+        });
+
+        const origGetEntity = Metadata.Provider.GetEntityObject;
+        vi.spyOn(Metadata.Provider, 'GetEntityObject').mockImplementation(async (entityName: string, ctxUser?: UserInfo) => {
+            const ent = await origGetEntity.call(Metadata.Provider, entityName, ctxUser) as unknown as ReturnType<typeof createMockEntity>;
+            if (entityName === 'MJ: Company Integration Runs') {
+                const origSave = ent.Save;
+                ent.Save = vi.fn(async () => {
+                    if (ent.Status === 'Success') {
+                        events.push('finalize-run-save');
+                    }
+                    return origSave();
+                });
+            }
+            return ent as unknown as never;
+        });
+
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const origResolve = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
+        try {
+            const res = await engine.RunSync('ci-1', user, 'Manual');
+            expect(res.Success).toBe(true);
+        } finally {
+            ConnectorFactory.Resolve = origResolve;
+            prov.ExecuteSQL = origExec;
+            vi.restoreAllMocks();
+        }
+
+        const saveIdx = events.indexOf('finalize-run-save');
+        const lastWriteEnd = events.lastIndexOf('progress-write-end');
+        expect(lastWriteEnd).toBeGreaterThanOrEqual(0);
+        expect(saveIdx).toBeGreaterThan(lastWriteEnd);
+    });
+
+    it('resume all-maps-already-complete branch sets run.TotalRecords and ProgressJSON from prior completed maps', async () => {
+        const EM1_ID = '33333333-3333-4333-8333-333333333333';
+        const originalStartedAt = new Date('2026-05-01T12:00:00Z');
+        const orphanedRun = createMockEntity({
+            ID: 'run-orphan-all-done',
+            _entityName: 'MJ: Company Integration Runs',
+            CompanyIntegrationID: 'ci-1',
+            Status: 'In Progress',
+            StartedAt: originalStartedAt,
+            TotalRecords: 0,
+            ConfigData: JSON.stringify({ triggerType: 'Manual', options: null }),
+            ProgressJSON: JSON.stringify({
+                StartedAt: originalStartedAt,
+                CurrentEntity: 'contacts',
+                EntityMapsTotal: 1,
+                EntityMapsCompleted: 1,
+                RecordsProcessed: 42,
+                RecordsCreated: 40,
+                RecordsUpdated: 2,
+                RecordsErrored: 0,
+                RecordsSkipped: 0,
+                TriggerType: 'Manual',
+                Maps: [{ EntityMapID: EM1_ID, EntityName: 'contacts', Processed: 42, Created: 40, Updated: 2, Deleted: 0, Skipped: 0, Errored: 0, Completed: true }],
+            }),
+        }) as unknown as MJCompanyIntegrationRunEntity;
+
+        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+            if (params['EntityName'] === 'MJ: Company Integration Runs' && String(params['ExtraFilter'] ?? '').includes('LeaseExpiresAt')) {
+                return { Success: true, Results: [orphanedRun] };
+            }
+            if (params['EntityName'] === 'MJ: Company Integration Run Details') {
+                return { Success: true, Results: [{ RecordID: `EntityMap:${EM1_ID}|Processed:42`, IsSuccess: true }] };
+            }
+            return { Success: true, Results: [] };
+        });
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [makeCompanyIntegration()] },
+            { Success: true, Results: [makeMap(EM1_ID, 'contacts', 'Contacts')] },
+            { Success: true, Results: [makeIntegration()] },
+            { Success: true, Results: [{ DriverClass: 'TestConnector' }] },
+        ]);
+
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const orig = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(makeConnector(async () => ({ Records: [], HasMore: false })));
+        try {
+            await engine.ResumeOrphanedSyncs(user);
+        } finally {
+            ConnectorFactory.Resolve = orig;
+        }
+
+        const finalSave = savedRuns[savedRuns.length - 1];
+        expect(finalSave?.['Status']).toBe('Success');
+        expect(finalSave?.['TotalRecords']).toBe(42);
+        const snap = JSON.parse(String(finalSave?.['ProgressJSON'])) as SyncProgressSnapshot;
+        expect(snap.RecordsProcessed).toBe(42);
+        expect(snap.EntityMapsCompleted).toBe(1);
+    });
+
+    it('resume failure flushes in-flight progress and persists latest live snapshot in ProgressJSON before Save', async () => {
+        const EM1_ID = '44444444-4444-4444-8444-444444444444';
+        const EM2_ID = '55555555-5555-4555-8555-555555555555';
+        const orphanedRun = createMockEntity({
+            ID: 'run-orphan-fail',
+            _entityName: 'MJ: Company Integration Runs',
+            CompanyIntegrationID: 'ci-1',
+            Status: 'In Progress',
+            StartedAt: new Date('2026-05-01T12:00:00Z'),
+            ConfigData: JSON.stringify({ triggerType: 'Manual', options: null }),
+            ProgressJSON: JSON.stringify({
+                StartedAt: '2026-05-01T12:00:00Z',
+                CurrentEntity: 'contacts',
+                EntityMapsTotal: 2,
+                EntityMapsCompleted: 1,
+                RecordsProcessed: 15,
+                RecordsCreated: 15,
+                RecordsUpdated: 0,
+                RecordsErrored: 0,
+                RecordsSkipped: 0,
+                TriggerType: 'Manual',
+                Maps: [{ EntityMapID: EM1_ID, EntityName: 'contacts', Processed: 15, Created: 15, Updated: 0, Deleted: 0, Skipped: 0, Errored: 0, Completed: true }],
+            }),
+        }) as unknown as MJCompanyIntegrationRunEntity;
+
+        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+            if (params['EntityName'] === 'MJ: Company Integration Runs' && String(params['ExtraFilter'] ?? '').includes('LeaseExpiresAt')) {
+                return { Success: true, Results: [orphanedRun] };
+            }
+            if (params['EntityName'] === 'MJ: Company Integration Run Details') {
+                return { Success: true, Results: [{ RecordID: `EntityMap:${EM1_ID}|Processed:15`, IsSuccess: true }] };
+            }
+            return { Success: true, Results: [] };
+        });
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [makeCompanyIntegration()] },
+            { Success: true, Results: [makeMap(EM1_ID, 'contacts', 'Contacts'), makeMap(EM2_ID, 'accounts', 'Accounts')] },
+            { Success: true, Results: [makeIntegration()] },
+            { Success: true, Results: [{ DriverClass: 'TestConnector' }] },
+        ]);
+
+        vi.spyOn(
+            engine as unknown as { executeEntityMaps: () => Promise<unknown> },
+            'executeEntityMaps'
+        ).mockRejectedValueOnce(new Error('resume-boom'));
+
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const orig = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(makeConnector(async () => ({ Records: [], HasMore: false })));
+        try {
+            await engine.ResumeOrphanedSyncs(user);
+        } finally {
+            ConnectorFactory.Resolve = orig;
+            vi.restoreAllMocks();
+        }
+
+        const failedSave = savedRuns[savedRuns.length - 1];
+        expect(failedSave?.['Status']).toBe('Failed');
+        const snap = JSON.parse(String(failedSave?.['ProgressJSON'])) as SyncProgressSnapshot;
+        expect(snap.RecordsProcessed).toBe(15);
+        expect(snap.EntityMapsTotal).toBe(2);
+        expect(snap.EntityMapsCompleted).toBe(1);
+    });
+
+    it('A6 (no SourceTotalRecords): HasMore=true reports TotalRecordsInCurrentMap=0 on page 1 and final count on last page', async () => {
+        const maps = [makeMap('em-1', 'contacts', 'Contacts')];
+        let call = 0;
+        const connector = makeConnector(async () => {
+            call++;
+            if (call === 1) {
+                return { Records: makeRecords('c1', 3), HasMore: true, NextPage: 2 };
+            }
+            return { Records: makeRecords('c2', 2), HasMore: false };
+        });
+
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [makeCompanyIntegration()] },
+            { Success: true, Results: maps },
+            { Success: true, Results: [makeIntegration()] },
+            { Success: true, Results: [{ DriverClass: 'TestConnector' }] },
+        ]);
+        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+            if (params['EntityName'] === 'MJ: Company Integration Field Maps') {
+                return {
+                    Success: true,
+                    Results: [{ SourceFieldName: 'Name', DestinationFieldName: 'Name', Direction: 'Both', Status: 'Active', Priority: 0 }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const updates: SyncProgress[] = [];
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const orig = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
+        try {
+            await engine.RunSync('ci-1', user, 'Manual', p => updates.push({ ...p }));
+        } finally {
+            ConnectorFactory.Resolve = orig;
+        }
+
+        expect(updates.length).toBeGreaterThanOrEqual(2);
+        // Page 1 has HasMore=true and no SourceTotalRecords -> TotalRecordsInCurrentMap must be 0 (unknown), NOT 3 (100%)
+        expect(updates[0].RecordsProcessedInCurrentMap).toBe(3);
+        expect(updates[0].TotalRecordsInCurrentMap).toBe(0);
+        // Final page has HasMore=false -> TotalRecordsInCurrentMap equals total processed (5)
+        expect(updates[1].RecordsProcessedInCurrentMap).toBe(5);
+        expect(updates[1].TotalRecordsInCurrentMap).toBe(5);
+    });
 });

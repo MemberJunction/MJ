@@ -288,13 +288,18 @@ export class IntegrationDataService {
         ExtraFilter: '',
         OrderBy: 'StartedAt DESC',
         Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-                 'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
+                 'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
         ResultType: 'simple'
       })
     ]);
 
     const integrations = engine.CompanyIntegrations;
-    const runs = runsResult.Results;
+    const runs = await this.EnrichInProgressRuns(runsResult.Results, provider);
+    for (const run of runs) {
+      if (run.Status === 'In Progress') {
+        run.TotalRecords = this.ResolveEffectiveTotalRecords(run);
+      }
+    }
     const sourceTypes = engine.SourceTypes;
 
     const integrationDefs = engine.Integrations;
@@ -318,10 +323,13 @@ export class IntegrationDataService {
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results;
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(r => r.Status === 'In Progress'
+      ? { ...r, TotalRecords: this.ResolveEffectiveTotalRecords(r) }
+      : r);
   }
 
   async LoadRunDetails(runID: string, provider?: IRunViewProvider | null): Promise<RunDetailRow[]> {
@@ -397,10 +405,11 @@ export class IntegrationDataService {
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results.map(run => this.buildActivityFeedItem(run));
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(run => this.buildActivityFeedItem(run));
   }
 
   async LoadDailyRecordCounts(days: number = 7, provider?: IRunViewProvider | null): Promise<DailyRecordCount[]> {
@@ -414,11 +423,12 @@ export class IntegrationDataService {
       ExtraFilter: `StartedAt >= '${cutoffStr}'`,
       OrderBy: 'StartedAt ASC',
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
-               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser', 'ProgressJSON'],
+               'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
 
-    return this.aggregateDailyCounts(result.Results, days);
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return this.aggregateDailyCounts(runs, days);
   }
 
   ComputeKPIs(summaries: IntegrationSummary[]): IntegrationKPIs {
@@ -806,10 +816,11 @@ export class IntegrationDataService {
       ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
       OrderBy: 'StartedAt DESC',
       MaxRows: 5,
-      Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords', 'Status', 'ProgressJSON'],
+      Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords', 'Status'],
       ResultType: 'simple'
     });
     if (runsResult.Results.length === 0) return null;
+    await this.EnrichInProgressRuns(runsResult.Results, provider);
 
     // Check each run's details to find one that touched this entity
     for (const run of runsResult.Results) {
@@ -1057,6 +1068,38 @@ export class IntegrationDataService {
   ): MJIntegrationSourceTypeEntity | null {
     if (!integration.SourceTypeID) return null;
     return sourceTypes.find(st => UUIDsEqual(st.ID, integration.SourceTypeID)) ?? null;
+  }
+
+  /**
+   * Fetches ProgressJSON only for In Progress rows and merges it onto those rows by ID.
+   * Terminal runs never download ProgressJSON, and zero extra queries run when no sync is active.
+   */
+  async EnrichInProgressRuns(runs: IntegrationRunRow[], provider?: IRunViewProvider | null): Promise<IntegrationRunRow[]> {
+    const inProgress = runs.filter(r => r.Status === 'In Progress');
+    if (inProgress.length === 0) return runs;
+
+    const idList = inProgress.map(r => `'${r.ID.replace(/'/g, "''")}'`).join(',');
+    const rv = this.createRunView(provider);
+    const res = await rv.RunView<{ ID: string; ProgressJSON?: string | null }>({
+      EntityName: 'MJ: Company Integration Runs',
+      ExtraFilter: `Status='In Progress' AND ID IN (${idList})`,
+      Fields: ['ID', 'ProgressJSON'],
+      SkipTotalRowCount: true,
+      ResultType: 'simple',
+    });
+    if (!res.Success || !res.Results?.length) return runs;
+
+    const byID = new Map<string, string | null | undefined>();
+    for (const row of res.Results) {
+      byID.set(row.ID.toLowerCase(), row.ProgressJSON);
+    }
+    for (const run of inProgress) {
+      const progressJSON = byID.get(run.ID.toLowerCase());
+      if (progressJSON !== undefined) {
+        run.ProgressJSON = progressJSON;
+      }
+    }
+    return runs;
   }
 
   /**

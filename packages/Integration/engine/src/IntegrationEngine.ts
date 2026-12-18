@@ -932,7 +932,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // ProgressJSON column at all, and RunView drops the unknown field silently rather than
         // failing. Fall back to this process's own snapshot.
         if (!row) return IntegrationEngine.liveProgress.get(companyIntegrationID.toLowerCase());
-        if (row.LeaseExpiresAt != null && new Date(row.LeaseExpiresAt).getTime() < Date.now()) {
+        if (row.Status !== 'Queued' && row.LeaseExpiresAt != null && new Date(row.LeaseExpiresAt).getTime() < Date.now()) {
             return undefined; // owner's lease lapsed — not live progress
         }
         if (!row.ProgressJSON) {
@@ -1444,6 +1444,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             } else {
                 // Mark as failed so it doesn't get picked up again
                 const latestSnap = IntegrationEngine.liveProgress.get(lockKey);
+                await ownership.FlushProgress();
+                ownership.StopHeartbeat();
                 run.EndedAt = new Date();
                 run.Status = 'Failed';
                 run.ErrorLog = JSON.stringify([{ ErrorMessage: `Resume failed: ${errMsg}` }]);
@@ -8100,6 +8102,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const snap = this.currentRunContext?.progressSnapshot;
         const finalProgressJSON = snap ? JSON.stringify(snap) : undefined;
         if (ownership) {
+            await ownership.FlushProgress();
+            ownership.StopHeartbeat();
             ownership.SyncEntityOwnershipFields(run, finalProgressJSON);
         } else if (finalProgressJSON !== undefined) {
             run.ProgressJSON = finalProgressJSON;
@@ -8215,6 +8219,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const snap = this.currentRunContext?.progressSnapshot;
         const failProgressJSON = snap ? JSON.stringify(snap) : undefined;
         if (ownership) {
+            await ownership.FlushProgress();
+            ownership.StopHeartbeat();
             ownership.SyncEntityOwnershipFields(run, failProgressJSON);
         } else if (failProgressJSON !== undefined) {
             run.ProgressJSON = failProgressJSON;
