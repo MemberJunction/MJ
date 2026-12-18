@@ -3356,6 +3356,48 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AdditionalFields",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON array of extra field names to load from each audience record and pass to the provider as per-recipient context data.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3279E977-15F9-435E-AAC9-C93DD48BCAFE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TrackOpens",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional. When true or false, overrides open tracking for this send. Selects the compliance pipeline.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8C1C4796-B040-4A6E-B3F7-D4113CBEA71C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TrackClicks",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional. When true or false, overrides click tracking for this send. Selects the compliance pipeline.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C1E02183-CBBC-457A-97A2-28AC339A98EF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ExcludedCount",
             "Type": "Output",
             "ValueType": "Scalar",

@@ -84,12 +84,3 @@ export async function CopyTextToClipboard(text: string): Promise<boolean> {
         return false;
     }
 }
-
-/**
- * Escapes a user-typed search term for use inside a SQL `LIKE '%…%' ESCAPE '\'` pattern:
- * the LIKE wildcards (`%`, `_`, `[`) and the escape character itself are backslash-escaped so they
- * match literally. Quote doubling is NOT done here — pass the result through `EscapeSQLString`.
- */
-export function EscapeLikeSearchTerm(term: string): string {
-    return term.replace(/[\\%_[]/g, (ch) => `\\${ch}`);
-}

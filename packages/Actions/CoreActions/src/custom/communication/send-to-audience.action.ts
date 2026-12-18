@@ -146,7 +146,10 @@ export class SendToAudienceAction extends BaseAction {
         pipeline.TemplateID ||
         pipeline.ScheduledAt ||
         pipeline.IsDryRun ||
-        pipeline.DeliveryGuarantee,
+        pipeline.DeliveryGuarantee ||
+        // Open and click tracking exist only on the pipeline; the direct path would ignore them.
+        pipeline.TrackOpens !== undefined ||
+        pipeline.TrackClicks !== undefined,
     );
   }
 
@@ -521,11 +524,12 @@ export class SendToAudienceAction extends BaseAction {
 
   private getOptionalBool(params: RunActionParams, name: string): boolean | undefined {
     const v = this.getStr(params, name);
-    if (v == null) return undefined;
-    const lc = v.toLowerCase();
+    if (v == null || v.trim() === '') return undefined;
+    const lc = v.trim().toLowerCase();
     if (lc === 'true' || lc === '1' || lc === 'yes') return true;
     if (lc === 'false' || lc === '0' || lc === 'no') return false;
-    return undefined;
+    // A mistyped flag must not quietly become its default: `IsDryRun: 'ture'` would send for real.
+    throw new ActionInputError(this.invalid(name, `'${name}' must be true or false`));
   }
 
   private missing(name: string): ActionResultSimple {

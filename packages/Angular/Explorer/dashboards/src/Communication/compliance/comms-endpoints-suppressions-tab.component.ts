@@ -55,6 +55,9 @@ import {
       @if (ErrorMessage) {
         <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
       }
+      @if (WarningMessage) {
+        <mj-alert class="comms-alert" Variant="warning" Size="sm" [Message]="WarningMessage" />
+      }
       @if (StatusMessage) {
         <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
       }
@@ -237,6 +240,8 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
   public IsLoading = false;
   public Busy = false;
   public ErrorMessage = '';
+  /** A completed action's caveat (e.g. revoked here, but the provider's own list was not cleared). Survives the reload that follows the action. */
+  public WarningMessage = '';
   public StatusMessage = '';
   public Endpoints: MJCommunicationEndpointEntity[] = [];
   public Suppressions: MJCommunicationSuppressionEntity[] = [];
@@ -314,6 +319,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
 
     this.IsLoading = true;
     this.ErrorMessage = '';
+    this.WarningMessage = '';
     this.cdr.markForCheck();
 
     try {
@@ -342,9 +348,10 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
    */
   private async loadEndpoints(rv: RunView, normalized: string): Promise<MJCommunicationEndpointEntity[]> {
     const hash = await Sha256Hex(normalized);
+    const byAddress = `NormalizedValue = '${EscapeSQLString(normalized)}'`;
     const res = await rv.RunView<MJCommunicationEndpointEntity>({
       EntityName: 'MJ: Communication Endpoints',
-      ExtraFilter: `NormalizedValue = '${EscapeSQLString(normalized)}' OR ValueHash = '${EscapeSQLString(hash)}'`,
+      ExtraFilter: hash ? `${byAddress} OR ValueHash = '${EscapeSQLString(hash)}'` : byAddress,
       MaxRows: 25,
       ResultType: 'entity_object',
     });
@@ -441,11 +448,12 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to revoke suppression.');
       }
-      if (payload.WarningMessage) {
-        this.ErrorMessage = `Revoked in MJ, but downstream provider returned warning: ${payload.WarningMessage}`;
-      }
       this.Busy = false;
       await this.Search();
+      // Set after the reload: Search() clears the banners for the search it starts.
+      if (payload.WarningMessage) {
+        this.WarningMessage = `Revoked in MJ, but downstream provider returned warning: ${payload.WarningMessage}`;
+      }
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to revoke suppression.';
     } finally {
@@ -547,8 +555,16 @@ export function NormalizeSearchAddress(raw: string): string | null {
   return trimmed.startsWith('+') ? `+${digits}` : digits;
 }
 
-/** SHA-256 hex digest, matching an endpoint's `ValueHash`. */
-export async function Sha256Hex(value: string): Promise<string> {
-  const bytes = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+/**
+ * SHA-256 hex digest, matching an endpoint's `ValueHash`. Returns null where the browser offers no
+ * Web Crypto (`crypto.subtle` exists only in secure contexts: HTTPS or localhost); the caller then
+ * matches by address alone, which finds every endpoint that has not been erased.
+ */
+export async function Sha256Hex(value: string): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    return null;
+  }
+  const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
 }

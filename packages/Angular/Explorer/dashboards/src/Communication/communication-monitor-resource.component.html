@@ -69,9 +69,9 @@
           <span class="kpi-label">Live Outbound</span>
           <span class="kpi-value">{{Stats.liveOutbound | number}}</span>
           <div class="delivery-bar">
-            <div class="delivery-fill" [style.width.%]="Stats.deliveryRate"></div>
+            <div class="delivery-fill" [style.width.%]="AggregatesNotice ? 0 : Stats.deliveryRate"></div>
           </div>
-          <span class="kpi-sub">{{Stats.deliveryRate}}% delivered &bull; {{WindowLabel}}</span>
+          <span class="kpi-sub">{{ AggregatesNotice ? '—' : Stats.deliveryRate + '%' }} delivered &bull; {{WindowLabel}}</span>
         </div>
       </div>
 
@@ -307,9 +307,9 @@
                   <div class="provider-type">{{provider.Type}} &bull; {{provider.SentCount | number}} in {{WindowLabel}}</div>
                 </div>
                 <div class="provider-health-bar">
-                  <div class="provider-health-fill" [ngClass]="GetHealthClass(provider.SuccessRate)" [style.width.%]="provider.SuccessRate"></div>
+                  <div class="provider-health-fill" [ngClass]="AggregatesNotice ? '' : GetHealthClass(provider.SuccessRate)" [style.width.%]="AggregatesNotice ? 0 : provider.SuccessRate"></div>
                 </div>
-                <span class="provider-rate" [ngClass]="GetHealthClass(provider.SuccessRate)">{{provider.SuccessRate}}%</span>
+                <span class="provider-rate" [ngClass]="AggregatesNotice ? '' : GetHealthClass(provider.SuccessRate)">{{ AggregatesNotice ? '—' : provider.SuccessRate + '%' }}</span>
               </div>
             }
             @if (ProviderHealth.length === 0) {

@@ -616,6 +616,7 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   // -----------------------------------------------------------------
 
   public async OnPreviewAudience(): Promise<void> {
+    if (this.IsSending || this.IsResolvingAudience) return;
     if (!this.CanPreview) return;
     if (this.RecipientMode === 'single') {
       await this.executeSingleTestMessage('Preview');
@@ -651,6 +652,7 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   public async onPreviewAudience(): Promise<void> { return this.OnPreviewAudience(); }
 
   public async OnSend(): Promise<void> {
+    if (this.IsSending || this.IsResolvingAudience) return;
     if (!this.CanSend) return;
     if (this.RecipientMode === 'single') {
       await this.executeSingleTestMessage(this.IsDryRun ? 'DryRun' : 'Send');

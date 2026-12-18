@@ -206,7 +206,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             }
             if (providersResult.Success) {
                 const providers = providersResult.Results as MJCommunicationProviderEntity[];
-                const aggregatesByProvider = await this.loadProviderAggregates(providers);
+                const aggregatesByProvider = await this.loadProviderAggregates(providers, token);
                 if (token !== this.loadRequestToken) {
                     return;
                 }
@@ -257,19 +257,27 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
      * administrators, so a refusal is expected for other users: it sets {@link StatsNotice} and
      * returns an empty map, and the cards render with empty stats instead of not rendering at all.
      */
-    private async loadProviderAggregates(providers: MJCommunicationProviderEntity[]): Promise<UUIDMap<CommsProviderLogAggregate>> {
+    private async loadProviderAggregates(
+        providers: MJCommunicationProviderEntity[],
+        token: number,
+    ): Promise<UUIDMap<CommsProviderLogAggregate>> {
         const aggregatesByProvider = new UUIDMap<CommsProviderLogAggregate>();
-        this.eventCountByProviderId.Clear();
-        this.StatsNotice = '';
-        if (providers.length === 0) {
+        const aggregates = providers.length === 0
+            ? null
+            : await LoadCommsLogAggregates(this.ProviderToUse, {
+                Scope: 'Providers',
+                WindowHours: CommunicationProvidersResourceComponent.STATS_WINDOW_HOURS,
+                ProviderIDs: providers.map((p) => p.ID),
+            });
+        // Component state is only touched by the load that is still current.
+        if (token !== this.loadRequestToken) {
             return aggregatesByProvider;
         }
-        const aggregates = await LoadCommsLogAggregates(this.ProviderToUse, {
-            Scope: 'Providers',
-            WindowHours: CommunicationProvidersResourceComponent.STATS_WINDOW_HOURS,
-            ProviderIDs: providers.map((p) => p.ID),
-        });
-        this.StatsNotice = aggregates.ErrorMessage;
+        this.eventCountByProviderId.Clear();
+        this.StatsNotice = aggregates?.ErrorMessage ?? '';
+        if (!aggregates) {
+            return aggregatesByProvider;
+        }
         for (const agg of aggregates.Output?.ProviderAggregates ?? []) {
             aggregatesByProvider.Set(agg.ProviderID, agg);
             this.eventCountByProviderId.Set(agg.ProviderID, agg.EventCount);

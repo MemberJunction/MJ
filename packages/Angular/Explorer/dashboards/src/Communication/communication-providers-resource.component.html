@@ -155,7 +155,7 @@
                 <div class="provider-stat-label">Sent (24h)</div>
               </div>
               <div class="provider-stat">
-                <div class="provider-stat-value">{{card.SuccessRate}}%</div>
+                <div class="provider-stat-value">{{ StatsNotice ? '—' : card.SuccessRate + '%' }}</div>
                 <div class="provider-stat-label">Success</div>
               </div>
               <div class="provider-stat">
@@ -246,200 +246,201 @@
         }
       </div>
     }
+  }
 
-    <!-- WEBHOOKS & INBOUND INGRESS MODAL -->
-    <mj-dialog
-      [Visible]="ActiveWebhookIngress != null"
-      Width="660px"
-      [AriaLabel]="ActiveWebhookIngress ? ('Webhooks & Inbound Ingress — ' + ActiveWebhookIngress.Provider.Name) : 'Webhooks & Inbound Ingress'"
-      (Close)="CloseWebhookIngressPanel()">
-      <mj-dialog-titlebar>
-        @if (ActiveWebhookIngress) {
-          <div>
-            <div class="governance-modal-title">
-              <i class="fa-solid fa-tower-broadcast"></i> Webhooks &amp; Inbound Ingress &mdash; {{ActiveWebhookIngress.Provider.Name}}
-            </div>
-            <div class="governance-modal-subtitle">
-              Configure provider event webhooks, fail-closed inbound routes, and verify bound credential health.
-            </div>
-          </div>
-        }
-      </mj-dialog-titlebar>
-
+  <!-- The dialogs sit outside the loading block: a save reloads the page data, and the open dialog must survive that. -->
+  <!-- WEBHOOKS & INBOUND INGRESS MODAL -->
+  <mj-dialog
+    [Visible]="ActiveWebhookIngress != null"
+    Width="660px"
+    [AriaLabel]="ActiveWebhookIngress ? ('Webhooks & Inbound Ingress — ' + ActiveWebhookIngress.Provider.Name) : 'Webhooks & Inbound Ingress'"
+    (Close)="CloseWebhookIngressPanel()">
+    <mj-dialog-titlebar>
       @if (ActiveWebhookIngress) {
-        <div class="governance-modal-body">
-            <div class="ingress-status-grid">
-              <div class="ingress-status-box">
-                <span class="ingress-status-label">Bound Credential</span>
-                <div class="ingress-status-val-row">
-                  <span class="cred-pill" [ngClass]="ActiveWebhookIngress.CredentialStatus.toLowerCase()">
-                    {{ActiveWebhookIngress.CredentialStatus}}
-                  </span>
-                  @if (ActiveWebhookIngress.BoundCredential) {
-                    <span class="ingress-cred-name">{{ActiveWebhookIngress.BoundCredential.Name}}</span>
-                  }
-                </div>
-                @if (ActiveWebhookIngress.BoundCredential?.CredentialType) {
-                  <span class="ingress-status-hint">{{ActiveWebhookIngress.BoundCredential?.CredentialType}}</span>
-                } @else if (ActiveWebhookIngress.CredentialStatus === 'Unbound') {
-                  <span class="ingress-status-hint">Set DefaultCredentialID on the provider record to bind a credential.</span>
+        <div>
+          <div class="governance-modal-title">
+            <i class="fa-solid fa-tower-broadcast"></i> Webhooks &amp; Inbound Ingress &mdash; {{ActiveWebhookIngress.Provider.Name}}
+          </div>
+          <div class="governance-modal-subtitle">
+            Configure provider event webhooks, fail-closed inbound routes, and verify bound credential health.
+          </div>
+        </div>
+      }
+    </mj-dialog-titlebar>
+
+    @if (ActiveWebhookIngress) {
+      <div class="governance-modal-body">
+          <div class="ingress-status-grid">
+            <div class="ingress-status-box">
+              <span class="ingress-status-label">Bound Credential</span>
+              <div class="ingress-status-val-row">
+                <span class="cred-pill" [ngClass]="ActiveWebhookIngress.CredentialStatus.toLowerCase()">
+                  {{ActiveWebhookIngress.CredentialStatus}}
+                </span>
+                @if (ActiveWebhookIngress.BoundCredential) {
+                  <span class="ingress-cred-name">{{ActiveWebhookIngress.BoundCredential.Name}}</span>
                 }
               </div>
-
-              <div class="ingress-status-box">
-                <span class="ingress-status-label">24h Deduplication Ledger</span>
-                <div class="ingress-ledger-count">{{ActiveWebhookIngress.EventCount24h | number}}</div>
-                <span class="ingress-status-hint">Events recorded in MJ: Communication Provider Events</span>
-              </div>
+              @if (ActiveWebhookIngress.BoundCredential?.CredentialType) {
+                <span class="ingress-status-hint">{{ActiveWebhookIngress.BoundCredential?.CredentialType}}</span>
+              } @else if (ActiveWebhookIngress.CredentialStatus === 'Unbound') {
+                <span class="ingress-status-hint">Set DefaultCredentialID on the provider record to bind a credential.</span>
+              }
             </div>
 
+            <div class="ingress-status-box">
+              <span class="ingress-status-label">24h Deduplication Ledger</span>
+              <div class="ingress-ledger-count">{{ActiveWebhookIngress.EventCount24h | number}}</div>
+              <span class="ingress-status-hint">Events recorded in MJ: Communication Provider Events</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Webhook Route Template (Delivery &amp; Engagement Events)</label>
+            <div class="route-copy-row">
+              <code class="route-code">{{ActiveWebhookIngress.WebhookRoute}}</code>
+              <button
+                type="button"
+                mjButton
+                variant="outline"
+                size="sm"
+                (click)="CopyRouteToClipboard(ActiveWebhookIngress.WebhookRoute, 'webhook')">
+                <i [class]="CopiedRouteKey === 'webhook' ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>
+                {{CopiedRouteKey === 'webhook' ? 'Copied' : 'Copy'}}
+              </button>
+            </div>
+            <div class="form-hint">
+              Prefix with your server's public MJAPI URL (respecting <code>MJAPI_BASE_PATH</code>) when registering in the provider console.
+            </div>
+          </div>
+
+          @if (ActiveWebhookIngress.InboundRoute) {
             <div class="form-group">
-              <label class="form-label">Webhook Route Template (Delivery &amp; Engagement Events)</label>
+              <label class="form-label">Inbound Route Template (Replies &amp; Incoming Messages)</label>
               <div class="route-copy-row">
-                <code class="route-code">{{ActiveWebhookIngress.WebhookRoute}}</code>
+                <code class="route-code">{{ActiveWebhookIngress.InboundRoute}}</code>
                 <button
                   type="button"
                   mjButton
                   variant="outline"
                   size="sm"
-                  (click)="CopyRouteToClipboard(ActiveWebhookIngress.WebhookRoute, 'webhook')">
-                  <i [class]="CopiedRouteKey === 'webhook' ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>
-                  {{CopiedRouteKey === 'webhook' ? 'Copied' : 'Copy'}}
+                  (click)="CopyRouteToClipboard(ActiveWebhookIngress.InboundRoute, 'inbound')">
+                  <i [class]="CopiedRouteKey === 'inbound' ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>
+                  {{CopiedRouteKey === 'inbound' ? 'Copied' : 'Copy'}}
                 </button>
               </div>
               <div class="form-hint">
-                Prefix with your server's public MJAPI URL (respecting <code>MJAPI_BASE_PATH</code>) when registering in the provider console.
+                Fail-closed ingress route authenticated via provider webhook signatures or client state verification.
               </div>
             </div>
+          }
 
-            @if (ActiveWebhookIngress.InboundRoute) {
-              <div class="form-group">
-                <label class="form-label">Inbound Route Template (Replies &amp; Incoming Messages)</label>
-                <div class="route-copy-row">
-                  <code class="route-code">{{ActiveWebhookIngress.InboundRoute}}</code>
-                  <button
-                    type="button"
-                    mjButton
-                    variant="outline"
-                    size="sm"
-                    (click)="CopyRouteToClipboard(ActiveWebhookIngress.InboundRoute, 'inbound')">
-                    <i [class]="CopiedRouteKey === 'inbound' ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>
-                    {{CopiedRouteKey === 'inbound' ? 'Copied' : 'Copy'}}
-                  </button>
-                </div>
-                <div class="form-hint">
-                  Fail-closed ingress route authenticated via provider webhook signatures or client state verification.
-                </div>
-              </div>
-            }
-
-            <div class="ingress-quick-nav">
-              <span class="ingress-quick-nav-label">Related Compliance Configuration</span>
-              <div class="ingress-quick-nav-actions">
-                <button type="button" mjButton variant="outline" size="sm" (click)="RequestComplianceTab('senders')">
-                  <i class="fa-solid fa-paper-plane"></i> Manage Senders
-                </button>
-                <button type="button" mjButton variant="outline" size="sm" (click)="RequestComplianceTab('domains')">
-                  <i class="fa-solid fa-globe"></i> Sending Domains
-                </button>
-              </div>
-            </div>
-        </div>
-      }
-
-      <mj-dialog-actions>
-        <button type="button" mjButton variant="secondary" size="sm" (click)="CloseWebhookIngressPanel()">
-          Close
-        </button>
-      </mj-dialog-actions>
-    </mj-dialog>
-
-    <!-- ENTERPRISE GOVERNANCE EDITOR MODAL -->
-    <mj-dialog
-      [Visible]="ActiveGovernanceProvider != null"
-      Width="660px"
-      [AriaLabel]="ActiveGovernanceProvider ? ('Enterprise Mailbox Governance — ' + ActiveGovernanceProvider.Name) : 'Enterprise Mailbox Governance'"
-      (Close)="CloseGovernanceModal()">
-      <mj-dialog-titlebar>
-        @if (ActiveGovernanceProvider) {
-          <div>
-            <div class="governance-modal-title">
-              <i class="fa-solid fa-shield-halved"></i> Enterprise Mailbox Governance &mdash; {{ActiveGovernanceProvider.Name}}
-            </div>
-            <div class="governance-modal-subtitle">
-              Configure which mailboxes and calendar scopes AI agents (including Chief of Staff) can access through this provider.
+          <div class="ingress-quick-nav">
+            <span class="ingress-quick-nav-label">Related Compliance Configuration</span>
+            <div class="ingress-quick-nav-actions">
+              <button type="button" mjButton variant="outline" size="sm" (click)="RequestComplianceTab('senders')">
+                <i class="fa-solid fa-paper-plane"></i> Manage Senders
+              </button>
+              <button type="button" mjButton variant="outline" size="sm" (click)="RequestComplianceTab('domains')">
+                <i class="fa-solid fa-globe"></i> Sending Domains
+              </button>
             </div>
           </div>
-        }
-      </mj-dialog-titlebar>
+      </div>
+    }
 
+    <mj-dialog-actions>
+      <button type="button" mjButton variant="secondary" size="sm" (click)="CloseWebhookIngressPanel()">
+        Close
+      </button>
+    </mj-dialog-actions>
+  </mj-dialog>
+
+  <!-- ENTERPRISE GOVERNANCE EDITOR MODAL -->
+  <mj-dialog
+    [Visible]="ActiveGovernanceProvider != null"
+    Width="660px"
+    [AriaLabel]="ActiveGovernanceProvider ? ('Enterprise Mailbox Governance — ' + ActiveGovernanceProvider.Name) : 'Enterprise Mailbox Governance'"
+    (Close)="CloseGovernanceModal()">
+    <mj-dialog-titlebar>
       @if (ActiveGovernanceProvider) {
-        <div class="governance-modal-body">
-            <div class="form-group">
-              <label class="form-label">Enterprise Mailbox Scope Mode (<code>EnterpriseScopeMode</code>)</label>
-              <div class="scope-options-list">
-                @for (opt of ScopeOptions; track opt.Value) {
-                  <label class="scope-option-card" [class.selected]="DraftEnterpriseScopeMode === opt.Value">
-                    <input
-                      type="radio"
-                      name="enterpriseScopeMode"
-                      [value]="opt.Value"
-                      [checked]="DraftEnterpriseScopeMode === opt.Value"
-                      (change)="OnScopeModeChange(opt.Value)" />
-                    <div class="scope-option-content">
-                      <div class="scope-option-title">{{opt.Label}} (<code>{{opt.Value}}</code>)</div>
-                      <div class="scope-option-desc">{{opt.Summary}}</div>
-                    </div>
-                  </label>
-                }
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">Allowed Email Domains (<code>AllowedEmailDomains</code>)</label>
-              <input
-                type="text"
-                class="mj-input"
-                placeholder="e.g. bluecypress.io, memberjunction.org (leave blank for any domain)"
-                [(ngModel)]="DraftAllowedEmailDomains" />
-              <div class="form-hint">
-                Comma-separated list of corporate email domains permitted for user-scoped inbox &amp; calendar access. Users signed in with an email outside these domains will be blocked by the server-side security gate.
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">Calendar &amp; Scheduling Capabilities</label>
-              <div class="checkbox-row">
-                <label class="checkbox-item">
-                  <input type="checkbox" [(ngModel)]="DraftSupportsCalendar" />
-                  <span><strong>Supports Calendar Events</strong> (<code>SupportsCalendar</code> &mdash; read/create/update/respond/cancel events)</span>
-                </label>
-                <label class="checkbox-item">
-                  <input type="checkbox" [(ngModel)]="DraftSupportsFreeBusy" />
-                  <span><strong>Supports Free/Busy &amp; Meeting Time Finder</strong> (<code>SupportsFreeBusy</code> &mdash; schedule availability &amp; slot calculation)</span>
-                </label>
-              </div>
-            </div>
-
-            @if (GovernanceSaveError) {
-              <mj-alert Variant="error" Size="sm" [Message]="GovernanceSaveError"></mj-alert>
-            }
-            @if (GovernanceSaveMessage) {
-              <mj-alert Variant="success" Size="sm" [Message]="GovernanceSaveMessage"></mj-alert>
-            }
+        <div>
+          <div class="governance-modal-title">
+            <i class="fa-solid fa-shield-halved"></i> Enterprise Mailbox Governance &mdash; {{ActiveGovernanceProvider.Name}}
+          </div>
+          <div class="governance-modal-subtitle">
+            Configure which mailboxes and calendar scopes AI agents (including Chief of Staff) can access through this provider.
+          </div>
         </div>
       }
+    </mj-dialog-titlebar>
 
-      <mj-dialog-actions>
-        <button type="button" mjButton variant="primary" size="sm" (click)="SaveGovernanceConfig()" [disabled]="IsSavingGovernance">
-          <i class="fa-solid fa-floppy-disk"></i> {{IsSavingGovernance ? 'Saving...' : 'Save Governance Settings'}}
-        </button>
-        <button type="button" mjButton variant="secondary" size="sm" (click)="CloseGovernanceModal()" [disabled]="IsSavingGovernance">
-          Cancel
-        </button>
-      </mj-dialog-actions>
-    </mj-dialog>
-  }
+    @if (ActiveGovernanceProvider) {
+      <div class="governance-modal-body">
+          <div class="form-group">
+            <label class="form-label">Enterprise Mailbox Scope Mode (<code>EnterpriseScopeMode</code>)</label>
+            <div class="scope-options-list">
+              @for (opt of ScopeOptions; track opt.Value) {
+                <label class="scope-option-card" [class.selected]="DraftEnterpriseScopeMode === opt.Value">
+                  <input
+                    type="radio"
+                    name="enterpriseScopeMode"
+                    [value]="opt.Value"
+                    [checked]="DraftEnterpriseScopeMode === opt.Value"
+                    (change)="OnScopeModeChange(opt.Value)" />
+                  <div class="scope-option-content">
+                    <div class="scope-option-title">{{opt.Label}} (<code>{{opt.Value}}</code>)</div>
+                    <div class="scope-option-desc">{{opt.Summary}}</div>
+                  </div>
+                </label>
+              }
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Allowed Email Domains (<code>AllowedEmailDomains</code>)</label>
+            <input
+              type="text"
+              class="mj-input"
+              placeholder="e.g. bluecypress.io, memberjunction.org (leave blank for any domain)"
+              [(ngModel)]="DraftAllowedEmailDomains" />
+            <div class="form-hint">
+              Comma-separated list of corporate email domains permitted for user-scoped inbox &amp; calendar access. Users signed in with an email outside these domains will be blocked by the server-side security gate.
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Calendar &amp; Scheduling Capabilities</label>
+            <div class="checkbox-row">
+              <label class="checkbox-item">
+                <input type="checkbox" [(ngModel)]="DraftSupportsCalendar" />
+                <span><strong>Supports Calendar Events</strong> (<code>SupportsCalendar</code> &mdash; read/create/update/respond/cancel events)</span>
+              </label>
+              <label class="checkbox-item">
+                <input type="checkbox" [(ngModel)]="DraftSupportsFreeBusy" />
+                <span><strong>Supports Free/Busy &amp; Meeting Time Finder</strong> (<code>SupportsFreeBusy</code> &mdash; schedule availability &amp; slot calculation)</span>
+              </label>
+            </div>
+          </div>
+
+          @if (GovernanceSaveError) {
+            <mj-alert Variant="error" Size="sm" [Message]="GovernanceSaveError"></mj-alert>
+          }
+          @if (GovernanceSaveMessage) {
+            <mj-alert Variant="success" Size="sm" [Message]="GovernanceSaveMessage"></mj-alert>
+          }
+      </div>
+    }
+
+    <mj-dialog-actions>
+      <button type="button" mjButton variant="primary" size="sm" (click)="SaveGovernanceConfig()" [disabled]="IsSavingGovernance">
+        <i class="fa-solid fa-floppy-disk"></i> {{IsSavingGovernance ? 'Saving...' : 'Save Governance Settings'}}
+      </button>
+      <button type="button" mjButton variant="secondary" size="sm" (click)="CloseGovernanceModal()" [disabled]="IsSavingGovernance">
+        Cancel
+      </button>
+    </mj-dialog-actions>
+  </mj-dialog>
 
   <mj-comms-send-test-modal
     [Provider]="ProviderToUse"

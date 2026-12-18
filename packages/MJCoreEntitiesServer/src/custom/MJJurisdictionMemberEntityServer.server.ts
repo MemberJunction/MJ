@@ -118,7 +118,8 @@ export class MJJurisdictionMemberEntityServer extends MJJurisdictionMemberEntity
         if (!this.IsSaved) {
             return true;
         }
-        return EDGE_FIELD_NAMES.some((name) => this.GetFieldByName(name)?.Dirty ?? false);
+        // A field that cannot be looked up counts as changed: the check fails closed.
+        return EDGE_FIELD_NAMES.some((name) => this.GetFieldByName(name)?.Dirty ?? true);
     }
 
     /**
@@ -138,6 +139,8 @@ export class MJJurisdictionMemberEntityServer extends MJJurisdictionMemberEntity
                 Fields: ['ID', 'GroupJurisdictionID', 'MemberJurisdictionID'],
                 ResultType: 'simple',
                 BypassCache: true,
+                // Every edge is needed: a capped read could miss the edge that closes a cycle.
+                IgnoreMaxRows: true,
             },
             contextUser,
         );

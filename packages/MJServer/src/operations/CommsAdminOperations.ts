@@ -420,16 +420,19 @@ export async function VerifyDnsRecordsLive(
   return results;
 }
 
-/** The record purposes a sending domain must have validated before live DNS alone can verify it. */
-const REQUIRED_LIVE_DNS_PURPOSES: ReadonlyArray<DomainDNSRecord['Purpose']> = ['SPF', 'DKIM'];
-
 /**
  * Why live-DNS results do not prove a sending domain, or `undefined` when they do. A domain is
- * verified only when every record validates AND at least one SPF and one DKIM record are among
- * them: a list holding only a DMARC or return-path record authenticates nothing.
+ * verified only when every record validates AND the list proves both halves of authentication:
+ * DKIM, and SPF either as its own record or through a return-path record (CNAME delegation, which
+ * is what providers issue under automatic security). A list holding only a DMARC record
+ * authenticates nothing.
  */
 export function DescribeLiveDnsVerificationGap(checked: DomainDNSRecord[]): string | undefined {
-  const missing = REQUIRED_LIVE_DNS_PURPOSES.filter((purpose) => !checked.some((r) => r.Purpose === purpose && r.Validated));
+  const hasValidated = (...purposes: Array<DomainDNSRecord['Purpose']>): boolean =>
+    checked.some((r) => r.Validated && purposes.includes(r.Purpose));
+  const missing: string[] = [];
+  if (!hasValidated('SPF', 'ReturnPath')) missing.push('SPF or return-path');
+  if (!hasValidated('DKIM')) missing.push('DKIM');
   if (missing.length > 0) {
     return `Domain cannot be verified without a validated ${missing.join(' and ')} record. Add the missing record(s) and publish them in DNS.`;
   }
@@ -592,8 +595,17 @@ async function clearDownstreamSuppression(
   if (!suppressionType) {
     return undefined;
   }
-  const credentials = await resolveCredentialById(senderCredentialId, user, 'CommsAdmin', mdProvider);
   const warnings: string[] = [];
+  // The revocation is already committed: a missing or expired credential must not fail the
+  // operation or skip the endpoint restore that follows, so it becomes a warning.
+  let credentials: ProviderCredentialsBase | undefined;
+  try {
+    credentials = await resolveCredentialById(senderCredentialId, user, 'CommsAdmin', mdProvider);
+  } catch (ex) {
+    const msg = ex instanceof Error ? ex.message : String(ex);
+    LogError(`[CommsAdminOperations] Could not resolve the sender credential to clear a downstream suppression: ${msg}`);
+    return `Downstream suppression not cleared: ${msg}`;
+  }
 
   for (const pe of providerEntities) {
     try {
@@ -1465,17 +1477,11 @@ function describeCredentialMismatch(
   if (!requested) {
     return `Credential '${requestedId}' was not found`;
   }
-  const boundTypeIds = new UUIDSet();
-  for (const id of boundIds) {
-    const bound = CredentialEngine.Instance.GetCredentialById(id);
-    if (bound) boundTypeIds.Add(bound.CredentialTypeID);
-  }
-  if (boundTypeIds.Has(requested.CredentialTypeID)) {
-    return undefined;
-  }
-  return boundTypeIds.Size === 0
-    ? `Credential '${requested.Name}' cannot be used: provider '${providerEntity.Name}' and the selected sender have no bound credential to check it against. Set the provider's DefaultCredentialID first.`
-    : `Credential '${requested.Name}' is not bound to provider '${providerEntity.Name}' or the selected sender and is not of their credential type.`;
+  // No credential-type fallback: unrelated vendors share the generic "API Key" type, so a type
+  // match would let another system's secret be sent to this provider.
+  return boundIds.length === 0
+    ? `Credential '${requested.Name}' cannot be used: provider '${providerEntity.Name}' and the selected sender have no bound credential. Set the provider's DefaultCredentialID first.`
+    : `Credential '${requested.Name}' is not bound to provider '${providerEntity.Name}' or the selected sender.`;
 }
 
 /** Everything a test send needs once its input has been validated and resolved. */
@@ -1546,6 +1552,13 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
 
     const sender = await this.loadSender(input.SenderID, provider, user);
     const providerEntity = this.resolveProvider(input.ProviderID?.trim() || sender?.CommunicationProviderID || '');
+    // A sender tied to one provider must not have its address or credential used with another.
+    if (sender?.CommunicationProviderID && !UUIDsEqual(sender.CommunicationProviderID, providerEntity.ID)) {
+      throw new SendTestRefusedError(
+        `Sender '${sender.Name}' belongs to a different communication provider than '${providerEntity.Name}'`,
+        { ProviderName: providerEntity.Name },
+      );
+    }
     const messageType = resolveProviderMessageType(providerEntity.MessageTypes, input.ProviderMessageTypeID);
     if (!messageType) {
       throw new SendTestRefusedError(`No active message type found for provider '${providerEntity.Name}'`, {
@@ -1826,6 +1839,11 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
     let resolver: JurisdictionResolver;
     try {
       await CommunicationEngine.Instance.Config(false, user, provider);
+      // Config() logs a load failure rather than throwing; an unloaded cache would read as
+      // "jurisdiction not found".
+      if (!CommunicationEngineBase.Instance.Loaded) {
+        return { Success: false, ErrorMessage: 'Failed loading jurisdiction metadata' };
+      }
       source = CommunicationEngineBase.Instance;
       resolver = new JurisdictionResolver(source);
     } catch (ex) {
@@ -1861,8 +1879,11 @@ type PrincipalPreferenceTransitionSpec = {
   AllowedFrom: ReadonlyArray<PrincipalPreferenceState>;
   NextState: PrincipalPreferenceState;
   AuditAction: MJCommunicationConsentAuditLogEntity['Action'];
-  /** What the transition does to `ConfirmedAt`: stamp it, clear it, or leave it as it is. */
-  ConfirmedAt: 'Set' | 'Clear' | 'Keep';
+  /**
+   * What the transition does to `ConfirmedAt`: stamp it, clear it, or stamp it only on a
+   * double-opt-in row (where `Opted In` must always carry a confirmation time).
+   */
+  ConfirmedAt: 'Set' | 'Clear' | 'SetWhenDouble';
 };
 
 /**
@@ -1878,7 +1899,7 @@ function resolvePrincipalPreferenceTransition(
     case 'Revoke':
       return { AllowedFrom: ['Opted In', 'Pending'], NextState: 'Opted Out', AuditAction: 'Revoked', ConfirmedAt: 'Clear' };
     case 'OptIn':
-      return { AllowedFrom: ['Opted Out'], NextState: 'Opted In', AuditAction: 'Updated', ConfirmedAt: 'Keep' };
+      return { AllowedFrom: ['Opted Out'], NextState: 'Opted In', AuditAction: 'Updated', ConfirmedAt: 'SetWhenDouble' };
     default:
       return null;
   }
@@ -1921,7 +1942,11 @@ function applyPrincipalPreferenceTransition(
   pref.State = spec.NextState;
   pref.ConsentSource = 'Admin';
   pref.ChangedByUserID = user.ID;
-  if (spec.ConfirmedAt === 'Set') {
+  // Every admin transition retires an outstanding confirmation link: it must not be able to flip
+  // the state back after the admin has decided.
+  pref.ConfirmationToken = null;
+  if (spec.ConfirmedAt === 'Set' || (spec.ConfirmedAt === 'SetWhenDouble' && pref.OptInMethod === 'Double')) {
+    // An admin opt-in on a double-opt-in row is the admin's attestation, the same as Confirm.
     pref.ConfirmedAt = now;
   } else if (spec.ConfirmedAt === 'Clear') {
     // A revoked consent is no longer confirmed; the audit row keeps the previous timestamp.
@@ -1981,26 +2006,26 @@ export class CommsTransitionPrincipalPreferenceServerOperation extends Communica
     }
     const { PreferenceID: prefId, Spec: spec } = request;
 
-    const pref = await provider.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
-      'MJ: Communication Principal Preferences',
-      user,
-    );
-    if (!(await pref.Load(prefId))) {
-      return { Success: false, ErrorMessage: `Principal preference '${prefId}' not found` };
-    }
-    // The client only offers the buttons valid for the state it last saw; the server decides.
-    if (!spec.AllowedFrom.includes(pref.State)) {
-      return {
-        Success: false,
-        ErrorMessage: `Cannot ${String(input.Action)} a principal preference in state '${pref.State}'. Allowed from: ${spec.AllowedFrom.join(', ')}.`,
-      };
-    }
-
     try {
-      // State mutation and append-only consent audit log commit together, or both roll back.
-      const auditId = await RunInEntityTransaction(asTransactionalProvider(provider), () =>
-        savePrincipalPreferenceTransition(provider, user, pref, spec),
-      );
+      // The row is read and checked inside the transaction that writes it, so the state the
+      // check saw is the state being changed. The state mutation and the append-only consent
+      // audit log commit together, or both roll back.
+      const { pref, auditId } = await RunInEntityTransaction(asTransactionalProvider(provider), async () => {
+        const loaded = await provider.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
+          'MJ: Communication Principal Preferences',
+          user,
+        );
+        if (!(await loaded.Load(prefId))) {
+          throw new AdminWriteFailedError(`Principal preference '${prefId}' not found`);
+        }
+        // The client only offers the buttons valid for the state it last saw; the server decides.
+        if (!spec.AllowedFrom.includes(loaded.State)) {
+          throw new AdminWriteFailedError(
+            `Cannot ${String(input.Action)} a principal preference in state '${loaded.State}'. Allowed from: ${spec.AllowedFrom.join(', ')}.`,
+          );
+        }
+        return { pref: loaded, auditId: await savePrincipalPreferenceTransition(provider, user, loaded, spec) };
+      });
       return {
         Success: true,
         PrincipalPreferenceID: pref.ID,

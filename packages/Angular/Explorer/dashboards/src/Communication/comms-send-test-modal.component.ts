@@ -51,7 +51,7 @@ type SenderRow = Pick<
   'ID' | 'Name' | 'FromEmail' | 'CommunicationProviderID' | 'CredentialID' | 'IsDefault'
 >;
 
-type CredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive' | 'CredentialTypeID'>;
+type CredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive'>;
 
 @Component({
   selector: 'mj-comms-send-test-modal',
@@ -145,18 +145,13 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
 
   /**
    * The credentials the server accepts for the selected provider and sender, by the same rule as
-   * `Communications.SendTestMessage`: the sender's own credential, the provider's default
-   * credential, or any credential of the same credential type as one of those. Providers carry
-   * no credential type of their own, so when neither has a credential bound the list is empty
-   * and the server would refuse any named credential.
+   * `Communications.SendTestMessage`: only the sender's own credential and the provider's default
+   * credential. A matching credential type is not enough (unrelated vendors share the generic
+   * "API Key" type), so when neither has a credential bound the list is empty.
    */
   public get RelevantCredentials(): CredentialRow[] {
     const boundIds = this.boundCredentialIds();
-    if (boundIds.Size === 0) return [];
-    const typeIds = new UUIDSet(
-      this.Credentials.filter((c) => boundIds.Has(c.ID)).map((c) => c.CredentialTypeID),
-    );
-    return this.Credentials.filter((c) => boundIds.Has(c.ID) || typeIds.Has(c.CredentialTypeID));
+    return this.Credentials.filter((c) => boundIds.Has(c.ID));
   }
 
   /** True when a credential can be chosen: the provider or the sender has one bound. */
@@ -306,7 +301,7 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
       },
       {
         EntityName: 'MJ: Credentials',
-        Fields: ['ID', 'Name', 'IsActive', 'CredentialTypeID'],
+        Fields: ['ID', 'Name', 'IsActive'],
         OrderBy: 'Name ASC',
         ResultType: 'simple',
       },
@@ -335,6 +330,19 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
   }
 
   private applyInitialValues(): void {
+    // The modal instance outlives each opening: start from a clean routing selection so the
+    // sender, provider or credential picked for a previous provider cannot ride along.
+    this.SelectedSenderId = '';
+    this.SelectedProviderId = '';
+    this.SelectedMessageTypeId = '';
+    this.SelectedCredentialId = '';
+    this.FromAddress = '';
+    this.applyInitialRouting();
+    this.dropIrrelevantCredential();
+    this.applyInitialContent();
+  }
+
+  private applyInitialRouting(): void {
     const userEmail = this.ProviderToUse?.CurrentUser?.Email?.trim() ?? '';
     if (!this.ToAddress.trim() && userEmail) {
       this.ToAddress = userEmail;
@@ -370,7 +378,9 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
     if (!this.FromAddress.trim() && userEmail) {
       this.FromAddress = userEmail;
     }
+  }
 
+  private applyInitialContent(): void {
     if (this.InitialTemplateId) {
       this.ContentMode = 'template';
       this.SelectedTemplateId = this.InitialTemplateId;

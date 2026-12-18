@@ -56,7 +56,8 @@ function makePrincipalPref(overrides: Partial<PrincipalPreferenceRow>): Principa
 function runPreferenceQuery(table: PrincipalPreferenceRow[], params: RunViewParams) {
   const filter = params.ExtraFilter ?? '';
   const state = /State = '([^']+)'/.exec(filter)?.[1];
-  const search = /LOWER\(RecordID\) LIKE '%(.*?)%' ESCAPE/.exec(filter)?.[1]?.toLowerCase();
+  const pattern = /LOWER\(RecordID\) LIKE @pattern ESCAPE '!'/.test(filter) ? params.Parameters?.['pattern'] : undefined;
+  const search = typeof pattern === 'string' ? pattern.slice(1, -1) : undefined;
   const matching = table.filter(
     (row) => (!state || row.State === state) && (!search || row.RecordID.toLowerCase().includes(search)),
   );
@@ -156,7 +157,8 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     comp.SearchText = 'maya';
     await comp.ApplyFilters();
     fixture.detectChanges();
-    expect(runViewsSpy.mock.calls.at(-1)?.[0][0].ExtraFilter).toContain("LOWER(RecordID) LIKE '%maya%'");
+    expect(runViewsSpy.mock.calls.at(-1)?.[0][0].ExtraFilter).toContain("LOWER(RecordID) LIKE @pattern ESCAPE '!'");
+    expect(runViewsSpy.mock.calls.at(-1)?.[0][0].Parameters).toEqual({ pattern: '%maya%' });
     expect(QueryAll(fixture, 'tbody tr')).toHaveLength(1);
     expect(fixture.nativeElement.textContent).toContain('maya-lin');
     expect(fixture.nativeElement.textContent).toContain('Pending Confirmation: 0');

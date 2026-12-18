@@ -1099,14 +1099,7 @@ export class CommunicationSendService {
             ? (target.DeferUntil.getTime() > scheduledAt.getTime() ? target.DeferUntil : scheduledAt)
             : (target.DeferUntil ?? (scheduledInFuture ? scheduledAt : undefined));
         target.DeferUntil = deferUntil;
-        const deferredPayload: MessagePayload = {
-          ...params.Payload,
-          ...rawRecipient?.PayloadOverride,
-          Headers: {
-            ...(params.Payload?.Headers ?? {}),
-            ...(rawRecipient?.PayloadOverride?.Headers ?? {}),
-          },
-        };
+        const deferredPayload = mergeMessagePayload(params.Payload, rawRecipient?.PayloadOverride);
         deferredSaves.push({
           target,
           deferUntil,
@@ -1256,18 +1249,7 @@ export class CommunicationSendService {
     }
     const log = claim.Log;
 
-    const mergedPayload: MessagePayload = {
-      ...params.Payload,
-      ...override,
-      Headers: {
-        ...(params.Payload?.Headers ?? {}),
-        ...(override?.Headers ?? {}),
-      },
-    };
-    // Merge rather than replace, so a per-recipient override adds to the caller's template data.
-    if (params.Payload?.TemplateData || override?.TemplateData) {
-      mergedPayload.TemplateData = { ...params.Payload?.TemplateData, ...override?.TemplateData };
-    }
+    const mergedPayload = mergeMessagePayload(params.Payload, override);
 
     const trackingToken = log.TrackingToken ?? randomUUID();
     const unsubscribeToken = log.UnsubscribeToken ?? randomUUID();
@@ -4069,6 +4051,22 @@ function isSqlCapableProvider(provider: unknown): provider is SqlCapableProvider
 }
 
 /** Reads a deferred log's stored message. Undefined when it is missing or not valid JSON. */
+/**
+ * Lays a per-recipient override over the send's payload. `Headers` and `TemplateData` are merged
+ * key by key so an override adds to the caller's values; every other field is replaced.
+ */
+function mergeMessagePayload(base: MessagePayload | undefined, override: Partial<MessagePayload> | undefined): MessagePayload {
+  const merged: MessagePayload = {
+    ...base,
+    ...override,
+    Headers: { ...(base?.Headers ?? {}), ...(override?.Headers ?? {}) },
+  };
+  if (base?.TemplateData || override?.TemplateData) {
+    merged.TemplateData = { ...base?.TemplateData, ...override?.TemplateData };
+  }
+  return merged;
+}
+
 function parseDeferredPayload(raw: string | null | undefined): MessagePayload | undefined {
   if (!raw) return undefined;
   try {

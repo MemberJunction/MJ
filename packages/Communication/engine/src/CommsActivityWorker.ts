@@ -8,6 +8,8 @@ import {
   SuppressionReason,
 } from '@memberjunction/communication-types';
 import {
+  type BaseEntity,
+  type CompositeKey,
   IMetadataProvider,
   LogError,
   LogStatus,
@@ -1539,75 +1541,102 @@ export class CommsActivityWorker {
     address: string | undefined,
     contextUser: UserInfo,
   ): Promise<number> {
-    const rv = this.getRunView();
-    const res = await rv.RunView<MJCommunicationLogEntity>(
-      {
-        EntityName: 'MJ: Communication Logs',
-        ExtraFilter: BuildErasableLogFilter(endpointID, address),
-        ResultType: 'entity_object',
-        // Erasure must see the rows as they are now, not a cached result from before a send.
-        BypassCache: true,
-      },
+    return this.scrubInPages<MJCommunicationLogEntity>(
+      'MJ: Communication Logs',
+      BuildErasableLogFilter(endpointID, address),
+      'communication logs',
       contextUser,
+      async (log) => {
+        if (!clearLogPersonalData(log, endpointID, address)) {
+          return false;
+        }
+        if (!(await log.Save())) {
+          throw new Error(`Erasure could not scrub communication log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+        return true;
+      },
     );
-    if (!res.Success) {
-      throw new Error(`Erasure could not read the endpoint's communication logs: ${res.ErrorMessage ?? 'RunView failed'}`);
-    }
-
-    let scrubbedCount = 0;
-    for (const log of res.Results) {
-      if (!clearLogPersonalData(log, endpointID, address)) {
-        continue;
-      }
-      if (!(await log.Save())) {
-        throw new Error(`Erasure could not scrub communication log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-      }
-      scrubbedCount++;
-    }
-    return scrubbedCount;
   }
 
   private async scrubActivitiesForEndpoint(
     endpointID: string,
     contextUser: UserInfo,
   ): Promise<number> {
-    const rv = this.getRunView();
-    const res = await rv.RunView<MJCommunicationActivityEntity>(
-      {
-        EntityName: 'MJ: Communication Activities',
-        // Only activities still holding a scrubbable column, so a repeat pass reads nothing.
-        ExtraFilter: BuildErasableActivityFilter(endpointID),
-        ResultType: 'entity_object',
-        BypassCache: true,
-      },
+    // Only activities still holding a scrubbable column are read, so a repeat pass reads nothing.
+    return this.scrubInPages<MJCommunicationActivityEntity>(
+      'MJ: Communication Activities',
+      BuildErasableActivityFilter(endpointID),
+      'communication activities',
       contextUser,
-    );
-    if (!res.Success) {
-      throw new Error(`Erasure could not read the endpoint's communication activities: ${res.ErrorMessage ?? 'RunView failed'}`);
-    }
-
-    let scrubbedCount = 0;
-    for (const activity of res.Results) {
-      if (
-        activity.IPAddress !== null ||
-        activity.UserAgent !== null ||
-        activity.RawPayload !== null ||
-        activity.CorrelationData !== null
-      ) {
+      async (activity) => {
+        const hasData =
+          activity.IPAddress !== null ||
+          activity.UserAgent !== null ||
+          activity.RawPayload !== null ||
+          activity.CorrelationData !== null;
+        if (!hasData) {
+          return false;
+        }
         activity.IPAddress = null;
         activity.UserAgent = null;
         activity.RawPayload = null;
         activity.CorrelationData = null;
-        if (await activity.Save()) {
-          scrubbedCount++;
-        } else {
+        if (!(await activity.Save())) {
           throw new Error(`Erasure could not scrub communication activity ${activity.ID}: ${activity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
+        return true;
+      },
+    );
+  }
+
+  /**
+   * Walks every row matching `filter` in primary-key order, {@link ERASURE_PAGE_SIZE} at a time,
+   * and scrubs each one. Paging is by key, not offset: scrubbed rows drop out of the filter, and
+   * an offset would then skip rows. Without paging the entity's `UserViewMaxRows` would silently
+   * cap the read and leave personal data behind on an endpoint reported as erased.
+   * @returns how many rows `scrub` reported as changed.
+   */
+  private async scrubInPages<T extends BaseEntity>(
+    entityName: string,
+    filter: string,
+    what: string,
+    contextUser: UserInfo,
+    scrub: (row: T) => Promise<boolean>,
+  ): Promise<number> {
+    const rv = this.getRunView();
+    let scrubbedCount = 0;
+    let afterKey: CompositeKey | undefined;
+    for (;;) {
+      const res = await rv.RunView<T>(
+        {
+          EntityName: entityName,
+          ExtraFilter: filter,
+          ResultType: 'entity_object',
+          MaxRows: ERASURE_PAGE_SIZE,
+          ...(afterKey ? { AfterKey: afterKey } : {}),
+          // Erasure must see the rows as they are now, not a cached result from before a send.
+          BypassCache: true,
+        },
+        contextUser,
+      );
+      if (!res.Success) {
+        throw new Error(`Erasure could not read the endpoint's ${what}: ${res.ErrorMessage ?? 'RunView failed'}`);
       }
+      for (const row of res.Results) {
+        if (await scrub(row)) {
+          scrubbedCount++;
+        }
+      }
+      if (res.Results.length < ERASURE_PAGE_SIZE) {
+        return scrubbedCount;
+      }
+      afterKey = res.Results[res.Results.length - 1].PrimaryKey;
     }
-    return scrubbedCount;
   }
 }
+
+/** Rows read per page while scrubbing: large enough to keep round trips few, small enough to bound memory for an endpoint with a long history. */
+const ERASURE_PAGE_SIZE = 500;
 
 /**
  * `MJ: Communication Logs` columns erasure always nulls on a log it owns. `SenderAddress` is nulled

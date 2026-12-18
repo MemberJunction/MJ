@@ -97,8 +97,14 @@ export async function ResolveAudienceChannelID(args: ResolveAudienceChannelParam
  * compliance pipeline (it is rendered per recipient at dispatch), and it must exist, be active and
  * have Text or HTML content.
  */
+/** The template a send names, whether through `TemplateID` or inside its `Payload`. */
+function audienceTemplateID(args: SendAudienceParams): string | undefined {
+  return args.TemplateID?.trim() || args.Payload?.TemplateID?.trim() || undefined;
+}
+
 async function assertAudienceTemplate(args: SendAudienceParams): Promise<void> {
-  if (!args.TemplateID) {
+  const templateID = audienceTemplateID(args);
+  if (!templateID) {
     return;
   }
   if (!args.Envelope) {
@@ -108,7 +114,7 @@ async function assertAudienceTemplate(args: SendAudienceParams): Promise<void> {
     );
   }
   try {
-    await ResolveMessageTemplate(args.TemplateID, args.ContextUser, args.Provider);
+    await ResolveMessageTemplate(templateID, args.ContextUser, args.Provider);
   } catch (err) {
     throw new SendToAudienceInputError('TemplateID', err instanceof Error ? err.message : String(err));
   }
@@ -335,7 +341,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   const rv = args.Provider ? RunView.FromMetadataProvider(args.Provider) : new RunView();
   // A template can reference any field of the record, so a templated send loads the whole row.
   // It is read as ContextUser, so field-level security already limits it to what that user may see.
-  const rendersTemplate = Boolean(args.TemplateID) && !args.PreviewOnly;
+  const rendersTemplate = Boolean(audienceTemplateID(args)) && !args.PreviewOnly;
   const loadResult = await rv.RunView<CommunicationRecordData>(
     {
       EntityName: resolved.EntityName,
@@ -436,7 +442,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
     const sendResult = await CommunicationEngine.Instance.Send(
       {
         Envelope: args.Envelope,
-        Payload: args.TemplateID ? { ...args.Payload, TemplateID: args.TemplateID } : args.Payload,
+        Payload: audienceTemplateID(args) ? { ...args.Payload, TemplateID: audienceTemplateID(args) } : args.Payload,
         Recipients: resolvedTargets,
       },
       args.ContextUser,

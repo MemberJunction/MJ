@@ -2,11 +2,12 @@ import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef } from '@angular
 import { ResourceData, MJCommunicationLogEntity, MJCommunicationActivityEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
-import { CompositeKey, type IMetadataProvider, RunView } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, RunView, type RunViewParameters } from '@memberjunction/core';
 import { FilterFieldConfig, type ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
-import { EscapeLikeSearchTerm, GetCommunicationStatusClass } from './communication-ui.helpers';
+import { GetCommunicationStatusClass } from './communication-ui.helpers';
+import { BuildLikeContainsPattern, LikeContainsPredicate, SEARCH_PATTERN_PARAM, SearchNeedle } from '../WebStudio/visitors-filter-sql';
 
 /** Columns projected for the paged log list (table + thread views). */
 const LOG_LIST_FIELDS = [
@@ -436,7 +437,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         if (!append) {
             // A fresh load supersedes any in-flight "load more" page, whose response is now dropped.
             this.IsLoadingMore = false;
-            this.loadedServerFilter = serverFilter;
+            this.loadedServerFilter = this.buildServerFilterKey();
         }
         this.setLoadingState(append, true);
         try {
@@ -444,6 +445,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
             const result = await rv.RunView<LogListRow>({
                 EntityName: 'MJ: Communication Logs',
                 ExtraFilter: serverFilter,
+                Parameters: this.buildSearchParameters(),
                 OrderBy: 'MessageDate DESC',
                 StartRow: append ? this.Logs.length : 0,
                 MaxRows: CommunicationLogsResourceComponent.PAGE_SIZE,
@@ -842,7 +844,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     private reloadIfServerFilterChanged(): void {
-        if (this.buildServerFilter() !== this.loadedServerFilter) {
+        if (this.buildServerFilterKey() !== this.loadedServerFilter) {
             void this.LoadData(false);
         } else {
             this.refreshDerivedLists();
@@ -899,15 +901,27 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         return clauses.join(' AND ');
     }
 
-    /** Case-insensitive `LIKE` across the searchable text columns; wildcards in the user's text match literally. */
+    /**
+     * Case-insensitive `LIKE @pattern ESCAPE '!'` across the searchable text columns. The user's text
+     * travels as a bound parameter (see {@link buildSearchParameters}), never inside the SQL: the
+     * GraphQL boundary refuses a backslash in a client-supplied literal, so neither a backslash
+     * escape character nor a typed backslash may appear in the filter text.
+     */
     private buildSearchClause(): string | null {
-        const needle = this.searchText.trim().toLowerCase();
-        if (!needle) {
+        if (!SearchNeedle(this.searchText)) {
             return null;
         }
-        const pattern = EscapeSQLString(`%${EscapeLikeSearchTerm(needle)}%`);
-        const matches = LOG_SEARCH_COLUMNS.map((column) => `LOWER(${column}) LIKE '${pattern}' ESCAPE '\\'`);
-        return `(${matches.join(' OR ')})`;
+        return `(${LOG_SEARCH_COLUMNS.map((column) => LikeContainsPredicate(column)).join(' OR ')})`;
+    }
+
+    /** The bound value for {@link buildSearchClause}, or undefined when there is no search. */
+    private buildSearchParameters(): RunViewParameters | undefined {
+        return SearchNeedle(this.searchText) ? { [SEARCH_PATTERN_PARAM]: BuildLikeContainsPattern(this.searchText) } : undefined;
+    }
+
+    /** Identifies the server query for the current filters: the filter text plus its bound search value. */
+    private buildServerFilterKey(): string {
+        return `${this.buildServerFilter()}\u0000${SearchNeedle(this.searchText)}`;
     }
 
     private mergeLoadedLogs(incoming: LogListRow[], append: boolean, reportedTotal: number | undefined): void {

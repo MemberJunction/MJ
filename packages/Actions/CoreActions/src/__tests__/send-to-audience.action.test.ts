@@ -127,6 +127,23 @@ describe('SendToAudienceAction', () => {
     expect(mockState.sendToAudienceCalls).toHaveLength(0);
   });
 
+  it.each(['IsDryRun', 'PreviewOnly', 'TrackOpens'])('returns INVALID_PARAMETER on a mistyped %s instead of using its default', async (flag) => {
+    const params = makeParams({
+      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+      RecipientField: 'Email',
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+      [flag]: 'ture',
+    });
+
+    const res = await action.Run(params);
+
+    expect(res.Success).toBe(false);
+    expect(res.ResultCode).toBe('INVALID_PARAMETER');
+    expect(res.Message).toContain(flag);
+    expect(mockState.sendToAudienceCalls).toHaveLength(0);
+  });
+
   it('returns INVALID_PARAMETER on malformed ExcludeSources', async () => {
     const params = makeParams({
       Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),

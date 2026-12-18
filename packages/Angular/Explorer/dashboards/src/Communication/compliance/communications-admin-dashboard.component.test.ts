@@ -216,7 +216,9 @@ describe('Communications Admin Dashboard Components', () => {
     expect(routeOp).toHaveBeenNthCalledWith(1, 'Communications.RevokeSuppression', {
       SuppressionID: 'supp-1',
     }, expect.anything());
-    expect(tab.ErrorMessage).toContain('SendGrid returned 404');
+    // The warning has its own banner and is set after the reload, so the reload cannot clear it.
+    expect(tab.WarningMessage).toContain('SendGrid returned 404');
+    expect(tab.ErrorMessage).toBe('');
 
     const endpoint = { ID: 'ep-1' } as Partial<MJCommunicationEndpointEntity> as MJCommunicationEndpointEntity;
     await tab.AddAdminBlock(endpoint);
@@ -386,33 +388,35 @@ describe('Communications Admin Dashboard Components', () => {
     const none = { SearchText: '', State: '' as const, PreferenceID: '' };
 
     it('returns an empty filter when nothing is set', () => {
-      expect(BuildPrincipalPreferenceFilter(none)).toBe('');
-      expect(BuildPrincipalPreferenceFilter({ ...none, SearchText: '   ' })).toBe('');
+      expect(BuildPrincipalPreferenceFilter(none)).toEqual({ ExtraFilter: '' });
+      expect(BuildPrincipalPreferenceFilter({ ...none, SearchText: '   ' })).toEqual({ ExtraFilter: '' });
     });
 
     it('filters by state and preference on the server', () => {
-      expect(BuildPrincipalPreferenceFilter({ ...none, State: 'Opted Out', PreferenceID: 'pref-1' })).toBe(
-        "State = 'Opted Out' AND CommunicationPreferenceID = 'pref-1'",
-      );
+      expect(BuildPrincipalPreferenceFilter({ ...none, State: 'Opted Out', PreferenceID: 'pref-1' })).toEqual({
+        ExtraFilter: "State = 'Opted Out' AND CommunicationPreferenceID = 'pref-1'",
+      });
     });
 
-    it('searches every text column and combines with the other filters', () => {
-      const filter = BuildPrincipalPreferenceFilter({ ...none, State: 'Pending', SearchText: ' maya ' });
-      expect(filter.startsWith("State = 'Pending' AND (")).toBe(true);
+    it('searches every text column case-insensitively and combines with the other filters', () => {
+      const query = BuildPrincipalPreferenceFilter({ ...none, State: 'Pending', SearchText: ' Maya ' });
+      expect(query.ExtraFilter.startsWith("State = 'Pending' AND (")).toBe(true);
       for (const column of ['Entity', 'RecordID', 'CommunicationPreference', 'CommunicationSender', 'ConsentSource']) {
-        expect(filter).toContain(`LOWER(${column}) LIKE '%maya%' ESCAPE '\\'`);
+        expect(query.ExtraFilter).toContain(`LOWER(${column}) LIKE @pattern ESCAPE '!'`);
       }
+      expect(query.Parameters).toEqual({ pattern: '%maya%' });
     });
 
-    it('escapes quotes so search text cannot break out of the literal', () => {
-      const filter = BuildPrincipalPreferenceFilter({ ...none, SearchText: "x' OR 1=1 --" });
-      expect(filter).toContain("LIKE '%x'' or 1=1 --%'");
-      expect(filter).not.toContain("'%x' or");
+    it('binds the search text as a parameter so it never reaches the SQL text', () => {
+      const query = BuildPrincipalPreferenceFilter({ ...none, SearchText: "x' OR 1=1 --" });
+      expect(query.ExtraFilter).not.toContain('1=1');
+      expect(query.Parameters).toEqual({ pattern: "%x' or 1=1 --%" });
     });
 
-    it('escapes LIKE wildcards so they match literally', () => {
-      const filter = BuildPrincipalPreferenceFilter({ ...none, SearchText: '50%_[a]\\' });
-      expect(filter).toContain("LIKE '%50\\%\\_\\[a]\\\\%' ESCAPE '\\'");
+    it('escapes LIKE wildcards with ! and keeps backslashes out of the filter text', () => {
+      const query = BuildPrincipalPreferenceFilter({ ...none, SearchText: '50%_[a]!\\' });
+      expect(query.ExtraFilter).not.toContain('\\');
+      expect(query.Parameters).toEqual({ pattern: '%50!%!_![a]!!\\%' });
     });
   });
 

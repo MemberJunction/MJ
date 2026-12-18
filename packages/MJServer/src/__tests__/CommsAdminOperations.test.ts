@@ -573,6 +573,8 @@ describe('CommsAdminOperations', () => {
     for (const [property, rows] of Object.entries(cached)) {
       Object.defineProperty(CommunicationEngineBase.Instance, property, { configurable: true, get: () => rows });
     }
+    // The operation refuses to answer from an engine cache that did not load.
+    vi.spyOn(CommunicationEngineBase.Instance, 'Loaded', 'get').mockReturnValue(true);
 
     const res = await op.ExecuteServer(
       { JurisdictionID: 'US-CA' },
@@ -954,12 +956,13 @@ describe('CommsAdminOperations', () => {
     const prefUuid = '11111111-1111-4111-8111-111111111111';
     type State = 'Pending' | 'Opted In' | 'Opted Out';
 
-    function setUp(state: State, confirmedAt: Date | null = null) {
+    function setUp(state: State, confirmedAt: Date | null = null, optInMethod: 'Double' | 'Single' = 'Double') {
       const pref = {
         ID: prefUuid,
         State: state as State,
-        OptInMethod: 'Double',
+        OptInMethod: optInMethod,
         ConsentSource: 'Signup Form',
+        ConfirmationToken: 'tok-outstanding' as string | null,
         ConfirmedAt: confirmedAt,
         ChangedByUserID: null as string | null,
         LatestResult: { CompleteMessage: '' },
@@ -1027,7 +1030,7 @@ describe('CommsAdminOperations', () => {
       expect(pref.State).toBe('Pending');
     });
 
-    it('Revoke clears ConfirmedAt and keeps the previous timestamp in the audit row; OptIn leaves it alone', async () => {
+    it('Revoke clears ConfirmedAt and keeps the previous timestamp in the audit row', async () => {
       const confirmed = new Date('2026-01-02T03:04:05.000Z');
       const { pref, audits, run } = setUp('Opted In', confirmed);
 
@@ -1036,9 +1039,25 @@ describe('CommsAdminOperations', () => {
       expect(pref.ConfirmedAt).toBeNull();
       expect(JSON.parse(String(audits[0].PreviousValue))).toMatchObject({ ConfirmedAt: confirmed.toISOString() });
       expect(JSON.parse(String(audits[0].NewValue))).toMatchObject({ State: 'Opted Out', ConfirmedAt: null });
+    });
 
+    it('OptIn on a double-opt-in row stamps ConfirmedAt, so Opted In never lacks a confirmation time', async () => {
+      const { pref, run } = setUp('Opted Out', null, 'Double');
       const optedIn = await run('OptIn');
-      expect(optedIn.Output).toMatchObject({ Success: true, State: 'Opted In', ConfirmedAt: null });
+      expect(optedIn.Output).toMatchObject({ Success: true, State: 'Opted In' });
+      expect(optedIn.Output?.ConfirmedAt).toEqual(expect.any(String));
+      expect(pref.ConfirmedAt).toBeInstanceOf(Date);
+    });
+
+    it('OptIn on a single-opt-in row leaves ConfirmedAt alone', async () => {
+      const { run } = setUp('Opted Out', null, 'Single');
+      expect((await run('OptIn')).Output).toMatchObject({ Success: true, State: 'Opted In', ConfirmedAt: null });
+    });
+
+    it.each(['Confirm', 'Revoke'] as const)('%s retires an outstanding confirmation token', async (action) => {
+      const { pref, run } = setUp('Pending');
+      expect((await run(action)).Output?.Success).toBe(true);
+      expect(pref.ConfirmationToken).toBeNull();
     });
   });
 
@@ -1051,17 +1070,20 @@ describe('CommsAdminOperations', () => {
       Validated,
     });
 
-    it('DescribeLiveDnsVerificationGap requires a validated SPF and a validated DKIM record, and every record valid', () => {
+    it('DescribeLiveDnsVerificationGap requires validated DKIM plus SPF or a return-path record, and every record valid', () => {
       expect(DescribeLiveDnsVerificationGap([rec('SPF', true), rec('DKIM', true)])).toBeUndefined();
       expect(DescribeLiveDnsVerificationGap([rec('SPF', true), rec('DKIM', true), rec('DMARC', true)])).toBeUndefined();
-      expect(DescribeLiveDnsVerificationGap([rec('DMARC', true)])).toContain('SPF and DKIM');
-      expect(DescribeLiveDnsVerificationGap([rec('DMARC', true), rec('ReturnPath', true)])).toContain('SPF and DKIM');
+      // CNAME delegation (what providers issue under automatic security): return-path + DKIM, no SPF record.
+      expect(DescribeLiveDnsVerificationGap([rec('ReturnPath', true), rec('DKIM', true)])).toBeUndefined();
+      expect(DescribeLiveDnsVerificationGap([rec('DMARC', true)])).toContain('SPF or return-path and DKIM');
+      expect(DescribeLiveDnsVerificationGap([rec('DMARC', true), rec('ReturnPath', true)])).toContain('validated DKIM record');
       expect(DescribeLiveDnsVerificationGap([rec('SPF', true), rec('DMARC', true)])).toContain('validated DKIM record');
-      expect(DescribeLiveDnsVerificationGap([rec('DKIM', true)])).toContain('validated SPF record');
+      expect(DescribeLiveDnsVerificationGap([rec('DKIM', true)])).toContain('validated SPF or return-path record');
       // Present but not validated does not count
-      expect(DescribeLiveDnsVerificationGap([rec('SPF', false), rec('DKIM', true)])).toContain('validated SPF record');
+      expect(DescribeLiveDnsVerificationGap([rec('SPF', false), rec('DKIM', true)])).toContain('validated SPF or return-path record');
+      expect(DescribeLiveDnsVerificationGap([rec('ReturnPath', false), rec('DKIM', true)])).toContain('validated SPF or return-path record');
       expect(DescribeLiveDnsVerificationGap([rec('SPF', true), rec('DKIM', true), rec('DMARC', false)])).toContain('1 DNS record(s) did not validate');
-      expect(DescribeLiveDnsVerificationGap([])).toContain('SPF and DKIM');
+      expect(DescribeLiveDnsVerificationGap([])).toContain('SPF or return-path and DKIM');
     });
 
     async function verifyLive(records: DomainDNSRecord[]) {
@@ -1095,7 +1117,7 @@ describe('CommsAdminOperations', () => {
         { Type: 'TXT', Purpose: 'DMARC', Host: '_dmarc.example.com', Value: 'v=DMARC1; p=none;', Validated: false },
       ]);
       expect(res.Output).toMatchObject({ Success: true, Verified: false, Status: 'Pending' });
-      expect(res.Output?.ErrorMessage).toContain('SPF and DKIM');
+      expect(res.Output?.ErrorMessage).toContain('SPF or return-path and DKIM');
       expect(domainEntity.Status).toBe('Pending');
       expect(domainEntity.VerifiedAt).toBeNull();
       // The lookup result itself is still stored
@@ -1158,7 +1180,7 @@ describe('CommsAdminOperations', () => {
       return { run, send, getCredential };
     }
 
-    it("refuses a credential of another type than the provider's bound credential, without resolving or sending", async () => {
+    it("refuses a credential that is not the provider's bound credential, without resolving or sending", async () => {
       const { run, send, getCredential } = setUp('cred-sg-default');
       const res = await run('cred-openai');
       expect(res.Output).toMatchObject({ Success: false, Mode: 'Send', ProviderName: 'SendGrid', ToAddress: 'a@example.com' });
@@ -1167,18 +1189,26 @@ describe('CommsAdminOperations', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
-    it("accepts the provider's own bound credential and another credential of the same type", async () => {
+    it("accepts the provider's own bound credential", async () => {
       const { run, send } = setUp('cred-sg-default');
       expect((await run('cred-sg-default')).Output?.Success).toBe(true);
-      expect((await run('cred-sg-sub')).Output?.Success).toBe(true);
-      expect(send.mock.calls.map((c) => c[5])).toEqual([{ apiKey: 'key-for-SendGrid Main' }, { apiKey: 'key-for-SendGrid Subaccount' }]);
+      expect(send.mock.calls.map((c) => c[5])).toEqual([{ apiKey: 'key-for-SendGrid Main' }]);
+    });
+
+    it('refuses another credential of the same type: unrelated vendors share the generic API Key type', async () => {
+      const { run, send, getCredential } = setUp('cred-sg-default');
+      const res = await run('cred-sg-sub');
+      expect(res.Output?.Success).toBe(false);
+      expect(res.Output?.ErrorMessage).toContain("is not bound to provider 'SendGrid'");
+      expect(getCredential).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     });
 
     it('refuses any caller-named credential when neither the provider nor the sender has one bound', async () => {
       const { run, send, getCredential } = setUp(null);
       const res = await run('cred-sg-sub');
       expect(res.Output?.Success).toBe(false);
-      expect(res.Output?.ErrorMessage).toContain('have no bound credential to check it against');
+      expect(res.Output?.ErrorMessage).toContain('have no bound credential');
       expect(getCredential).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
     });

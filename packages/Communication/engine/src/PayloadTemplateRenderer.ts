@@ -32,8 +32,13 @@ export function FindActiveTemplateContent(
 ): MJTemplateContentEntity | undefined {
   const wanted = type.toLowerCase();
   return template.Content
-    .filter((c) => c.IsActive && Boolean(c.TemplateText) && c.Type?.trim().toLowerCase() === wanted)
+    .filter((c) => c.IsActive && hasText(c.TemplateText) && c.Type?.trim().toLowerCase() === wanted)
     .sort((a, b) => a.Priority - b.Priority)[0];
+}
+
+/** True for a string with something other than whitespace in it. */
+function hasText(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 /**
@@ -82,11 +87,12 @@ export async function RenderPayloadTemplate(
   const data = buildTemplateRenderData(templateData, context);
 
   // Plain text is not HTML-escaped (`Tom & Co` must stay as written); HTML is.
-  const body = content.Body ?? (await renderContent(template, 'Text', data, contextUser, false));
-  const htmlBody = content.HTMLBody ?? (await renderContent(template, 'HTML', data, contextUser, true));
+  // An empty or blank value is "not supplied": it must not suppress the template's own content.
+  const body = hasText(content.Body) ? content.Body : await renderContent(template, 'Text', data, contextUser, false);
+  const htmlBody = hasText(content.HTMLBody) ? content.HTMLBody : await renderContent(template, 'HTML', data, contextUser, true);
   return {
     ...content,
-    Subject: content.Subject ?? template.Name,
+    Subject: hasText(content.Subject) ? content.Subject : template.Name,
     ...(body !== undefined ? { Body: body } : {}),
     ...(htmlBody !== undefined ? { HTMLBody: htmlBody } : {}),
   };

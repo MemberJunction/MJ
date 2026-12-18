@@ -145,7 +145,8 @@ describe('CommsSendTestModalComponent DOM', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(comp.RelevantCredentials.map((c) => c.ID)).toEqual(['cred-1', 'cred-2']);
+    // Only the bound credential: cred-2 shares its type but is not bound to this provider.
+    expect(comp.RelevantCredentials.map((c) => c.ID)).toEqual(['cred-1']);
     expect(fixture.nativeElement.textContent).not.toContain('Warehouse Database');
 
     comp.SelectedCredentialId = 'cred-3';

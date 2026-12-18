@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RunView, type RunViewParams } from '@memberjunction/core';
+import { RunView, type RunViewParameters, type RunViewParams } from '@memberjunction/core';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
@@ -16,7 +16,7 @@ import {
   type MJCommunicationConsentAuditLogEntity,
   type MJCommunicationPrincipalPreferenceEntity,
 } from '@memberjunction/core-entities';
-import { EscapeLikeSearchTerm } from '../communication-ui.helpers';
+import { BuildLikeContainsPattern, LikeContainsPredicate, SEARCH_PATTERN_PARAM, SearchNeedle } from '../../WebStudio/visitors-filter-sql';
 import { RequireCommsOpOutput, type CommsAdminLoadedMetadata } from './communications-admin.types';
 
 type PrincipalPreferenceState = MJCommunicationPrincipalPreferenceEntity['State'];
@@ -80,13 +80,20 @@ export interface PrincipalPreferenceFilters {
   PreferenceID: string;
 }
 
+/** The server query for a set of filters: the filter text and, when searching, its bound pattern. */
+export interface PrincipalPreferenceQuery {
+  ExtraFilter: string;
+  Parameters?: RunViewParameters;
+}
+
 /**
- * Builds the `ExtraFilter` for `MJ: Communication Principal Preferences` so the state, preference
- * and free-text filters run on the server over every row, not just the page already loaded.
- * The search is case-insensitive on every platform (`LOWER(column) LIKE`). User text is escaped with
- * `EscapeSQLString`, and its `LIKE` wildcards with `EscapeLikeSearchTerm` + `ESCAPE '\'`.
+ * Builds the `ExtraFilter` (and bound `Parameters`) for `MJ: Communication Principal Preferences`
+ * so the state, preference and free-text filters run on the server over every row, not just the
+ * page already loaded. The search is case-insensitive on every platform
+ * (`LOWER(column) LIKE @pattern ESCAPE '!'`) and the user's text is a bound parameter, never part
+ * of the SQL: the GraphQL boundary refuses a backslash inside a client-supplied literal.
  */
-export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilters): string {
+export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilters): PrincipalPreferenceQuery {
   const clauses: string[] = [];
   if (filters.State) {
     clauses.push(`State = '${EscapeSQLString(filters.State)}'`);
@@ -94,13 +101,14 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
   if (filters.PreferenceID) {
     clauses.push(`CommunicationPreferenceID = '${EscapeSQLString(filters.PreferenceID)}'`);
   }
-  const search = filters.SearchText.trim();
-  if (search) {
-    const pattern = EscapeSQLString(`%${EscapeLikeSearchTerm(search.toLowerCase())}%`);
-    const matches = PREFERENCE_SEARCH_COLUMNS.map((column) => `LOWER(${column}) LIKE '${pattern}' ESCAPE '\\'`);
-    clauses.push(`(${matches.join(' OR ')})`);
+  if (!SearchNeedle(filters.SearchText)) {
+    return { ExtraFilter: clauses.join(' AND ') };
   }
-  return clauses.join(' AND ');
+  clauses.push(`(${PREFERENCE_SEARCH_COLUMNS.map((column) => LikeContainsPredicate(column)).join(' OR ')})`);
+  return {
+    ExtraFilter: clauses.join(' AND '),
+    Parameters: { [SEARCH_PATTERN_PARAM]: BuildLikeContainsPattern(filters.SearchText) },
+  };
 }
 
 @Component({
@@ -504,7 +512,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
   private buildPageParams(filters: PrincipalPreferenceFilters, startRow: number): RunViewParams {
     return {
       EntityName: 'MJ: Communication Principal Preferences',
-      ExtraFilter: BuildPrincipalPreferenceFilter(filters),
+      ...BuildPrincipalPreferenceFilter(filters),
       // ID breaks ties so consecutive pages never repeat or skip rows updated in the same instant.
       OrderBy: '__mj_UpdatedAt DESC, ID',
       Fields: PREFERENCE_ROW_FIELDS,
@@ -518,7 +526,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
   private buildStateCountParams(filters: PrincipalPreferenceFilters, state: PrincipalPreferenceState): RunViewParams {
     return {
       EntityName: 'MJ: Communication Principal Preferences',
-      ExtraFilter: BuildPrincipalPreferenceFilter({ ...filters, State: state }),
+      ...BuildPrincipalPreferenceFilter({ ...filters, State: state }),
       ResultType: 'count_only',
     };
   }
