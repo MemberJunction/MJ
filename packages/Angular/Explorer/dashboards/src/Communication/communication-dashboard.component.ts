@@ -5,6 +5,7 @@ import { CompositeKey } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 import { SharedService } from '@memberjunction/ng-shared';
+import type { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
 import { ResourceData } from '@memberjunction/core-entities';
 import {
     BuildCommunicationAgentContext,
@@ -117,6 +118,51 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
     private selectedRun: SelectedCommunicationItem | null = null;
 
     public PendingComplianceSubTab: CommsAdminTabId | null = null;
+    public NavCollapsed = false;
+
+    /** Stable navigation rail sections for `<mj-left-nav>`. */
+    public readonly NavSections: MJLeftNavSection[] = [
+        {
+            label: 'Compose',
+            items: [
+                { id: 'new-message', label: 'New Message', icon: 'fa-solid fa-paper-plane' },
+            ],
+        },
+        {
+            label: 'Observability',
+            items: [
+                { id: 'monitor', label: 'Monitor', icon: 'fa-solid fa-chart-line' },
+                { id: 'logs', label: 'Logs & Threads', icon: 'fa-solid fa-list-ul' },
+            ],
+        },
+        {
+            label: 'Configuration',
+            items: [
+                { id: 'providers', label: 'Providers & Ingress', icon: 'fa-solid fa-server' },
+                { id: 'templates', label: 'Templates', icon: 'fa-solid fa-file-lines' },
+            ],
+        },
+        {
+            label: 'Operations',
+            items: [
+                { id: 'runs', label: 'Bulk Runs', icon: 'fa-solid fa-play-circle' },
+            ],
+        },
+        {
+            label: 'Governance',
+            items: [
+                { id: 'compliance', label: 'Compliance & Admin', icon: 'fa-solid fa-shield-halved' },
+            ],
+        },
+    ];
+
+    public get ActiveNavId(): string {
+        return this.ActiveTab === 'settings' ? 'compliance' : this.ActiveTab;
+    }
+
+    public OnNavItemClicked(item: MJLeftNavItem): void {
+        this.OnTabChange(item.id);
+    }
 
     // Child resource components are mounted lazily (only after their tab is first
     // visited) and live inside @if blocks, so these queries resolve to a ref only

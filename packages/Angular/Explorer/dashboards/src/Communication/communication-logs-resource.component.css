@@ -428,25 +428,12 @@
     border-bottom: 1px solid var(--mj-border-subtle);
 }
 
-/* SLIDE-OVER DETAIL DRAWER */
-.drawer-backdrop {
-    position: fixed;
-    inset: 0;
-    background: var(--mj-bg-overlay);
-    z-index: 1050;
-}
-.detail-drawer {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(640px, 95vw);
-    background: var(--mj-bg-surface);
-    border-left: 1px solid var(--mj-border-default);
-    box-shadow: var(--mj-surface-overlay-shadow);
-    z-index: 1051;
+/* SLIDE-OVER DETAIL DRAWER (shell/backdrop/resize owned by <mj-slide-panel>) */
+.detail-drawer-flow {
     display: flex;
     flex-direction: column;
+    height: 100%;
+    min-height: 0;
 }
 .drawer-header {
     display: flex;

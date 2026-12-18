@@ -359,10 +359,14 @@
   </mj-page-body>
 </mj-page-layout>
 
-@if (SelectedLog) {
-  <div class="drawer-backdrop" (click)="CloseDetail()"></div>
-  <aside class="detail-drawer" role="dialog" aria-modal="true" aria-label="Communication log details">
-    <header class="drawer-header">
+<mj-slide-panel
+  [Visible]="SelectedLog != null"
+  [WidthPx]="640"
+  [MinWidthPx]="420"
+  (Closed)="CloseDetail()">
+  @if (SelectedLog) {
+    <div class="detail-drawer-flow">
+      <header class="drawer-header">
       <div class="drawer-title-group">
         <h2 class="drawer-title" [title]="SelectedLog.RecipientAddress || SelectedLog.SenderAddress || SelectedLog.ID">
           {{SelectedLog.RecipientAddress || SelectedLog.SenderAddress || 'Communication Log'}}
@@ -647,6 +651,7 @@
           }
         </section>
       }
+      </div>
     </div>
-  </aside>
-}
+  }
+</mj-slide-panel>

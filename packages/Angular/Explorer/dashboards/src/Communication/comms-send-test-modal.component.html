@@ -1,20 +1,19 @@
-@if (Open) {
-  <div class="test-modal-backdrop" (click)="OnClose()">
-    <div class="test-modal-dialog" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" [attr.aria-label]="Title">
-      <div class="test-modal-header">
-        <div class="test-modal-title-group">
-          <i class="fa-solid fa-paper-plane"></i>
-          <div>
-            <h3>{{ Title }}</h3>
-            <p>Render, dry-run, or send a single test message to verify templates, credentials, and delivery.</p>
-          </div>
-        </div>
-        <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()" aria-label="Close test email dialog">
-          <i class="fa-solid fa-xmark"></i>
-        </button>
+<mj-dialog
+  [Visible]="Open"
+  Width="760px"
+  [AriaLabel]="Title"
+  (Close)="OnClose()">
+  <mj-dialog-titlebar>
+    <div class="test-modal-title-group">
+      <i class="fa-solid fa-paper-plane"></i>
+      <div>
+        <h3>{{ Title }}</h3>
+        <p>Render, dry-run, or send a single test message to verify templates, credentials, and delivery.</p>
       </div>
+    </div>
+  </mj-dialog-titlebar>
 
-      <div class="test-modal-body">
+  <div class="test-modal-body">
         @if (IsLoadingMetadata) {
           <p class="test-muted-msg"><i class="fa-solid fa-spinner fa-spin"></i> Loading providers, senders, and templates…</p>
         } @else {
@@ -172,45 +171,45 @@
         }
       </div>
 
-      <div class="test-modal-footer">
-        <div class="test-footer-left">
-          <button
-            type="button"
-            mjButton
-            variant="outline"
-            size="sm"
-            [disabled]="!CanExecute || IsBusy"
-            (click)="Execute('Preview')"
-          >
-            <i class="fa-solid fa-eye"></i> {{ BusyMode === 'Preview' ? 'Rendering…' : 'Preview Rendered' }}
-          </button>
-          <button
-            type="button"
-            mjButton
-            variant="secondary"
-            size="sm"
-            [disabled]="!CanExecute || IsBusy"
-            (click)="Execute('DryRun')"
-          >
-            <i class="fa-solid fa-flask"></i> {{ BusyMode === 'DryRun' ? 'Simulating…' : 'Run Dry-Run' }}
-          </button>
-        </div>
-        <div class="test-footer-right">
-          <button
-            type="button"
-            mjButton
-            variant="primary"
-            size="sm"
-            [disabled]="!CanExecute || IsBusy"
-            (click)="Execute('Send')"
-          >
-            <i class="fa-solid fa-paper-plane"></i> {{ BusyMode === 'Send' ? 'Sending…' : 'Send Test Email' }}
-          </button>
-          <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()">
-            Close
-          </button>
-        </div>
+  <mj-dialog-actions>
+    <div class="test-dialog-actions">
+      <div class="test-footer-left">
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="!CanExecute || IsBusy"
+          (click)="Execute('Send')"
+        >
+          <i class="fa-solid fa-paper-plane"></i> {{ BusyMode === 'Send' ? 'Sending…' : 'Send Test Email' }}
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
+          [disabled]="!CanExecute || IsBusy"
+          (click)="Execute('DryRun')"
+        >
+          <i class="fa-solid fa-flask"></i> {{ BusyMode === 'DryRun' ? 'Simulating…' : 'Run Dry-Run' }}
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          [disabled]="!CanExecute || IsBusy"
+          (click)="Execute('Preview')"
+        >
+          <i class="fa-solid fa-eye"></i> {{ BusyMode === 'Preview' ? 'Rendering…' : 'Preview Rendered' }}
+        </button>
+      </div>
+      <div class="test-footer-right">
+        <button type="button" mjButton variant="flat" size="sm" (click)="OnClose()">
+          Close
+        </button>
       </div>
     </div>
-  </div>
-}
+  </mj-dialog-actions>
+</mj-dialog>

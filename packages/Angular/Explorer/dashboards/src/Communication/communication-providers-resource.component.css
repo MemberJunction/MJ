@@ -333,34 +333,7 @@
     border-top: 1px solid var(--mj-border-default);
 }
 
-/* MODALS */
-.governance-modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: var(--mj-bg-overlay);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-    padding: 20px;
-}
-.governance-modal {
-    background: var(--mj-bg-surface-card);
-    border: 1px solid var(--mj-border-default);
-    border-radius: 14px;
-    width: 100%;
-    max-width: 660px;
-    box-shadow: 0 12px 32px var(--mj-shadow-lg);
-    overflow: hidden;
-}
-.governance-modal-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 20px 24px 16px;
-    border-bottom: 1px solid var(--mj-border-default);
-}
+/* DIALOG BODY CONTENT (shell/backdrop/actions owned by <mj-dialog>) */
 .governance-modal-title {
     font-size: 16px;
     font-weight: 700;
@@ -374,16 +347,7 @@
     color: var(--mj-text-muted);
     margin-top: 4px;
 }
-.modal-close-btn {
-    border: none;
-    background: transparent;
-    color: var(--mj-text-muted);
-    cursor: pointer;
-    font-size: 16px;
-    padding: 4px 8px;
-}
 .governance-modal-body {
-    padding: 20px 24px;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -470,14 +434,6 @@
 .governance-alert.success {
     background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
     color: var(--mj-status-success);
-}
-.governance-modal-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 10px;
-    padding: 14px 24px;
-    border-top: 1px solid var(--mj-border-default);
-    background: var(--mj-bg-surface-sunken);
 }
 
 /* WEBHOOK & INGRESS MODAL DETAILS */

@@ -14,57 +14,18 @@
 
   <!-- BODY -->
   <div class="dashboard-body">
-    <!-- SIDEBAR -->
-    <div class="sidebar">
-      <div class="sidebar-section-label">Compose</div>
-      <div class="nav-item" [class.selected]="ActiveTab === 'new-message'"
-        (click)="OnTabChange('new-message')">
-        <i class="fa-solid fa-paper-plane"></i>
-        <span>New Message</span>
-      </div>
-
-      <div class="sidebar-section-label">Observability</div>
-      <div class="nav-item" [class.selected]="ActiveTab === 'monitor'"
-        (click)="OnTabChange('monitor')">
-        <i class="fa-solid fa-chart-line"></i>
-        <span>Monitor</span>
-      </div>
-      <div class="nav-item" [class.selected]="ActiveTab === 'logs'"
-        (click)="OnTabChange('logs')">
-        <i class="fa-solid fa-list-ul"></i>
-        <span>Logs &amp; Threads</span>
-      </div>
-
-      <div class="sidebar-section-label">Configuration</div>
-      <div class="nav-item" [class.selected]="ActiveTab === 'providers'"
-        (click)="OnTabChange('providers')">
-        <i class="fa-solid fa-server"></i>
-        <span>Providers &amp; Ingress</span>
-      </div>
-      <div class="nav-item" [class.selected]="ActiveTab === 'templates'"
-        (click)="OnTabChange('templates')">
-        <i class="fa-solid fa-file-lines"></i>
-        <span>Templates</span>
-      </div>
-
-      <div class="sidebar-section-label">Operations</div>
-      <div class="nav-item" [class.selected]="ActiveTab === 'runs'"
-        (click)="OnTabChange('runs')">
-        <i class="fa-solid fa-play-circle"></i>
-        <span>Bulk Runs</span>
-      </div>
-
-      <div class="sidebar-footer">
-        <div class="nav-item" [class.selected]="ActiveTab === 'compliance' || ActiveTab === 'settings'"
-          (click)="OnTabChange('compliance')">
-          <i class="fa-solid fa-shield-halved"></i>
-          <span>Compliance &amp; Admin</span>
-        </div>
-      </div>
-    </div>
+    <mj-left-nav
+      MobileTitle="Communications"
+      [Sections]="NavSections"
+      [ActiveId]="ActiveNavId"
+      [Width]="220"
+      [Collapsible]="true"
+      [(Collapsed)]="NavCollapsed"
+      (ItemClicked)="OnNavItemClicked($event)">
+    </mj-left-nav>
 
     <!-- MAIN CONTENT -->
-    <div class="main-content">
+    <mj-left-nav-content>
       <div class="tab-container">
         @switch (ActiveTab) {
           @case ('new-message') {
@@ -143,6 +104,6 @@
           }
         }
       </div>
-    </div>
+    </mj-left-nav-content>
   </div>
 </div>

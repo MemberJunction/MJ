@@ -1,4 +1,4 @@
-import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ResourceData, MJCommunicationLogEntity, MJCommunicationActivityEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
@@ -297,13 +297,6 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         super.ngOnDestroy();
     }
 
-    @HostListener('document:keydown.escape')
-    public OnEscapeKey(): void {
-        if (this.SelectedLog) {
-            this.CloseDetail();
-        }
-    }
-
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
         const previousFilter = this.buildServerFilter();
         this.applyQueryParams(params, true);
@@ -480,6 +473,9 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public CloseDetail(): void {
+        if (!this.SelectedLog) {
+            return;
+        }
         this.detailRequestToken++;
         this.SelectedLog = null;
         this.SelectedLogDetail = null;

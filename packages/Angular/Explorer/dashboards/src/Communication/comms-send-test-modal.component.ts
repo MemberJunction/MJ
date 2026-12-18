@@ -10,7 +10,12 @@ import {
 import { FormsModule } from '@angular/forms';
 import { RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+  MJButtonDirective,
+  MJDialogActionsComponent,
+  MJDialogComponent,
+  MJDialogTitlebarComponent,
+} from '@memberjunction/ng-ui-components';
 import { UUIDsEqual } from '@memberjunction/global';
 import type {
   CommsSendTestMessageInput,
@@ -41,7 +46,14 @@ interface SimpleTemplateRow {
 @Component({
   selector: 'mj-comms-send-test-modal',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, CommsTestResultPreviewComponent],
+  imports: [
+    FormsModule,
+    MJButtonDirective,
+    MJDialogComponent,
+    MJDialogTitlebarComponent,
+    MJDialogActionsComponent,
+    CommsTestResultPreviewComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './comms-send-test-modal.component.html',
   styleUrls: ['./comms-send-test-modal.component.css'],

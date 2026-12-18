@@ -216,24 +216,26 @@
     }
 
     <!-- WEBHOOKS & INBOUND INGRESS MODAL -->
-    @if (ActiveWebhookIngress) {
-      <div class="governance-modal-backdrop" (click)="CloseWebhookIngressPanel()">
-        <div class="governance-modal" (click)="$event.stopPropagation()">
-          <div class="governance-modal-header">
-            <div>
-              <div class="governance-modal-title">
-                <i class="fa-solid fa-tower-broadcast"></i> Webhooks &amp; Inbound Ingress &mdash; {{ActiveWebhookIngress.Provider.Name}}
-              </div>
-              <div class="governance-modal-subtitle">
-                Configure provider event webhooks, fail-closed inbound routes, and verify bound credential health.
-              </div>
+    <mj-dialog
+      [Visible]="ActiveWebhookIngress != null"
+      Width="660px"
+      [AriaLabel]="ActiveWebhookIngress ? ('Webhooks & Inbound Ingress — ' + ActiveWebhookIngress.Provider.Name) : 'Webhooks & Inbound Ingress'"
+      (Close)="CloseWebhookIngressPanel()">
+      <mj-dialog-titlebar>
+        @if (ActiveWebhookIngress) {
+          <div>
+            <div class="governance-modal-title">
+              <i class="fa-solid fa-tower-broadcast"></i> Webhooks &amp; Inbound Ingress &mdash; {{ActiveWebhookIngress.Provider.Name}}
             </div>
-            <button type="button" class="modal-close-btn" (click)="CloseWebhookIngressPanel()" aria-label="Close">
-              <i class="fa-solid fa-xmark"></i>
-            </button>
+            <div class="governance-modal-subtitle">
+              Configure provider event webhooks, fail-closed inbound routes, and verify bound credential health.
+            </div>
           </div>
+        }
+      </mj-dialog-titlebar>
 
-          <div class="governance-modal-body">
+      @if (ActiveWebhookIngress) {
+        <div class="governance-modal-body">
             <div class="ingress-status-grid">
               <div class="ingress-status-box">
                 <span class="ingress-status-label">Bound Credential</span>
@@ -308,36 +310,38 @@
                 </button>
               </div>
             </div>
-          </div>
-
-          <div class="governance-modal-footer">
-            <button mjButton variant="secondary" size="sm" (click)="CloseWebhookIngressPanel()">
-              Close
-            </button>
-          </div>
         </div>
-      </div>
-    }
+      }
+
+      <mj-dialog-actions>
+        <button type="button" mjButton variant="secondary" size="sm" (click)="CloseWebhookIngressPanel()">
+          Close
+        </button>
+      </mj-dialog-actions>
+    </mj-dialog>
 
     <!-- ENTERPRISE GOVERNANCE EDITOR MODAL -->
-    @if (ActiveGovernanceProvider) {
-      <div class="governance-modal-backdrop" (click)="CloseGovernanceModal()">
-        <div class="governance-modal" (click)="$event.stopPropagation()">
-          <div class="governance-modal-header">
-            <div>
-              <div class="governance-modal-title">
-                <i class="fa-solid fa-shield-halved"></i> Enterprise Mailbox Governance &mdash; {{ActiveGovernanceProvider.Name}}
-              </div>
-              <div class="governance-modal-subtitle">
-                Configure which mailboxes and calendar scopes AI agents (including Chief of Staff) can access through this provider.
-              </div>
+    <mj-dialog
+      [Visible]="ActiveGovernanceProvider != null"
+      Width="660px"
+      [Closeable]="!IsSavingGovernance"
+      [AriaLabel]="ActiveGovernanceProvider ? ('Enterprise Mailbox Governance — ' + ActiveGovernanceProvider.Name) : 'Enterprise Mailbox Governance'"
+      (Close)="CloseGovernanceModal()">
+      <mj-dialog-titlebar>
+        @if (ActiveGovernanceProvider) {
+          <div>
+            <div class="governance-modal-title">
+              <i class="fa-solid fa-shield-halved"></i> Enterprise Mailbox Governance &mdash; {{ActiveGovernanceProvider.Name}}
             </div>
-            <button type="button" class="modal-close-btn" (click)="CloseGovernanceModal()" aria-label="Close">
-              <i class="fa-solid fa-xmark"></i>
-            </button>
+            <div class="governance-modal-subtitle">
+              Configure which mailboxes and calendar scopes AI agents (including Chief of Staff) can access through this provider.
+            </div>
           </div>
+        }
+      </mj-dialog-titlebar>
 
-          <div class="governance-modal-body">
+      @if (ActiveGovernanceProvider) {
+        <div class="governance-modal-body">
             <div class="form-group">
               <label class="form-label">Enterprise Mailbox Scope Mode (<code>EnterpriseScopeMode</code>)</label>
               <div class="scope-options-list">
@@ -394,19 +398,18 @@
                 <i class="fa-solid fa-circle-check"></i> {{GovernanceSaveMessage}}
               </div>
             }
-          </div>
-
-          <div class="governance-modal-footer">
-            <button type="button" mjButton variant="primary" size="sm" (click)="SaveGovernanceConfig()" [disabled]="IsSavingGovernance">
-              <i class="fa-solid fa-floppy-disk"></i> {{IsSavingGovernance ? 'Saving...' : 'Save Governance Settings'}}
-            </button>
-            <button type="button" mjButton variant="secondary" size="sm" (click)="CloseGovernanceModal()" [disabled]="IsSavingGovernance">
-              Cancel
-            </button>
-          </div>
         </div>
-      </div>
-    }
+      }
+
+      <mj-dialog-actions>
+        <button type="button" mjButton variant="primary" size="sm" (click)="SaveGovernanceConfig()" [disabled]="IsSavingGovernance">
+          <i class="fa-solid fa-floppy-disk"></i> {{IsSavingGovernance ? 'Saving...' : 'Save Governance Settings'}}
+        </button>
+        <button type="button" mjButton variant="secondary" size="sm" (click)="CloseGovernanceModal()" [disabled]="IsSavingGovernance">
+          Cancel
+        </button>
+      </mj-dialog-actions>
+    </mj-dialog>
   }
 
   <mj-comms-send-test-modal
