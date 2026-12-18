@@ -614,6 +614,7 @@ describe('CommsAdminOperations', () => {
 
   it('CommsTransitionPrincipalPreference updates state and writes audit log in one transaction, rolling back on audit failure', async () => {
     const op = new CommsTransitionPrincipalPreferenceServerOperation();
+    const prefUuid = '11111111-1111-4111-8111-111111111111';
     const owner = makeUser({ ID: 'owner-1', Type: 'Owner' });
     const ordinary = makeUser({ ID: 'user-2', Type: 'User', UserRoles: [{ RoleID: 'role-ui', RoleName: 'UI' }] });
     const commitSpy = vi.fn(async () => undefined);
@@ -622,14 +623,14 @@ describe('CommsAdminOperations', () => {
     let failAuditSave = false;
 
     const pref: Record<string, unknown> = {
-      ID: 'pp-1',
+      ID: prefUuid,
       State: 'Pending',
       OptInMethod: 'Double',
       ConsentSource: 'Signup Form',
       ConfirmedAt: null as Date | null,
       ChangedByUserID: null as string | null,
       LatestResult: { CompleteMessage: '' },
-      Load: vi.fn(async (id: string) => id === 'pp-1'),
+      Load: vi.fn(async (id: string) => id === prefUuid),
       Save: vi.fn(async () => true),
     };
 
@@ -658,20 +659,32 @@ describe('CommsAdminOperations', () => {
     } as unknown as IMetadataProvider;
 
     const denied = await op.ExecuteServer(
-      { PrincipalPreferenceID: 'pp-1', Action: 'Confirm' },
+      { PrincipalPreferenceID: prefUuid, Action: 'Confirm' },
       { provider, user: ordinary, emitProgress: vi.fn() },
     );
     expect(denied.Success).toBe(false);
 
+    // Non-UUID PrincipalPreferenceID is rejected before touching the DB
+    const badIdRes = await op.ExecuteServer(
+      { PrincipalPreferenceID: 'not-a-uuid', Action: 'Confirm' },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(badIdRes.Success).toBe(true);
+    expect(badIdRes.Output).toEqual({
+      Success: false,
+      ErrorMessage: 'Invalid PrincipalPreferenceID',
+    });
+    expect(pref.Load).not.toHaveBeenCalled();
+
     // Success path commits both preference and audit row
     const okRes = await op.ExecuteServer(
-      { PrincipalPreferenceID: 'pp-1', Action: 'Confirm' },
+      { PrincipalPreferenceID: prefUuid, Action: 'Confirm' },
       { provider, user: owner, emitProgress: vi.fn() },
     );
     expect(okRes.Success).toBe(true);
     expect(okRes.Output).toMatchObject({
       Success: true,
-      PrincipalPreferenceID: 'pp-1',
+      PrincipalPreferenceID: prefUuid,
       State: 'Opted In',
       ConsentSource: 'Admin',
       ChangedByUserID: 'owner-1',
@@ -682,7 +695,7 @@ describe('CommsAdminOperations', () => {
     expect(rollbackSpy).not.toHaveBeenCalled();
     expect(savedAudits).toHaveLength(1);
     expect(savedAudits[0]).toMatchObject({
-      CommunicationPrincipalPreferenceID: 'pp-1',
+      CommunicationPrincipalPreferenceID: prefUuid,
       Action: 'Confirmed',
       Source: 'Admin',
       ChangedByUserID: 'owner-1',
@@ -691,7 +704,7 @@ describe('CommsAdminOperations', () => {
     // Audit failure triggers rollback and returns Success: false
     failAuditSave = true;
     const failRes = await op.ExecuteServer(
-      { PrincipalPreferenceID: 'pp-1', Action: 'Revoke' },
+      { PrincipalPreferenceID: prefUuid, Action: 'Revoke' },
       { provider, user: owner, emitProgress: vi.fn() },
     );
     expect(failRes.Success).toBe(true);
@@ -702,14 +715,16 @@ describe('CommsAdminOperations', () => {
     expect(rollbackSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('CommsGetLogAggregates runs count_only queries server-side for Monitor, Providers, and Runs scopes', async () => {
+  it('CommsGetLogAggregates runs count_only queries, validates UUIDs, uses UTC buckets, and surfaces RunViews errors', async () => {
     const op = new CommsGetLogAggregatesServerOperation();
     const provider = makeProvider();
     const user = makeUser({ ID: 'user-1', Type: 'User' });
+    const runUuid = '22222222-2222-4222-8222-222222222222';
+    const providerUuid = '33333333-3333-4333-8333-333333333333';
 
     const runViewsSpy = vi.spyOn(RunView.prototype, 'RunViews');
 
-    // Runs scope
+    // Runs scope — invalid non-UUIDs are filtered out instead of causing SQL cast errors
     runViewsSpy.mockResolvedValueOnce([
       { Success: true, Results: [], TotalRowCount: 10 },
       { Success: true, Results: [], TotalRowCount: 7 },
@@ -718,14 +733,15 @@ describe('CommsAdminOperations', () => {
     ] as never);
 
     const runsRes = await op.ExecuteServer(
-      { Scope: 'Runs', RunIDs: ['run-1'] },
+      { Scope: 'Runs', RunIDs: [runUuid, 'not-a-uuid'] },
       { provider, user, emitProgress: vi.fn() },
     );
     expect(runsRes.Success).toBe(true);
     expect(runsRes.Output?.RunAggregates).toEqual([
-      { RunID: 'run-1', Total: 10, Complete: 7, Failed: 2, Pending: 1 },
+      { RunID: runUuid, Total: 10, Complete: 7, Failed: 2, Pending: 1 },
     ]);
     const runsQueries = runViewsSpy.mock.calls[0][0];
+    expect(runsQueries).toHaveLength(4);
     expect(runsQueries.every((q) => q.ResultType === 'count_only')).toBe(true);
 
     // Providers scope
@@ -736,17 +752,18 @@ describe('CommsAdminOperations', () => {
     ] as never);
 
     const provRes = await op.ExecuteServer(
-      { Scope: 'Providers', WindowHours: 24, ProviderIDs: ['prov-sg'] },
+      { Scope: 'Providers', WindowHours: 24, ProviderIDs: [providerUuid, 'bad-id'] },
       { provider, user, emitProgress: vi.fn() },
     );
     expect(provRes.Success).toBe(true);
     expect(provRes.Output?.ProviderAggregates).toEqual([
-      { ProviderID: 'prov-sg', SentCount: 40, FailedCount: 3, EventCount: 12 },
+      { ProviderID: providerUuid, SentCount: 40, FailedCount: 3, EventCount: 12 },
     ]);
     const provQueries = runViewsSpy.mock.calls[1][0];
+    expect(provQueries).toHaveLength(3);
     expect(provQueries.every((q) => q.ResultType === 'count_only')).toBe(true);
 
-    // Monitor scope
+    // Monitor scope — UTC hourly buckets with exact 1-hour spacing
     runViewsSpy.mockImplementationOnce(async (queries) =>
       queries.map((_, idx) => ({
         Success: true,
@@ -756,7 +773,7 @@ describe('CommsAdminOperations', () => {
     );
 
     const monRes = await op.ExecuteServer(
-      { Scope: 'Monitor', WindowHours: 24, IncludeDryRun: false, ProviderIDs: ['prov-sg'] },
+      { Scope: 'Monitor', WindowHours: 24, IncludeDryRun: false, ProviderIDs: [providerUuid] },
       { provider, user, emitProgress: vi.fn() },
     );
     expect(monRes.Success).toBe(true);
@@ -778,8 +795,68 @@ describe('CommsAdminOperations', () => {
       PushCount: 5,
       TotalCount: 50,
     });
-    expect(monRes.Output?.TrendBuckets?.length).toBeGreaterThanOrEqual(24);
+    const buckets = monRes.Output?.TrendBuckets ?? [];
+    expect(buckets.length).toBeGreaterThanOrEqual(24);
+    for (let i = 0; i < buckets.length; i++) {
+      const dt = new Date(buckets[i].TimestampISO);
+      expect(dt.getUTCMinutes()).toBe(0);
+      expect(dt.getUTCSeconds()).toBe(0);
+      if (i > 0) {
+        const prev = new Date(buckets[i - 1].TimestampISO);
+        expect(dt.getTime() - prev.getTime()).toBe(60 * 60 * 1000);
+      }
+    }
     const monQueries = runViewsSpy.mock.calls[2][0];
     expect(monQueries.every((q) => q.ResultType === 'count_only')).toBe(true);
+
+    // Partial RunViews failure propagates instead of silently returning zeroes
+    runViewsSpy.mockImplementationOnce(async (queries) =>
+      queries.map((_, idx) =>
+        idx === 10
+          ? { Success: false, Results: [], ErrorMessage: 'Permission denied on MJ: Communication Activities' }
+          : { Success: true, Results: [], TotalRowCount: 0 },
+      ) as never,
+    );
+    const monFail = await op.ExecuteServer(
+      { Scope: 'Monitor', WindowHours: 24, ProviderIDs: [providerUuid] },
+      { provider, user, emitProgress: vi.fn() },
+    );
+    expect(monFail.Success).toBe(true);
+    expect(monFail.Output).toEqual({
+      Success: false,
+      Scope: 'Monitor',
+      ErrorMessage: 'Permission denied on MJ: Communication Activities',
+    });
+
+    runViewsSpy.mockResolvedValueOnce([
+      { Success: true, Results: [], TotalRowCount: 1 },
+      { Success: false, Results: [], ErrorMessage: 'DB timeout' },
+      { Success: true, Results: [], TotalRowCount: 0 },
+    ] as never);
+    const provFail = await op.ExecuteServer(
+      { Scope: 'Providers', WindowHours: 24, ProviderIDs: [providerUuid] },
+      { provider, user, emitProgress: vi.fn() },
+    );
+    expect(provFail.Output).toEqual({
+      Success: false,
+      Scope: 'Providers',
+      ErrorMessage: 'DB timeout',
+    });
+
+    runViewsSpy.mockResolvedValueOnce([
+      { Success: true, Results: [], TotalRowCount: 5 },
+      { Success: true, Results: [], TotalRowCount: 5 },
+      { Success: false, Results: [], ErrorMessage: 'Run query failed' },
+      { Success: true, Results: [], TotalRowCount: 0 },
+    ] as never);
+    const runFail = await op.ExecuteServer(
+      { Scope: 'Runs', RunIDs: [runUuid] },
+      { provider, user, emitProgress: vi.fn() },
+    );
+    expect(runFail.Output).toEqual({
+      Success: false,
+      Scope: 'Runs',
+      ErrorMessage: 'Run query failed',
+    });
   });
 });

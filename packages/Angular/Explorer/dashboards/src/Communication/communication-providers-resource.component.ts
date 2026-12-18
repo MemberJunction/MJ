@@ -304,6 +304,9 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     public CloseGovernanceModal(): void {
+        if (this.IsSavingGovernance) {
+            return;
+        }
         this.ActiveGovernanceProvider = null;
         this.UpdateQueryParams({ providerId: null });
         this.GovernanceSaveMessage = '';

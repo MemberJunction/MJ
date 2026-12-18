@@ -67,22 +67,112 @@ export function ExtractMergeVariables(texts: string | ReadonlyArray<string | nul
 }
 
 /**
- * Strips script/style/HTML tags and replaces `{{Token}}` placeholders with sample values
- * so template previews are safe to display as plain text.
+ * Strips script/style/HTML tags in linear O(n) time and replaces `{{Token}}` placeholders
+ * with sample values so template previews are safe to display as plain text.
  */
 export function RenderSafeSamplePreview(templateText: string): string {
-  const plain = templateText
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const plain = stripHtmlToPlainText(templateText);
   return plain.replace(MERGE_TOKEN_REGEX, (_full, token: string) => {
     const sample = SAMPLE_MERGE_VALUES[token.toLowerCase()];
     return sample ?? `[${token}]`;
   });
+}
+
+function stripHtmlToPlainText(input: string): string {
+  const lower = input.toLowerCase();
+  const len = input.length;
+  const parts: string[] = [];
+  let i = 0;
+
+  while (i < len) {
+    const lt = input.indexOf('<', i);
+    if (lt === -1) {
+      parts.push(input.slice(i));
+      break;
+    }
+    if (lt > i) {
+      parts.push(input.slice(i, lt));
+    }
+
+    const rawBlockEnd = findRawTextBlockEnd(lower, lt);
+    if (rawBlockEnd !== -1) {
+      parts.push(' ');
+      i = rawBlockEnd;
+      continue;
+    }
+
+    const gt = input.indexOf('>', lt + 1);
+    if (gt === -1) {
+      parts.push(input.slice(lt));
+      break;
+    }
+
+    const tagInner = lower.slice(lt + 1, gt).trim();
+    if (tagInner === 'br' || tagInner === 'br/' || tagInner.startsWith('br ') || tagInner.startsWith('br/')) {
+      parts.push('\n');
+    } else if (tagInner === '/p' || tagInner.startsWith('/p ')) {
+      parts.push('\n\n');
+    }
+    i = gt + 1;
+  }
+
+  return parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function findRawTextBlockEnd(lower: string, start: number): number {
+  let tagName: 'style' | 'script' | null = null;
+  if (startsWithTagName(lower, start + 1, 'style')) {
+    tagName = 'style';
+  } else if (startsWithTagName(lower, start + 1, 'script')) {
+    tagName = 'script';
+  }
+  if (!tagName) {
+    return -1;
+  }
+
+  const openGt = lower.indexOf('>', start + 1 + tagName.length);
+  if (openGt === -1) {
+    return lower.length;
+  }
+
+  const closeToken = `</${tagName}`;
+  let searchFrom = openGt + 1;
+  while (searchFrom < lower.length) {
+    const closeIdx = lower.indexOf(closeToken, searchFrom);
+    if (closeIdx === -1) {
+      return lower.length;
+    }
+    const afterName = closeIdx + closeToken.length;
+    if (afterName >= lower.length) {
+      return lower.length;
+    }
+    const ch = lower.charCodeAt(afterName);
+    if (ch === 62 /* '>' */) {
+      return afterName + 1;
+    }
+    if (isHtmlWhitespace(ch)) {
+      const closeGt = lower.indexOf('>', afterName);
+      return closeGt === -1 ? lower.length : closeGt + 1;
+    }
+    searchFrom = afterName;
+  }
+  return lower.length;
+}
+
+function startsWithTagName(lower: string, offset: number, name: string): boolean {
+  if (!lower.startsWith(name, offset)) {
+    return false;
+  }
+  const nextPos = offset + name.length;
+  if (nextPos >= lower.length) {
+    return true;
+  }
+  const ch = lower.charCodeAt(nextPos);
+  return ch === 62 /* '>' */ || ch === 47 /* '/' */ || ch === 60 /* '<' */ || isHtmlWhitespace(ch);
+}
+
+function isHtmlWhitespace(charCode: number): boolean {
+  return charCode === 32 || charCode === 9 || charCode === 10 || charCode === 13 || charCode === 12;
 }
 
 /**

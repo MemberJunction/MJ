@@ -89,7 +89,7 @@ import {
   type ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { EscapeSQLString, GroupByUUID, IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, IndexByUUID, IsValidUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { IsOwner } from '@memberjunction/actions-base';
 import { TemplateEngineServer } from '@memberjunction/templates';
 
@@ -1781,6 +1781,9 @@ export class CommsTransitionPrincipalPreferenceServerOperation extends Communica
     if (!prefId) {
       return { Success: false, ErrorMessage: 'PrincipalPreferenceID is required' };
     }
+    if (!IsValidUUID(prefId)) {
+      return { Success: false, ErrorMessage: 'Invalid PrincipalPreferenceID' };
+    }
     const spec = resolvePrincipalPreferenceTransition(input.Action);
     if (!spec) {
       return {
@@ -1872,7 +1875,7 @@ function normalizeUniqueIds(raw: string[] | undefined, maxCount: number): string
   const out: string[] = [];
   for (const id of raw) {
     const trimmed = typeof id === 'string' ? id.trim() : '';
-    if (!trimmed) continue;
+    if (!trimmed || !IsValidUUID(trimmed)) continue;
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1891,7 +1894,7 @@ function buildTrendBucketRanges(
   const hourly = windowHours <= DEFAULT_LOG_AGGREGATE_WINDOW_HOURS;
   const current = new Date(windowStart);
   if (hourly) {
-    current.setMinutes(0, 0, 0);
+    current.setUTCMinutes(0, 0, 0);
   } else {
     current.setUTCHours(0, 0, 0, 0);
   }
@@ -1901,7 +1904,7 @@ function buildTrendBucketRanges(
     const end = new Date(start.getTime() + stepMs);
     ranges.push({ Start: start, End: end });
     if (hourly) {
-      current.setHours(current.getHours() + 1);
+      current.setUTCHours(current.getUTCHours() + 1);
     } else {
       current.setUTCDate(current.getUTCDate() + 1);
     }
@@ -1920,6 +1923,12 @@ function countQuery(entityName: string, extraFilter: string): RunViewParams {
 function readCount(results: ReadonlyArray<{ Success: boolean; TotalRowCount?: number }>, index: number): number {
   const res = results[index];
   return res?.Success ? (res.TotalRowCount ?? 0) : 0;
+}
+
+function findFailedRunView(
+  results: ReadonlyArray<{ Success: boolean; ErrorMessage?: string }>,
+): { ErrorMessage?: string } | undefined {
+  return results.find((r) => !r.Success);
 }
 
 async function executeMonitorLogAggregates(
@@ -1985,11 +1994,12 @@ async function executeMonitorLogAggregates(
 
   const rv = RunView.FromMetadataProvider(provider);
   const results = await rv.RunViews(queries, user);
-  if (results[0] && !results[0].Success) {
+  const failed = findFailedRunView(results);
+  if (failed) {
     return {
       Success: false,
       Scope: 'Monitor',
-      ErrorMessage: results[0].ErrorMessage || 'Failed to compute monitor log aggregates',
+      ErrorMessage: failed.ErrorMessage || 'Failed to compute monitor log aggregates',
     };
   }
 
@@ -2085,6 +2095,14 @@ async function executeProviderLogAggregates(
 
   const rv = RunView.FromMetadataProvider(provider);
   const results = await rv.RunViews(queries, user);
+  const failed = findFailedRunView(results);
+  if (failed) {
+    return {
+      Success: false,
+      Scope: 'Providers',
+      ErrorMessage: failed.ErrorMessage || 'Failed to compute provider log aggregates',
+    };
+  }
   const providerAggregates: CommsProviderLogAggregate[] = providerIds.map((providerId, i) => ({
     ProviderID: providerId,
     SentCount: readCount(results, i * 3),
@@ -2127,6 +2145,14 @@ async function executeRunLogAggregates(
 
   const rv = RunView.FromMetadataProvider(provider);
   const results = await rv.RunViews(queries, user);
+  const failed = findFailedRunView(results);
+  if (failed) {
+    return {
+      Success: false,
+      Scope: 'Runs',
+      ErrorMessage: failed.ErrorMessage || 'Failed to compute run log aggregates',
+    };
+  }
   const runAggregates: CommsRunLogAggregate[] = runIds.map((runId, i) => ({
     RunID: runId,
     Total: readCount(results, i * 4),

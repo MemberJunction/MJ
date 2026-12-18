@@ -23,6 +23,7 @@
       </mj-filter-popover>
       <div class="view-mode-toggle" role="group" aria-label="Logs view mode">
         <button
+          type="button"
           mjButton
           [Variant]="ViewMode === 'table' ? 'primary' : 'outline'"
           Size="sm"
@@ -31,6 +32,7 @@
           <span>Table</span>
         </button>
         <button
+          type="button"
           mjButton
           [Variant]="ViewMode === 'threads' ? 'primary' : 'outline'"
           Size="sm"
@@ -48,7 +50,7 @@
           <i class="fa-solid fa-filter"></i>
           <span>Filtered to Run <code class="mono-id">#{{ShortId(RunIdFilter)}}</code></span>
         </div>
-        <button mjButton Variant="flat" Size="sm" (click)="ClearRunFilter()">
+        <button type="button" mjButton Variant="flat" Size="sm" (click)="ClearRunFilter()">
           <i class="fa-solid fa-xmark"></i>
           <span>Clear</span>
         </button>
@@ -343,7 +345,7 @@
             }
           </span>
           @if (HasMoreLogs) {
-            <button mjButton Variant="outline" Size="sm" [disabled]="IsLoadingMore" (click)="LoadMore()">
+            <button type="button" mjButton Variant="outline" Size="sm" [disabled]="IsLoadingMore" (click)="LoadMore()">
               @if (IsLoadingMore) {
                 <i class="fa-solid fa-spinner fa-spin"></i>
                 <span>Loading...</span>
@@ -360,6 +362,7 @@
 </mj-page-layout>
 
 <mj-slide-panel
+  #logSlidePanel
   [Visible]="SelectedLog != null"
   [WidthPx]="640"
   [MinWidthPx]="420"
@@ -385,11 +388,11 @@
         </div>
       </div>
       <div class="drawer-header-actions">
-        <button mjButton Variant="outline" Size="sm" (click)="OpenLogRecord(SelectedLog)">
+        <button type="button" mjButton Variant="outline" Size="sm" (click)="OpenLogRecord(SelectedLog)">
           <i class="fa-solid fa-arrow-up-right-from-square"></i>
           <span>Open Record</span>
         </button>
-        <button mjButton Variant="icon" Size="sm" AriaLabel="Close log details" (click)="CloseDetail()">
+        <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Close log details" (click)="logSlidePanel.OnClose()">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -512,7 +515,7 @@
           <div class="drawer-section-header">
             <h3 class="drawer-section-title">Compliance Decision</h3>
             @if (parsedDecision.IsJson) {
-              <button mjButton Variant="flat" Size="sm" (click)="ShowComplianceRawJson = !ShowComplianceRawJson">
+              <button type="button" mjButton Variant="flat" Size="sm" (click)="ShowComplianceRawJson = !ShowComplianceRawJson">
                 <i [class]="ShowComplianceRawJson ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'"></i>
                 <span>{{ShowComplianceRawJson ? 'Hide JSON' : 'Raw JSON'}}</span>
               </button>
@@ -626,7 +629,7 @@
         <section class="drawer-section">
           <div class="drawer-section-header">
             <h3 class="drawer-section-title">Correlation Data</h3>
-            <button mjButton Variant="flat" Size="sm" (click)="ShowCorrelationData = !ShowCorrelationData">
+            <button type="button" mjButton Variant="flat" Size="sm" (click)="ShowCorrelationData = !ShowCorrelationData">
               <i [class]="ShowCorrelationData ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'"></i>
               <span>{{ShowCorrelationData ? 'Collapse' : 'Expand'}}</span>
             </button>
@@ -641,7 +644,7 @@
         <section class="drawer-section">
           <div class="drawer-section-header">
             <h3 class="drawer-section-title">Deferred Payload</h3>
-            <button mjButton Variant="flat" Size="sm" (click)="ShowDeferredPayload = !ShowDeferredPayload">
+            <button type="button" mjButton Variant="flat" Size="sm" (click)="ShowDeferredPayload = !ShowDeferredPayload">
               <i [class]="ShowDeferredPayload ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'"></i>
               <span>{{ShowDeferredPayload ? 'Collapse' : 'Expand'}}</span>
             </button>

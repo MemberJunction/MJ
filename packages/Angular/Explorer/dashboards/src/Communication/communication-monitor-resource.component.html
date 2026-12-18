@@ -10,6 +10,7 @@
       <div class="window-selector" role="group" aria-label="Time window">
         @for (opt of WindowOptions; track opt.Hours) {
           <button
+            type="button"
             mjButton
             [variant]="WindowHours === opt.Hours ? 'primary' : 'outline'"
             size="sm"

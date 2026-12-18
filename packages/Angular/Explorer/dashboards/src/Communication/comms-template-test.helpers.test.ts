@@ -23,12 +23,24 @@ describe('comms-template-test.helpers', () => {
   });
 
   it('strips HTML/script/style tags and substitutes sample values in safe previews', () => {
-    const html = '<style>.x{color:red}</style><script>alert(1)</script><p>Hi {{FirstName}} at {{UnknownToken}}!</p><br/>Bye';
+    const html = '<style>.x{color:red}</style><script>alert(1)</script   ><p>Hi {{FirstName}} at {{UnknownToken}}!</p><br/>Bye';
     const preview = RenderSafeSamplePreview(html);
     expect(preview).not.toContain('<script>');
     expect(preview).not.toContain('alert(1)');
     expect(preview).toContain('Hi Alex at [UnknownToken]!');
     expect(preview).toContain('Bye');
+  });
+
+  it('handles repeated unclosed <style and <script tags in linear time without backtracking', () => {
+    const repeatedUnclosed = 'Start ' + '<script>'.repeat(10_000) + '<style>'.repeat(10_000);
+    const t0 = performance.now();
+    const preview = RenderSafeSamplePreview(repeatedUnclosed);
+    const elapsedMs = performance.now() - t0;
+    expect(preview).toBe('Start');
+    expect(elapsedMs).toBeLessThan(200);
+
+    const noCloseBracket = 'Hello {{FirstName}} ' + '<style'.repeat(10_000);
+    expect(RenderSafeSamplePreview(noCloseBracket)).toBe('Hello Alex');
   });
 
   it('builds sample merge data JSON with sensible defaults', () => {

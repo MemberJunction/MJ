@@ -5,10 +5,10 @@
     Subtitle="Manage messaging & calendar providers, webhook ingress, enterprise mailbox scope boundaries, and dedicated Agent Utility Mailboxes">
     <div actions>
       <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
-      <button mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
+      <button type="button" mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
         <i class="fa-solid fa-robot"></i> <span class="action-btn-label">Add Utility Mailbox</span>
       </button>
-      <button mjButton variant="primary" size="sm" (click)="AddNewProvider()">
+      <button type="button" mjButton variant="primary" size="sm" (click)="AddNewProvider()">
         <i class="fa-solid fa-plus"></i> <span class="action-btn-label">Add Provider</span>
       </button>
     </div>
@@ -133,20 +133,20 @@
           </div>
           <div class="provider-card-footer">
             @if (card.Entity.SupportsSending) {
-              <button mjButton variant="flat" size="sm" (click)="OpenTestSendModal(card.Entity)">
+              <button type="button" mjButton variant="flat" size="sm" (click)="OpenTestSendModal(card.Entity)">
                 <i class="fa-solid fa-paper-plane"></i> Test Send
               </button>
             }
-            <button mjButton variant="flat" size="sm" (click)="OpenWebhookIngressPanel(card.Entity)">
+            <button type="button" mjButton variant="flat" size="sm" (click)="OpenWebhookIngressPanel(card.Entity)">
               <i class="fa-solid fa-tower-broadcast"></i> Webhooks
             </button>
-            <button mjButton variant="flat" size="sm" (click)="OpenGovernanceModal(card.Entity)">
+            <button type="button" mjButton variant="flat" size="sm" (click)="OpenGovernanceModal(card.Entity)">
               <i class="fa-solid fa-shield-halved"></i> Scope
             </button>
-            <button mjButton variant="flat" size="sm" (click)="ConfigureProvider(card.Entity)">
+            <button type="button" mjButton variant="flat" size="sm" (click)="ConfigureProvider(card.Entity)">
               <i class="fa-solid fa-gear"></i> Record
             </button>
-            <button mjButton variant="flat" size="sm" (click)="ViewProviderLogs(card.Entity)">
+            <button type="button" mjButton variant="flat" size="sm" (click)="ViewProviderLogs(card.Entity)">
               <i class="fa-solid fa-list-ul"></i> Logs
             </button>
           </div>
@@ -171,7 +171,7 @@
         <div class="utility-empty-desc">
           Register shared or per-user agent email addresses (e.g., <code>cos-exec&#64;company.com</code> or <code>sage&#64;company.com</code>) in <strong>MJ: AI Bridge Agent Identities</strong> so agents can send briefings and calendar invites safely when <code>EnterpriseScopeMode</code> is set to <code>UtilityMailboxesOnly</code>.
         </div>
-        <button mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
+        <button type="button" mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
           <i class="fa-solid fa-plus"></i> Register Utility Mailbox
         </button>
       </div>
@@ -206,7 +206,7 @@
               </div>
             </div>
             <div class="utility-mailbox-footer">
-              <button mjButton variant="flat" size="sm" (click)="OpenAgentIdentity(identity)">
+              <button type="button" mjButton variant="flat" size="sm" (click)="OpenAgentIdentity(identity)">
                 <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Identity Record
               </button>
             </div>
@@ -266,6 +266,7 @@
               <div class="route-copy-row">
                 <code class="route-code">{{ActiveWebhookIngress.WebhookRoute}}</code>
                 <button
+                  type="button"
                   mjButton
                   variant="outline"
                   size="sm"
@@ -285,6 +286,7 @@
                 <div class="route-copy-row">
                   <code class="route-code">{{ActiveWebhookIngress.InboundRoute}}</code>
                   <button
+                    type="button"
                     mjButton
                     variant="outline"
                     size="sm"
@@ -302,10 +304,10 @@
             <div class="ingress-quick-nav">
               <span class="ingress-quick-nav-label">Related Compliance Configuration</span>
               <div class="ingress-quick-nav-actions">
-                <button mjButton variant="outline" size="sm" (click)="RequestComplianceTab('senders')">
+                <button type="button" mjButton variant="outline" size="sm" (click)="RequestComplianceTab('senders')">
                   <i class="fa-solid fa-paper-plane"></i> Manage Senders
                 </button>
-                <button mjButton variant="outline" size="sm" (click)="RequestComplianceTab('domains')">
+                <button type="button" mjButton variant="outline" size="sm" (click)="RequestComplianceTab('domains')">
                   <i class="fa-solid fa-globe"></i> Sending Domains
                 </button>
               </div>
@@ -324,7 +326,6 @@
     <mj-dialog
       [Visible]="ActiveGovernanceProvider != null"
       Width="660px"
-      [Closeable]="!IsSavingGovernance"
       [AriaLabel]="ActiveGovernanceProvider ? ('Enterprise Mailbox Governance — ' + ActiveGovernanceProvider.Name) : 'Enterprise Mailbox Governance'"
       (Close)="CloseGovernanceModal()">
       <mj-dialog-titlebar>

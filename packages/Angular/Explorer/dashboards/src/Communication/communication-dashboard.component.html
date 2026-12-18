@@ -7,7 +7,7 @@
     </div>
     <div class="toolbar-divider"></div>
     <div class="toolbar-spacer"></div>
-    <button mjButton variant="secondary" size="sm" (click)="OnRefresh()" [disabled]="IsRefreshing">
+    <button type="button" mjButton variant="secondary" size="sm" (click)="OnRefresh()" [disabled]="IsRefreshing">
       <i class="fa-solid fa-rotate" [class.spinning]="IsRefreshing"></i> Refresh
     </button>
   </div>
