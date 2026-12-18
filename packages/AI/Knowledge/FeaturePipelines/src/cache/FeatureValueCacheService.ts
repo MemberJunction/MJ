@@ -6,7 +6,7 @@
  */
 
 import { BaseSingleton, Canonicalize, ComputeContentHashAsync, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, IMetadataProvider, LogError, Metadata, RunInEntityTransaction, RunView, type RunViewParams, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, LogError, Metadata, RunInEntityTransaction, RunView, type RunViewParams, StampRecordAsSystem, UserInfo } from '@memberjunction/core';
 import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
 import type { ValueConstraint } from '../spec/value-constraint.js';
 import { FeatureValueKey, type FeatureValueSource } from '../spec/feature-value-key.js';
@@ -389,7 +389,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
 
             if (params.recordHit !== false) {
                 // fire-and-forget: a failed hit count must not fail the lookup
-                void this.recordHitCount(entry);
+                void this.recordHitCount(entry.ID, params);
             }
 
             results.set(entry.KeyHash, entry);
@@ -398,17 +398,21 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         return results;
     }
 
-    /** Counts a hit on a cache entry; a failed save is logged, never thrown (the lookup already succeeded). */
-    private async recordHitCount(entry: MJFeatureValueCacheEntity): Promise<void> {
-        try {
-            entry.HitCount = (entry.HitCount ?? 0) + 1;
-            entry.LastHitAt = new Date();
-            if (!(await entry.Save())) {
-                LogError(`FeatureValueCacheService: failed updating HitCount on cache '${entry.ID}': ${entry.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            }
-        } catch (err) {
-            LogError(`FeatureValueCacheService: failed updating HitCount on cache '${entry.ID}': ${err instanceof Error ? err.message : String(err)}`);
-        }
+    /**
+     * Counts a hit on a cache entry, as the MJ system user: the reader may not be allowed to update
+     * cache rows. A failed save is logged, never thrown (the lookup already succeeded).
+     */
+    private async recordHitCount(entryID: string, params: BatchCacheLookupParams): Promise<void> {
+        await StampRecordAsSystem<MJFeatureValueCacheEntity>({
+            EntityName: 'MJ: Feature Value Caches',
+            Key: CompositeKey.FromID(entryID),
+            Provider: params.provider ?? Metadata.Provider,
+            Caller: params.contextUser,
+            Apply: entry => {
+                entry.HitCount = (entry.HitCount ?? 0) + 1;
+                entry.LastHitAt = new Date();
+            },
+        });
     }
 
     /**

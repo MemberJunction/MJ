@@ -7,7 +7,7 @@
  * @module @memberjunction/ai-mcp-client/ExecutionLogger
  */
 
-import { Metadata, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, WellKnownUserSource, IMetadataProvider } from '@memberjunction/core';
 import { MJMCPToolExecutionLogEntity } from '@memberjunction/core-entities';
 import type { MCPLoggingConfig, MCPToolCallResult, MCPExecutionLogEntry } from './types.js';
 
@@ -44,6 +44,17 @@ export class ExecutionLogger {
     private readonly pendingLogs: Map<string, MCPExecutionLogEntry> = new Map();
 
     /**
+     * A log record to write as the MJ system user. The log is the server's own record of a call it
+     * made, and most callers may not write these rows (the stock `UI` role cannot), so a write as
+     * the caller would leave their tool calls out of it. `UserID` on the row names the caller.
+     */
+    private async logEntityForWriting(caller: UserInfo, provider?: IMetadataProvider): Promise<MJMCPToolExecutionLogEntity> {
+        const md = provider ?? Metadata.Provider;
+        const writer = await WellKnownUserSource.Instance.GetSystemUserOr(md, caller);
+        return md.GetEntityObject<MJMCPToolExecutionLogEntity>(ExecutionLogger.LOG_ENTITY_NAME, writer);
+    }
+
+    /**
      * Creates a new log entry at the start of tool execution
      *
      * @param connectionId - MCP connection ID
@@ -69,11 +80,7 @@ export class ExecutionLogger {
         }
 
         try {
-            const md = provider ?? new Metadata();
-            const logEntity = await md.GetEntityObject<MJMCPToolExecutionLogEntity>(
-                ExecutionLogger.LOG_ENTITY_NAME,
-                contextUser
-            );
+            const logEntity = await this.logEntityForWriting(contextUser, provider);
             logEntity.NewRecord();
             logEntity.MCPServerConnectionID = connectionId;
             logEntity.MCPServerToolID = toolId ?? null;
@@ -147,11 +154,7 @@ export class ExecutionLogger {
         }
 
         try {
-            const md = provider ?? new Metadata();
-            const logEntity = await md.GetEntityObject<MJMCPToolExecutionLogEntity>(
-                ExecutionLogger.LOG_ENTITY_NAME,
-                contextUser
-            );
+            const logEntity = await this.logEntityForWriting(contextUser, provider);
 
             const loaded = await logEntity.Load(logId);
             if (!loaded) {
@@ -231,11 +234,7 @@ export class ExecutionLogger {
         }
 
         try {
-            const md = provider ?? new Metadata();
-            const logEntity = await md.GetEntityObject<MJMCPToolExecutionLogEntity>(
-                ExecutionLogger.LOG_ENTITY_NAME,
-                contextUser
-            );
+            const logEntity = await this.logEntityForWriting(contextUser, provider);
 
             const loaded = await logEntity.Load(logId);
             if (!loaded) {
@@ -248,7 +247,9 @@ export class ExecutionLogger {
             logEntity.ErrorMessage = error instanceof Error ? error.message : String(error);
             logEntity.OutputTruncated = false;
 
-            await logEntity.Save();
+            if (!await logEntity.Save()) {
+                console.error('[MCPClient] Failed to record a failed tool call:', logEntity.LatestResult?.CompleteMessage);
+            }
             this.pendingLogs.delete(logId);
         } catch (logError) {
             console.error('[MCPClient] Error failing execution log:', logError);
