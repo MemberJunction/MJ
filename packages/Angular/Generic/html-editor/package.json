@@ -35,7 +35,7 @@
     "@types/node": "24.10.11",
     "esbuild": "^0.28.2",
     "tsx": "^4.21.0",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.11"
   },
   "peerDependencies": {
     "@angular/common": "^21.2.22",
