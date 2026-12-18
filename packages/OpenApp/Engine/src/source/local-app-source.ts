@@ -2,7 +2,7 @@
  * Open App source backed by a folder inside the consumer repository, addressed by a `file:`
  * locator relative to the repository root (for example `file:openapps/analytics`).
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ManifestFetchResult, MigrationDownloadResult } from '../github/github-client.js';
 import { MAX_MIGRATION_DIRECTORY_DEPTH } from '../manifest/migration-layout.js';
@@ -21,7 +21,7 @@ export type NormalizedAppSource = { Success: true; Source: string } | { Success:
 type ManifestRead = { Json: string; Version: string | undefined } | { ErrorMessage: string };
 
 /** The `.sql` files of a directory, as `/`-separated paths relative to it. */
-type SqlFileList = { Files: string[] } | { ErrorMessage: string };
+type SqlFileList = { Files: string[] } | { ErrorMessage: string; NotFound?: boolean };
 
 /** Returns true when the locator names a folder in the consumer repository. */
 export function IsLocalAppLocator(locator: string): boolean {
@@ -137,13 +137,26 @@ export class LocalAppSource implements OpenAppSource {
         }
         const listed = this.listSqlDirectory(directory);
         if ('ErrorMessage' in listed) {
-            return { Success: false, ErrorMessage: listed.ErrorMessage };
+            return { Success: false, NotFound: listed.NotFound, ErrorMessage: listed.ErrorMessage };
         }
         const sourceDir = resolve(this.folder, directory);
-        for (const file of listed.Files) {
-            const target = join(targetDir, ...file.split('/'));
-            mkdirSync(dirname(target), { recursive: true });
-            copyFileSync(join(sourceDir, ...file.split('/')), target);
+        const copiedTargets: string[] = [];
+        try {
+            for (const file of listed.Files) {
+                const target = join(targetDir, ...file.split('/'));
+                mkdirSync(dirname(target), { recursive: true });
+                copiedTargets.push(target);
+                copyFileSync(join(sourceDir, ...file.split('/')), target);
+            }
+        } catch (error) {
+            for (const target of copiedTargets) {
+                try {
+                    rmSync(target, { force: true });
+                } catch {
+                    // Best-effort cleanup during failure rollback
+                }
+            }
+            throw error;
         }
         return { Success: true, LocalPath: targetDir, Files: listed.Files };
     }
@@ -175,11 +188,12 @@ export class LocalAppSource implements OpenAppSource {
             return { ErrorMessage: `The directory '${directory}' is outside the app folder '${this.folderName}', or is reached through a link to a folder outside it.` };
         }
         if (!existsSync(sourceDir) || !lstatSync(sourceDir).isDirectory()) {
-            return { ErrorMessage: `The directory '${directory}' was not found in the app folder '${this.folderName}'.` };
+            return { NotFound: true, ErrorMessage: `The directory '${directory}' was not found in the app folder '${this.folderName}'.` };
         }
         const listed = ListSqlFiles(sourceDir);
         if ('Files' in listed && listed.Files.length === 0) {
             return {
+                NotFound: true,
                 ErrorMessage: `No .sql files found under '${directory}' in the app folder '${this.folderName}'. `
                     + `The manifest declares this directory, so an empty folder is a defect — check 'migrations' in mj-app.json.`,
             };
