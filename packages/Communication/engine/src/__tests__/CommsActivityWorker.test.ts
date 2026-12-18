@@ -143,6 +143,9 @@ function softBounceEvent(endpointID: string, occurredAt: Date): NormalizedActivi
   };
 }
 
+/** Marks an `IS NOT NULL` predicate in the fake filter parser. */
+const NOT_NULL = '\u0000not-null';
+
 function parseSimpleEqualityFilters(filter: string): Array<[string, string | null]> {
   const parts = filter.split(/\s+AND\s+/i);
   const pairs: Array<[string, string | null]> = [];
@@ -152,9 +155,19 @@ function parseSimpleEqualityFilters(filter: string): Array<[string, string | nul
       pairs.push([eqMatch[1], eqMatch[2]]);
       continue;
     }
+    const lowerMatch = part.trim().match(/^LOWER\((\w+)\)\s*=\s*'([^']*)'$/i);
+    if (lowerMatch) {
+      pairs.push([lowerMatch[1], lowerMatch[2]]);
+      continue;
+    }
     const nullMatch = part.trim().match(/^(\w+)\s+IS\s+NULL$/i);
     if (nullMatch) {
       pairs.push([nullMatch[1], null]);
+      continue;
+    }
+    const notNullMatch = part.trim().match(/^(\w+)\s+IS\s+NOT\s+NULL$/i);
+    if (notNullMatch) {
+      pairs.push([notNullMatch[1], NOT_NULL]);
     }
   }
   return pairs;
@@ -162,6 +175,11 @@ function parseSimpleEqualityFilters(filter: string): Array<[string, string | nul
 
 function matchesFilter(row: MockRecord, filter?: string): boolean {
   if (!filter) return true;
+  // `(a OR b) AND (c OR d)`: the shape of the erasure log filter.
+  const grouped = filter.match(/^\((.+)\) AND \((.+)\)$/);
+  if (grouped) {
+    return matchesFilter(row, grouped[1]) && matchesFilter(row, grouped[2]);
+  }
   if (/\s+OR\s+/i.test(filter)) {
     return filter
       .split(/\s+OR\s+/i)
@@ -185,6 +203,7 @@ function matchesFilter(row: MockRecord, filter?: string): boolean {
   const pairs = parseSimpleEqualityFilters(filter);
   return pairs.every(([k, v]) => {
     if (v === null) return row[k] === null || row[k] === undefined;
+    if (v === NOT_NULL) return row[k] !== null && row[k] !== undefined;
     return String(row[k] ?? '').toLowerCase() === v.toLowerCase();
   });
 }
@@ -1033,6 +1052,185 @@ describe('CommsActivityWorker', () => {
     // Append-only consent audit log is never mutated by erasure
     expect(audit.IPAddress).toBe('203.0.113.42');
     expect(audit.UserAgent).toBe('CustomUA/1.0');
+  });
+
+  describe('EraseEndpointPII ordering, idempotency and coverage', () => {
+    const EP_ID = '33333333-3333-3333-3333-333333333333';
+    const ADDRESS = 'person@example.com';
+
+    function seedEndpoint(overrides: Record<string, unknown> = {}): MockRecord {
+      const ep = makeRecord(
+        'MJ: Communication Endpoints',
+        store,
+        { ID: EP_ID, BaseMessageTypeID: 'chan-email', NormalizedValue: ADDRESS, ValueHash: 'h-person', Status: 'Active', ...overrides },
+        false,
+      );
+      store['MJ: Communication Endpoints'].push(ep);
+      return ep;
+    }
+
+    function seedLog(fields: Record<string, unknown>): MockRecord {
+      const log = makeRecord(
+        'MJ: Communication Logs',
+        store,
+        { RecipientAddress: null, SenderAddress: null, CorrelationData: null, DeferredPayload: null, MessageContent: null, ...fields },
+        false,
+      );
+      store['MJ: Communication Logs'].push(log);
+      return log;
+    }
+
+    function failSave(record: MockRecord, message: string): void {
+      record.Save = async function () {
+        this.LatestResult = { Success: false, CompleteMessage: message };
+        return false;
+      };
+    }
+
+    it('leaves the endpoint un-erased when a scrub fails, and a retry finishes the job', async () => {
+      const ep = seedEndpoint();
+      const good = seedLog({ ID: 'log-ok', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+      const bad = seedLog({ ID: 'log-bad', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+      const originalSave = bad.Save;
+      failSave(bad, 'deadlock victim');
+
+      await expect(worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser)).rejects.toThrow(/log-bad: deadlock victim/);
+      // The endpoint must not read Erased while a log still holds the address.
+      expect(ep.Status).toBe('Active');
+      expect(ep.NormalizedValue).toBe(ADDRESS);
+      expect(good.RecipientAddress).toBeNull();
+
+      // The failed save left the row unchanged in the database.
+      bad.RecipientAddress = ADDRESS;
+      bad.Save = originalSave;
+      const retry = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(retry.Found).toBe(true);
+      expect(retry.ScrubbedLogs).toBe(1);
+      expect(bad.RecipientAddress).toBeNull();
+      expect(ep.Status).toBe('Erased');
+      expect(ep.NormalizedValue).toBeNull();
+    });
+
+    it('finishes the scrubbing on an endpoint that is already marked Erased', async () => {
+      const ep = seedEndpoint({ Status: 'Erased', NormalizedValue: null });
+      const endpointSave = vi.spyOn(ep, 'Save');
+      const leftover = seedLog({
+        ID: 'log-left',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Sending',
+        RecipientAddress: ADDRESS,
+        MessageContent: JSON.stringify({ To: ADDRESS, Body: 'hello' }),
+      });
+      const activity = makeRecord(
+        'MJ: Communication Activities',
+        store,
+        { ID: 'act-left', CommunicationEndpointID: EP_ID, IPAddress: '198.51.100.9', UserAgent: 'UA', RawPayload: null, CorrelationData: null },
+        false,
+      );
+      store['MJ: Communication Activities'].push(activity);
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res).toMatchObject({ Found: true, ScrubbedLogs: 1, ScrubbedActivities: 1 });
+      expect(leftover.RecipientAddress).toBeNull();
+      expect(leftover.MessageContent).toBeNull();
+      expect(activity.IPAddress).toBeNull();
+      expect(ep.Status).toBe('Erased');
+      expect(endpointSave).not.toHaveBeenCalled();
+
+      const again = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(again).toMatchObject({ Found: true, ScrubbedLogs: 0, ScrubbedActivities: 0 });
+    });
+
+    it('scrubs MessageContent, and SenderAddress only where the endpoint was the sender', async () => {
+      seedEndpoint();
+      const outbound = seedLog({
+        ID: 'log-out',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Sending',
+        RecipientAddress: ADDRESS,
+        SenderAddress: 'news@org.example',
+        MessageContent: JSON.stringify({ From: 'news@org.example', To: ADDRESS, Subject: 'Hi', Body: 'Dear Pat' }),
+      });
+      const inboundLinked = seedLog({
+        ID: 'log-in-linked',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Receiving',
+        RecipientAddress: 'support@org.example',
+        SenderAddress: 'Person@Example.com',
+        MessageContent: JSON.stringify({ From: ADDRESS, Body: 'my reply' }),
+      });
+      const inboundByAddress = seedLog({
+        ID: 'log-in-addr',
+        CommunicationEndpointID: null,
+        Direction: 'Receiving',
+        RecipientAddress: 'support@org.example',
+        SenderAddress: 'PERSON@example.com',
+        MessageContent: JSON.stringify({ From: ADDRESS, Body: 'another reply' }),
+      });
+      const classicOutbound = seedLog({
+        ID: 'log-classic',
+        CommunicationEndpointID: null,
+        Direction: 'Sending',
+        RecipientAddress: ADDRESS,
+        MessageContent: JSON.stringify({ To: ADDRESS, Body: 'classic send' }),
+      });
+      const unrelated = seedLog({
+        ID: 'log-other',
+        CommunicationEndpointID: '44444444-4444-4444-4444-444444444444',
+        Direction: 'Sending',
+        RecipientAddress: 'someone-else@example.com',
+        SenderAddress: 'news@org.example',
+        MessageContent: JSON.stringify({ To: 'someone-else@example.com' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(4);
+
+      expect(outbound.RecipientAddress).toBeNull();
+      expect(outbound.MessageContent).toBeNull();
+      // The organization's own sending address is not the erased person's data.
+      expect(outbound.SenderAddress).toBe('news@org.example');
+
+      expect(inboundLinked.SenderAddress).toBeNull();
+      expect(inboundLinked.MessageContent).toBeNull();
+      expect(inboundByAddress.SenderAddress).toBeNull();
+      expect(inboundByAddress.MessageContent).toBeNull();
+      expect(classicOutbound.RecipientAddress).toBeNull();
+      expect(classicOutbound.MessageContent).toBeNull();
+
+      expect(unrelated.RecipientAddress).toBe('someone-else@example.com');
+      expect(unrelated.MessageContent).not.toBeNull();
+    });
+
+    it('clears the sender address of a linked inbound log on a retry by ID, when the address is already gone', async () => {
+      seedEndpoint({ Status: 'Erased', NormalizedValue: null });
+      const inbound = seedLog({
+        ID: 'log-in-retry',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Receiving',
+        SenderAddress: ADDRESS,
+      });
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(inbound.SenderAddress).toBeNull();
+    });
+
+    it('catches a log written while the first pass ran, after the endpoint is marked Erased', async () => {
+      const ep = seedEndpoint();
+      seedLog({ ID: 'log-first', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+      let racing: MockRecord | undefined;
+      const endpointSave = ep.Save;
+      ep.Save = async function () {
+        // A send that was already past the gate writes its log just before the status flips.
+        racing = seedLog({ ID: 'log-racing', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+        return endpointSave.call(this);
+      };
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(2);
+      expect(racing?.RecipientAddress).toBeNull();
+      expect(ep.Status).toBe('Erased');
+    });
   });
 
   describe('EraseEndpointPII never reports success when it could not scrub', () => {

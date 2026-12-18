@@ -224,6 +224,25 @@ export interface MessagePayload {
    * dual format alongside human HTML/text content (or standalone on structured agent protocols).
    */
   AgentPayload?: StructuredAgentPayload;
+  /**
+   * `MJ: Templates` ID to render for each recipient at dispatch. The template's highest-priority
+   * active `Text` content becomes `Body` and its `HTML` content becomes `HTMLBody`; a `Body` or
+   * `HTMLBody` given alongside it is sent as given and that part of the template is not rendered.
+   * `Subject` defaults to the template's name. Rendering happens after the compliance gate, so the
+   * template can use the recipient's obligations (see {@link TemplateData} for the data it sees).
+   * A recipient whose template cannot be rendered fails with reason `TemplateRenderFailed`; nothing
+   * unrendered is ever sent.
+   */
+  TemplateID?: string;
+  /**
+   * Data for {@link TemplateID}, normally set per recipient through
+   * `RecipientSendTarget.PayloadOverride`. Its keys are available to the template at the top
+   * level and under `Recipient`, next to `Sender` (the sender's template context),
+   * `Comms.Obligations`, `UnsubscribeUrl` and `PreferenceCenterUrl`. Never sent to the provider.
+   * It is stored with the rest of the payload on a deferred message's log until that message is
+   * dispatched.
+   */
+  TemplateData?: Record<string, unknown>;
 }
 
 /**

@@ -4,28 +4,28 @@ import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
-import type {
-  MJCommunicationConsentAuditLogEntity,
-  MJCommunicationEndpointEntity,
-  MJCommunicationSuppressionEntity,
+import { MJAlertComponent, MJButtonDirective, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
+import {
+  CommunicationsBlockEndpointOperation,
+  CommunicationsEraseEndpointPIIOperation,
+  CommunicationsRevokeSuppressionOperation,
+  type CommsEraseEndpointPIIOutput,
+  type MJCommunicationConsentAuditLogEntity,
+  type MJCommunicationEndpointEntity,
+  type MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   CommsGridTheme,
-  ExecuteCommsRemoteOp,
   OpenCommsEntityRecord,
+  RequireCommsOpOutput,
   type CommsAdminLoadedMetadata,
-  type CommsAdminMutationOpOutput,
-  type CommsBlockEndpointOpOutput,
-  type CommsEraseEndpointPIIOpInput,
-  type CommsEraseEndpointPIIOpOutput,
 } from './communications-admin.types';
 
 @Component({
   selector: 'mj-comms-endpoints-suppressions-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, MJConfirmDialogComponent, AgGridAngular],
+  imports: [FormsModule, MJAlertComponent, MJButtonDirective, MJConfirmDialogComponent, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -39,11 +39,11 @@ import {
 
       <div class="comms-actions-row">
         <input
-          class="comms-input"
+          class="mj-input comms-search-input"
           type="text"
-          style="max-width: 340px"
           [(ngModel)]="SearchAddress"
           placeholder="user@example.com or +15551234567"
+          aria-label="Endpoint email address or phone number"
           (keyup.enter)="Search()"
         />
         <button mjButton variant="primary" size="sm" [disabled]="IsLoading || !SearchAddress.trim()" (click)="Search()">
@@ -53,10 +53,10 @@ import {
       </div>
 
       @if (ErrorMessage) {
-        <p class="comms-error-msg" role="alert">{{ ErrorMessage }}</p>
+        <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
       }
       @if (StatusMessage) {
-        <p class="comms-status-msg">{{ StatusMessage }}</p>
+        <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
       }
     </div>
 
@@ -76,17 +76,18 @@ import {
                 mjButton
                 variant="danger"
                 size="sm"
-                [disabled]="SelectedEndpoint.Status === 'Erased' || Busy"
+                [disabled]="Busy"
                 (click)="RequestEraseEndpointPII(SelectedEndpoint)"
               >
                 <i class="fa-solid fa-eraser"></i>
-                Erase Endpoint PII (GDPR)
+                {{ IsErased(SelectedEndpoint) ? 'Re-run PII Erasure (GDPR)' : 'Erase Endpoint PII (GDPR)' }}
               </button>
             </div>
           }
         </div>
         @if (SelectedEndpoint) {
-          <div class="comms-detail-banner">
+          <mj-alert Variant="info" Size="sm" Role="group" aria-label="Selected endpoint">
+           <div class="comms-detail-row">
             <span class="comms-detail-item">
               <span>Address:</span>
               <strong>{{ SelectedEndpoint.NormalizedValue || SelectedEndpoint.ValueHash }}</strong>
@@ -116,7 +117,8 @@ import {
               <span>Soft Bounces:</span>
               <strong>{{ SelectedEndpoint.SoftBounceCount }}</strong>
             </span>
-          </div>
+           </div>
+          </mj-alert>
         }
         <ag-grid-angular
           [theme]="GridTheme"
@@ -173,24 +175,37 @@ import {
       [Visible]="ShowEraseModal && !!SelectedEndpoint && !!ErasePreview"
       [Processing]="Busy"
       Type="danger"
-      Title="Confirm GDPR Endpoint PII Erasure"
-      ConfirmText="Scrub PII Now"
+      [Title]="EraseDialogTitle"
+      [ConfirmText]="EraseConfirmText"
       CancelText="Cancel"
       (Confirmed)="ConfirmEraseEndpointPII()"
       (Cancelled)="CancelEraseModal()">
       @if (SelectedEndpoint && ErasePreview) {
-        <div class="comms-danger-callout">
-          This action permanently scrubs personally identifiable information for
-          <strong>{{ SelectedEndpoint.NormalizedValue || SelectedEndpoint.ValueHash }}</strong>
-          and marks the endpoint as <strong>Erased</strong>. Its SHA-256 hash and suppressions are preserved so re-imports remain suppressed.
-        </div>
+        @if (EraseErrorMessage) {
+          <mj-alert Variant="error" Size="sm" Title="Erasure did not complete" [Message]="EraseErrorMessage" />
+        }
+        <mj-alert Variant="error" Size="sm">
+          @if (IsErased(SelectedEndpoint)) {
+            This endpoint is already marked <strong>Erased</strong>. Re-running erasure finishes any scrubbing that
+            an earlier run did not complete; rows that are already scrubbed are left as they are.
+          } @else {
+            This action permanently scrubs personally identifiable information for
+            <strong>{{ SelectedEndpoint.NormalizedValue || SelectedEndpoint.ValueHash }}</strong>
+            and marks the endpoint as <strong>Erased</strong>.
+          }
+          It removes the recipient and sender address, correlation data, deferred payload and message content
+          on the endpoint's logs and activities. The endpoint's SHA-256 hash and suppressions are preserved so
+          re-imports remain suppressed.
+        </mj-alert>
         <div>Dry-run impact preview:</div>
         <ul class="comms-impact-list">
           <li>
-            <strong>{{ ErasePreview.ScrubbedLogs ?? 0 }}</strong> Communication Log rows (<code>RecipientAddress</code> / payload values will be scrubbed)
+            <strong>{{ ErasePreview.ScrubbedLogs ?? 0 }}</strong> Communication Log rows still to scrub
+            (recipient and sender address, correlation data, deferred payload, message content)
           </li>
           <li>
-            <strong>{{ ErasePreview.ScrubbedActivities ?? 0 }}</strong> Communication Activity rows (IP, User-Agent, and raw payload will be scrubbed)
+            <strong>{{ ErasePreview.ScrubbedActivities ?? 0 }}</strong> Communication Activity rows still to scrub
+            (IP address, User-Agent, raw payload, correlation data)
           </li>
           <li>
             <strong>{{ ErasePreview.ScrubbedAuditLogs ?? 0 }}</strong> Consent Audit Log rows (append-only compliance log — preserved)
@@ -229,7 +244,9 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
   public SelectedEndpoint: MJCommunicationEndpointEntity | null = null;
   public SelectedSuppression: MJCommunicationSuppressionEntity | null = null;
   public ShowEraseModal = false;
-  public ErasePreview: CommsEraseEndpointPIIOpOutput | null = null;
+  public ErasePreview: CommsEraseEndpointPIIOutput | null = null;
+  /** Failure of the last erasure run, shown inside the open dialog so the admin can retry. */
+  public EraseErrorMessage = '';
   public PendingRevokeSuppression: MJCommunicationSuppressionEntity | null = null;
 
   public readonly GridTheme = CommsGridTheme();
@@ -257,6 +274,21 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     { field: '__mj_CreatedAt', headerName: 'Date', flex: 1, valueFormatter: (p) => (p.value instanceof Date ? p.value.toISOString().slice(0, 19) : '—') },
     { field: 'NewValue', headerName: 'New Value', flex: 2 },
   ];
+
+  /** An erased endpoint can be erased again: a run that failed part way leaves rows still to scrub. */
+  public IsErased(endpoint: MJCommunicationEndpointEntity): boolean {
+    return endpoint.Status === 'Erased';
+  }
+
+  public get EraseDialogTitle(): string {
+    return this.SelectedEndpoint && this.IsErased(this.SelectedEndpoint)
+      ? 'Re-run GDPR Endpoint PII Erasure'
+      : 'Confirm GDPR Endpoint PII Erasure';
+  }
+
+  public get EraseConfirmText(): string {
+    return this.SelectedEndpoint && this.IsErased(this.SelectedEndpoint) ? 'Re-run Erasure' : 'Scrub PII Now';
+  }
 
   public OnEndpointRowClicked(event: RowClickedEvent): void {
     this.SelectedEndpoint = (event.data as MJCommunicationEndpointEntity | undefined) ?? null;
@@ -361,10 +393,9 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.StatusMessage = '';
     this.cdr.markForCheck();
     try {
-      const payload = await ExecuteCommsRemoteOp<{ EndpointID: string }, CommsBlockEndpointOpOutput>(
-        this.ProviderToUse,
-        'Communications.BlockEndpoint',
-        { EndpointID: endpoint.ID },
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsBlockEndpointOperation().Execute({ EndpointID: endpoint.ID }, { provider: this.ProviderToUse }),
+        'Failed to add Admin Block.',
       );
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to add Admin Block.');
@@ -403,10 +434,9 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.StatusMessage = '';
     this.cdr.markForCheck();
     try {
-      const payload = await ExecuteCommsRemoteOp<{ SuppressionID: string }, CommsAdminMutationOpOutput>(
-        this.ProviderToUse,
-        'Communications.RevokeSuppression',
-        { SuppressionID: supp.ID },
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsRevokeSuppressionOperation().Execute({ SuppressionID: supp.ID }, { provider: this.ProviderToUse }),
+        'Failed to revoke suppression.',
       );
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to revoke suppression.');
@@ -424,24 +454,21 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     }
   }
 
+  /**
+   * Opens the erasure confirmation with a dry-run preview. Allowed on an endpoint that is already
+   * `Erased`: the server operation is idempotent, so a re-run finishes scrubbing a failed run left behind.
+   */
   public async RequestEraseEndpointPII(endpoint: MJCommunicationEndpointEntity): Promise<void> {
-    if (endpoint.Status === 'Erased' || this.Busy) return;
+    if (this.Busy) return;
     this.SelectedEndpoint = endpoint;
     this.Busy = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
+    this.EraseErrorMessage = '';
     this.cdr.markForCheck();
 
     try {
-      const preview = await ExecuteCommsRemoteOp<CommsEraseEndpointPIIOpInput, CommsEraseEndpointPIIOpOutput>(
-        this.ProviderToUse,
-        'Communications.EraseEndpointPII',
-        { EndpointID: endpoint.ID, DryRun: true },
-      );
-      if (!preview.Success) {
-        throw new Error(preview.ErrorMessage || 'Failed to preview GDPR PII erasure.');
-      }
-      this.ErasePreview = preview;
+      this.ErasePreview = await this.runEraseEndpointPII(endpoint.ID, true, 'Failed to preview GDPR PII erasure.');
       this.ShowEraseModal = true;
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to preview GDPR PII erasure.';
@@ -454,6 +481,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
   public CancelEraseModal(): void {
     this.ShowEraseModal = false;
     this.ErasePreview = null;
+    this.EraseErrorMessage = '';
     this.cdr.markForCheck();
   }
 
@@ -464,29 +492,44 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     this.Busy = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
+    this.EraseErrorMessage = '';
     this.cdr.markForCheck();
 
     try {
-      const result = await ExecuteCommsRemoteOp<CommsEraseEndpointPIIOpInput, CommsEraseEndpointPIIOpOutput>(
-        this.ProviderToUse,
-        'Communications.EraseEndpointPII',
-        { EndpointID: endpoint.ID, DryRun: false },
-      );
-      if (!result.Success) {
-        throw new Error(result.ErrorMessage || 'GDPR PII erasure failed.');
-      }
+      const result = await this.runEraseEndpointPII(endpoint.ID, false, 'GDPR PII erasure failed.');
       this.ShowEraseModal = false;
       this.ErasePreview = null;
       this.StatusMessage = `Erased endpoint PII: scrubbed ${result.ScrubbedLogs ?? 0} log(s) and ${result.ScrubbedActivities ?? 0} activity row(s); consent audit logs preserved (${result.ScrubbedAuditLogs ?? 0} scrubbed).`;
+      this.Busy = false;
       await this.Search();
     } catch (err) {
-      this.ShowEraseModal = false;
-      this.ErasePreview = null;
-      this.ErrorMessage = err instanceof Error ? err.message : 'GDPR PII erasure failed.';
+      // Keep the dialog open with the server's message: a partial erasure must be visible and retryable.
+      const message = err instanceof Error ? err.message : 'GDPR PII erasure failed.';
+      this.EraseErrorMessage = message;
+      this.ErrorMessage = `GDPR PII erasure did not complete: ${message}`;
     } finally {
       this.Busy = false;
       this.cdr.markForCheck();
     }
+  }
+
+  /** Runs (or dry-runs) the erasure operation, throwing with the server's message on any failure. */
+  private async runEraseEndpointPII(
+    endpointId: string,
+    dryRun: boolean,
+    fallbackMessage: string,
+  ): Promise<CommsEraseEndpointPIIOutput> {
+    const output = RequireCommsOpOutput(
+      await new CommunicationsEraseEndpointPIIOperation().Execute(
+        { EndpointID: endpointId, DryRun: dryRun },
+        { provider: this.ProviderToUse },
+      ),
+      fallbackMessage,
+    );
+    if (!output.Success) {
+      throw new Error(output.ErrorMessage || fallbackMessage);
+    }
+    return output;
   }
 }
 

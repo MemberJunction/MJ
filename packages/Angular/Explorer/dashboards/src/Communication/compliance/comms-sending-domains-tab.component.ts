@@ -4,25 +4,29 @@ import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJConfirmDialogComponent, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { DomainDNSRecord } from '@memberjunction/communication-types';
-import type {
-  CommsSendingDomainInput,
-  MJCommunicationProviderEntity,
-  MJCommunicationSendingDomainEntity,
+import { CopyTextToClipboard } from '../communication-ui.helpers';
+import {
+  CommunicationsCreateSendingDomainOperation,
+  CommunicationsDeleteSendingDomainOperation,
+  CommunicationsVerifySendingDomainOperation,
+  type CommsSendingDomainAuthOutput,
+  type CommsSendingDomainInput,
+  type MJCommunicationProviderEntity,
+  type MJCommunicationSendingDomainEntity,
 } from '@memberjunction/core-entities';
 import {
   CommsGridTheme,
-  ExecuteCommsRemoteOp,
   OpenCommsEntityRecord,
+  RequireCommsOpOutput,
   type CommsAdminLoadedMetadata,
-  type CommsAdminMutationOpOutput,
   type CommsCredentialSummary,
-  type CommsSendingDomainOpOutput,
 } from './communications-admin.types';
 
-const DOMAIN_STATUS_OPTIONS: ReadonlyArray<MJCommunicationSendingDomainEntity['Status']> = [
+/** The statuses a sending domain can hold; used to accept a server-reported status without a cast. */
+const DOMAIN_STATUSES: ReadonlyArray<MJCommunicationSendingDomainEntity['Status']> = [
   'Pending',
   'Verified',
   'Failed',
@@ -45,14 +49,13 @@ const DNS_TYPE_OPTIONS: ReadonlyArray<DomainDNSRecord['Type']> = [
 @Component({
   selector: 'mj-comms-sending-domains-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, MJConfirmDialogComponent, AgGridAngular],
+  imports: [FormsModule, MJAlertComponent, MJButtonDirective, MJConfirmDialogComponent, MJEmptyStateComponent, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   templateUrl: './comms-sending-domains-tab.component.html',
 })
 export class CommsSendingDomainsTabComponent extends BaseAngularComponent implements OnInit {
   public readonly GridTheme = CommsGridTheme();
-  public readonly DomainStatusOptions = DOMAIN_STATUS_OPTIONS;
   public readonly DnsPurposeOptions = DNS_PURPOSE_OPTIONS;
   public readonly DnsTypeOptions = DNS_TYPE_OPTIONS;
   public readonly GridOptions: GridOptions = {
@@ -147,7 +150,6 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
   public EditProviderId = '';
   public EditCredentialId = '';
   public EditProviderDomainId = '';
-  public EditStatus: MJCommunicationSendingDomainEntity['Status'] = 'Pending';
 
   // Provider DNS provisioning option fields
   public ProvisionSubdomain = '';
@@ -268,6 +270,10 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     }
   }
 
+  /**
+   * Saves the editable settings. `Status` is deliberately not editable here: `Verified` is reached
+   * only through {@link VerifyDns}, which checks the published DNS records on the server.
+   */
   public async SaveDomainSettings(): Promise<void> {
     if (!this.SelectedDomain) return;
     const domainName = this.EditDomain.trim().toLowerCase();
@@ -284,14 +290,12 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       CommunicationProviderID: domain.CommunicationProviderID,
       CredentialID: domain.CredentialID,
       ProviderDomainID: domain.ProviderDomainID,
-      Status: domain.Status,
     };
     try {
       domain.Domain = domainName;
       domain.CommunicationProviderID = this.EditProviderId;
       domain.CredentialID = this.EditCredentialId.trim() || null;
       domain.ProviderDomainID = this.EditProviderDomainId.trim() || null;
-      domain.Status = this.EditStatus;
       if (!(await domain.Save())) {
         throw new Error(domain.LatestResult?.CompleteMessage || 'Failed to save sending domain settings.');
       }
@@ -302,7 +306,6 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       domain.CommunicationProviderID = prior.CommunicationProviderID;
       domain.CredentialID = prior.CredentialID;
       domain.ProviderDomainID = prior.ProviderDomainID;
-      domain.Status = prior.Status;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to save sending domain settings.';
     } finally {
       this.IsSavingDomain = false;
@@ -334,10 +337,9 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
 
     try {
-      const payload = await ExecuteCommsRemoteOp<{ DomainID: string }, CommsAdminMutationOpOutput>(
-        this.ProviderToUse,
-        'Communications.DeleteSendingDomain',
-        { DomainID: domain.ID },
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsDeleteSendingDomainOperation().Execute({ DomainID: domain.ID }, { provider: this.ProviderToUse }),
+        'Failed to revoke sending domain.',
       );
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to revoke sending domain.');
@@ -367,7 +369,6 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.EditProviderId = domain.CommunicationProviderID ?? '';
     this.EditCredentialId = domain.CredentialID ?? '';
     this.EditProviderDomainId = domain.ProviderDomainID ?? '';
-    this.EditStatus = domain.Status;
     this.cdr.markForCheck();
   }
 
@@ -382,33 +383,19 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
 
     try {
-      const input: CommsSendingDomainInput = {
-        DomainID: domain.ID,
-        AutomaticSecurity: this.ProvisionAutomaticSecurity,
-        ...(this.ProvisionSubdomain.trim() ? { Subdomain: this.ProvisionSubdomain.trim() } : {}),
-        ...(this.ProvisionCustomDkimSelector.trim()
-          ? { CustomDkimSelector: this.ProvisionCustomDkimSelector.trim() }
-          : {}),
-        ...(this.ProvisionCustomSpf ? { CustomSpf: true } : {}),
-        ...(this.ProvisionDefault ? { Default: true } : {}),
-      };
-      const payload = await ExecuteCommsRemoteOp<CommsSendingDomainInput, CommsSendingDomainOpOutput>(
-        this.ProviderToUse,
-        'Communications.CreateSendingDomain',
-        input,
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsCreateSendingDomainOperation().Execute(this.buildProvisioningInput(domain), {
+          provider: this.ProviderToUse,
+        }),
+        'Failed to create provider domain authentication.',
       );
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to create provider domain authentication.');
       }
-      if (payload.DNSRecordsJSON) {
-        domain.DNSRecords = payload.DNSRecordsJSON;
-      }
       if (payload.ProviderDomainID) {
         domain.ProviderDomainID = payload.ProviderDomainID;
       }
-      if (payload.Status) {
-        domain.Status = payload.Status as MJCommunicationSendingDomainEntity['Status'];
-      }
+      this.applyServerDomainState(domain, payload);
       this.SelectDomain(domain);
       this.StatusMessage = `Generated provider DNS records for ${domain.Domain}.`;
       this.RefreshRequested.emit();
@@ -420,6 +407,10 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     }
   }
 
+  /**
+   * Asks the server to check the published DNS records. This is the only path to `Verified`; when
+   * the check fails, the server's reason is shown and the status it reports is displayed as is.
+   */
   public async VerifyDns(domain: MJCommunicationSendingDomainEntity): Promise<void> {
     if (this.DnsRecordsDirty && this.SelectedDomain && UUIDsEqual(this.SelectedDomain.ID, domain.ID)) {
       const saved = await this.SaveDnsRecords();
@@ -432,35 +423,59 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
 
     try {
-      const payload = await ExecuteCommsRemoteOp<{ DomainID: string }, CommsSendingDomainOpOutput>(
-        this.ProviderToUse,
-        'Communications.VerifySendingDomain',
-        { DomainID: domain.ID },
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsVerifySendingDomainOperation().Execute({ DomainID: domain.ID }, { provider: this.ProviderToUse }),
+        `DNS verification failed for ${domain.Domain}.`,
       );
-      if (payload.DNSRecordsJSON) {
-        domain.DNSRecords = payload.DNSRecordsJSON;
-      }
-      if (payload.Status) {
-        domain.Status = payload.Status as MJCommunicationSendingDomainEntity['Status'];
-      }
+      this.applyServerDomainState(domain, payload);
       domain.LastVerifiedAt = new Date();
-      if (payload.Verified) {
+      if (payload.Success && payload.Verified) {
         domain.VerifiedAt = domain.VerifiedAt ?? domain.LastVerifiedAt;
       }
       this.SelectDomain(domain);
-      if (!payload.Success) {
-        this.ErrorMessage = payload.ErrorMessage || `DNS verification failed for ${domain.Domain}.`;
-      } else {
-        this.StatusMessage = payload.Verified
-          ? `${domain.Domain} is Verified.`
-          : `DNS check recorded for ${domain.Domain}. Review any failed records below and publish all DNS records to complete verification.`;
-      }
+      this.reportVerifyOutcome(domain, payload);
       this.RefreshRequested.emit();
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to verify DNS.';
     } finally {
       this.BusyDomainId = null;
       this.cdr.markForCheck();
+    }
+  }
+
+  private buildProvisioningInput(domain: MJCommunicationSendingDomainEntity): CommsSendingDomainInput {
+    const subdomain = this.ProvisionSubdomain.trim();
+    const dkimSelector = this.ProvisionCustomDkimSelector.trim();
+    return {
+      DomainID: domain.ID,
+      AutomaticSecurity: this.ProvisionAutomaticSecurity,
+      ...(subdomain ? { Subdomain: subdomain } : {}),
+      ...(dkimSelector ? { CustomDkimSelector: dkimSelector } : {}),
+      ...(this.ProvisionCustomSpf ? { CustomSpf: true } : {}),
+      ...(this.ProvisionDefault ? { Default: true } : {}),
+    };
+  }
+
+  /** Mirrors the DNS records and status the server reports onto the in-memory row for display. */
+  private applyServerDomainState(domain: MJCommunicationSendingDomainEntity, payload: CommsSendingDomainAuthOutput): void {
+    if (payload.DNSRecordsJSON) {
+      domain.DNSRecords = payload.DNSRecordsJSON;
+    }
+    const status = DOMAIN_STATUSES.find((s) => s === payload.Status);
+    if (status) {
+      domain.Status = status;
+    }
+  }
+
+  private reportVerifyOutcome(domain: MJCommunicationSendingDomainEntity, payload: CommsSendingDomainAuthOutput): void {
+    if (!payload.Success) {
+      this.ErrorMessage = payload.ErrorMessage || `DNS verification failed for ${domain.Domain}.`;
+    } else if (payload.Verified) {
+      this.StatusMessage = `${domain.Domain} is Verified.`;
+    } else if (payload.ErrorMessage) {
+      this.ErrorMessage = payload.ErrorMessage;
+    } else {
+      this.StatusMessage = `DNS check recorded for ${domain.Domain}. Review any failed records below and publish all DNS records to complete verification.`;
     }
   }
 
@@ -577,14 +592,10 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
 
   public async CopyDnsField(key: string, value: string): Promise<void> {
     if (!value) return;
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      }
+    // Shows the "copied" state only when the value reached the clipboard (the API is unavailable outside HTTPS).
+    if (await CopyTextToClipboard(value)) {
       this.CopiedKey = key;
       this.cdr.markForCheck();
-    } catch {
-      // Clipboard API may be unavailable in non-HTTPS contexts
     }
   }
 

@@ -1,11 +1,18 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJViewToggleComponent, type ViewToggleOption } from '@memberjunction/ng-ui-components';
 import type { CommsSendTestMessageOutput } from '@memberjunction/core-entities';
 import {
   FormatSendTestResultHeadline,
   ResolveDefaultTestPreviewTab,
   type TestPreviewTab,
 } from './comms-template-test.helpers';
+
+const TEXT_TAB: ViewToggleOption = { key: 'text', label: 'Text' };
+const HTML_TABS: ViewToggleOption[] = [
+  { key: 'html-rendered', label: 'HTML Preview' },
+  { key: 'html-source', label: 'HTML Source' },
+];
+const PREVIEW_TAB_KEYS: ReadonlySet<string> = new Set<TestPreviewTab>(['text', 'html-rendered', 'html-source']);
 
 /**
  * Shared result & sandboxed rendered-email preview card for `Communications.SendTestMessage`.
@@ -14,7 +21,7 @@ import {
 @Component({
   selector: 'mj-comms-test-result-preview',
   standalone: true,
-  imports: [MJButtonDirective],
+  imports: [MJButtonDirective, MJViewToggleComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './comms-test-result-preview.component.html',
   styleUrls: ['./comms-test-result-preview.component.css'],
@@ -25,6 +32,7 @@ export class CommsTestResultPreviewComponent {
   @Input()
   public set Result(value: CommsSendTestMessageOutput | null) {
     this._result = value;
+    this.PreviewTabOptions = value?.RenderedHTMLBody ? [TEXT_TAB, ...HTML_TABS] : [TEXT_TAB];
     if (value) {
       this.ActivePreviewTab = ResolveDefaultTestPreviewTab(value);
     }
@@ -37,6 +45,8 @@ export class CommsTestResultPreviewComponent {
   @Output() public OpenLogRequested = new EventEmitter<string>();
 
   public ActivePreviewTab: TestPreviewTab = 'text';
+  /** The preview tabs on offer: the HTML tabs appear only when the result has an HTML body. */
+  public PreviewTabOptions: ViewToggleOption[] = [TEXT_TAB];
 
   public get Headline(): string {
     return FormatSendTestResultHeadline(this._result, this.FallbackToAddress);
@@ -45,6 +55,12 @@ export class CommsTestResultPreviewComponent {
   public get HasRenderedPreview(): boolean {
     const r = this._result;
     return Boolean(r && (r.RenderedSubject || r.RenderedBody || r.RenderedHTMLBody));
+  }
+
+  public OnPreviewTabChange(key: string): void {
+    if (PREVIEW_TAB_KEYS.has(key)) {
+      this.ActivePreviewTab = key as TestPreviewTab;
+    }
   }
 
   public OnOpenLogClick(logId: string): void {

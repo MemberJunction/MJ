@@ -2,6 +2,7 @@
 export * from './Engine';
 export * from './BaseProvider';
 export * from './SendToAudience';
+export * from './PayloadTemplateRenderer';
 export * from './CalendarEventLinks';
 export * from './DefaultCommunicationPrincipal';
 export * from './CommunicationSendService';

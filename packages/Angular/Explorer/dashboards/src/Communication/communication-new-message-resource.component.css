@@ -11,39 +11,23 @@
   padding: 64px 0;
 }
 
-.result-banner {
-  margin-bottom: 16px;
-  padding: 12px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--mj-border-default);
-  background: var(--mj-bg-surface-card);
-}
-.result-banner--success {
-  border-color: var(--mj-status-success);
-  background: color-mix(in srgb, var(--mj-status-success) 8%, var(--mj-bg-surface));
-}
-.result-banner--info {
-  border-color: var(--mj-status-info);
-  background: color-mix(in srgb, var(--mj-status-info) 8%, var(--mj-bg-surface));
-}
-.result-banner--warning {
-  border-color: var(--mj-status-warning);
-  background: color-mix(in srgb, var(--mj-status-warning) 8%, var(--mj-bg-surface));
-}
-.result-banner-header {
+.embedded-shell {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
-.result-banner-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--mj-text-primary);
+.embedded-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--mj-space-4) var(--mj-space-4);
 }
+
+.sender-required-alert {
+  margin-top: 12px;
+}
+
 .result-banner-metrics {
   display: flex;
   flex-wrap: wrap;
@@ -169,45 +153,6 @@
   color: var(--mj-text-muted);
   margin: 5px 0 0;
   line-height: 1.4;
-}
-
-.segmented-control {
-  display: inline-flex;
-  border: 1px solid var(--mj-border-default);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--mj-bg-surface-sunken);
-  width: 100%;
-}
-.segmented-control--compact {
-  width: auto;
-}
-.segmented-option {
-  flex: 1;
-  border: none;
-  background: transparent;
-  color: var(--mj-text-secondary);
-  padding: 6px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.segmented-option:hover {
-  background: var(--mj-bg-surface-hover);
-  color: var(--mj-text-primary);
-}
-.segmented-option--active {
-  background: var(--mj-brand-primary);
-  color: var(--mj-brand-on-primary);
-}
-.segmented-option--active:hover {
-  background: var(--mj-brand-primary-hover);
-  color: var(--mj-brand-on-primary);
 }
 
 .compliance-token-row {

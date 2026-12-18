@@ -1,29 +1,65 @@
-<mj-page-layout>
-  <mj-page-header
-    Title="Runs"
-    Icon="fa-solid fa-play-circle"
-    Subtitle="Bulk communication run history, chunk progress, and per-run outcomes">
-    <div actions>
-      <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
-    </div>
-    <div toolbar>
-      <mj-filter-popover
-        Label="Filters"
-        Icon="fa-solid fa-filter"
-        [ActiveCount]="ActiveFilterCount"
-        [ShowClearAll]="ActiveFilterCount > 0"
-        (ClearAllRequested)="ResetFilters()">
-        <mj-filter-panel
-          [Fields]="FilterFields"
-          [Values]="FilterValues"
-          (ValuesChange)="OnFilterValuesChange($event)"
-          (Reset)="ResetFilters()">
-        </mj-filter-panel>
-      </mj-filter-popover>
-    </div>
-  </mj-page-header>
+@if (Embedded) {
+  <mj-page-header-interior
+    Title="Bulk Runs"
+    Subtitle="Bulk communication run history, chunk progress, and per-run outcomes"
+    Role="group"
+    AriaLabel="Bulk run controls">
+    <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+    <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+  </mj-page-header-interior>
+  <mj-page-body-interior>
+    <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+  </mj-page-body-interior>
+} @else {
+  <mj-page-layout>
+    <mj-page-header
+      Title="Runs"
+      Icon="fa-solid fa-play-circle"
+      Subtitle="Bulk communication run history, chunk progress, and per-run outcomes">
+      <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+      <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+    </mj-page-header>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
 
-  <mj-page-body>
+<ng-template #headerActions>
+  <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+</ng-template>
+
+<ng-template #headerToolbar>
+  <mj-filter-popover
+    Label="Filters"
+    Icon="fa-solid fa-filter"
+    [ActiveCount]="ActiveFilterCount"
+    [ShowClearAll]="ActiveFilterCount > 0"
+    (ClearAllRequested)="ResetFilters()">
+    <mj-filter-panel
+      [Fields]="FilterFields"
+      [Values]="FilterValues"
+      (ValuesChange)="OnFilterValuesChange($event)"
+      (Reset)="ResetFilters()">
+    </mj-filter-panel>
+  </mj-filter-popover>
+</ng-template>
+
+<ng-template #pageBody>
+    @if (LoadError) {
+      <mj-alert Variant="error" Title="Couldn't load runs" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="loadData()">
+            <i class="fa-solid fa-rotate-right"></i> Try again
+          </button>
+        </div>
+      </mj-alert>
+    } @else if (RunCountsNotice) {
+      <mj-alert Variant="warning" Size="sm"
+        Title="Per-run message counts are unavailable"
+        [Message]="RunCountsNotice">
+      </mj-alert>
+    }
     <div class="card">
       <!-- SUMMARY STATS -->
       <div class="runs-summary">
@@ -139,5 +175,4 @@
         }
       </div>
     </div>
-  </mj-page-body>
-</mj-page-layout>
+</ng-template>

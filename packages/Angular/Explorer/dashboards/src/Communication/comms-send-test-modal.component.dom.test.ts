@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, IRemoteOperationProvider, RunViewParams } from '@memberjunction/core';
 import type {
   CommsSendTestMessageOutput,
@@ -7,9 +7,17 @@ import type {
   MJCommunicationSenderEntity,
 } from '@memberjunction/core-entities';
 import { CreateFakeProvider, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { TemplateEngineBase } from '@memberjunction/templates-base-types';
 import { CommsSendTestModalComponent } from './comms-send-test-modal.component';
 
 describe('CommsSendTestModalComponent DOM', () => {
+  // The Template engine loads a dataset, which the fake provider does not serve; the modal only
+  // reads its cached template list.
+  beforeEach(() => {
+    vi.spyOn(TemplateEngineBase.prototype, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(TemplateEngineBase.prototype, 'Templates', 'get').mockReturnValue([]);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -35,7 +43,11 @@ describe('CommsSendTestModalComponent DOM', () => {
           case 'MJ: Communication Provider Message Types':
             return messageTypes;
           case 'MJ: Credentials':
-            return [{ ID: 'cred-1', Name: 'SendGrid Key', IsActive: true, CredentialType: 'API Key' }];
+            return [
+              { ID: 'cred-1', Name: 'SendGrid Key', IsActive: true, CredentialTypeID: 'type-sendgrid' },
+              { ID: 'cred-2', Name: 'SendGrid Backup Key', IsActive: true, CredentialTypeID: 'type-sendgrid' },
+              { ID: 'cred-3', Name: 'Warehouse Database', IsActive: true, CredentialTypeID: 'type-database' },
+            ];
           case 'MJ: Templates':
             return [{ ID: 'tpl-1', Name: 'Welcome Template', Category: 'Onboarding' }];
           default:
@@ -94,6 +106,7 @@ describe('CommsSendTestModalComponent DOM', () => {
         TemplateID: 'tpl-1',
         TemplateDataJSON: '{"FirstName":"Ada"}',
       }),
+      expect.objectContaining({ provider }),
     );
     expect(fixture.nativeElement.textContent).toContain('Rendered Preview Ready');
     expect(fixture.nativeElement.textContent).toContain('Welcome Ada!');
@@ -120,6 +133,32 @@ describe('CommsSendTestModalComponent DOM', () => {
     expect(text).toContain('Test Message Sent to admin@example.com');
     expect(text).toContain('sg-msg-999');
     expect(text).toContain('Open Log');
+  });
+
+  it('offers only the sender/provider credential and others of the same credential type', async () => {
+    const { provider } = buildProvider({ Success: true, Mode: 'Preview' });
+    const fixture = await RenderComponentFixture(CommsSendTestModalComponent, {
+      inputs: { Provider: provider, Open: false },
+    });
+    const comp = fixture.componentInstance;
+    comp.Open = true;
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(comp.RelevantCredentials.map((c) => c.ID)).toEqual(['cred-1', 'cred-2']);
+    expect(fixture.nativeElement.textContent).not.toContain('Warehouse Database');
+
+    comp.SelectedCredentialId = 'cred-3';
+    comp.OnProviderChange();
+    expect(comp.SelectedCredentialId).toBe('cred-1');
+
+    // No sender and a provider that is not loaded: nothing is bound, so nothing can be named.
+    comp.SelectedSenderId = '';
+    comp.SelectedProviderId = 'prov-unknown';
+    comp.OnProviderChange();
+    expect(comp.CanChooseCredential).toBe(false);
+    expect(comp.RelevantCredentials).toEqual([]);
+    expect(comp.SelectedCredentialId).toBe('');
   });
 
   it('displays compliance block detail cleanly when SendTestMessage is blocked', async () => {

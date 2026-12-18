@@ -3,14 +3,10 @@ import { FormsModule } from '@angular/forms';
 import { CompositeKey, RunView, type EntityInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { CommunicationsSimulateComplianceGateOperation } from '@memberjunction/core-entities';
 import type { ComplianceGateResult, MessageClass } from '@memberjunction/communication-types';
-import {
-  ExecuteCommsRemoteOp,
-  type CommsAdminLoadedMetadata,
-  type CommsSimulateGateOpInput,
-  type CommsSimulateGateOpOutput,
-} from './communications-admin.types';
+import { RequireCommsOpOutput, type CommsAdminLoadedMetadata } from './communications-admin.types';
 
 export interface PrincipalRecordSearchMatch {
   RecordId: string;
@@ -20,7 +16,7 @@ export interface PrincipalRecordSearchMatch {
 @Component({
   selector: 'mj-comms-gate-simulator-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective],
+  imports: [FormsModule, MJAlertComponent, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -42,7 +38,7 @@ export interface PrincipalRecordSearchMatch {
         <div class="comms-grid-2">
           <div class="comms-field">
             <label for="sim-sender">Sender</label>
-            <select id="sim-sender" class="comms-select" [(ngModel)]="SelectedSenderId">
+            <select id="sim-sender" class="mj-input" [(ngModel)]="SelectedSenderId">
               @for (s of Metadata.Senders; track s.ID) {
                 <option [value]="s.ID">{{ s.Name }} ({{ s.EnforcementMode ?? 'Inherit' }})</option>
               }
@@ -53,7 +49,7 @@ export interface PrincipalRecordSearchMatch {
             <label for="sim-principal">Principal Type</label>
             <select
               id="sim-principal"
-              class="comms-select"
+              class="mj-input"
               [(ngModel)]="SelectedPrincipalId"
               (ngModelChange)="OnPrincipalChanged()"
             >
@@ -66,16 +62,17 @@ export interface PrincipalRecordSearchMatch {
 
           <div class="comms-field">
             <label for="sim-record-id">Principal Record ID (optional)</label>
-            <input id="sim-record-id" class="comms-input" type="text" [(ngModel)]="RecordId" placeholder="UUID or compact key of principal record" />
+            <input id="sim-record-id" class="mj-input" type="text" [(ngModel)]="RecordId" placeholder="UUID or compact key of principal record" />
             @if (SelectedPrincipalEntityInfo) {
               <div class="comms-record-search-box">
                 <div class="comms-actions-row">
                   <input
-                    class="comms-input"
+                    class="mj-input"
                     style="flex: 1;"
                     type="text"
                     [(ngModel)]="RecordSearchText"
                     [placeholder]="'Search ' + SelectedPrincipalEntityInfo.Name + ' records…'"
+                    [attr.aria-label]="'Search ' + SelectedPrincipalEntityInfo.Name + ' records'"
                     (keyup.enter)="SearchPrincipalRecords()"
                   />
                   <button
@@ -90,7 +87,7 @@ export interface PrincipalRecordSearchMatch {
                   </button>
                 </div>
                 @if (RecordSearchError) {
-                  <p class="comms-error-msg">{{ RecordSearchError }}</p>
+                  <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="RecordSearchError" />
                 }
                 @if (RecordSearchResults.length > 0) {
                   <div class="comms-record-results">
@@ -112,7 +109,7 @@ export interface PrincipalRecordSearchMatch {
 
           <div class="comms-field">
             <label for="sim-pref">Preference (required for Marketing)</label>
-            <select id="sim-pref" class="comms-select" [(ngModel)]="SelectedPreferenceId">
+            <select id="sim-pref" class="mj-input" [(ngModel)]="SelectedPreferenceId">
               <option value="">(No preference)</option>
               @for (pref of Metadata.Preferences; track pref.ID) {
                 <option [value]="pref.ID">{{ pref.Name }} [{{ pref.MessageClass }}]</option>
@@ -122,7 +119,7 @@ export interface PrincipalRecordSearchMatch {
 
           <div class="comms-field">
             <label for="sim-class">Message Class</label>
-            <select id="sim-class" class="comms-select" [(ngModel)]="MessageClass">
+            <select id="sim-class" class="mj-input" [(ngModel)]="MessageClass">
               <option value="Marketing">Marketing</option>
               <option value="Operational">Operational</option>
               <option value="Transactional">Transactional</option>
@@ -131,7 +128,7 @@ export interface PrincipalRecordSearchMatch {
 
           <div class="comms-field">
             <label for="sim-jurisdiction">Recipient Jurisdiction (optional)</label>
-            <select id="sim-jurisdiction" class="comms-select" [(ngModel)]="RecipientJurisdictionId">
+            <select id="sim-jurisdiction" class="mj-input" [(ngModel)]="RecipientJurisdictionId">
               <option value="">(Unknown)</option>
               @for (j of Metadata.Jurisdictions; track j.ID) {
                 <option [value]="j.ID">{{ j.Name }}</option>
@@ -143,7 +140,7 @@ export interface PrincipalRecordSearchMatch {
     </div>
 
     @if (ErrorMessage) {
-      <p class="comms-error-msg" role="alert">{{ ErrorMessage }}</p>
+      <mj-alert Variant="error" Size="sm" [Message]="ErrorMessage" />
     }
 
     @if (DecisionResult) {
@@ -291,17 +288,19 @@ export class CommsGateSimulatorTabComponent extends BaseAngularComponent {
     this.cdr.markForCheck();
 
     try {
-      const payload = await ExecuteCommsRemoteOp<CommsSimulateGateOpInput, CommsSimulateGateOpOutput>(
-        this.ProviderToUse,
-        'Communications.SimulateComplianceGate',
-        {
-          SenderID: this.SelectedSenderId,
-          PrincipalID: this.SelectedPrincipalId || undefined,
-          RecordID: this.RecordId.trim() || undefined,
-          PreferenceID: this.SelectedPreferenceId || undefined,
-          MessageClass: this.MessageClass,
-          RecipientJurisdictionID: this.RecipientJurisdictionId || undefined,
-        },
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsSimulateComplianceGateOperation().Execute(
+          {
+            SenderID: this.SelectedSenderId,
+            PrincipalID: this.SelectedPrincipalId || undefined,
+            RecordID: this.RecordId.trim() || undefined,
+            PreferenceID: this.SelectedPreferenceId || undefined,
+            MessageClass: this.MessageClass,
+            RecipientJurisdictionID: this.RecipientJurisdictionId || undefined,
+          },
+          { provider: this.ProviderToUse },
+        ),
+        'Server gate simulation failed.',
       );
       if (!payload.Success || !payload.ResultJSON) {
         throw new Error(payload.ErrorMessage || 'Server gate simulation failed.');

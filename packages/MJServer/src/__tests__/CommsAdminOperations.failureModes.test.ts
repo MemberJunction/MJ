@@ -53,7 +53,7 @@ vi.mock('@memberjunction/credentials', () => ({
   CredentialEngine: {
     Instance: {
       Config: async () => undefined,
-      getCredentialById: (id: string) => state.credentials.find((c) => c.ID === id),
+      GetCredentialById: (id: string) => state.credentials.find((c) => c.ID === id),
       GetCredential: async (name: string, options?: { contextUser?: object }) => {
         state.credentialRequests.push({ Name: name, ContextUser: options?.contextUser });
         return state.resolveCredential(name);
@@ -1253,6 +1253,35 @@ describe('Communications.EraseEndpointPII', () => {
       ScrubbedAuditLogs: 0,
     });
     expect(state.eraseWorkerCalls).toHaveLength(0);
+    // The preview selects the logs the worker would scrub: tied to the endpoint by ID or address,
+    // with an always-erased column populated, or a SenderAddress that is the endpoint's own.
+    expect(views.CallsFor('MJ: Communication Logs')[0].Params).toMatchObject({
+      ResultType: 'count_only',
+      BypassCache: true,
+      ExtraFilter:
+        "(CommunicationEndpointID='ep-1' OR LOWER(RecipientAddress)='alex.rivera@example.com' OR LOWER(SenderAddress)='alex.rivera@example.com')" +
+        ' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL' +
+        " OR (SenderAddress IS NOT NULL AND ((Direction='Receiving' AND CommunicationEndpointID='ep-1') OR LOWER(SenderAddress)='alex.rivera@example.com')))",
+    });
+  });
+
+  it('previews an already-erased endpoint (no address left) by endpoint link alone, escaping the address otherwise', async () => {
+    seedEndpoint({ NormalizedValue: null, Status: 'Erased' });
+    views.Serve('MJ: Communication Logs', []);
+    views.Serve('MJ: Communication Activities', []);
+    await erase('ep-1', true);
+    expect(views.CallsFor('MJ: Communication Logs')[0].Params.ExtraFilter).toBe(
+      "(CommunicationEndpointID='ep-1')" +
+        ' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL' +
+        " OR (SenderAddress IS NOT NULL AND ((Direction='Receiving' AND CommunicationEndpointID='ep-1'))))",
+    );
+
+    seedEndpoint({ NormalizedValue: " O'Brien@Example.com " });
+    views.Serve('MJ: Communication Logs', []);
+    views.Serve('MJ: Communication Activities', []);
+    await erase('ep-1', true);
+    const filters = views.CallsFor('MJ: Communication Logs').map((c) => c.Params.ExtraFilter);
+    expect(filters[filters.length - 1]).toContain("LOWER(RecipientAddress)='o''brien@example.com'");
   });
 
   it('returns Success=false if dry-run impact counting fails to read logs', async () => {

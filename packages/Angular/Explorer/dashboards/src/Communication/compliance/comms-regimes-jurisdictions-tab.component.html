@@ -31,10 +31,10 @@
     (rowClicked)="OnRegimeRowClicked($event)"
   />
   @if (ErrorMessage) {
-    <p class="comms-error-msg" role="alert">{{ ErrorMessage }}</p>
+    <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
   }
   @if (StatusMessage) {
-    <p class="comms-status-msg">{{ StatusMessage }}</p>
+    <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
   }
 </div>
 
@@ -114,7 +114,7 @@
       <div class="comms-form-grid">
         <label class="comms-field">
           <span>Rule Type</span>
-          <select class="comms-select" [(ngModel)]="NewRuleTypeId">
+          <select class="mj-input" [(ngModel)]="NewRuleTypeId">
             <option value="">Select rule type…</option>
             @for (rt of Metadata?.RuleTypes ?? []; track rt.ID) {
               <option [value]="rt.ID">{{ rt.Name }}</option>
@@ -123,7 +123,7 @@
         </label>
         <label class="comms-field">
           <span>Message Class</span>
-          <select class="comms-select" [(ngModel)]="NewRuleMessageClass">
+          <select class="mj-input" [(ngModel)]="NewRuleMessageClass">
             <option value="">All Classes</option>
             <option value="Marketing">Marketing</option>
             <option value="Operational">Operational</option>
@@ -132,7 +132,7 @@
         </label>
         <label class="comms-field">
           <span>Channel</span>
-          <select class="comms-select" [(ngModel)]="NewRuleBaseMessageTypeId">
+          <select class="mj-input" [(ngModel)]="NewRuleBaseMessageTypeId">
             <option value="">All Channels</option>
             @for (ch of Metadata?.BaseMessageTypes ?? []; track ch.ID) {
               <option [value]="ch.ID">{{ ch.Type }}</option>
@@ -141,7 +141,7 @@
         </label>
         <label class="comms-field">
           <span>Notes (optional)</span>
-          <input class="comms-input" type="text" [(ngModel)]="NewRuleNotes" placeholder="Legal citation or reviewer notes" />
+          <input class="mj-input" type="text" [(ngModel)]="NewRuleNotes" placeholder="Legal citation or reviewer notes" />
         </label>
         <div class="comms-field">
           <button
@@ -207,7 +207,7 @@
     <div class="comms-inline-section">
       <div class="comms-actions-row">
         <select
-          class="comms-select"
+          class="mj-input"
           style="max-width: 320px;"
           [(ngModel)]="NewJurisdictionId"
           aria-label="Add jurisdiction to regime"
@@ -244,7 +244,7 @@
     </div>
     <div class="comms-actions-row">
       <input
-        class="comms-input"
+        class="mj-input"
         style="width: 220px;"
         type="text"
         [(ngModel)]="JurisdictionSearchText"
@@ -283,7 +283,7 @@
         </div>
       }
       @if (FilteredJurisdictionTree.length === 0) {
-        <p class="comms-card-subtitle" style="padding: 0.75rem;">No jurisdictions match your search.</p>
+        <mj-empty-state Variant="no-results" Size="compact" Title="No jurisdictions match your search." />
       }
     </div>
 
@@ -354,7 +354,7 @@
           }
           <div class="comms-actions-row">
             <select
-              class="comms-select"
+              class="mj-input"
               style="max-width: 280px;"
               [(ngModel)]="SelectedParentToAttachId"
               aria-label="Select parent jurisdiction group"
@@ -405,7 +405,7 @@
           }
           <div class="comms-actions-row">
             <select
-              class="comms-select"
+              class="mj-input"
               style="max-width: 280px;"
               [(ngModel)]="SelectedChildToAddId"
               aria-label="Select child member jurisdiction"
@@ -432,7 +432,7 @@
         <div class="comms-subpanel">
           <div class="comms-subpanel-header">
             <h5 class="comms-section-label">
-              Effective Regimes ({{ EffectiveRegimes.length }})
+              Effective Regimes @if (CurrentInspection) {({{ EffectiveRegimes.length }})}
             </h5>
             <button
               type="button"
@@ -446,52 +446,68 @@
             </button>
           </div>
 
-          @if (EffectiveRegimes.length > 0) {
-            <div class="comms-rollup-list">
-              @for (er of EffectiveRegimes; track er.RegimeID) {
-                <div class="comms-rollup-row">
-                  <div>
-                    <span class="comms-cell-primary">{{ er.RegimeName }}</span>
-                    <span class="comms-cell-secondary" style="margin-left: 0.5rem;">
-                      {{ er.IsDirect ? 'Direct' : 'Inherited via ' + (er.MatchedJurisdictionCode || er.MatchedJurisdictionName) }}
-                      · {{ er.ActiveRuleCount }} active {{ er.ActiveRuleCount === 1 ? 'rule' : 'rules' }}
+          @if (IsInspectingJurisdiction) {
+            <mj-loading text="Resolving effective regimes and timezones…" size="small"></mj-loading>
+          } @else if (InspectionErrorMessage) {
+            <mj-alert
+              Variant="error"
+              Size="sm"
+              Title="Effective regimes and timezones are unavailable"
+              [Message]="InspectionErrorMessage"
+            >
+              <button actions type="button" mjButton variant="outline" size="sm" (click)="RetryInspection()">
+                <i class="fa-solid fa-rotate-right"></i> Retry
+              </button>
+            </mj-alert>
+          } @else if (CurrentInspection) {
+            @if (EffectiveRegimes.length > 0) {
+              <div class="comms-rollup-list">
+                @for (er of EffectiveRegimes; track er.RegimeID) {
+                  <div class="comms-rollup-row">
+                    <div>
+                      <span class="comms-cell-primary">{{ er.RegimeName }}</span>
+                      <span class="comms-cell-secondary" style="margin-left: 0.5rem;">
+                        {{ er.IsDirect ? 'Direct' : 'Inherited via ' + (er.MatchedJurisdictionCode || er.MatchedJurisdictionName) }}
+                        · {{ er.ActiveRuleCount }} active {{ er.ActiveRuleCount === 1 ? 'rule' : 'rules' }}
+                      </span>
+                    </div>
+                    <span
+                      class="comms-pill"
+                      [class.comms-pill--active]="er.Status === 'Active'"
+                      [class.comms-pill--disabled]="er.Status !== 'Active'"
+                    >
+                      {{ er.Status }}
                     </span>
                   </div>
-                  <span
-                    class="comms-pill"
-                    [class.comms-pill--active]="er.Status === 'Active'"
-                    [class.comms-pill--disabled]="er.Status !== 'Active'"
-                  >
-                    {{ er.Status }}
-                  </span>
-                </div>
-              }
-            </div>
-          } @else {
-            <p class="comms-card-subtitle">No compliance regimes currently map to this jurisdiction or its ancestors.</p>
-          }
-
-          <div class="comms-inline-section">
-            <span class="comms-section-label">Quiet-Hours Timezones</span>
-            @if (IsInspectingJurisdiction) {
-              <p class="comms-card-subtitle">Resolving authoritative server rollup…</p>
-            } @else if (ResolvedTimezones.length > 0) {
-              <div class="comms-chip-list" style="margin-top: 0.375rem; margin-bottom: 0;">
-                @for (tz of ResolvedTimezones; track tz) {
-                  <span class="comms-pill comms-pill--info">{{ tz }}</span>
                 }
               </div>
             } @else {
-              <p class="comms-card-subtitle">
-                No default jurisdiction timezone mapped — Quiet Hours will use the recipient principal's Timezone slot.
-              </p>
+              <p class="comms-card-subtitle">No compliance regimes currently map to this jurisdiction or its ancestors.</p>
             }
-          </div>
+
+            <div class="comms-inline-section">
+              <span class="comms-section-label">Quiet-Hours Timezones</span>
+              @if (ResolvedTimezones.length > 0) {
+                <div class="comms-chip-list" style="margin-top: 0.375rem; margin-bottom: 0;">
+                  @for (tz of ResolvedTimezones; track tz) {
+                    <span class="comms-pill comms-pill--info">{{ tz }}</span>
+                  }
+                </div>
+              } @else {
+                <p class="comms-card-subtitle">
+                  No default jurisdiction timezone mapped — Quiet Hours will use the recipient principal's Timezone slot.
+                </p>
+              }
+            </div>
+          }
         </div>
       } @else {
-        <p class="comms-card-subtitle">
-          Select a jurisdiction on the left to inspect its parent/child memberships, effective compliance regimes, and timezones — or click <strong>New Jurisdiction</strong> to add one.
-        </p>
+        <mj-empty-state
+          Size="compact"
+          Icon="fa-solid fa-earth-americas"
+          Title="No jurisdiction selected"
+          Message="Select a jurisdiction on the left to inspect its parent/child memberships, effective compliance regimes, and timezones — or click New Jurisdiction to add one."
+        />
       }
     </div>
   </div>

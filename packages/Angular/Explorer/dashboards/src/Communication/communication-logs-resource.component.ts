@@ -1,9 +1,101 @@
 import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ResourceData, MJCommunicationLogEntity, MJCommunicationActivityEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { CompositeKey, type IMetadataProvider, RunView } from '@memberjunction/core';
-import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
+import { FilterFieldConfig, type ViewToggleOption } from '@memberjunction/ng-ui-components';
+import { Subject } from 'rxjs';
+import { debounceTime, takeUntil } from 'rxjs/operators';
+import { EscapeLikeSearchTerm, GetCommunicationStatusClass } from './communication-ui.helpers';
+
+/** Columns projected for the paged log list (table + thread views). */
+const LOG_LIST_FIELDS = [
+    'ID',
+    'Status',
+    'Direction',
+    'CommunicationProvider',
+    'CommunicationProviderMessageType',
+    'MessageDate',
+    'ErrorMessage',
+    'RecipientAddress',
+    'SenderAddress',
+    'CommunicationSender',
+    'CommunicationPreference',
+    'MessageClass',
+    'ComplianceDecision',
+    'IsDryRun',
+    'ScheduledAt',
+    'ProviderMessageID',
+    'ExternalThreadKey',
+    'Entity',
+    'RecordID',
+    'CommunicationRunID',
+] as const satisfies ReadonlyArray<keyof MJCommunicationLogEntity>;
+
+/** Large columns loaded only for the single log shown in the detail drawer. */
+const LOG_DETAIL_FIELDS = [
+    'ID',
+    'MessageContent',
+    'ComplianceDecision',
+    'CorrelationData',
+    'DeferredPayload',
+    'ErrorMessage',
+] as const satisfies ReadonlyArray<keyof MJCommunicationLogEntity>;
+
+/** Columns scanned (and then discarded) to derive the thread-view CTIA / sender-auth badges. */
+const LOG_THREAD_SIGNAL_FIELDS = [
+    'ID',
+    'MessageContent',
+    'CorrelationData',
+] as const satisfies ReadonlyArray<keyof MJCommunicationLogEntity>;
+
+const LOG_ACTIVITY_FIELDS = [
+    'ID',
+    'EventType',
+    'OccurredAt',
+    'IsMachineEvent',
+    'TargetURL',
+    'BounceCode',
+    'BounceReason',
+    'CommunicationProvider',
+] as const satisfies ReadonlyArray<keyof MJCommunicationActivityEntity>;
+
+/** Text columns of the log view matched by the free-text search (server-side `LIKE`). */
+const LOG_SEARCH_COLUMNS = [
+    'RecipientAddress',
+    'SenderAddress',
+    'CommunicationSender',
+    'CommunicationPreference',
+    'CommunicationProvider',
+    'CommunicationProviderMessageType',
+    'ExternalThreadKey',
+    'ProviderMessageID',
+    'ErrorMessage',
+    'Status',
+    'Direction',
+    'MessageClass',
+] as const satisfies ReadonlyArray<keyof MJCommunicationLogEntity>;
+
+/** `ResultType: 'simple'` row shapes — each matches its `Fields` list exactly, so reading an unprojected column fails to compile. */
+type LogListRow = Pick<MJCommunicationLogEntity, (typeof LOG_LIST_FIELDS)[number]>;
+type LogDetailRow = Pick<MJCommunicationLogEntity, (typeof LOG_DETAIL_FIELDS)[number]>;
+type LogThreadSignalRow = Pick<MJCommunicationLogEntity, (typeof LOG_THREAD_SIGNAL_FIELDS)[number]>;
+type LogActivityRow = Pick<MJCommunicationActivityEntity, (typeof LOG_ACTIVITY_FIELDS)[number]>;
+
+type CtiaKeyword = 'STOP' | 'HELP' | 'START';
+const CTIA_KEYWORDS: ReadonlyArray<CtiaKeyword> = ['STOP', 'HELP', 'START'];
+
+/** Badge signals derived from one log's `MessageContent` / `CorrelationData`; the raw text is not retained. */
+interface LogThreadSignal {
+    CtiaKeywords: CtiaKeyword[];
+    AuthPass: boolean;
+}
+
+/** A provider drill-down handed to the Logs surface (Providers & Ingress → "View logs"). */
+export interface CommunicationLogsProviderFilter {
+    ProviderID: string;
+    ProviderName: string;
+}
 
 type LogStatus = MJCommunicationLogEntity['Status'];
 type LogDirection = MJCommunicationLogEntity['Direction'];
@@ -44,7 +136,7 @@ interface ParsedComplianceDecision {
 interface LogThreadGroup {
     ThreadKey: string;
     Participant: string;
-    Messages: MJCommunicationLogEntity[];
+    Messages: LogListRow[];
     LatestDate: Date | string;
     AuthVerified: boolean;
     CtiaKeywords: string[];
@@ -55,78 +147,85 @@ interface LogThreadGroup {
     standalone: false,
     selector: 'mj-communication-logs-resource',
     templateUrl: './communication-logs-resource.component.html',
-    styleUrls: ['./communication-logs-resource.component.css']
+    styleUrls: ['./communication-logs-resource.component.css'],
+    host: { '[class.comms-embedded]': 'Embedded' },
 })
 export class CommunicationLogsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     @Input() public override Provider: IMetadataProvider | null = null;
     private static readonly PREFS_SETTING = 'mj.communication.logs.prefs.v1';
     private static readonly PAGE_SIZE = 50; // Initial page size for interactive log browsing; Load More fetches subsequent pages without a hard total cap
     private static readonly SHORT_ID_LENGTH = 8; // Standard 8-char prefix shown for Run #xxxxxxxx chips
-    private static readonly LOG_LIST_FIELDS: string[] = [
-        'ID',
-        'Status',
-        'Direction',
-        'CommunicationProvider',
-        'CommunicationProviderMessageType',
-        'MessageDate',
-        'ErrorMessage',
-        'RecipientAddress',
-        'SenderAddress',
-        'CommunicationSender',
-        'CommunicationPreference',
-        'MessageClass',
-        'ComplianceDecision',
-        'IsDryRun',
-        'ScheduledAt',
-        'ProviderMessageID',
-        'ExternalThreadKey',
-        'Entity',
-        'RecordID',
-        'CommunicationRunID',
-    ];
-    private static readonly LOG_DETAIL_FIELDS: string[] = [
-        'ID',
-        'MessageContent',
-        'ComplianceDecision',
-        'CorrelationData',
-        'DeferredPayload',
-        'ErrorMessage',
-    ];
-    private static readonly LOG_ACTIVITY_FIELDS: string[] = [
-        'ID',
-        'EventType',
-        'OccurredAt',
-        'IsMachineEvent',
-        'TargetURL',
-        'BounceCode',
-        'BounceReason',
-        'CommunicationProvider',
+    private static readonly SEARCH_DEBOUNCE_MS = 300; // wait for a typing pause before issuing the server-side search query
+
+    /** When true the parent left-nav shell owns page identity; render `mj-page-header-interior` instead of the full page chrome. */
+    @Input() public Embedded = false;
+
+    /**
+     * Run to filter to on first load (Bulk Runs → "View logs"). Applied before the initial query so the
+     * first page is already filtered; a later change re-filters the mounted list.
+     */
+    @Input()
+    public set InitialRunId(value: string | null) {
+        const normalized = (value ?? '').trim();
+        if (UUIDsEqual(normalized, this._initialRunId)) {
+            return;
+        }
+        this._initialRunId = normalized;
+        if (this.isInitialized && normalized) {
+            void this.SetRunFilter(normalized);
+        }
+    }
+    public get InitialRunId(): string | null {
+        return this._initialRunId || null;
+    }
+
+    /**
+     * Provider to filter to on first load (Providers & Ingress → "View logs"). Filters server-side by
+     * `CommunicationProviderID`; applied before the initial query, and re-applied if it changes later.
+     */
+    @Input()
+    public set InitialProviderFilter(value: CommunicationLogsProviderFilter | null) {
+        if (UUIDsEqual(value?.ProviderID ?? '', this._initialProviderFilter?.ProviderID ?? '')) {
+            return;
+        }
+        this._initialProviderFilter = value;
+        if (this.isInitialized && value) {
+            void this.SetProviderFilter(value);
+        }
+    }
+    public get InitialProviderFilter(): CommunicationLogsProviderFilter | null {
+        return this._initialProviderFilter;
+    }
+
+    public readonly ViewModeOptions: ViewToggleOption[] = [
+        { key: 'table', icon: 'fa-solid fa-table-list', label: 'Table' },
+        { key: 'threads', icon: 'fa-solid fa-comments', label: 'Threads' },
     ];
 
-    public Logs: MJCommunicationLogEntity[] = [];
+    public Logs: LogListRow[] = [];
 
     /** @deprecated Use {@link Logs}. */
-    public get logs(): MJCommunicationLogEntity[] {
+    public get logs(): LogListRow[] {
         return this.Logs;
     }
     /** @deprecated Use {@link Logs}. */
-    public set logs(value: MJCommunicationLogEntity[]) {
+    public set logs(value: LogListRow[]) {
         this.Logs = value;
     }
 
-    public FilteredLogs: MJCommunicationLogEntity[] = [];
+    public FilteredLogs: LogListRow[] = [];
 
     /** @deprecated Use {@link FilteredLogs}. */
-    public get filteredLogs(): MJCommunicationLogEntity[] {
+    public get filteredLogs(): LogListRow[] {
         return this.FilteredLogs;
     }
     /** @deprecated Use {@link FilteredLogs}. */
-    public set filteredLogs(value: MJCommunicationLogEntity[]) {
+    public set filteredLogs(value: LogListRow[]) {
         this.FilteredLogs = value;
     }
 
     public ThreadGroups: LogThreadGroup[] = [];
-    public UnthreadedLogs: MJCommunicationLogEntity[] = [];
+    public UnthreadedLogs: LogListRow[] = [];
     public TotalRowCount = 0;
 
     public IsLoading = false;
@@ -156,11 +255,17 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     public MessageClassFilter: LogMessageClassFilter = '';
     public DryRunFilter: LogDryRunFilter = '';
     public RunIdFilter = '';
+    /** Server-side `CommunicationProviderID` filter set by the Providers & Ingress drill-down (or the `providerId` query param). */
+    public ProviderIdFilter = '';
     public ViewMode: LogsViewMode = 'table';
+    /** Set when the last list load failed; rendered as a non-blocking alert above the list. */
+    public LoadError = '';
+    /** True when the thread-badge scan failed, so CTIA / sender-auth badges may be incomplete. */
+    public ThreadSignalsUnavailable = false;
 
-    public SelectedLog: MJCommunicationLogEntity | null = null;
-    public SelectedLogDetail: MJCommunicationLogEntity | null = null;
-    public SelectedLogActivities: MJCommunicationActivityEntity[] = [];
+    public SelectedLog: LogListRow | null = null;
+    public SelectedLogDetail: LogDetailRow | null = null;
+    public SelectedLogActivities: LogActivityRow[] = [];
     public IsLoadingDetail = false;
     public DetailError = '';
     public ShowCorrelationData = false;
@@ -169,7 +274,17 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
 
     private searchText = '';
     private detailRequestToken = 0;
+    /** Monotonic token for list loads — a response is applied only if no newer load started after it. */
+    private listRequestToken = 0;
+    /** The server filter the currently displayed rows were loaded with (null before the first load). */
+    private loadedServerFilter: string | null = null;
     private isDestroyed = false;
+    private isInitialized = false;
+    private _initialRunId = '';
+    private _initialProviderFilter: CommunicationLogsProviderFilter | null = null;
+    private providerFilterName = '';
+    private readonly searchChanged$ = new Subject<void>();
+    private readonly threadSignalsByLogId = new UUIDMap<LogThreadSignal>();
 
     private readonly filterFieldsConfig: FilterFieldConfig[] = [
         {
@@ -220,6 +335,11 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     /** The current free-text search applied to the log list (bound to search box & agent context). */
     public get SearchText(): string {
         return this.searchText;
+    }
+
+    /** Display name for the active provider filter (falls back to a loaded row's provider when only the id is known). */
+    public get ProviderFilterLabel(): string {
+        return this.providerFilterName || this.Logs[0]?.CommunicationProvider || 'the selected provider';
     }
 
     public get HasMoreLogs(): boolean {
@@ -287,53 +407,60 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
         this.applyInitialState();
+        this.searchChanged$
+            .pipe(debounceTime(CommunicationLogsResourceComponent.SEARCH_DEBOUNCE_MS), takeUntil(this.destroy$))
+            .subscribe(() => this.reloadIfServerFilterChanged());
+        this.isInitialized = true;
         await this.LoadData(false);
         this.NotifyLoadComplete();
     }
 
     ngOnDestroy(): void {
         this.isDestroyed = true;
+        this.searchChanged$.complete();
         void FlushPendingUserJsonSetting(CommunicationLogsResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-        const previousFilter = this.buildServerFilter();
         this.applyQueryParams(params, true);
-        if (this.buildServerFilter() !== previousFilter) {
-            void this.LoadData(false);
-        } else {
-            this.applyFilter(false);
-        }
+        this.reloadIfServerFilterChanged();
     }
 
     public async LoadData(append = false): Promise<void> {
         if (append && (this.IsLoading || this.IsLoadingMore)) {
             return;
         }
+        const token = ++this.listRequestToken;
+        const serverFilter = this.buildServerFilter();
+        if (!append) {
+            // A fresh load supersedes any in-flight "load more" page, whose response is now dropped.
+            this.IsLoadingMore = false;
+            this.loadedServerFilter = serverFilter;
+        }
         this.setLoadingState(append, true);
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const result = await rv.RunView<MJCommunicationLogEntity>({
+            const result = await rv.RunView<LogListRow>({
                 EntityName: 'MJ: Communication Logs',
-                ExtraFilter: this.buildServerFilter(),
+                ExtraFilter: serverFilter,
                 OrderBy: 'MessageDate DESC',
                 StartRow: append ? this.Logs.length : 0,
                 MaxRows: CommunicationLogsResourceComponent.PAGE_SIZE,
-                Fields: CommunicationLogsResourceComponent.LOG_LIST_FIELDS,
+                Fields: [...LOG_LIST_FIELDS],
                 ResultType: 'simple',
             });
-            if (this.isDestroyed) {
+            if (this.isStaleListRequest(token)) {
                 return;
             }
-            if (result.Success) {
-                this.mergeLoadedLogs(result.Results ?? [], append, result.TotalRowCount);
-                this.applyFilter(false);
-            }
+            this.applyListResult(result.Success, result.Results ?? [], append, result.TotalRowCount, result.ErrorMessage);
         } catch (error) {
-            console.error('Error loading logs:', error);
+            if (!this.isStaleListRequest(token)) {
+                console.error('Error loading logs:', error);
+                this.LoadError = error instanceof Error ? error.message : 'Failed to load communication logs.';
+            }
         } finally {
-            if (!this.isDestroyed) {
+            if (!this.isStaleListRequest(token)) {
                 this.setLoadingState(append, false);
             }
         }
@@ -351,9 +478,15 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         await this.LoadData(true);
     }
 
+    /** Free-text search — applied server-side (debounced) so it covers every log, not just the loaded page. */
     public OnSearchValue(value: string): void {
-        this.searchText = value ?? '';
-        this.applyFilter();
+        const next = value ?? '';
+        if (next === this.searchText) {
+            return;
+        }
+        this.searchText = next;
+        this.syncQueryParams();
+        this.searchChanged$.next();
     }
 
     /** @deprecated Use {@link OnSearchValue}. */
@@ -362,15 +495,10 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public OnStatusFilter(status: string): void {
-        const previousFilter = this.buildServerFilter();
         this.StatusFilter = this.parseStatusFilter(status);
         this.persistPrefs();
         this.syncQueryParams();
-        if (this.buildServerFilter() !== previousFilter) {
-            void this.LoadData(false);
-        } else {
-            this.applyFilter(false);
-        }
+        this.reloadIfServerFilterChanged();
     }
 
     /** @deprecated Use {@link OnStatusFilter}. */
@@ -379,18 +507,13 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public OnFilterValuesChange(values: Record<string, unknown>): void {
-        const previousFilter = this.buildServerFilter();
         this.StatusFilter = this.parseStatusFilter(values['status']);
         this.DirectionFilter = this.parseDirectionFilter(values['direction']);
         this.MessageClassFilter = this.parseMessageClassFilter(values['messageClass']);
         this.DryRunFilter = this.parseDryRunFilter(values['dryRun']);
         this.persistPrefs();
         this.syncQueryParams();
-        if (this.buildServerFilter() !== previousFilter) {
-            void this.LoadData(false);
-        } else {
-            this.applyFilter(false);
-        }
+        this.reloadIfServerFilterChanged();
     }
 
     /** @deprecated Use {@link OnFilterValuesChange}. */
@@ -399,18 +522,13 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public ResetFilters(): void {
-        const previousFilter = this.buildServerFilter();
         this.StatusFilter = '';
         this.DirectionFilter = '';
         this.MessageClassFilter = '';
         this.DryRunFilter = '';
         this.persistPrefs();
         this.syncQueryParams();
-        if (this.buildServerFilter() !== previousFilter) {
-            void this.LoadData(false);
-        } else {
-            this.applyFilter(false);
-        }
+        this.reloadIfServerFilterChanged();
     }
 
     /** @deprecated Use {@link ResetFilters}. */
@@ -437,6 +555,28 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         await this.LoadData(false);
     }
 
+    /** Filters the list server-side to one provider (by `CommunicationProviderID`) and reloads. */
+    public async SetProviderFilter(filter: CommunicationLogsProviderFilter): Promise<void> {
+        const providerId = (filter.ProviderID ?? '').trim();
+        this.providerFilterName = filter.ProviderName ?? '';
+        if (UUIDsEqual(this.ProviderIdFilter, providerId)) {
+            return;
+        }
+        this.ProviderIdFilter = providerId;
+        this.syncQueryParams();
+        await this.LoadData(false);
+    }
+
+    public async ClearProviderFilter(): Promise<void> {
+        if (!this.ProviderIdFilter) {
+            return;
+        }
+        this.ProviderIdFilter = '';
+        this.providerFilterName = '';
+        this.syncQueryParams();
+        await this.LoadData(false);
+    }
+
     public SetViewMode(mode: LogsViewMode): void {
         if (this.ViewMode === mode) {
             return;
@@ -445,6 +585,14 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         this.persistPrefs();
         this.syncQueryParams();
         this.cdr.detectChanges();
+        if (mode === 'threads') {
+            void this.ensureThreadSignals();
+        }
+    }
+
+    /** `(KeyChange)` handler for the `mj-view-toggle` control. */
+    public OnViewModeKey(key: string): void {
+        this.SetViewMode(this.parseViewMode(key));
     }
 
     public OnRunChipClick(event: MouseEvent, runId: string): void {
@@ -457,7 +605,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         void this.SetRunFilter(runId);
     }
 
-    public async OpenDetail(log: MJCommunicationLogEntity): Promise<void> {
+    public async OpenDetail(log: LogListRow): Promise<void> {
         const token = ++this.detailRequestToken;
         this.SelectedLog = log;
         this.SelectedLogDetail = null;
@@ -485,11 +633,11 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         this.cdr.detectChanges();
     }
 
-    public OpenLogRecord(log: MJCommunicationLogEntity): void {
+    public OpenLogRecord(log: LogListRow): void {
         this.navigationService.OpenEntityRecord('MJ: Communication Logs', CompositeKey.FromID(log.ID));
     }
 
-    public IsSelectedLog(log: MJCommunicationLogEntity): boolean {
+    public IsSelectedLog(log: LogListRow): boolean {
         return this.SelectedLog !== null && UUIDsEqual(this.SelectedLog.ID, log.ID);
     }
 
@@ -498,12 +646,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public GetStatusClass(status: string): string {
-        const s = (status || '').toLowerCase();
-        if (s === 'complete') return 'complete';
-        if (s === 'failed') return 'failed';
-        if (s === 'pending') return 'pending';
-        if (s === 'in-progress') return 'in-progress';
-        return '';
+        return GetCommunicationStatusClass(status);
     }
 
     /** @deprecated Use {@link GetStatusClass}. */
@@ -636,6 +779,24 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         if (prefs.ViewMode !== undefined) this.ViewMode = prefs.ViewMode;
 
         this.applyQueryParams(this.GetQueryParams(), false);
+        this.applyInitialHandoff();
+    }
+
+    /** A drill-down handed in by the parent shell wins over restored prefs / query params and shows only that target. */
+    private applyInitialHandoff(): void {
+        if (this._initialRunId) {
+            this.RunIdFilter = this._initialRunId;
+            this.ProviderIdFilter = '';
+            this.providerFilterName = '';
+        } else if (this._initialProviderFilter) {
+            this.ProviderIdFilter = (this._initialProviderFilter.ProviderID ?? '').trim();
+            this.providerFilterName = this._initialProviderFilter.ProviderName ?? '';
+            this.RunIdFilter = '';
+        } else {
+            return;
+        }
+        // Keep the tab URL in step with the handed-in filter (a no-op when the host gives this child no tab).
+        this.syncQueryParams();
     }
 
     private parseUserPrefs(raw: Record<string, unknown>): LogsUserPrefs {
@@ -655,6 +816,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         if ('class' in params || resetMissing) this.MessageClassFilter = this.parseMessageClassFilter(params['class']);
         if ('dryRun' in params || resetMissing) this.DryRunFilter = this.parseDryRunFilter(params['dryRun']);
         if ('runId' in params || resetMissing) this.RunIdFilter = (params['runId'] ?? '').trim();
+        if ('providerId' in params || resetMissing) this.applyProviderIdParam((params['providerId'] ?? '').trim());
         if ('view' in params || resetMissing) this.ViewMode = this.parseViewMode(params['view']);
     }
 
@@ -667,10 +829,56 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         this.cdr.detectChanges();
     }
 
+    private applyProviderIdParam(providerId: string): void {
+        if (!UUIDsEqual(providerId, this.ProviderIdFilter)) {
+            this.providerFilterName = '';
+        }
+        this.ProviderIdFilter = providerId;
+    }
+
+    /** True when a newer list load has started (or the component is gone), so this response must be dropped. */
+    private isStaleListRequest(token: number): boolean {
+        return this.isDestroyed || token !== this.listRequestToken;
+    }
+
+    private reloadIfServerFilterChanged(): void {
+        if (this.buildServerFilter() !== this.loadedServerFilter) {
+            void this.LoadData(false);
+        } else {
+            this.refreshDerivedLists();
+        }
+    }
+
+    private applyListResult(
+        success: boolean,
+        rows: LogListRow[],
+        append: boolean,
+        reportedTotal: number | undefined,
+        errorMessage: string | undefined,
+    ): void {
+        if (!success) {
+            this.LoadError = errorMessage || 'Failed to load communication logs.';
+            return;
+        }
+        this.LoadError = '';
+        this.mergeLoadedLogs(rows, append, reportedTotal);
+        this.refreshDerivedLists();
+        if (this.ViewMode === 'threads') {
+            void this.ensureThreadSignals();
+        }
+    }
+
+    /**
+     * Every list filter is applied by the server so it covers all logs, not only the loaded page:
+     * the run / provider drill-downs, the four filter-panel chips, and the free-text search.
+     */
     private buildServerFilter(): string {
         const clauses: string[] = [];
         if (this.RunIdFilter) {
             clauses.push(`CommunicationRunID = '${EscapeSQLString(this.RunIdFilter)}'`);
+        }
+        if (this.ProviderIdFilter) {
+            clauses.push(`CommunicationProviderID = '${EscapeSQLString(this.ProviderIdFilter)}'`);
         }
         if (this.StatusFilter) {
             clauses.push(`Status = '${EscapeSQLString(this.StatusFilter)}'`);
@@ -681,11 +889,30 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         if (this.MessageClassFilter) {
             clauses.push(`MessageClass = '${EscapeSQLString(this.MessageClassFilter)}'`);
         }
+        if (this.DryRunFilter) {
+            clauses.push(`IsDryRun = ${this.DryRunFilter === 'dryrun' ? 1 : 0}`);
+        }
+        const searchClause = this.buildSearchClause();
+        if (searchClause) {
+            clauses.push(searchClause);
+        }
         return clauses.join(' AND ');
     }
 
-    private mergeLoadedLogs(incoming: MJCommunicationLogEntity[], append: boolean, reportedTotal: number | undefined): void {
+    /** Case-insensitive `LIKE` across the searchable text columns; wildcards in the user's text match literally. */
+    private buildSearchClause(): string | null {
+        const needle = this.searchText.trim().toLowerCase();
+        if (!needle) {
+            return null;
+        }
+        const pattern = EscapeSQLString(`%${EscapeLikeSearchTerm(needle)}%`);
+        const matches = LOG_SEARCH_COLUMNS.map((column) => `LOWER(${column}) LIKE '${pattern}' ESCAPE '\\'`);
+        return `(${matches.join(' OR ')})`;
+    }
+
+    private mergeLoadedLogs(incoming: LogListRow[], append: boolean, reportedTotal: number | undefined): void {
         if (!append) {
+            this.threadSignalsByLogId.Clear();
             this.Logs = incoming;
             this.TotalRowCount = Math.max(reportedTotal ?? 0, this.Logs.length);
             return;
@@ -710,11 +937,11 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const escapedId = EscapeSQLString(logId);
-            const [detailResult, activityResult] = await rv.RunViews<MJCommunicationLogEntity | MJCommunicationActivityEntity>([
+            const [detailResult, activityResult] = await rv.RunViews<LogDetailRow | LogActivityRow>([
                 {
                     EntityName: 'MJ: Communication Logs',
                     ExtraFilter: `ID='${escapedId}'`,
-                    Fields: CommunicationLogsResourceComponent.LOG_DETAIL_FIELDS,
+                    Fields: [...LOG_DETAIL_FIELDS],
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
@@ -722,7 +949,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
                     EntityName: 'MJ: Communication Activities',
                     ExtraFilter: `CommunicationLogID='${escapedId}'`,
                     OrderBy: 'OccurredAt ASC',
-                    Fields: CommunicationLogsResourceComponent.LOG_ACTIVITY_FIELDS,
+                    Fields: [...LOG_ACTIVITY_FIELDS],
                     ResultType: 'simple',
                 },
             ]);
@@ -730,10 +957,10 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
                 return;
             }
             if (detailResult.Success && detailResult.Results.length > 0) {
-                this.SelectedLogDetail = detailResult.Results[0] as MJCommunicationLogEntity;
+                this.SelectedLogDetail = detailResult.Results[0] as LogDetailRow;
             }
             if (activityResult.Success) {
-                this.SelectedLogActivities = activityResult.Results as MJCommunicationActivityEntity[];
+                this.SelectedLogActivities = activityResult.Results as LogActivityRow[];
             }
             if (!detailResult.Success || !activityResult.Success) {
                 this.DetailError = detailResult.ErrorMessage || activityResult.ErrorMessage || 'Failed to load full log details.';
@@ -768,54 +995,86 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
             class: this.MessageClassFilter || null,
             dryRun: this.DryRunFilter || null,
             runId: this.RunIdFilter || null,
+            providerId: this.ProviderIdFilter || null,
             view: this.ViewMode === 'threads' ? 'threads' : null,
         });
     }
 
-    private applyFilter(syncUrl = true): void {
-        if (syncUrl) {
-            this.persistPrefs();
-            this.syncQueryParams();
-        }
-
-        const needle = this.searchText.trim().toLowerCase();
-        this.FilteredLogs = this.Logs.filter(log => this.matchesFilters(log, needle));
+    /** Rebuilds the view lists from the loaded page. Filtering itself is server-side (see {@link buildServerFilter}). */
+    private refreshDerivedLists(): void {
+        this.FilteredLogs = this.Logs;
         this.rebuildThreads();
         this.cdr.detectChanges();
     }
 
-    private matchesFilters(log: MJCommunicationLogEntity, needle: string): boolean {
-        if (this.StatusFilter && log.Status !== this.StatusFilter) return false;
-        if (this.DirectionFilter && log.Direction !== this.DirectionFilter) return false;
-        if (this.MessageClassFilter && log.MessageClass !== this.MessageClassFilter) return false;
-        if (this.DryRunFilter === 'live' && log.IsDryRun) return false;
-        if (this.DryRunFilter === 'dryrun' && !log.IsDryRun) return false;
-        if (needle && !this.matchesSearch(log, needle)) return false;
-        return true;
+    /**
+     * Thread badges need `MessageContent` (CTIA STOP/HELP/START) and `CorrelationData` (SPF/DKIM/DMARC),
+     * which are deliberately not in the list projection. They are fetched only in the thread view, only
+     * for loaded rows that belong to a thread and have not been scanned yet, and reduced to badge
+     * signals immediately — the message bodies are never kept on the component.
+     */
+    private async ensureThreadSignals(): Promise<void> {
+        const pendingIds = this.Logs
+            .filter((log) => (log.ExternalThreadKey ?? '').trim() && !this.threadSignalsByLogId.Has(log.ID))
+            .map((log) => log.ID);
+        if (pendingIds.length === 0) {
+            return;
+        }
+        const rows = await this.loadThreadSignalRows(pendingIds);
+        if (this.isDestroyed) {
+            return;
+        }
+        this.ThreadSignalsUnavailable = rows === null;
+        for (const row of rows ?? []) {
+            this.threadSignalsByLogId.Set(row.ID, this.deriveThreadSignal(row));
+        }
+        this.rebuildThreads();
+        this.cdr.detectChanges();
     }
 
-    private matchesSearch(log: MJCommunicationLogEntity, needle: string): boolean {
-        const fields: Array<string | null | undefined> = [
-            log.RecipientAddress,
-            log.SenderAddress,
-            log.CommunicationSender,
-            log.CommunicationPreference,
-            log.CommunicationProvider,
-            log.CommunicationProviderMessageType,
-            log.ExternalThreadKey,
-            log.ProviderMessageID,
-            log.CommunicationRunID,
-            log.ErrorMessage,
-            log.Status,
-            log.Direction,
-            log.MessageClass,
-        ];
-        return fields.some(value => typeof value === 'string' && value.toLowerCase().includes(needle));
+    /** Returns the scanned columns for the given logs, or null when the query failed. */
+    private async loadThreadSignalRows(logIds: string[]): Promise<LogThreadSignalRow[] | null> {
+        const idList = logIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        try {
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const result = await rv.RunView<LogThreadSignalRow>({
+                EntityName: 'MJ: Communication Logs',
+                ExtraFilter: `ID IN (${idList})`,
+                Fields: [...LOG_THREAD_SIGNAL_FIELDS],
+                ResultType: 'simple',
+            });
+            if (result.Success) {
+                return result.Results ?? [];
+            }
+            console.error('Error loading thread badge signals:', result.ErrorMessage);
+        } catch (error) {
+            console.error('Error loading thread badge signals:', error);
+        }
+        return null;
+    }
+
+    private deriveThreadSignal(row: LogThreadSignalRow): LogThreadSignal {
+        return {
+            CtiaKeywords: this.findCtiaKeywords(row.MessageContent ?? ''),
+            AuthPass: this.hasAuthPassMarker(row.CorrelationData ?? ''),
+        };
+    }
+
+    private findCtiaKeywords(text: string): CtiaKeyword[] {
+        if (!text.trim()) {
+            return [];
+        }
+        return CTIA_KEYWORDS.filter((kw) => new RegExp(`\\b${kw}\\b`, 'i').test(text));
+    }
+
+    private hasAuthPassMarker(text: string): boolean {
+        const lower = text.toLowerCase();
+        return lower.includes('spf=pass') || lower.includes('dkim=pass') || lower.includes('dmarc=pass');
     }
 
     private rebuildThreads(): void {
-        const byThread = new Map<string, MJCommunicationLogEntity[]>();
-        const unthreaded: MJCommunicationLogEntity[] = [];
+        const byThread = new Map<string, LogListRow[]>();
+        const unthreaded: LogListRow[] = [];
 
         for (const log of this.FilteredLogs) {
             const key = (log.ExternalThreadKey ?? '').trim();
@@ -841,7 +1100,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         this.UnthreadedLogs = unthreaded;
     }
 
-    private buildThreadGroup(threadKey: string, messages: MJCommunicationLogEntity[]): LogThreadGroup {
+    private buildThreadGroup(threadKey: string, messages: LogListRow[]): LogThreadGroup {
         const chronological = [...messages].sort((a, b) => this.toTimestamp(a.MessageDate) - this.toTimestamp(b.MessageDate));
         const latest = chronological[chronological.length - 1];
         return {
@@ -854,7 +1113,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         };
     }
 
-    private resolveThreadParticipant(messages: MJCommunicationLogEntity[]): string {
+    private resolveThreadParticipant(messages: LogListRow[]): string {
         for (const msg of messages) {
             if (msg.Direction === 'Sending' && msg.RecipientAddress) return msg.RecipientAddress;
             if (msg.Direction === 'Receiving' && msg.SenderAddress) return msg.SenderAddress;
@@ -863,31 +1122,26 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         return first?.RecipientAddress || first?.SenderAddress || 'Unknown participant';
     }
 
-    private isThreadAuthVerified(messages: MJCommunicationLogEntity[]): boolean {
-        return messages.some(msg => {
-            const decision = this.parseComplianceDecision(msg.ComplianceDecision);
-            if (decision?.SenderAuthVerified === true) {
+    private isThreadAuthVerified(messages: LogListRow[]): boolean {
+        return messages.some((msg) => {
+            if (this.parseComplianceDecision(msg.ComplianceDecision)?.SenderAuthVerified === true) {
                 return true;
             }
-            const combined = `${msg.ComplianceDecision ?? ''} ${msg.CorrelationData ?? ''}`.toLowerCase();
-            return combined.includes('spf=pass') || combined.includes('dkim=pass') || combined.includes('dmarc=pass');
+            return this.hasAuthPassMarker(msg.ComplianceDecision ?? '')
+                || this.threadSignalsByLogId.Get(msg.ID)?.AuthPass === true;
         });
     }
 
-    private detectCtiaKeywords(messages: MJCommunicationLogEntity[]): string[] {
-        const found = new Set<string>();
-        const keywords: Array<'STOP' | 'HELP' | 'START'> = ['STOP', 'HELP', 'START'];
+    private detectCtiaKeywords(messages: LogListRow[]): string[] {
+        const found = new Set<CtiaKeyword>();
         for (const msg of messages) {
-            const text = `${msg.ComplianceDecision ?? ''} ${msg.ErrorMessage ?? ''} ${msg.MessageContent ?? ''}`;
-            if (!text.trim()) continue;
-            for (const kw of keywords) {
-                const pattern = new RegExp(`\\b${kw}\\b`, 'i');
-                if (pattern.test(text)) {
-                    found.add(kw);
-                }
+            const listText = `${msg.ComplianceDecision ?? ''} ${msg.ErrorMessage ?? ''}`;
+            const contentKeywords = this.threadSignalsByLogId.Get(msg.ID)?.CtiaKeywords ?? [];
+            for (const kw of [...this.findCtiaKeywords(listText), ...contentKeywords]) {
+                found.add(kw);
             }
         }
-        return Array.from(found);
+        return CTIA_KEYWORDS.filter((kw) => found.has(kw));
     }
 
     private classifyComplianceText(text: string): ComplianceSummary {

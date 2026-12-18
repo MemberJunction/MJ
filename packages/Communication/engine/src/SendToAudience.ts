@@ -28,9 +28,91 @@ import {
   PrincipalRecordKey,
 } from './DefaultCommunicationPrincipal';
 import { CommunicationEngine } from './Engine';
+import { ResolveMessageTemplate } from './PayloadTemplateRenderer';
 
 const ENDPOINT_UPSERT_BATCH_SIZE = 200; // chunk size for batching IN-clause endpoint and endpoint-principal queries
 const LAST_SEEN_REFRESH_INTERVAL_MS = 86_400_000; // 24 hours between LastSeenAt refreshes on existing endpoint-principal links
+
+/** `MJ: Communication Base Message Types`.`Type` of the channel an audience send uses when none is named. */
+const DEFAULT_AUDIENCE_CHANNEL_TYPE = 'Email';
+
+/**
+ * A `SendToAudience` input the caller got wrong (an unknown template, a template on the classic
+ * path). `ParameterName` names the offending input so a boundary such as an Action can report it
+ * as an invalid parameter instead of an unexpected failure.
+ */
+export class SendToAudienceInputError extends Error {
+  constructor(
+    public readonly ParameterName: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SendToAudienceInputError';
+  }
+}
+
+/** Input to {@link ResolveAudienceChannelID}. */
+export interface ResolveAudienceChannelParams {
+  /** An explicit `MJ: Communication Base Message Types` ID. Returned as given when set. */
+  ChannelID?: string;
+  /** `MJ: Communication Provider Message Types`.`Name` whose base message type is the channel. */
+  ProviderMessageTypeName?: string;
+  /** `MJ: Communication Providers` ID, to pick between providers that share a message type name. */
+  ProviderID?: string;
+  ContextUser: UserInfo;
+  Provider?: IMetadataProvider;
+}
+
+/**
+ * Works out the channel (`MJ: Communication Base Message Types` ID) for a compliance-pipeline
+ * audience send from the communication engine's cached metadata: the explicit `ChannelID`, else
+ * the base type of the named provider message type, else the `Email` base type. Returns
+ * `undefined` when none of those resolves.
+ */
+export async function ResolveAudienceChannelID(args: ResolveAudienceChannelParams): Promise<string | undefined> {
+  if (args.ChannelID) {
+    return args.ChannelID;
+  }
+  await CommunicationEngine.Instance.Config(false, args.ContextUser, args.Provider);
+  const engine = CommunicationEngineBase.Instance;
+
+  const typeName = args.ProviderMessageTypeName?.trim().toLowerCase();
+  if (typeName) {
+    const match = engine.ProviderMessageTypes.find(
+      (pmt) =>
+        pmt.Name.trim().toLowerCase() === typeName &&
+        (!args.ProviderID || UUIDsEqual(pmt.CommunicationProviderID, args.ProviderID)),
+    );
+    if (match?.CommunicationBaseMessageTypeID) {
+      return match.CommunicationBaseMessageTypeID;
+    }
+  }
+  return engine.BaseMessageTypes.find(
+    (t) => t.Type.trim().toLowerCase() === DEFAULT_AUDIENCE_CHANNEL_TYPE.toLowerCase(),
+  )?.ID;
+}
+
+/**
+ * Checks a templated audience send before any audience work: a template is only supported on the
+ * compliance pipeline (it is rendered per recipient at dispatch), and it must exist, be active and
+ * have Text or HTML content.
+ */
+async function assertAudienceTemplate(args: SendAudienceParams): Promise<void> {
+  if (!args.TemplateID) {
+    return;
+  }
+  if (!args.Envelope) {
+    throw new SendToAudienceInputError(
+      'TemplateID',
+      "'TemplateID' requires the compliance pipeline: supply an Envelope",
+    );
+  }
+  try {
+    await ResolveMessageTemplate(args.TemplateID, args.ContextUser, args.Provider);
+  } catch (err) {
+    throw new SendToAudienceInputError('TemplateID', err instanceof Error ? err.message : String(err));
+  }
+}
 
 /**
  * Reasons a record was excluded or skipped from a `SendToAudience` send.
@@ -129,6 +211,14 @@ export interface SendAudienceParams {
   Envelope?: SendingEnvelope;
   /** Optional compliance-pipeline payload paired with `Envelope`. */
   Payload?: MessagePayload;
+  /**
+   * `MJ: Templates` ID for the message content, on the compliance pipeline (`Envelope`) only.
+   * Each recipient's message is rendered from it at dispatch, with that recipient's full audience
+   * record (as readable by `ContextUser`) as the template data; see `MessagePayload.TemplateID`.
+   * A `Body` / `HTMLBody` in `Payload` replaces the matching part of the template. An unknown,
+   * inactive or empty template throws {@link SendToAudienceInputError} before anything is sent.
+   */
+  TemplateID?: string;
   /** Optional per-request credentials override. Forwarded to `SendMessages`. */
   Credentials?: ProviderCredentialsBase;
   /** When true, resolve + exclude + build recipient list and estimates without dispatching any messages. */
@@ -148,6 +238,7 @@ export type SendToAudienceParams = SendAudienceParams;
  * fan out via `CommunicationEngine.Instance.Send()` / `SendMessages()`.
  */
 export async function SendToAudience(args: SendAudienceParams): Promise<SendToAudienceResult> {
+  await assertAudienceTemplate(args);
   const resolver = new AudienceResolver(args.ContextUser, args.Provider);
   const resolved = await resolver.Resolve(args.Source);
   const total = resolved.RecordIds.length;
@@ -242,11 +333,14 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   const pk = pkFields[0];
   const idList = candidateIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
   const rv = args.Provider ? RunView.FromMetadataProvider(args.Provider) : new RunView();
+  // A template can reference any field of the record, so a templated send loads the whole row.
+  // It is read as ContextUser, so field-level security already limits it to what that user may see.
+  const rendersTemplate = Boolean(args.TemplateID) && !args.PreviewOnly;
   const loadResult = await rv.RunView<CommunicationRecordData>(
     {
       EntityName: resolved.EntityName,
       ExtraFilter: `${pk} IN (${idList})`,
-      Fields: fields,
+      ...(rendersTemplate ? {} : { Fields: fields }),
       ResultType: 'simple',
     },
     args.ContextUser,
@@ -304,6 +398,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
         ? { EntityID: entityInfo.ID, RecordID: recordId }
         : undefined,
       Endpoint: { Address: toStr },
+      ...(rendersTemplate ? { PayloadOverride: { TemplateData: row } } : {}),
       ...(correlationData ? { CorrelationData: correlationData } : {}),
     });
 
@@ -341,7 +436,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
     const sendResult = await CommunicationEngine.Instance.Send(
       {
         Envelope: args.Envelope,
-        Payload: args.Payload,
+        Payload: args.TemplateID ? { ...args.Payload, TemplateID: args.TemplateID } : args.Payload,
         Recipients: resolvedTargets,
       },
       args.ContextUser,

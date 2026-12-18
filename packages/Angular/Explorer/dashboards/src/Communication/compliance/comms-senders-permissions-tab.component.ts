@@ -3,7 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions } from 'ag-grid-community';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type {
   MJCommunicationSenderEntity,
   MJCommunicationSenderPermissionEntity,
@@ -14,7 +14,7 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
 @Component({
   selector: 'mj-comms-senders-permissions-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, AgGridAngular],
+  imports: [FormsModule, MJAlertComponent, MJButtonDirective, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -61,7 +61,7 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
 
           <div class="comms-field">
             <label for="sender-mode">Enforcement Mode</label>
-            <select id="sender-mode" class="comms-select" [(ngModel)]="EditEnforcementMode">
+            <select id="sender-mode" class="mj-input" [(ngModel)]="EditEnforcementMode">
               <option value="">Inherit Instance Default</option>
               <option value="Enforce">Enforce</option>
               <option value="Shadow">Shadow</option>
@@ -71,19 +71,19 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
 
           <div class="comms-field">
             <label for="sender-pref-url">Preference Center URL</label>
-            <input id="sender-pref-url" class="comms-input" type="text" [(ngModel)]="EditPreferenceCenterUrl" />
+            <input id="sender-pref-url" class="mj-input" type="text" [(ngModel)]="EditPreferenceCenterUrl" />
           </div>
 
           <div class="comms-field">
             <label for="sender-tc">TemplateContext JSON</label>
-            <textarea id="sender-tc" class="comms-textarea" [(ngModel)]="EditTemplateContext"></textarea>
+            <textarea id="sender-tc" class="mj-textarea comms-textarea-mono" [(ngModel)]="EditTemplateContext"></textarea>
           </div>
 
           @if (StatusMessage) {
-            <p class="comms-status-msg">{{ StatusMessage }}</p>
+            <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
           }
           @if (ErrorMessage) {
-            <p class="comms-error-msg">{{ ErrorMessage }}</p>
+            <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
           }
         </div>
       }

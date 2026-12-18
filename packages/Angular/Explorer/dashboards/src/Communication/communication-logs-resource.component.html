@@ -1,60 +1,84 @@
-<mj-page-layout>
-  <mj-page-header Title="Logs" Icon="fa-solid fa-list-ul">
-    <div actions>
-      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
-    </div>
-    <div toolbar>
-      <mj-page-search
-        AriaLabel="Search communication logs"
-        Placeholder="Search recipient, sender, provider, thread, run, error..."
-        [Value]="SearchText"
-        (ValueChange)="OnSearchValue($event)">
-      </mj-page-search>
-      <mj-filter-popover
-        [ActiveCount]="ActiveFilterCount"
-        [ShowClearAll]="ActiveFilterCount > 0"
-        (ClearAllRequested)="ResetFilters()">
-        <mj-filter-panel
-          [Fields]="FilterFields"
-          [Values]="FilterValues"
-          (ValuesChange)="OnFilterValuesChange($event)"
-          (Reset)="ResetFilters()">
-        </mj-filter-panel>
-      </mj-filter-popover>
-      <div class="view-mode-toggle" role="group" aria-label="Logs view mode">
-        <button
-          type="button"
-          mjButton
-          [Variant]="ViewMode === 'table' ? 'primary' : 'outline'"
-          Size="sm"
-          (click)="SetViewMode('table')">
-          <i class="fa-solid fa-table-list"></i>
-          <span>Table</span>
-        </button>
-        <button
-          type="button"
-          mjButton
-          [Variant]="ViewMode === 'threads' ? 'primary' : 'outline'"
-          Size="sm"
-          (click)="SetViewMode('threads')">
-          <i class="fa-solid fa-comments"></i>
-          <span>Threads</span>
-        </button>
-      </div>
-    </div>
-  </mj-page-header>
-  <mj-page-body [Flex]="true">
-    @if (RunIdFilter) {
-      <div class="run-filter-banner" role="status">
-        <div class="run-filter-info">
-          <i class="fa-solid fa-filter"></i>
-          <span>Filtered to Run <code class="mono-id">#{{ShortId(RunIdFilter)}}</code></span>
+@if (Embedded) {
+  <mj-page-header-interior Title="Logs &amp; Threads" AriaLabel="Communication log controls">
+    <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+    <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+  </mj-page-header-interior>
+  <mj-page-body-interior [Flex]="true">
+    <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+  </mj-page-body-interior>
+} @else {
+  <mj-page-layout>
+    <mj-page-header Title="Logs" Icon="fa-solid fa-list-ul">
+      <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+      <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+    </mj-page-header>
+    <mj-page-body [Flex]="true">
+      <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
+
+<ng-template #headerActions>
+  <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+</ng-template>
+
+<ng-template #headerToolbar>
+  <mj-page-search
+    AriaLabel="Search communication logs"
+    Placeholder="Search recipient, sender, provider, thread, error..."
+    [Value]="SearchText"
+    (ValueChange)="OnSearchValue($event)">
+  </mj-page-search>
+  <mj-filter-popover
+    [ActiveCount]="ActiveFilterCount"
+    [ShowClearAll]="ActiveFilterCount > 0"
+    (ClearAllRequested)="ResetFilters()">
+    <mj-filter-panel
+      [Fields]="FilterFields"
+      [Values]="FilterValues"
+      (ValuesChange)="OnFilterValuesChange($event)"
+      (Reset)="ResetFilters()">
+    </mj-filter-panel>
+  </mj-filter-popover>
+  <mj-view-toggle
+    [Options]="ViewModeOptions"
+    [ActiveKey]="ViewMode"
+    (KeyChange)="OnViewModeKey($event)">
+  </mj-view-toggle>
+</ng-template>
+
+<ng-template #pageBody>
+    @if (LoadError) {
+      <mj-alert Variant="error" Size="sm" Title="Couldn't load logs" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="LoadData()">
+            <i class="fa-solid fa-rotate-right"></i>
+            <span>Try again</span>
+          </button>
         </div>
-        <button type="button" mjButton Variant="flat" Size="sm" (click)="ClearRunFilter()">
-          <i class="fa-solid fa-xmark"></i>
-          <span>Clear</span>
-        </button>
-      </div>
+      </mj-alert>
+    }
+    @if (RunIdFilter) {
+      <mj-alert Variant="info" Size="sm" Icon="fa-solid fa-filter">
+        Filtered to Run <code class="mono-id">#{{ShortId(RunIdFilter)}}</code>
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="ClearRunFilter()">
+            <i class="fa-solid fa-xmark"></i>
+            <span>Clear</span>
+          </button>
+        </div>
+      </mj-alert>
+    }
+    @if (ProviderIdFilter) {
+      <mj-alert Variant="info" Size="sm" Icon="fa-solid fa-filter">
+        Filtered to provider <strong>{{ProviderFilterLabel}}</strong>
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="ClearProviderFilter()">
+            <i class="fa-solid fa-xmark"></i>
+            <span>Clear</span>
+          </button>
+        </div>
+      </mj-alert>
     }
 
     <div class="logs-card">
@@ -185,6 +209,11 @@
         </div>
       } @else {
         <div class="threads-wrapper">
+          @if (ThreadSignalsUnavailable) {
+            <mj-alert Variant="warning" Size="sm"
+              Message="Compliance-keyword and sender-authentication badges could not be loaded for these threads.">
+            </mj-alert>
+          }
           @if (ThreadGroups.length === 0 && UnthreadedLogs.length === 0 && !IsLoading) {
             <mj-empty-state Variant="no-results" Icon="fa-solid fa-comments"
               Title="No threads found matching your criteria" />
@@ -358,8 +387,7 @@
         </div>
       }
     </div>
-  </mj-page-body>
-</mj-page-layout>
+</ng-template>
 
 <mj-slide-panel
   #logSlidePanel
@@ -499,8 +527,7 @@
 
       @if (IsLoadingDetail) {
         <div class="drawer-loading">
-          <i class="fa-solid fa-spinner fa-spin"></i>
-          <span>Loading message details &amp; activity timeline...</span>
+          <mj-loading text="Loading message details &amp; activity timeline..." size="small"></mj-loading>
         </div>
       } @else if (DetailError) {
         <div class="drawer-error-callout" role="alert">

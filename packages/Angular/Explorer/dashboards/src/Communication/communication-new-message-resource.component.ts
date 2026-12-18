@@ -1,5 +1,5 @@
 import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
-import { GroupByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseResourceComponent,
   FlushPendingUserJsonSetting,
@@ -10,17 +10,30 @@ import {
   type CommsSendTestMessageInput,
   type CommsSendTestMessageOutput,
   ResourceData,
+  MJCommunicationBaseMessageTypeEntity,
   MJCommunicationPreferenceEntity,
   MJCommunicationProviderEntity,
   MJCommunicationProviderMessageTypeEntity,
   MJCommunicationSenderEntity,
+  MJTemplateContentEntity,
+  MJTemplateEntityExtended,
 } from '@memberjunction/core-entities';
 import { type IMetadataProvider, RunView } from '@memberjunction/core';
-import { ActionEngineBase } from '@memberjunction/actions-base';
+import { ActionEngineBase, type ActionParam, type ActionResult } from '@memberjunction/actions-base';
 import type { AudienceSource } from '@memberjunction/lists-base';
-import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { ExecuteCommsRemoteOp, OpenCommsEntityRecord } from './compliance/communications-admin.types';
+import type { ViewToggleOption } from '@memberjunction/ng-ui-components';
+import { OpenCommsEntityRecord } from './compliance/communications-admin.types';
+import {
+  type ComposeEngines,
+  type ComposeMessageClass,
+  ExecuteSendTestMessage,
+  FindEmailOrFirst,
+  LoadComposeEngines,
+  MessageClassRequiresCompliancePipeline,
+  SortByName,
+} from './comms-compose-helpers';
 import {
   BuildSendTestMessageInput,
   ExtractMergeVariables,
@@ -30,49 +43,26 @@ import {
   type TestContentMode,
 } from './comms-template-test.helpers';
 
-type MessageClassValue = NonNullable<MJCommunicationPreferenceEntity['MessageClass']>;
-type EnforcementModeValue = MJCommunicationSenderEntity['EnforcementMode'];
+type MessageClassValue = ComposeMessageClass;
 type DeliveryGuaranteeOption = '' | NonNullable<MJCommunicationProviderEntity['DeliveryGuarantee']>;
 type RecipientMode = 'audience' | 'single';
 type AudienceSkipReason = 'MISSING_RECIPIENT_FIELD' | 'INVALID_RECIPIENT_FIELD' | 'EXCLUDED_BY_SOURCE';
 
-interface BaseMessageTypeRow {
-  ID: string;
-  Type: string;
-}
+type SenderRow = Pick<
+  MJCommunicationSenderEntity,
+  'ID' | 'Name' | 'FromEmail' | 'FromName' | 'FromPhone' | 'EnforcementMode' | 'CommunicationProviderID' | 'IsDefault'
+>;
 
-interface SenderRow {
-  ID: string;
-  Name: string;
-  FromEmail: string | null;
-  FromName: string | null;
-  FromPhone: string | null;
-  EnforcementMode: EnforcementModeValue;
-  CommunicationProviderID: string | null;
-  IsDefault: boolean;
-}
+type PreferenceRow = Pick<
+  MJCommunicationPreferenceEntity,
+  'ID' | 'Name' | 'Category' | 'MessageClass' | 'CommunicationSenderID' | 'DefaultState'
+>;
 
-interface PreferenceRow {
-  ID: string;
-  Name: string;
-  Category: string | null;
-  MessageClass: MessageClassValue;
-  CommunicationSenderID: string | null;
-  DefaultState: MJCommunicationPreferenceEntity['DefaultState'];
-}
-
-interface TemplateRow {
-  ID: string;
-  Name: string;
-  Description: string | null;
-  Category: string | null;
-}
-
-interface TemplateContentRow {
-  ID: string;
-  TemplateID: string;
-  TemplateText: string | null;
-  Type: string | null;
+/** The outcome of one `Send To Audience` run: success flag, message and output values by name. */
+interface AudienceActionOutcome {
+  Success: boolean;
+  Message: string;
+  Data: Record<string, unknown>;
 }
 
 interface SkippedReasonSummary {
@@ -146,9 +136,47 @@ const MAX_PREVIEW_SAMPLE_ROWS = 10; // UI table cap for displaying sample masked
 })
 export class CommunicationsNewMessageResource extends BaseResourceComponent implements OnInit, OnDestroy {
   @Input() public override Provider: IMetadataProvider | null = null;
+  /**
+   * True when this component is rendered inside the Communication dashboard's left-nav shell.
+   * It then shows `mj-page-header-interior` in place of the full page chrome.
+   */
+  @Input() public Embedded = false;
   private static readonly PREFS_SETTING = 'mj.communication.newMessage.prefs.v1';
 
-  public readonly MessageClassOptions: readonly MessageClassValue[] = ['Marketing', 'Operational', 'Transactional'];
+  private _initialTemplateId: string | null = null;
+  private referenceDataLoaded = false;
+
+  /**
+   * A template to open the composer with, e.g. handed over from the Templates tab. Setting it
+   * switches to MJ Template mode and selects that template. A value that arrives before the
+   * reference data has loaded is applied as soon as the load finishes, so it does not depend on
+   * when the component mounts.
+   */
+  @Input()
+  public set InitialTemplateId(value: string | null) {
+    const changed = !UUIDsEqual(value, this._initialTemplateId);
+    this._initialTemplateId = value || null;
+    if (changed && this._initialTemplateId && this.referenceDataLoaded) {
+      this.selectTemplate(this._initialTemplateId);
+    }
+  }
+  public get InitialTemplateId(): string | null {
+    return this._initialTemplateId;
+  }
+
+  public readonly MessageClassOptions: ViewToggleOption[] = [
+    { key: 'Marketing', label: 'Marketing' },
+    { key: 'Operational', label: 'Operational' },
+    { key: 'Transactional', label: 'Transactional' },
+  ];
+  public readonly ContentModeOptions: ViewToggleOption[] = [
+    { key: 'template', icon: 'fa-solid fa-file-lines', label: 'MJ Template' },
+    { key: 'custom', icon: 'fa-solid fa-pen', label: 'Custom Body' },
+  ];
+  public readonly RecipientModeOptions: ViewToggleOption[] = [
+    { key: 'audience', icon: 'fa-solid fa-users', label: 'Audience' },
+    { key: 'single', icon: 'fa-solid fa-flask', label: 'Test Email' },
+  ];
 
   // Loaded metadata collections
   public LoadingProviders = true;
@@ -169,11 +197,11 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   /** @deprecated Use {@link MessageTypes}. */
   public set messageTypes(value: MJCommunicationProviderMessageTypeEntity[]) { this.MessageTypes = value; }
 
-  public BaseMessageTypes: BaseMessageTypeRow[] = [];
+  public BaseMessageTypes: MJCommunicationBaseMessageTypeEntity[] = [];
   public Senders: SenderRow[] = [];
   public Preferences: PreferenceRow[] = [];
-  public Templates: TemplateRow[] = [];
-  public TemplateContents: TemplateContentRow[] = [];
+  /** Active templates, from the Template engine's cache. Each carries its own `Content`. */
+  public Templates: MJTemplateEntityExtended[] = [];
 
   // Envelope & Channel state
   public SelectedSenderID: string | null = null;
@@ -267,7 +295,6 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   public set isSending(value: boolean) { this.IsSending = value; }
 
   private sendToAudienceActionID: string | null = null;
-  private templateContentsByTemplate = new UUIDMap<TemplateContentRow[]>();
 
   constructor(
     private cdr: ChangeDetectorRef,
@@ -301,19 +328,58 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
    */
   public ApplyTemplateSelection(templateId: string): void {
     if (!templateId) return;
+    this.selectTemplate(templateId);
+    this.cdr.detectChanges();
+  }
+
+  /** Switches to MJ Template mode on the given template and records it in the URL. */
+  private selectTemplate(templateId: string): void {
     this.ContentMode = 'template';
     this.SelectedTemplateID = templateId;
     this.UpdateQueryParams({ templateId });
-    this.cdr.detectChanges();
   }
 
   // -----------------------------------------------------------------
   // Computed getters
   // -----------------------------------------------------------------
 
+  /** True when the selected message class is sent through the compliance pipeline. */
+  public get MessageClassRequiresPipeline(): boolean {
+    return MessageClassRequiresCompliancePipeline(this.MessageClass);
+  }
+
+  /** The active sender marked as default, which the pipeline uses when no Sender is chosen. */
+  public get DefaultSender(): SenderRow | null {
+    return this.Senders.find((s) => s.IsDefault) ?? null;
+  }
+
+  /**
+   * True when the send would reach the compliance pipeline with no sender to use: none is
+   * selected and there is no active default sender for the pipeline to fall back on.
+   */
+  public get IsSenderRequiredButMissing(): boolean {
+    return this.MessageClassRequiresPipeline && !this.SelectedSenderID && !this.DefaultSender;
+  }
+
+  /**
+   * Why an audience send is not allowed right now, for display beside the Sender field.
+   * Null when a sender is available.
+   */
+  public get SendBlockedReason(): string | null {
+    if (this.RecipientMode !== 'audience' || !this.IsSenderRequiredButMissing) return null;
+    return `${this.MessageClass} messages are sent through the compliance pipeline, which needs a Sender. `
+      + 'Select a Sender, or mark an active Communication Sender as the default.';
+  }
+
+  /**
+   * True when the send uses the compliance pipeline. The composer always sends a message class,
+   * and the action routes every classified message through the pipeline, so this is always true
+   * today; the direct provider branch of {@link buildActionParams} is kept but not reachable.
+   */
   public get IsEnvelopePipelineActive(): boolean {
     return Boolean(
-      this.SelectedSenderID
+      this.MessageClassRequiresPipeline
+      || this.SelectedSenderID
       || this.SelectedPreferenceID
       || this.ContentMode === 'template'
       || this.ScheduledAt
@@ -354,13 +420,14 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   /** @deprecated Use {@link SelectedMessageType}. */
   public get selectedMessageType(): MJCommunicationProviderMessageTypeEntity | null { return this.SelectedMessageType; }
 
-  public get SelectedTemplate(): TemplateRow | null {
+  public get SelectedTemplate(): MJTemplateEntityExtended | null {
     return this.Templates.find((t) => UUIDsEqual(t.ID, this.SelectedTemplateID)) ?? null;
   }
 
-  public get SelectedTemplateContents(): TemplateContentRow[] {
-    if (!this.SelectedTemplateID) return [];
-    return this.templateContentsByTemplate.Get(this.SelectedTemplateID) ?? [];
+  /** The selected template's active contents, highest priority first. Read for display only. */
+  public get SelectedTemplateContents(): MJTemplateContentEntity[] {
+    const contents = this.SelectedTemplate?.Content ?? [];
+    return contents.filter((c) => c.IsActive).sort((a, b) => a.Priority - b.Priority);
   }
 
   public FormatMergeToken(name: string): string {
@@ -408,7 +475,8 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     }
     return !!this.SelectedProviderID
       && !!this.SelectedMessageTypeID
-      && this.FromAddress.trim().length > 0;
+      && this.FromAddress.trim().length > 0
+      && this.hasCustomBody();
   }
   /** @deprecated Use {@link CanSend}. */
   public get canSend(): boolean { return this.CanSend; }
@@ -439,7 +507,9 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     this.UpdateQueryParams({ senderId: this.SelectedSenderID });
   }
 
-  public OnMessageClassChange(cls: MessageClassValue): void {
+  public OnMessageClassChange(key: string): void {
+    if (!VALID_MESSAGE_CLASSES.has(key)) return;
+    const cls = key as MessageClassValue;
     this.MessageClass = cls;
     this.ensurePreferenceMatchesFilter();
     this.UpdateQueryParams({
@@ -467,7 +537,8 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     this.UpdateQueryParams({ messageTypeId: this.SelectedMessageTypeID });
   }
 
-  public OnContentModeChange(mode: TestContentMode): void {
+  public OnContentModeChange(key: string): void {
+    const mode: TestContentMode = key === 'template' ? 'template' : 'custom';
     this.ContentMode = mode;
     if (mode === 'custom') {
       this.UpdateQueryParams({ templateId: null });
@@ -476,7 +547,8 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     }
   }
 
-  public OnRecipientModeChange(mode: RecipientMode): void {
+  public OnRecipientModeChange(key: string): void {
+    const mode: RecipientMode = key === 'single' ? 'single' : 'audience';
     this.RecipientMode = mode;
     if (mode === 'single' && !this.SingleToAddress.trim()) {
       const userEmail = this.ProviderToUse?.CurrentUser?.Email?.trim() ?? '';
@@ -558,8 +630,11 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
         this.notifyMissingAction();
         return;
       }
-      const result = await this.invokeAction(actionID, this.buildActionParams(true));
-      this.AudienceSummary = this.buildAudienceSummary(this.parseResultData(result));
+      const outcome = await this.invokeAction(actionID, this.buildActionParams(true));
+      if (!outcome.Success) {
+        throw new Error(outcome.Message || 'The pre-flight run was rejected.');
+      }
+      this.AudienceSummary = this.buildAudienceSummary(outcome.Data);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.notificationService.CreateSimpleNotification(
@@ -590,8 +665,8 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
         this.notifyMissingAction();
         return;
       }
-      const result = await this.invokeAction(actionID, this.buildActionParams(false));
-      const summary = this.buildSendResultSummary(result, this.parseResultData(result));
+      const outcome = await this.invokeAction(actionID, this.buildActionParams(false));
+      const summary = this.buildSendResultSummary(outcome, outcome.Data);
       this.LastSendResult = summary;
       this.notifySendOutcome(summary);
     } catch (e) {
@@ -616,47 +691,15 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   private async loadChannelMetadata(): Promise<void> {
     this.LoadingProviders = true;
     try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const results = await rv.RunViews([
-        { EntityName: 'MJ: Communication Providers', ExtraFilter: "Status='Active'", OrderBy: 'Name', ResultType: 'simple' },
-        {
-          EntityName: 'MJ: Communication Provider Message Types',
-          ExtraFilter: "Status='Active'",
-          OrderBy: 'Name',
-          Fields: ['ID', 'Name', 'CommunicationProviderID', 'CommunicationBaseMessageTypeID'],
-          ResultType: 'simple',
-        },
-        { EntityName: 'MJ: Communication Base Message Types', OrderBy: 'Type', Fields: ['ID', 'Type'], ResultType: 'simple' },
-        {
-          EntityName: 'MJ: Communication Senders',
-          ExtraFilter: "Status='Active'",
-          OrderBy: 'Name',
-          Fields: ['ID', 'Name', 'FromEmail', 'FromName', 'FromPhone', 'EnforcementMode', 'CommunicationProviderID', 'IsDefault'],
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Communication Preferences',
-          ExtraFilter: "Status='Active'",
-          OrderBy: 'DisplayOrder ASC, Name ASC',
-          Fields: ['ID', 'Name', 'Category', 'MessageClass', 'CommunicationSenderID', 'DefaultState'],
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Templates',
-          ExtraFilter: 'IsActive = 1',
-          OrderBy: 'Name ASC',
-          Fields: ['ID', 'Name', 'Description', 'Category'],
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Template Contents',
-          ExtraFilter: 'IsActive = 1',
-          OrderBy: 'Priority ASC',
-          Fields: ['ID', 'TemplateID', 'TemplateText', 'Type'],
-          ResultType: 'simple',
-        },
-      ]);
-      this.assignLoadedMetadata(results);
+      const [engines] = await Promise.all([LoadComposeEngines(this.ProviderToUse), this.loadSendersAndPreferences()]);
+      this.assignEngineMetadata(engines);
+      if (this.SelectedSender) {
+        this.applySenderDefaults(this.SelectedSender);
+      }
+      this.referenceDataLoaded = true;
+      if (this._initialTemplateId) {
+        this.selectTemplate(this._initialTemplateId);
+      }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.notificationService.CreateSimpleNotification(
@@ -670,19 +713,35 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     }
   }
 
-  private assignLoadedMetadata(results: Array<{ Success: boolean; Results: unknown[] }>): void {
-    this.Providers = (results[0]?.Success ? results[0].Results ?? [] : []) as MJCommunicationProviderEntity[];
-    this.MessageTypes = (results[1]?.Success ? results[1].Results ?? [] : []) as MJCommunicationProviderMessageTypeEntity[];
-    this.BaseMessageTypes = (results[2]?.Success ? results[2].Results ?? [] : []) as BaseMessageTypeRow[];
-    this.Senders = (results[3]?.Success ? results[3].Results ?? [] : []) as SenderRow[];
-    this.Preferences = (results[4]?.Success ? results[4].Results ?? [] : []) as PreferenceRow[];
-    this.Templates = (results[5]?.Success ? results[5].Results ?? [] : []) as TemplateRow[];
-    this.TemplateContents = (results[6]?.Success ? results[6].Results ?? [] : []) as TemplateContentRow[];
-    this.templateContentsByTemplate = GroupByUUID(this.TemplateContents, (c) => c.TemplateID);
+  /** Providers, message types and templates come from the engines' caches; nothing is queried here. */
+  private assignEngineMetadata(engines: ComposeEngines): void {
+    this.Providers = SortByName(engines.Comms.Providers.filter((p) => p.Status === 'Active'));
+    this.MessageTypes = SortByName(engines.Comms.ProviderMessageTypes.filter((mt) => mt.Status === 'Active'));
+    this.BaseMessageTypes = engines.Comms.BaseMessageTypes;
+    this.Templates = SortByName(engines.Templates.Templates.filter((t) => t.IsActive));
+  }
 
-    if (this.SelectedSender) {
-      this.applySenderDefaults(this.SelectedSender);
-    }
+  /** Senders and preferences have no engine cache, so they load as narrow read-only rows. */
+  private async loadSendersAndPreferences(): Promise<void> {
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const [sendersResult, preferencesResult] = await rv.RunViews([
+      {
+        EntityName: 'MJ: Communication Senders',
+        ExtraFilter: "Status='Active'",
+        OrderBy: 'Name',
+        Fields: ['ID', 'Name', 'FromEmail', 'FromName', 'FromPhone', 'EnforcementMode', 'CommunicationProviderID', 'IsDefault'],
+        ResultType: 'simple',
+      },
+      {
+        EntityName: 'MJ: Communication Preferences',
+        ExtraFilter: "Status='Active'",
+        OrderBy: 'DisplayOrder ASC, Name ASC',
+        Fields: ['ID', 'Name', 'Category', 'MessageClass', 'CommunicationSenderID', 'DefaultState'],
+        ResultType: 'simple',
+      },
+    ]);
+    this.Senders = sendersResult?.Success ? (sendersResult.Results as SenderRow[]) ?? [] : [];
+    this.Preferences = preferencesResult?.Success ? (preferencesResult.Results as PreferenceRow[]) ?? [] : [];
   }
 
   private readUserPrefs(): NewMessagePrefs {
@@ -760,46 +819,9 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     this.cdr.detectChanges();
 
     try {
-      const input = BuildSendTestMessageInput({
-        Mode: mode,
-        ToAddress: this.SingleToAddress,
-        FromAddress: this.FromAddress,
-        MessageClass: this.MessageClass,
-        CheckComplianceGate: this.SingleCheckComplianceGate,
-        SenderID: this.SelectedSenderID,
-        ProviderID: this.SelectedProviderID,
-        ProviderMessageTypeID: this.SelectedMessageTypeID,
-        ContentMode: this.ContentMode,
-        TemplateID: this.SelectedTemplateID,
-        TemplateDataJSON: this.SingleTemplateDataJSON,
-        Subject: this.Subject,
-        Body: this.Body,
-        HTMLBody: this.HTMLBody,
-      });
-
-      const output = await ExecuteCommsRemoteOp<CommsSendTestMessageInput, CommsSendTestMessageOutput>(
-        this.ProviderToUse,
-        'Communications.SendTestMessage',
-        input,
-      );
+      const output = await ExecuteSendTestMessage(this.ProviderToUse, this.buildSingleTestInput(mode));
       this.LastTestResult = output;
-      if (output.Success) {
-        if (mode !== 'Preview') {
-          this.notificationService.CreateSimpleNotification(
-            mode === 'DryRun'
-              ? `Dry-run completed for ${output.ToAddress ?? this.SingleToAddress}.`
-              : `Test email sent to ${output.ToAddress ?? this.SingleToAddress}.`,
-            'success',
-            NOTIFICATION_SUCCESS_DURATION_MS,
-          );
-        }
-      } else {
-        this.notificationService.CreateSimpleNotification(
-          output.ErrorMessage || 'Test message failed.',
-          'error',
-          NOTIFICATION_ERROR_DURATION_MS,
-        );
-      }
+      this.notifySingleTestOutcome(mode, output);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.notificationService.CreateSimpleNotification(
@@ -814,13 +836,52 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     }
   }
 
+  private buildSingleTestInput(mode: CommsSendTestMessageInput['Mode']): CommsSendTestMessageInput {
+    return BuildSendTestMessageInput({
+      Mode: mode,
+      ToAddress: this.SingleToAddress,
+      FromAddress: this.FromAddress,
+      MessageClass: this.MessageClass,
+      CheckComplianceGate: this.SingleCheckComplianceGate,
+      SenderID: this.SelectedSenderID,
+      ProviderID: this.SelectedProviderID,
+      ProviderMessageTypeID: this.SelectedMessageTypeID,
+      ContentMode: this.ContentMode,
+      TemplateID: this.SelectedTemplateID,
+      TemplateDataJSON: this.SingleTemplateDataJSON,
+      Subject: this.Subject,
+      Body: this.Body,
+      HTMLBody: this.HTMLBody,
+    });
+  }
+
+  private notifySingleTestOutcome(mode: CommsSendTestMessageInput['Mode'], output: CommsSendTestMessageOutput): void {
+    if (!output.Success) {
+      this.notificationService.CreateSimpleNotification(
+        output.ErrorMessage || 'Test message failed.',
+        'error',
+        NOTIFICATION_ERROR_DURATION_MS,
+      );
+      return;
+    }
+    if (mode === 'Preview') return;
+    const to = output.ToAddress ?? this.SingleToAddress;
+    this.notificationService.CreateSimpleNotification(
+      mode === 'DryRun' ? `Dry-run completed for ${to}.` : `Test email sent to ${to}.`,
+      'success',
+      NOTIFICATION_SUCCESS_DURATION_MS,
+    );
+  }
+
+  /** True when the custom-body form has something to send: a plain-text body or an HTML body. */
+  private hasCustomBody(): boolean {
+    return this.Body.trim().length > 0 || this.HTMLBody.trim().length > 0;
+  }
+
   private canSendEnvelope(): boolean {
-    const hasContent = this.ContentMode === 'template'
-      ? !!this.SelectedTemplateID
-      : (this.Body.trim().length > 0 || this.HTMLBody.trim().length > 0 || this.Subject.trim().length > 0);
-    const hasSenderOrChannel = !!this.SelectedSenderID
-      || (!!this.SelectedProviderID && !!this.SelectedMessageTypeID && this.FromAddress.trim().length > 0);
-    return hasContent && hasSenderOrChannel && this.resolveChannelID() !== null;
+    if (this.IsSenderRequiredButMissing) return false;
+    const hasContent = this.ContentMode === 'template' ? !!this.SelectedTemplateID : this.hasCustomBody();
+    return hasContent && this.resolveChannelID() !== null;
   }
 
   private applySenderDefaults(sender: SenderRow): void {
@@ -848,15 +909,17 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     if (this.SelectedMessageType?.CommunicationBaseMessageTypeID) {
       return this.SelectedMessageType.CommunicationBaseMessageTypeID;
     }
-    const emailChannel = this.BaseMessageTypes.find((b) => b.Type.toLowerCase() === 'email');
-    return emailChannel?.ID ?? this.BaseMessageTypes[0]?.ID ?? null;
+    return FindEmailOrFirst(this.BaseMessageTypes, (b) => b.Type)?.ID ?? null;
   }
 
   private buildActionParams(previewOnly: boolean): Record<string, string> {
+    // MessageClass goes out on BOTH paths: the action decides from it whether the direct
+    // provider path is allowed, so it must never be left to the action's default.
     const params: Record<string, string> = {
       Source: JSON.stringify(this.AudienceSource!),
       RecipientField: this.RecipientField.trim(),
       PreviewOnly: String(previewOnly),
+      MessageClass: this.MessageClass,
     };
     if (this.FullNameField.trim().length > 0) {
       params['FullNameField'] = this.FullNameField.trim();
@@ -873,7 +936,6 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   }
 
   private appendEnvelopeParams(params: Record<string, string>): void {
-    params['MessageClass'] = this.MessageClass;
     params['IsDryRun'] = String(this.IsDryRun);
     const channelID = this.resolveChannelID();
     if (channelID) params['ChannelID'] = channelID;
@@ -915,6 +977,9 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     params['From'] = this.FromAddress || (previewOnly ? 'preview@local' : '');
     params['Subject'] = this.Subject;
     params['Body'] = this.Body;
+    if (this.HTMLBody.trim().length > 0) {
+      params['HTMLBody'] = this.HTMLBody;
+    }
   }
 
   private buildAudienceSummary(data: Record<string, unknown>): AudienceSummary {
@@ -1026,12 +1091,8 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   private parseArrayField(raw: unknown): unknown[] {
     if (Array.isArray(raw)) return raw;
     if (typeof raw !== 'string' || raw.trim().length === 0) return [];
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+    const parsed = SafeJSONParse<unknown>(raw);
+    return Array.isArray(parsed) ? parsed : [];
   }
 
   private async getSendToAudienceActionID(): Promise<string | null> {
@@ -1043,47 +1104,32 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     return this.sendToAudienceActionID;
   }
 
-  private async invokeAction(
-    actionID: string,
-    params: Record<string, string>,
-  ): Promise<{ Success: boolean; Message: string; ResultCode: string; ResultData?: string }> {
-    const provider = this.ProviderToUse as unknown as GraphQLDataProvider;
-    const query = `
-      mutation RunAction($input: RunActionInput!) {
-        RunAction(input: $input) {
-          Success
-          Message
-          ResultCode
-          ResultData
-        }
-      }
-    `;
-    const actionParams = Object.entries(params).map(([Name, Value]) => ({ Name, Value, Type: 'string' }));
-    const variables = { input: { ActionID: actionID, Params: actionParams, SkipActionLog: false } };
-    const gqlResult = await provider.ExecuteGQL(query, variables);
-    if (!gqlResult?.RunAction) {
-      throw new Error('RunAction returned no result');
+  private async invokeAction(actionID: string, params: Record<string, string>): Promise<AudienceActionOutcome> {
+    const provider = this.ProviderToUse;
+    if (!(provider instanceof GraphQLDataProvider)) {
+      throw new Error('Running an action needs a GraphQL data provider.');
     }
-    return gqlResult.RunAction;
+    const actionParams: ActionParam[] = Object.entries(params).map(([Name, Value]) => ({ Name, Value, Type: 'Input' }));
+    const result = await new GraphQLActionClient(provider).RunAction(actionID, actionParams);
+    return { Success: result.Success, Message: result.Message ?? '', Data: this.readResultData(result) };
   }
 
-  private parseResultData(result: { ResultData?: string }): Record<string, unknown> {
-    if (!result.ResultData) return {};
-    try {
-      const parsed = JSON.parse(result.ResultData) as unknown;
-      if (Array.isArray(parsed)) {
-        const out: Record<string, unknown> = {};
-        for (const item of parsed) {
-          if (item && typeof item === 'object' && 'Name' in item && 'Value' in item) {
-            out[String((item as { Name: unknown }).Name)] = (item as { Value: unknown }).Value;
-          }
+  /**
+   * Reads the action's output values. The action client has already parsed `ResultData`; it is
+   * either a list of `{ Name, Value }` params or a plain object keyed by name.
+   */
+  private readResultData(result: ActionResult): Record<string, unknown> {
+    const data: unknown = result.Result;
+    if (Array.isArray(data)) {
+      const out: Record<string, unknown> = {};
+      for (const item of data) {
+        if (item && typeof item === 'object' && 'Name' in item && 'Value' in item) {
+          out[String((item as { Name: unknown }).Name)] = (item as { Value: unknown }).Value;
         }
-        return out;
       }
-      return (parsed && typeof parsed === 'object') ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
+      return out;
     }
+    return data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
   }
 
   private coerceNumber(v: unknown): number {

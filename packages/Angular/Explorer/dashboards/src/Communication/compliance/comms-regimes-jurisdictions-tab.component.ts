@@ -3,25 +3,26 @@ import { FormsModule } from '@angular/forms';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
-import type {
-  CommsInspectJurisdictionInput,
-  CommsInspectJurisdictionOutput,
-  CommsJurisdictionEffectiveRegime,
-  MJCommunicationBaseMessageTypeEntity,
-  MJCommunicationComplianceRegimeEntity,
-  MJCommunicationComplianceRegimeJurisdictionEntity,
-  MJCommunicationComplianceRegimeRuleEntity,
-  MJCommunicationComplianceRuleTypeEntity,
-  MJJurisdictionEntity,
-  MJJurisdictionMemberEntity,
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
+import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import {
+  CommunicationsInspectJurisdictionOperation,
+  type CommsInspectJurisdictionOutput,
+  type CommsJurisdictionEffectiveRegime,
+  type MJCommunicationBaseMessageTypeEntity,
+  type MJCommunicationComplianceRegimeEntity,
+  type MJCommunicationComplianceRegimeJurisdictionEntity,
+  type MJCommunicationComplianceRegimeRuleEntity,
+  type MJCommunicationComplianceRuleTypeEntity,
+  type MJJurisdictionEntity,
+  type MJJurisdictionMemberEntity,
 } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   CommsGridTheme,
-  ExecuteCommsRemoteOp,
   OpenCommsEntityRecord,
   OpenNewCommsEntityRecord,
+  RequireCommsOpOutput,
   type CommsAdminLoadedMetadata,
   type JurisdictionTreeNode,
 } from './communications-admin.types';
@@ -31,7 +32,7 @@ type RegimeRuleMessageClassOption = '' | NonNullable<MJCommunicationComplianceRe
 @Component({
   selector: 'mj-comms-regimes-jurisdictions-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, AgGridAngular],
+  imports: [FormsModule, SharedGenericModule, MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   templateUrl: './comms-regimes-jurisdictions-tab.component.html',
@@ -91,6 +92,8 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
   public SelectedParentToAttachId = '';
   public SelectedChildToAddId = '';
   public ServerInspection: CommsInspectJurisdictionOutput | null = null;
+  /** Why the authoritative server inspection of the selected jurisdiction is unavailable. */
+  public InspectionErrorMessage = '';
 
   public NewRuleTypeId = '';
   public NewRuleMessageClass: RegimeRuleMessageClassOption = '';
@@ -160,27 +163,29 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
     );
   }
 
+  /**
+   * The server's inspection of the selected jurisdiction, or null while it loads, after it failed,
+   * or when it answers for a jurisdiction that is no longer selected. `Communications.InspectJurisdiction`
+   * is the single source of truth for the regime rollup and timezones — nothing is recomputed here.
+   */
+  public get CurrentInspection(): CommsInspectJurisdictionOutput | null {
+    const inspection = this.ServerInspection;
+    if (!inspection?.Success || !this.SelectedJurisdiction) return null;
+    return UUIDsEqual(inspection.JurisdictionID, this.SelectedJurisdiction.ID) ? inspection : null;
+  }
+
   public get EffectiveRegimes(): CommsJurisdictionEffectiveRegime[] {
-    if (
-      this.ServerInspection?.Success &&
-      this.SelectedJurisdiction &&
-      UUIDsEqual(this.ServerInspection.JurisdictionID, this.SelectedJurisdiction.ID) &&
-      this.ServerInspection.EffectiveRegimes
-    ) {
-      return this.ServerInspection.EffectiveRegimes;
-    }
-    return this.computeLocalEffectiveRegimes();
+    return this.CurrentInspection?.EffectiveRegimes ?? [];
   }
 
   public get ResolvedTimezones(): string[] {
-    if (
-      this.ServerInspection?.Success &&
-      this.SelectedJurisdiction &&
-      UUIDsEqual(this.ServerInspection.JurisdictionID, this.SelectedJurisdiction.ID)
-    ) {
-      return this.ServerInspection.Timezones ?? [];
+    return this.CurrentInspection?.Timezones ?? [];
+  }
+
+  public RetryInspection(): void {
+    if (this.SelectedJurisdiction) {
+      void this.inspectSelectedJurisdiction(this.SelectedJurisdiction.ID);
     }
-    return [];
   }
 
   public GetDirectRegimeCount(jurisdictionId: string): number {
@@ -208,6 +213,7 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
     this.SelectedParentToAttachId = '';
     this.SelectedChildToAddId = '';
     this.ServerInspection = null;
+    this.InspectionErrorMessage = '';
     this.cdr.markForCheck();
     void this.inspectSelectedJurisdiction(jurisdiction.ID);
   }
@@ -462,116 +468,70 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
   }
 
   private async inspectSelectedJurisdiction(jurisdictionId: string): Promise<void> {
+    const fallbackMessage = 'The server could not inspect this jurisdiction.';
     this.IsInspectingJurisdiction = true;
+    this.InspectionErrorMessage = '';
     this.cdr.markForCheck();
+
+    let output: CommsInspectJurisdictionOutput | null = null;
+    let failure = '';
     try {
-      const output = await ExecuteCommsRemoteOp<CommsInspectJurisdictionInput, CommsInspectJurisdictionOutput>(
-        this.ProviderToUse,
-        'Communications.InspectJurisdiction',
-        { JurisdictionID: jurisdictionId },
+      output = RequireCommsOpOutput(
+        await new CommunicationsInspectJurisdictionOperation().Execute(
+          { JurisdictionID: jurisdictionId },
+          { provider: this.ProviderToUse },
+        ),
+        fallbackMessage,
       );
-      if (this.SelectedJurisdiction && UUIDsEqual(this.SelectedJurisdiction.ID, jurisdictionId)) {
-        this.ServerInspection = output;
+      if (!output.Success) {
+        failure = output.ErrorMessage || fallbackMessage;
       }
-    } catch {
-      // Fall back gracefully to locally computed rollup if remote op provider is unavailable
-    } finally {
+    } catch (err) {
+      failure = err instanceof Error ? err.message : fallbackMessage;
+    }
+
+    // Ignore an answer for a jurisdiction the user has already moved away from.
+    if (!this.SelectedJurisdiction) {
       this.IsInspectingJurisdiction = false;
-      this.cdr.markForCheck();
+      return;
     }
+    if (!UUIDsEqual(this.SelectedJurisdiction.ID, jurisdictionId)) return;
+    this.ServerInspection = failure ? null : output;
+    this.InspectionErrorMessage = failure;
+    this.IsInspectingJurisdiction = false;
+    this.cdr.markForCheck();
   }
 
-  private computeLocalEffectiveRegimes(): CommsJurisdictionEffectiveRegime[] {
-    if (!this.SelectedJurisdiction || !this._metadata) return [];
-    const targetId = this.SelectedJurisdiction.ID;
-    const expanded = this.expandJurisdictionAncestors(targetId);
-    const expandedRank = new Map<string, number>();
-    expanded.forEach((id, idx) => expandedRank.set(id.toLowerCase(), idx));
-
-    const mappingsByRegime = GroupByUUID(
-      this._metadata.RegimeJurisdictions,
-      (rj) => rj.CommunicationComplianceRegimeID,
-    );
-    const rulesByRegime = GroupByUUID(
-      this._metadata.RegimeRules,
-      (rr) => rr.CommunicationComplianceRegimeID,
-    );
-
-    const out: CommsJurisdictionEffectiveRegime[] = [];
-    for (const regime of this._metadata.Regimes) {
-      const mappings = mappingsByRegime.Get(regime.ID) ?? [];
-      let bestMatchId: string | null = null;
-      let bestRank = Number.POSITIVE_INFINITY;
-      for (const m of mappings) {
-        const rank = expandedRank.get(m.JurisdictionID.toLowerCase());
-        if (rank !== undefined && rank < bestRank) {
-          bestRank = rank;
-          bestMatchId = m.JurisdictionID;
-        }
-      }
-      if (!bestMatchId) continue;
-      const matched = this.jurisdictionsById.Get(bestMatchId);
-      const activeRuleCount = (rulesByRegime.Get(regime.ID) ?? []).filter((r) => r.Status === 'Active').length;
-      out.push({
-        RegimeID: regime.ID,
-        RegimeName: regime.Name,
-        Status: regime.Status,
-        AppliesBy: regime.AppliesBy,
-        IsDirect: UUIDsEqual(bestMatchId, targetId),
-        MatchedJurisdictionID: bestMatchId,
-        MatchedJurisdictionCode: matched?.Code ?? '',
-        MatchedJurisdictionName: matched?.Name ?? bestMatchId,
-        ActiveRuleCount: activeRuleCount,
-      });
-    }
-    return out.sort((a, b) => (a.IsDirect !== b.IsDirect ? (a.IsDirect ? -1 : 1) : a.RegimeName.localeCompare(b.RegimeName)));
-  }
-
-  private expandJurisdictionAncestors(startId: string): string[] {
+  /**
+   * Transitive parent groups of a jurisdiction. Used only to keep the "add child" picker from
+   * offering an ancestor (which the server would reject as a cycle) — not for the regime rollup.
+   */
+  private collectAncestors(startId: string): UUIDSet {
     const parentsByMember = GroupByUUID(
       this._metadata?.JurisdictionMembers ?? [],
       (m) => m.MemberJurisdictionID,
     );
-    const visited = new UUIDSet();
-    const ordered: string[] = [];
-    const queue: string[] = [startId];
-    visited.Add(startId);
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      ordered.push(current);
-      for (const edge of parentsByMember.Get(current) ?? []) {
-        if (!visited.Has(edge.GroupJurisdictionID)) {
-          visited.Add(edge.GroupJurisdictionID);
-          queue.push(edge.GroupJurisdictionID);
-        }
-      }
-    }
-    return ordered;
+    return this.collectReachable(startId, (id) => (parentsByMember.Get(id) ?? []).map((e) => e.GroupJurisdictionID));
   }
 
-  private collectAncestors(startId: string): UUIDSet {
-    const all = this.expandJurisdictionAncestors(startId);
-    const set = new UUIDSet();
-    for (const id of all) {
-      if (!UUIDsEqual(id, startId)) set.Add(id);
-    }
-    return set;
-  }
-
+  /** Transitive child members of a jurisdiction; keeps the "attach parent" picker cycle-free. */
   private collectDescendants(startId: string): UUIDSet {
     const childrenByGroup = GroupByUUID(
       this._metadata?.JurisdictionMembers ?? [],
       (m) => m.GroupJurisdictionID,
     );
-    const visited = new UUIDSet();
+    return this.collectReachable(startId, (id) => (childrenByGroup.Get(id) ?? []).map((e) => e.MemberJurisdictionID));
+  }
+
+  /** Breadth-first walk of the membership graph from `startId`, excluding `startId` itself. */
+  private collectReachable(startId: string, neighbours: (id: string) => string[]): UUIDSet {
+    const visited = new UUIDSet([startId]);
     const queue: string[] = [startId];
-    visited.Add(startId);
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const edge of childrenByGroup.Get(current) ?? []) {
-        if (!visited.Has(edge.MemberJurisdictionID)) {
-          visited.Add(edge.MemberJurisdictionID);
-          queue.push(edge.MemberJurisdictionID);
+    for (let current = queue.shift(); current !== undefined; current = queue.shift()) {
+      for (const next of neighbours(current)) {
+        if (!visited.Has(next)) {
+          visited.Add(next);
+          queue.push(next);
         }
       }
     }
@@ -614,12 +574,14 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
     const childIds = new UUIDSet(members.map((m) => m.MemberJurisdictionID));
     const roots = jurisdictions.filter((j) => !childIds.Has(j.ID));
     const out: JurisdictionTreeNode[] = [];
-    const visited = new Set<string>();
+    // Depths at which each jurisdiction has already been listed (a group can sit under several parents).
+    const visitedDepths = new UUIDMap<Set<number>>();
 
     const visit = (j: MJJurisdictionEntity, depth: number) => {
-      const key = `${j.ID.toLowerCase()}:${depth}`;
-      if (visited.has(key) || depth > CommsRegimesJurisdictionsTabComponent.MAX_TREE_DEPTH) return;
-      visited.add(key);
+      const depths = visitedDepths.Get(j.ID) ?? new Set<number>();
+      if (depths.has(depth) || depth > CommsRegimesJurisdictionsTabComponent.MAX_TREE_DEPTH) return;
+      depths.add(depth);
+      visitedDepths.Set(j.ID, depths);
       out.push({ Jurisdiction: j, Depth: depth, Children: [] });
       for (const m of membersByGroup.Get(j.ID) ?? []) {
         const child = this.jurisdictionsById.Get(m.MemberJurisdictionID);

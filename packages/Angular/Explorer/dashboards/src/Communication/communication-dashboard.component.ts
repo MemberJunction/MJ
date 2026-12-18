@@ -21,7 +21,7 @@ import {
     CommunicationItemCandidate,
 } from './communication-agent-context';
 import { ValidateEnumParam, ValidateStringParam } from '../shared/agent-tool-validation';
-import { CommunicationLogsResourceComponent } from './communication-logs-resource.component';
+import { CommunicationLogsResourceComponent, type CommunicationLogsProviderFilter } from './communication-logs-resource.component';
 import { CommunicationProvidersResourceComponent } from './communication-providers-resource.component';
 import { CommunicationTemplatesResourceComponent } from './communication-templates-resource.component';
 import { CommunicationRunsResourceComponent } from './communication-runs-resource.component';
@@ -118,6 +118,12 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
     private selectedRun: SelectedCommunicationItem | null = null;
 
     public PendingComplianceSubTab: CommsAdminTabId | null = null;
+    /** Run handed to the Logs child (`[InitialRunId]`) by a Bulk Runs drill-down; cleared on ordinary navigation. */
+    public PendingLogsRunId: string | null = null;
+    /** Provider handed to the Logs child (`[InitialProviderFilter]`) by a Providers drill-down; cleared on ordinary navigation. */
+    public PendingLogsProviderFilter: CommunicationLogsProviderFilter | null = null;
+    /** Template handed over from the Templates tab; bound to the New Message child's `[InitialTemplateId]`. */
+    public PendingTemplateId: string | null = null;
     public NavCollapsed = false;
 
     /** Stable navigation rail sections for `<mj-left-nav>`. */
@@ -199,7 +205,20 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
         this.stateChangeSubject.complete();
     }
 
+    /** Ordinary tab navigation (rail click, agent tool, restored state). Drops any drill-down handoff so it is not re-applied. */
     public OnTabChange(tabId: string): void {
+        this.clearPendingHandoffs();
+        this.activateTab(tabId);
+    }
+
+    private clearPendingHandoffs(): void {
+        this.PendingLogsRunId = null;
+        this.PendingLogsProviderFilter = null;
+        this.PendingComplianceSubTab = null;
+        this.PendingTemplateId = null;
+    }
+
+    private activateTab(tabId: string): void {
         this.ActiveTab = tabId;
         const index = this.NavigationItems.indexOf(tabId);
         this.SelectedIndex = index >= 0 ? index : 0;
@@ -243,41 +262,35 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
         });
     }
 
-    /** Cross-tab navigation: drill down from Bulk Runs into Logs filtered by run ID. */
+    /**
+     * Cross-tab navigation: drill down from Bulk Runs into Logs filtered by run ID. The run is handed
+     * to the Logs child as an input, so its very first query is already filtered.
+     */
     public OnViewRunLogs(runId: string): void {
-        this.OnTabChange('logs');
-        setTimeout(() => {
-            this.logsChild?.SetRunFilter(runId);
-            this.publishAgentContext();
-        }, 50);
+        this.clearPendingHandoffs();
+        this.PendingLogsRunId = runId;
+        this.activateTab('logs');
     }
 
-    /** Cross-tab navigation: filter Logs by provider name from Providers & Ingress. */
-    public OnViewProviderLogs(providerName: string): void {
-        this.OnTabChange('logs');
-        setTimeout(() => {
-            this.logsChild?.OnSearchValue(providerName);
-            this.publishAgentContext();
-        }, 50);
+    /** Cross-tab navigation: Logs filtered server-side to one provider (by ID) from Providers & Ingress. */
+    public OnViewProviderLogs(filter: CommunicationLogsProviderFilter): void {
+        this.clearPendingHandoffs();
+        this.PendingLogsProviderFilter = filter;
+        this.activateTab('logs');
     }
 
-    /** Cross-tab navigation: jump from Providers & Ingress to a Compliance & Admin sub-tab. */
+    /** Cross-tab navigation: jump from Providers & Ingress to a Compliance & Admin sub-tab (applied through `[InitialTab]`). */
     public OnNavigateToComplianceTab(subTab: 'senders' | 'domains'): void {
+        this.clearPendingHandoffs();
         this.PendingComplianceSubTab = subTab;
-        this.OnTabChange('compliance');
-        setTimeout(() => {
-            this.complianceChild?.SelectTab(subTab);
-            this.publishAgentContext();
-        }, 50);
+        this.activateTab('compliance');
     }
 
-    /** Cross-tab navigation: open New Message with a template pre-selected. */
+    /** Cross-tab navigation: open New Message with a template pre-selected (applied through `[InitialTemplateId]`). */
     public OnUseTemplateInNewMessage(templateId: string): void {
-        this.OnTabChange('new-message');
-        setTimeout(() => {
-            this.newMessageChild?.ApplyTemplateSelection(templateId);
-            this.cdr.markForCheck();
-        }, 50);
+        this.clearPendingHandoffs();
+        this.PendingTemplateId = templateId;
+        this.activateTab('new-message');
     }
 
     private async refreshActiveChild(): Promise<void> {

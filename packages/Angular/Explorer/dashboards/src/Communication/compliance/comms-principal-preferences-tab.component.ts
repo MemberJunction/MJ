@@ -1,28 +1,110 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RunView } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { RunView, type RunViewParams } from '@memberjunction/core';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
-import type {
-  CommsTransitionPrincipalPreferenceInput,
-  CommsTransitionPrincipalPreferenceOutput,
-  MJCommunicationConsentAuditLogEntity,
-  MJCommunicationPrincipalPreferenceEntity,
-} from '@memberjunction/core-entities';
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
-  ExecuteCommsRemoteOp,
-  type CommsAdminLoadedMetadata,
-} from './communications-admin.types';
+  MJAlertComponent,
+  MJButtonDirective,
+  MJEmptyStateComponent,
+  MJRefreshButtonComponent,
+} from '@memberjunction/ng-ui-components';
+import {
+  CommunicationsTransitionPrincipalPreferenceOperation,
+  type CommsTransitionPrincipalPreferenceInput,
+  type MJCommunicationConsentAuditLogEntity,
+  type MJCommunicationPrincipalPreferenceEntity,
+} from '@memberjunction/core-entities';
+import { RequireCommsOpOutput, type CommsAdminLoadedMetadata } from './communications-admin.types';
 
 type PrincipalPreferenceState = MJCommunicationPrincipalPreferenceEntity['State'];
 type PrincipalPreferenceStateFilter = '' | PrincipalPreferenceState;
 type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action'];
 
+/** The read-only columns the governance table shows; loaded as `simple` rows. */
+export type PrincipalPreferenceRow = Pick<
+  MJCommunicationPrincipalPreferenceEntity,
+  | 'ID'
+  | 'Entity'
+  | 'EntityID'
+  | 'RecordID'
+  | 'CommunicationPreference'
+  | 'CommunicationPreferenceID'
+  | 'CommunicationSender'
+  | 'State'
+  | 'OptInMethod'
+  | 'ConsentSource'
+  | 'ExpiresAt'
+>;
+
+const PREFERENCE_ROW_FIELDS: Array<keyof PrincipalPreferenceRow> = [
+  'ID',
+  'Entity',
+  'EntityID',
+  'RecordID',
+  'CommunicationPreference',
+  'CommunicationPreferenceID',
+  'CommunicationSender',
+  'State',
+  'OptInMethod',
+  'ConsentSource',
+  'ExpiresAt',
+];
+
+/** The consent audit columns shown in the expanded audit panel; loaded as `simple` rows. */
+export type ConsentAuditRow = Pick<
+  MJCommunicationConsentAuditLogEntity,
+  'ID' | 'ChangedAt' | '__mj_CreatedAt' | 'Action' | 'Source' | 'ChangedByUser' | 'NewValue'
+>;
+
+const AUDIT_ROW_FIELDS: Array<keyof ConsentAuditRow> = [
+  'ID',
+  'ChangedAt',
+  '__mj_CreatedAt',
+  'Action',
+  'Source',
+  'ChangedByUser',
+  'NewValue',
+];
+
+/** View columns the free-text search matches against. */
+const PREFERENCE_SEARCH_COLUMNS = ['Entity', 'RecordID', 'CommunicationPreference', 'CommunicationSender', 'ConsentSource'] as const;
+
+const PREFERENCE_STATES: ReadonlyArray<PrincipalPreferenceState> = ['Opted In', 'Pending', 'Opted Out'];
+
+export interface PrincipalPreferenceFilters {
+  SearchText: string;
+  State: PrincipalPreferenceStateFilter;
+  PreferenceID: string;
+}
+
+/**
+ * Builds the `ExtraFilter` for `MJ: Communication Principal Preferences` so the state, preference
+ * and free-text filters run on the server over every row, not just the page already loaded.
+ * User text is escaped with `EscapeSQLString`, and its `LIKE` wildcards with `\` + `ESCAPE '\'`.
+ */
+export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilters): string {
+  const clauses: string[] = [];
+  if (filters.State) {
+    clauses.push(`State = '${EscapeSQLString(filters.State)}'`);
+  }
+  if (filters.PreferenceID) {
+    clauses.push(`CommunicationPreferenceID = '${EscapeSQLString(filters.PreferenceID)}'`);
+  }
+  const search = filters.SearchText.trim();
+  if (search) {
+    const pattern = EscapeSQLString(search.replace(/[\\%_[]/g, '\\$&'));
+    const matches = PREFERENCE_SEARCH_COLUMNS.map((column) => `${column} LIKE '%${pattern}%' ESCAPE '\\'`);
+    clauses.push(`(${matches.join(' OR ')})`);
+  }
+  return clauses.join(' AND ');
+}
+
 @Component({
   selector: 'mj-comms-principal-preferences-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective],
+  imports: [FormsModule, SharedGenericModule, MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJRefreshButtonComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -34,10 +116,7 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
             Review opt-in state, confirm pending double opt-ins, revoke or restore consent, and inspect the append-only audit trail.
           </p>
         </div>
-        <button mjButton variant="outline" size="sm" [disabled]="IsLoading" (click)="LoadPreferences()">
-          <i class="fa-solid fa-rotate"></i>
-          {{ IsLoading ? 'Loading…' : 'Refresh' }}
-        </button>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadPreferences()" />
       </div>
 
       <div class="comms-summary-row">
@@ -53,8 +132,8 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
           <i class="fa-solid fa-ban"></i>
           Opted Out: {{ OptedOutCount }}
         </span>
-        @if (TotalMatchingCount > Preferences.length) {
-          <span class="comms-pill comms-pill--pending" title="Only the most recently updated rows are shown">
+        @if (HasMore) {
+          <span class="comms-pill comms-pill--info" title="The most recently updated rows are shown first">
             <i class="fa-solid fa-circle-info"></i>
             Showing {{ Preferences.length }} of {{ TotalMatchingCount }}
           </span>
@@ -63,18 +142,21 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
 
       <div class="comms-toolbar">
         <input
-          class="comms-input"
+          class="mj-input"
           type="text"
           [(ngModel)]="SearchText"
+          (ngModelChange)="OnSearchTextChanged()"
+          (keyup.enter)="ApplyFilters()"
           placeholder="Search entity, record ID, preference, sender, source…"
+          aria-label="Search principal preferences"
         />
-        <select class="comms-select" [(ngModel)]="StateFilter" aria-label="Filter by consent state">
+        <select class="mj-input" [(ngModel)]="StateFilter" (ngModelChange)="ApplyFilters()" aria-label="Filter by consent state">
           <option value="">All States</option>
           <option value="Opted In">Opted In</option>
           <option value="Pending">Pending</option>
           <option value="Opted Out">Opted Out</option>
         </select>
-        <select class="comms-select" [(ngModel)]="PreferenceFilterId" aria-label="Filter by preference">
+        <select class="mj-input" [(ngModel)]="PreferenceFilterId" (ngModelChange)="ApplyFilters()" aria-label="Filter by preference">
           <option value="">All Preferences</option>
           @for (pref of Metadata?.Preferences ?? []; track pref.ID) {
             <option [value]="pref.ID">{{ pref.Name }}</option>
@@ -83,16 +165,20 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
       </div>
 
       @if (ErrorMessage) {
-        <p class="comms-error-msg" role="alert">{{ ErrorMessage }}</p>
+        <mj-alert Variant="error" Size="sm" [Message]="ErrorMessage" />
       }
       @if (StatusMessage) {
-        <p class="comms-status-msg">{{ StatusMessage }}</p>
+        <mj-alert Variant="success" Size="sm" [Message]="StatusMessage" />
       }
 
       @if (IsLoading && Preferences.length === 0) {
-        <p class="comms-card-subtitle">Loading principal preferences…</p>
-      } @else if (FilteredPreferences.length === 0) {
-        <p class="comms-card-subtitle">No principal preferences match the current filters.</p>
+        <mj-loading text="Loading principal preferences…" size="medium"></mj-loading>
+      } @else if (Preferences.length === 0) {
+        <mj-empty-state
+          Variant="no-results"
+          Size="compact"
+          Title="No principal preferences match the current filters."
+        />
       } @else {
         <div class="comms-table-wrap">
           <table class="comms-table">
@@ -107,7 +193,7 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
               </tr>
             </thead>
             <tbody>
-              @for (row of FilteredPreferences; track row.ID) {
+              @for (row of Preferences; track row.ID) {
                 <tr>
                   <td>
                     <div class="comms-cell-primary">{{ row.Entity || row.EntityID }}</div>
@@ -200,11 +286,11 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
                           </div>
                         </div>
                         @if (IsLoadingAudit) {
-                          <p class="comms-card-subtitle">Loading audit entries…</p>
+                          <mj-loading text="Loading audit entries…" size="small"></mj-loading>
                         } @else if (AuditErrorMessage) {
-                          <p class="comms-error-msg">{{ AuditErrorMessage }}</p>
+                          <mj-alert Variant="error" Size="sm" [Message]="AuditErrorMessage" />
                         } @else if (ExpandedAuditLogs.length === 0) {
-                          <p class="comms-card-subtitle">No consent audit entries recorded yet.</p>
+                          <mj-empty-state Size="compact" Title="No consent audit entries recorded yet." />
                         } @else {
                           <table class="comms-table">
                             <thead>
@@ -237,22 +323,39 @@ type PrincipalPreferenceAction = CommsTransitionPrincipalPreferenceInput['Action
             </tbody>
           </table>
         </div>
+        @if (HasMore) {
+          <div class="comms-load-more">
+            <button mjButton variant="outline" size="sm" [disabled]="IsLoading" (click)="LoadMore()">
+              {{ IsLoading ? 'Loading…' : 'Load more' }}
+            </button>
+          </div>
+        }
       }
     </div>
   `,
 })
-export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent implements OnInit {
-  /** UI row limit for loading principal preferences into the governance table. */
-  private static readonly MAX_PREFERENCE_ROWS = 200;
+export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+  /** Rows fetched per page; "Load more" fetches the next page of the same filtered, ordered set. */
+  private static readonly PAGE_SIZE = 200;
   /** Maximum recent consent audit log rows shown per expanded preference row. */
   private static readonly MAX_AUDIT_LOG_ROWS = 50;
+  /** Pause after the last keystroke before the search text is sent to the server. */
+  private static readonly SEARCH_DEBOUNCE_MS = 300;
 
   private readonly cdr = inject(ChangeDetectorRef);
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Incremented per load so a slower, older response cannot overwrite a newer one. */
+  private loadSequence = 0;
 
   @Input() public Metadata: CommsAdminLoadedMetadata | null = null;
 
-  public Preferences: MJCommunicationPrincipalPreferenceEntity[] = [];
+  public Preferences: PrincipalPreferenceRow[] = [];
+  /** Rows matching every active filter on the server (not just the loaded page). */
   public TotalMatchingCount = 0;
+  /** Per-state totals on the server for the current search and preference filter. */
+  public OptedInCount = 0;
+  public PendingCount = 0;
+  public OptedOutCount = 0;
   public SearchText = '';
   public StateFilter: PrincipalPreferenceStateFilter = '';
   public PreferenceFilterId = '';
@@ -262,55 +365,47 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
   public ErrorMessage = '';
 
   public ExpandedAuditPreferenceId: string | null = null;
-  public ExpandedAuditLogs: MJCommunicationConsentAuditLogEntity[] = [];
+  public ExpandedAuditLogs: ConsentAuditRow[] = [];
   public IsLoadingAudit = false;
   public AuditErrorMessage = '';
 
-  public get OptedInCount(): number {
-    return this.Preferences.filter((p) => p.State === 'Opted In').length;
-  }
-
-  public get PendingCount(): number {
-    return this.Preferences.filter((p) => p.State === 'Pending').length;
-  }
-
-  public get OptedOutCount(): number {
-    return this.Preferences.filter((p) => p.State === 'Opted Out').length;
-  }
-
-  public get FilteredPreferences(): MJCommunicationPrincipalPreferenceEntity[] {
-    const query = this.SearchText.trim().toLowerCase();
-    return this.Preferences.filter((row) => this.matchesFilters(row, query));
+  public get HasMore(): boolean {
+    return this.TotalMatchingCount > this.Preferences.length;
   }
 
   public async ngOnInit(): Promise<void> {
     await this.LoadPreferences();
   }
 
-  public async LoadPreferences(): Promise<void> {
-    this.IsLoading = true;
-    this.ErrorMessage = '';
-    this.cdr.markForCheck();
+  public ngOnDestroy(): void {
+    this.clearSearchTimer();
+  }
 
-    try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const res = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>({
-        EntityName: 'MJ: Communication Principal Preferences',
-        OrderBy: '__mj_UpdatedAt DESC',
-        MaxRows: CommsPrincipalPreferencesTabComponent.MAX_PREFERENCE_ROWS,
-        ResultType: 'entity_object',
-      });
-      if (!res.Success) {
-        throw new Error(res.ErrorMessage || 'Failed to load principal preferences.');
-      }
-      this.Preferences = res.Results;
-      this.TotalMatchingCount = Math.max(res.TotalRowCount ?? 0, res.Results.length);
-    } catch (err) {
-      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to load principal preferences.';
-    } finally {
-      this.IsLoading = false;
-      this.cdr.markForCheck();
-    }
+  /** Reloads the first page for the current filters and clears earlier messages. */
+  public async LoadPreferences(): Promise<void> {
+    this.ErrorMessage = '';
+    await this.loadPage(false);
+  }
+
+  /** Appends the next page of the current filtered set. */
+  public async LoadMore(): Promise<void> {
+    if (this.IsLoading || !this.HasMore) return;
+    await this.loadPage(true);
+  }
+
+  /** Re-runs the query immediately with the current search text and filters. */
+  public async ApplyFilters(): Promise<void> {
+    this.clearSearchTimer();
+    await this.LoadPreferences();
+  }
+
+  /** Debounces typing so each keystroke does not issue a query. */
+  public OnSearchTextChanged(): void {
+    this.clearSearchTimer();
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = null;
+      void this.LoadPreferences();
+    }, CommsPrincipalPreferencesTabComponent.SEARCH_DEBOUNCE_MS);
   }
 
   public IsRowBusy(id: string): boolean {
@@ -321,31 +416,31 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
     return UUIDsEqual(this.ExpandedAuditPreferenceId, id);
   }
 
-  public FormatExpiry(value: Date | null): string {
+  public FormatExpiry(value: Date | string | null): string {
     if (!value) return 'No expiry';
     const dt = value instanceof Date ? value : new Date(value);
     return Number.isNaN(dt.getTime()) ? 'No expiry' : dt.toISOString().slice(0, 10);
   }
 
-  public FormatTimestamp(value: Date | null): string {
+  public FormatTimestamp(value: Date | string | null): string {
     if (!value) return '—';
     const dt = value instanceof Date ? value : new Date(value);
     return Number.isNaN(dt.getTime()) ? '—' : dt.toISOString().replace('T', ' ').slice(0, 19);
   }
 
-  public async ConfirmPreference(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
+  public async ConfirmPreference(row: PrincipalPreferenceRow): Promise<void> {
     await this.transitionPreferenceState(row, 'Confirm', 'Confirmed double opt-in consent.');
   }
 
-  public async RevokePreference(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
+  public async RevokePreference(row: PrincipalPreferenceRow): Promise<void> {
     await this.transitionPreferenceState(row, 'Revoke', 'Revoked principal consent.');
   }
 
-  public async OptInPreference(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
+  public async OptInPreference(row: PrincipalPreferenceRow): Promise<void> {
     await this.transitionPreferenceState(row, 'OptIn', 'Opted principal back in.');
   }
 
-  public async ToggleAuditLog(row: MJCommunicationPrincipalPreferenceEntity): Promise<void> {
+  public async ToggleAuditLog(row: PrincipalPreferenceRow): Promise<void> {
     if (this.IsAuditExpanded(row.ID)) {
       this.ExpandedAuditPreferenceId = null;
       this.ExpandedAuditLogs = [];
@@ -357,31 +452,88 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
     await this.loadAuditLogsForPreference(row.ID);
   }
 
-  private matchesFilters(row: MJCommunicationPrincipalPreferenceEntity, query: string): boolean {
-    if (this.StateFilter && row.State !== this.StateFilter) {
-      return false;
+  private clearSearchTimer(): void {
+    if (this.searchTimer !== null) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
     }
-    if (this.PreferenceFilterId && !UUIDsEqual(row.CommunicationPreferenceID, this.PreferenceFilterId)) {
-      return false;
-    }
-    if (!query) {
-      return true;
-    }
-    const haystack = [
-      row.Entity,
-      row.RecordID,
-      row.CommunicationPreference,
-      row.CommunicationSender,
-      row.ConsentSource,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
   }
 
+  private currentFilters(): PrincipalPreferenceFilters {
+    return { SearchText: this.SearchText, State: this.StateFilter, PreferenceID: this.PreferenceFilterId };
+  }
+
+  /**
+   * Loads one page plus the per-state totals in a single batch. The filters go to the server, so
+   * the page, the "showing X of Y" total and the state pills all describe the whole table.
+   */
+  private async loadPage(append: boolean): Promise<void> {
+    const sequence = ++this.loadSequence;
+    this.IsLoading = true;
+    this.cdr.markForCheck();
+
+    try {
+      const filters = this.currentFilters();
+      const startRow = append ? this.Preferences.length : 0;
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const [page, ...counts] = await rv.RunViews<PrincipalPreferenceRow>([
+        this.buildPageParams(filters, startRow),
+        ...PREFERENCE_STATES.map((state) => this.buildStateCountParams(filters, state)),
+      ]);
+      if (sequence !== this.loadSequence) return;
+      const failed = [page, ...counts].find((r) => !r?.Success);
+      if (!page || failed) {
+        throw new Error(failed?.ErrorMessage || 'Failed to load principal preferences.');
+      }
+      this.Preferences = append ? this.appendUnique(this.Preferences, page.Results) : page.Results;
+      this.TotalMatchingCount = Math.max(page.TotalRowCount ?? 0, this.Preferences.length);
+      [this.OptedInCount, this.PendingCount, this.OptedOutCount] = counts.map((c) => c.TotalRowCount ?? 0);
+    } catch (err) {
+      if (sequence !== this.loadSequence) return;
+      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to load principal preferences.';
+    } finally {
+      if (sequence === this.loadSequence) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private buildPageParams(filters: PrincipalPreferenceFilters, startRow: number): RunViewParams {
+    return {
+      EntityName: 'MJ: Communication Principal Preferences',
+      ExtraFilter: BuildPrincipalPreferenceFilter(filters),
+      // ID breaks ties so consecutive pages never repeat or skip rows updated in the same instant.
+      OrderBy: '__mj_UpdatedAt DESC, ID',
+      Fields: PREFERENCE_ROW_FIELDS,
+      StartRow: startRow,
+      MaxRows: CommsPrincipalPreferencesTabComponent.PAGE_SIZE,
+      ResultType: 'simple',
+    };
+  }
+
+  /** Counts one state under the current search and preference filter (the state filter is ignored). */
+  private buildStateCountParams(filters: PrincipalPreferenceFilters, state: PrincipalPreferenceState): RunViewParams {
+    return {
+      EntityName: 'MJ: Communication Principal Preferences',
+      ExtraFilter: BuildPrincipalPreferenceFilter({ ...filters, State: state }),
+      ResultType: 'count_only',
+    };
+  }
+
+  /** A row can shift between pages when it is updated mid-browse; never show it twice. */
+  private appendUnique(existing: PrincipalPreferenceRow[], next: PrincipalPreferenceRow[]): PrincipalPreferenceRow[] {
+    const seen = new UUIDSet(existing.map((row) => row.ID));
+    return [...existing, ...next.filter((row) => !seen.Has(row.ID))];
+  }
+
+  /**
+   * Runs a consent transition on the server, then reloads the list so the row, the totals and the
+   * filters reflect the stored state. A rejected transition (for example a stale row whose state
+   * already changed) shows the server's reason and reloads too, so the current state is visible.
+   */
   private async transitionPreferenceState(
-    row: MJCommunicationPrincipalPreferenceEntity,
+    row: PrincipalPreferenceRow,
     action: PrincipalPreferenceAction,
     successText: string,
   ): Promise<void> {
@@ -390,41 +542,37 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
     this.StatusMessage = '';
     this.cdr.markForCheck();
 
+    let failure = '';
     try {
-      const output = await ExecuteCommsRemoteOp<
-        CommsTransitionPrincipalPreferenceInput,
-        CommsTransitionPrincipalPreferenceOutput
-      >(this.ProviderToUse, 'Communications.TransitionPrincipalPreference', {
-        PrincipalPreferenceID: row.ID,
-        Action: action,
-      });
-
+      const output = RequireCommsOpOutput(
+        await new CommunicationsTransitionPrincipalPreferenceOperation().Execute(
+          { PrincipalPreferenceID: row.ID, Action: action },
+          { provider: this.ProviderToUse },
+        ),
+        'Failed to update principal preference.',
+      );
       if (!output.Success) {
         throw new Error(output.ErrorMessage || 'Failed to update principal preference.');
       }
-
-      if (output.State) {
-        row.State = output.State;
-      }
-      if (output.ConfirmedAt !== undefined) {
-        row.ConfirmedAt = output.ConfirmedAt ? new Date(output.ConfirmedAt) : null;
-      }
-      if (output.ConsentSource !== undefined) {
-        row.ConsentSource = output.ConsentSource as MJCommunicationPrincipalPreferenceEntity['ConsentSource'];
-      }
-      if (output.ChangedByUserID !== undefined) {
-        row.ChangedByUserID = output.ChangedByUserID;
-      }
-
       this.StatusMessage = successText;
-      if (this.IsAuditExpanded(row.ID)) {
-        await this.loadAuditLogsForPreference(row.ID);
-      }
     } catch (err) {
-      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update principal preference.';
-    } finally {
-      this.BusyPreferenceId = null;
-      this.cdr.markForCheck();
+      failure = err instanceof Error ? err.message : 'Failed to update principal preference.';
+    }
+
+    await this.reloadAfterTransition(row.ID, failure);
+    this.BusyPreferenceId = null;
+    this.cdr.markForCheck();
+  }
+
+  private async reloadAfterTransition(preferenceId: string, failure: string): Promise<void> {
+    await this.loadPage(false);
+    if (failure) {
+      this.ErrorMessage = this.ErrorMessage
+        ? `${failure} The list could not be reloaded: ${this.ErrorMessage}`
+        : `${failure} The list was reloaded to show the current state.`;
+    }
+    if (this.IsAuditExpanded(preferenceId)) {
+      await this.loadAuditLogsForPreference(preferenceId);
     }
   }
 
@@ -436,11 +584,11 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const res = await rv.RunView<MJCommunicationConsentAuditLogEntity>({
+      const res = await rv.RunView<ConsentAuditRow>({
         EntityName: 'MJ: Communication Consent Audit Logs',
         ExtraFilter: `CommunicationPrincipalPreferenceID = '${EscapeSQLString(preferenceId)}'`,
         OrderBy: 'ChangedAt DESC, __mj_CreatedAt DESC',
-        Fields: ['ID', 'ChangedAt', '__mj_CreatedAt', 'Action', 'Source', 'ChangedByUser', 'NewValue'],
+        Fields: AUDIT_ROW_FIELDS,
         MaxRows: CommsPrincipalPreferencesTabComponent.MAX_AUDIT_LOG_ROWS,
         ResultType: 'simple',
       });

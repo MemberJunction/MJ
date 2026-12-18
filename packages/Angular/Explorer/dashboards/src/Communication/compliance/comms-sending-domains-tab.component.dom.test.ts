@@ -166,7 +166,7 @@ describe('CommsSendingDomainsTabComponent DOM', () => {
       AutomaticSecurity: false,
       CustomSpf: true,
       Default: true,
-    });
+    }, expect.anything());
     expect(QueryAll(fixture, 'tbody tr')).toHaveLength(1);
   });
 
@@ -190,11 +190,11 @@ describe('CommsSendingDomainsTabComponent DOM', () => {
     // Inline settings save
     comp.EditDomain = 'updates.example.com';
     comp.EditCredentialId = 'cred-2';
-    comp.EditStatus = 'Verified';
     await comp.SaveDomainSettings();
     expect(domain.Domain).toBe('updates.example.com');
     expect(domain.CredentialID).toBe('cred-2');
-    expect(domain.Status).toBe('Verified');
+    // Saving settings never changes Status: 'Verified' is reached only through Verify DNS.
+    expect(domain.Status).toBe('Pending');
 
     // Request revoke shows confirmation modal; confirm calls DeleteSendingDomain
     comp.RequestRevokeDomain(domain);
@@ -204,8 +204,59 @@ describe('CommsSendingDomainsTabComponent DOM', () => {
 
     await comp.ConfirmRevokeDomain();
     fixture.detectChanges();
-    expect(routeSpy).toHaveBeenCalledWith('Communications.DeleteSendingDomain', { DomainID: 'dom-1' });
+    expect(routeSpy).toHaveBeenCalledWith('Communications.DeleteSendingDomain', { DomainID: 'dom-1' }, expect.anything());
     expect(domain.Status).toBe('Revoked');
     expect(comp.SelectedDomain).toBeNull();
+  });
+
+  it('shows Status as read-only in the settings editor, with no control that can set Verified', async () => {
+    const domain = makeDomain();
+    const { provider } = buildProvider();
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    fixture.componentInstance.SelectDomain(domain);
+    fixture.detectChanges();
+
+    const statusOptions = QueryAll<HTMLOptionElement>(fixture, 'select option').filter((o) =>
+      ['Verified', 'Pending', 'Failed', 'Revoked'].includes(o.value) || o.textContent?.trim() === 'Verified',
+    );
+    expect(statusOptions).toHaveLength(0);
+    const readonly = fixture.nativeElement.querySelector('.comms-readonly-value');
+    expect(readonly?.textContent).toContain('Pending');
+    expect(readonly?.textContent).toContain('not editable here');
+  });
+
+  it('shows the server message in an error alert when DNS verification fails', async () => {
+    const domain = makeDomain();
+    const { provider, routeSpy } = buildProvider(async () => ({
+      Success: true,
+      Output: {
+        Success: false,
+        Verified: false,
+        Status: 'Failed',
+        ErrorMessage: 'SendGrid: DKIM record s1._domainkey did not validate',
+      },
+    }));
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.SelectDomain(domain);
+
+    await comp.VerifyDns(domain);
+    fixture.detectChanges();
+
+    expect(routeSpy).toHaveBeenCalledWith('Communications.VerifySendingDomain', { DomainID: 'dom-1' }, expect.anything());
+    expect(comp.ErrorMessage).toBe('SendGrid: DKIM record s1._domainkey did not validate');
+    expect(comp.StatusMessage).toBe('');
+    expect(domain.Status).toBe('Failed');
+    expect(domain.VerifiedAt).toBeNull();
+    const alertText = QueryAll(fixture, 'mj-alert').map((el) => el.textContent ?? '').join(' ');
+    expect(alertText).toContain('SendGrid: DKIM record s1._domainkey did not validate');
   });
 });

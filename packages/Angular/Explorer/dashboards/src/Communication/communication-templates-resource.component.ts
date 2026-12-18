@@ -3,9 +3,10 @@ import {
   ResourceData,
   MJTemplateEntity,
   MJTemplateContentEntity,
+  MJTemplateEntityExtended,
   MJTemplateParamEntity,
 } from '@memberjunction/core-entities';
-import { GroupByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseResourceComponent,
   FlushPendingUserJsonSetting,
@@ -13,7 +14,7 @@ import {
   ReadUserJsonSetting,
   WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { type IMetadataProvider, RunView, CompositeKey } from '@memberjunction/core';
+import { type IMetadataProvider, CompositeKey } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import {
   BuildSampleMergeDataJson,
@@ -22,17 +23,9 @@ import {
   IsComplianceMergeToken,
   RenderSafeSamplePreview,
 } from './comms-template-test.helpers';
+import { LoadComposeEngines, SortByName } from './comms-compose-helpers';
 
 type ComplianceFilterValue = '' | 'ready' | 'missing_unsubscribe';
-
-interface TemplateParamRow {
-  ID: string;
-  TemplateID: string;
-  Name: string;
-  Type: MJTemplateParamEntity['Type'];
-  IsRequired: boolean;
-  DefaultValue: string | null;
-}
 
 interface TemplateCardData {
   Entity: MJTemplateEntity;
@@ -42,7 +35,7 @@ interface TemplateCardData {
   HasUnsubscribeToken: boolean;
   HasPreferenceCenterToken: boolean;
   MergeVariables: string[];
-  Params: TemplateParamRow[];
+  Params: MJTemplateParamEntity[];
   SamplePreview: string;
 }
 
@@ -66,6 +59,11 @@ const VALID_COMPLIANCE_FILTERS: ReadonlySet<string> = new Set<ComplianceFilterVa
 })
 export class CommunicationTemplatesResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
   @Input() public override Provider: IMetadataProvider | null = null;
+  /**
+   * True when this component is rendered inside the Communication dashboard's left-nav shell.
+   * It then shows `mj-page-header-interior` in place of the full page chrome.
+   */
+  @Input() public Embedded = false;
   private static readonly PREFS_SETTING = 'mj.communication.templates.prefs.v1';
 
   /** Emits the selected template ID when the user clicks "Use →" or "Use in New Message →". */
@@ -141,24 +139,9 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
       this.IsLoading = true;
       this.cdr.detectChanges();
 
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const [templatesResult, contentsResult, paramsResult] = await rv.RunViews([
-        { EntityName: 'MJ: Templates', OrderBy: 'Name ASC', ResultType: 'entity_object' },
-        { EntityName: 'MJ: Template Contents', OrderBy: 'Priority ASC', ResultType: 'entity_object' },
-        {
-          EntityName: 'MJ: Template Params',
-          OrderBy: 'Name ASC',
-          Fields: ['ID', 'TemplateID', 'Name', 'Type', 'IsRequired', 'DefaultValue'],
-          ResultType: 'simple',
-        },
-      ]);
-
-      if (templatesResult.Success) {
-        const templates = (templatesResult.Results ?? []) as MJTemplateEntity[];
-        const contents = (contentsResult.Success ? contentsResult.Results ?? [] : []) as MJTemplateContentEntity[];
-        const params = (paramsResult.Success ? paramsResult.Results ?? [] : []) as TemplateParamRow[];
-        this.populateTemplateCards(templates, contents, params);
-      }
+      // Templates, their contents and their params are all cached by the Template engine.
+      const engines = await LoadComposeEngines(this.ProviderToUse);
+      this.populateTemplateCards(SortByName(engines.Templates.Templates));
     } catch (error) {
       console.error('Error loading templates:', error);
     } finally {
@@ -337,25 +320,14 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
     }
   }
 
-  private populateTemplateCards(
-    templates: MJTemplateEntity[],
-    contents: MJTemplateContentEntity[],
-    params: TemplateParamRow[],
-  ): void {
-    const contentsByTemplate: UUIDMap<MJTemplateContentEntity[]> = GroupByUUID(contents, (c) => c.TemplateID);
-    const paramsByTemplate: UUIDMap<TemplateParamRow[]> = GroupByUUID(params, (p) => p.TemplateID);
-    this.AllTemplates = templates.map((t) =>
-      this.buildTemplateCard(t, contentsByTemplate.Get(t.ID) ?? [], paramsByTemplate.Get(t.ID) ?? []),
-    );
+  private populateTemplateCards(templates: MJTemplateEntityExtended[]): void {
+    this.AllTemplates = templates.map((t) => this.buildTemplateCard(t));
     this.Categories = this.extractCategories(this.AllTemplates);
     this.applyFilter();
   }
 
-  private buildTemplateCard(
-    template: MJTemplateEntity,
-    templateContents: MJTemplateContentEntity[],
-    templateParams: TemplateParamRow[],
-  ): TemplateCardData {
+  private buildTemplateCard(template: MJTemplateEntityExtended): TemplateCardData {
+    const templateContents: MJTemplateContentEntity[] = [...template.Content].sort((a, b) => a.Priority - b.Priority);
     const contentTypes = [...new Set(templateContents.map((c) => (c.Type && c.Type.trim().length > 0 ? c.Type : 'Text')))];
     const combinedText = templateContents.map((c) => c.TemplateText ?? '').join('\n');
     const primaryText = templateContents.find((c) => (c.TemplateText ?? '').trim().length > 0)?.TemplateText ?? '';
@@ -368,7 +340,7 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
       HasUnsubscribeToken: /\{\{\s*UnsubscribeUrl\s*\}\}/i.test(combinedText),
       HasPreferenceCenterToken: /\{\{\s*PreferenceCenterUrl\s*\}\}/i.test(combinedText),
       MergeVariables: ExtractMergeVariables(combinedText),
-      Params: templateParams,
+      Params: SortByName(template.Params),
       SamplePreview: primaryText ? RenderSafeSamplePreview(primaryText) : '(No content configured for this template)',
     };
   }

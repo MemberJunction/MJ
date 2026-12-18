@@ -1,8 +1,9 @@
 /* TOOLBAR CONTROLS */
-.window-selector {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+:host(.comms-embedded) {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
 }
 .dry-run-toggle {
     display: inline-flex;
@@ -395,40 +396,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-}
-.optin-alert-banner {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 20px;
-    background: var(--mj-bg-surface-sunken);
-    border-bottom: 1px solid var(--mj-border-default);
-}
-.optin-alert-banner.has-pending {
-    background: color-mix(in srgb, var(--mj-status-warning) 10%, var(--mj-bg-surface));
-}
-.optin-alert-icon {
-    width: 34px; height: 34px;
-    border-radius: 8px;
-    display: flex; align-items: center; justify-content: center;
-    background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
-    color: var(--mj-status-warning);
-    flex-shrink: 0;
-}
-.optin-alert-body { flex: 1; min-width: 0; }
-.optin-alert-title {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--mj-text-primary);
-}
-.optin-alert-sub {
-    font-size: 11px;
-    color: var(--mj-text-muted);
-}
-.optin-alert-count {
-    font-size: 18px;
-    font-weight: 800;
-    color: var(--mj-text-primary);
 }
 .domain-list {
     max-height: 260px;

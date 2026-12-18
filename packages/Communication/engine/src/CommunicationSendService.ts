@@ -64,6 +64,7 @@ import {
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual, UserScopedCacheKey } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
+import { RenderPayloadTemplate, TEMPLATE_RENDER_FAILED_REASON } from './PayloadTemplateRenderer';
 import { ComplianceGate } from './compliance/ComplianceGate';
 import {
   ConsentBridgeDiscoveryCache,
@@ -341,6 +342,12 @@ export function ComputeProtectedElementsHash(snapshot: ProtectedComplianceSnapsh
 
 /** How long senders, sender ancestry, sender template context and preferences are cached, in milliseconds. */
 const CACHE_TTL_MS = 60_000;
+
+/**
+ * `CommunicationSendResult.ErrorMessage` when a send names no usable sender: the envelope's
+ * `SenderID` does not resolve to an active sender, or it is omitted and no active default exists.
+ */
+export const SENDER_NOT_FOUND_ERROR = 'Sender not found';
 
 interface CachedSenderTemplateContext {
   value: Record<string, unknown>;
@@ -763,7 +770,7 @@ export class CommunicationSendService {
         QueuedCount: 0,
         BlockedCount: params.Recipients.length,
         DeferredCount: 0,
-        ErrorMessage: 'Sender not found',
+        ErrorMessage: SENDER_NOT_FOUND_ERROR,
       };
     }
 
@@ -1249,7 +1256,7 @@ export class CommunicationSendService {
     }
     const log = claim.Log;
 
-    const payload: MessagePayload = {
+    const mergedPayload: MessagePayload = {
       ...params.Payload,
       ...override,
       Headers: {
@@ -1278,6 +1285,20 @@ export class CommunicationSendService {
       LogID: log.ID,
     });
     const expectedHash = ComputeProtectedElementsHash(snapshot);
+
+    // A payload that names a template is rendered here, per recipient, once the obligations
+    // (and so the live unsubscribe link) are known. Template source text is never dispatched.
+    let payload: MessagePayload;
+    try {
+      payload = await RenderPayloadTemplate(
+        mergedPayload,
+        { Recipient: target, Obligations: obligations },
+        contextUser,
+        this.getMetadataProvider(),
+      );
+    } catch (err) {
+      return this.failLogForTemplateRender(log, target, err);
+    }
 
     const driver = target.Principal ? this.getPrincipalDriver(target.Principal.EntityID) : undefined;
     const hookState = this.createMessageContext(params.Envelope, target, payload);
@@ -1414,6 +1435,28 @@ export class CommunicationSendService {
         Detail: detail,
       };
     }
+  }
+
+  /** Marks the claimed log `Failed` for a template that could not be rendered and reports the outcome. */
+  private async failLogForTemplateRender(
+    log: MJCommunicationLogEntity,
+    target: SendableRecipient,
+    err: unknown,
+  ): Promise<SendRecipientOutcome> {
+    const detail = err instanceof Error ? err.message : String(err);
+    log.Status = 'Failed';
+    log.ErrorMessage = detail;
+    if (!(await log.Save())) {
+      LogError(`CommunicationSendService: failed to save Failed CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+    return {
+      Principal: target.Principal,
+      Endpoint: target.Endpoint,
+      CommunicationLogID: log.ID,
+      Status: 'Failed',
+      Reason: TEMPLATE_RENDER_FAILED_REASON,
+      Detail: detail,
+    };
   }
 
   /**

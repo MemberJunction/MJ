@@ -3,7 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { UUIDsEqual } from '@memberjunction/global';
 import type {
   MJCommunicationPrincipalEntity,
@@ -23,7 +23,7 @@ export interface PrincipalSlotMappingForm {
 @Component({
   selector: 'mj-comms-policies-principals-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, AgGridAngular],
+  imports: [FormsModule, MJAlertComponent, MJButtonDirective, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -85,10 +85,10 @@ export interface PrincipalSlotMappingForm {
         <p class="comms-card-subtitle">All Entity Communication Message Types are registered as Principals.</p>
       }
       @if (ErrorMessage) {
-        <p class="comms-error-msg">{{ ErrorMessage }}</p>
+        <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
       }
       @if (StatusMessage) {
-        <p class="comms-status-msg">{{ StatusMessage }}</p>
+        <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
       }
     </div>
 
@@ -119,23 +119,23 @@ export interface PrincipalSlotMappingForm {
           <div class="comms-form-grid">
             <label class="comms-field">
               <span>FullName Field</span>
-              <input class="comms-input" type="text" [(ngModel)]="SlotForm.FullName" placeholder="FullName" />
+              <input class="mj-input" type="text" [(ngModel)]="SlotForm.FullName" placeholder="FullName" />
             </label>
             <label class="comms-field">
               <span>Jurisdiction Field</span>
-              <input class="comms-input" type="text" [(ngModel)]="SlotForm.Jurisdiction" placeholder="Country or State" />
+              <input class="mj-input" type="text" [(ngModel)]="SlotForm.Jurisdiction" placeholder="Country or State" />
             </label>
             <label class="comms-field">
               <span>Timezone Field</span>
-              <input class="comms-input" type="text" [(ngModel)]="SlotForm.Timezone" placeholder="Timezone" />
+              <input class="mj-input" type="text" [(ngModel)]="SlotForm.Timezone" placeholder="Timezone" />
             </label>
             <label class="comms-field">
               <span>PreferredLanguage Field</span>
-              <input class="comms-input" type="text" [(ngModel)]="SlotForm.PreferredLanguage" placeholder="PreferredLanguage" />
+              <input class="mj-input" type="text" [(ngModel)]="SlotForm.PreferredLanguage" placeholder="PreferredLanguage" />
             </label>
             <label class="comms-field">
               <span>IsExistingCustomer Field</span>
-              <input class="comms-input" type="text" [(ngModel)]="SlotForm.IsExistingCustomer" placeholder="IsExistingCustomer" />
+              <input class="mj-input" type="text" [(ngModel)]="SlotForm.IsExistingCustomer" placeholder="IsExistingCustomer" />
             </label>
           </div>
           <div class="comms-actions-row" style="margin-top: 12px;">

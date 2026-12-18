@@ -307,3 +307,16 @@
 }
 
 mj-empty-state { grid-column: 1 / -1; }
+
+.embedded-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.embedded-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--mj-space-4) var(--mj-space-4);
+}

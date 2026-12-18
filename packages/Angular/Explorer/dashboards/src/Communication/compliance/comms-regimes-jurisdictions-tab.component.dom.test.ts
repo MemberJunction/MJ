@@ -170,7 +170,7 @@ describe('CommsRegimesJurisdictionsTabComponent Hybrid Jurisdictions DOM', () =>
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(routeSpy).toHaveBeenCalledWith('Communications.InspectJurisdiction', { JurisdictionID: 'jur-ca' });
+    expect(routeSpy).toHaveBeenCalledWith('Communications.InspectJurisdiction', { JurisdictionID: 'jur-ca' }, expect.anything());
     const text = fixture.nativeElement.textContent ?? '';
     expect(text).toContain('California');
     expect(text).toContain('United States (US)');
@@ -210,5 +210,54 @@ describe('CommsRegimesJurisdictionsTabComponent Hybrid Jurisdictions DOM', () =>
 
     await comp.RemoveJurisdictionMembership(existingEdge);
     expect(existingEdge.Delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows an error state with Retry, and no locally computed regimes, when InspectJurisdiction fails', async () => {
+    const us = makeJurisdiction({ ID: 'jur-us', Code: 'US', Name: 'United States', Type: 'Country' });
+    const ca = makeJurisdiction({ ID: 'jur-ca', Code: 'US-CA', Name: 'California', Type: 'Subdivision' });
+    const edge = makeMemberEdge('jm-1', 'jur-us', 'jur-ca');
+    const { provider, routeSpy } = buildProvider();
+    routeSpy.mockImplementationOnce(async () => ({
+      Success: false,
+      ResultCode: 'ERROR',
+      ErrorMessage: 'Jurisdiction graph could not be resolved',
+    }) as unknown as Awaited<ReturnType<typeof routeSpy>>);
+
+    const fixture = await RenderComponentFixture(CommsRegimesJurisdictionsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([us, ca], [edge]) },
+    });
+    const comp = fixture.componentInstance;
+
+    comp.SelectJurisdiction(ca);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // The metadata holds everything the removed client-side fallback used (CCPA mapped to US-CA,
+    // CAN-SPAM inherited from US); none of it may be shown when the server inspection failed.
+    expect(comp.InspectionErrorMessage).toContain('Jurisdiction graph could not be resolved');
+    expect(comp.CurrentInspection).toBeNull();
+    expect(comp.EffectiveRegimes).toEqual([]);
+    expect(comp.ResolvedTimezones).toEqual([]);
+    const alert = fixture.nativeElement.querySelector('mj-alert[Variant="error"], mj-alert');
+    const text = fixture.nativeElement.textContent ?? '';
+    expect(alert).toBeTruthy();
+    expect(text).toContain('Effective regimes and timezones are unavailable');
+    expect(text).toContain('Jurisdiction graph could not be resolved');
+    expect(text).not.toContain('Inherited via US');
+
+    // Retry asks the server again and renders its answer.
+    const retry = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find((b) =>
+      b.textContent?.includes('Retry'),
+    );
+    expect(retry).toBeTruthy();
+    retry!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(routeSpy).toHaveBeenCalledTimes(2);
+    expect(comp.InspectionErrorMessage).toBe('');
+    expect(comp.EffectiveRegimes.map((r) => r.RegimeName)).toEqual(['CCPA', 'CAN-SPAM']);
+    expect(fixture.nativeElement.textContent).toContain('Inherited via US');
+    expect(fixture.nativeElement.textContent).toContain('America/Los_Angeles');
   });
 });

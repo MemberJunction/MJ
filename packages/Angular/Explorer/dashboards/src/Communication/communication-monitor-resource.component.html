@@ -1,36 +1,66 @@
-<mj-page-layout>
-  <mj-page-header
+@if (Embedded) {
+  <mj-page-header-interior
     Title="Monitor"
-    Icon="fa-solid fa-chart-line"
-    Subtitle="Live delivery health, engagement funnel, domain verification, and provider status">
-    <div actions>
-      <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
-    </div>
-    <div toolbar>
-      <div class="window-selector" role="group" aria-label="Time window">
-        @for (opt of WindowOptions; track opt.Hours) {
-          <button
-            type="button"
-            mjButton
-            [variant]="WindowHours === opt.Hours ? 'primary' : 'outline'"
-            size="sm"
-            (click)="SetWindowHours(opt.Hours)">
-            {{opt.Label}}
-          </button>
-        }
-      </div>
-      <label class="dry-run-toggle" title="Include dry-run simulation messages in metrics and activity">
-        <input
-          type="checkbox"
-          [checked]="IncludeDryRun"
-          (change)="ToggleIncludeDryRun()" />
-        <i class="fa-solid fa-flask"></i>
-        <span>Include Dry-Run</span>
-      </label>
-    </div>
-  </mj-page-header>
+    Subtitle="Live delivery health, engagement funnel, domain verification, and provider status"
+    Role="group"
+    AriaLabel="Monitor controls">
+    <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+    <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+  </mj-page-header-interior>
+  <mj-page-body-interior>
+    <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+  </mj-page-body-interior>
+} @else {
+  <mj-page-layout>
+    <mj-page-header
+      Title="Monitor"
+      Icon="fa-solid fa-chart-line"
+      Subtitle="Live delivery health, engagement funnel, domain verification, and provider status">
+      <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+      <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+    </mj-page-header>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
 
-  <mj-page-body>
+<ng-template #headerActions>
+  <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+</ng-template>
+
+<ng-template #headerToolbar>
+  <mj-view-toggle
+    [Options]="WindowToggleOptions"
+    [ActiveKey]="'' + WindowHours"
+    (KeyChange)="OnWindowKey($event)">
+  </mj-view-toggle>
+  <label class="dry-run-toggle" title="Include dry-run simulation messages in metrics and activity">
+    <input
+      type="checkbox"
+      class="mj-checkbox"
+      [checked]="IncludeDryRun"
+      (change)="ToggleIncludeDryRun()" />
+    <i class="fa-solid fa-flask"></i>
+    <span>Include Dry-Run</span>
+  </label>
+</ng-template>
+
+<ng-template #pageBody>
+    @if (LoadError) {
+      <mj-alert Variant="error" Title="Couldn't load monitor data" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="loadData()">
+            <i class="fa-solid fa-rotate-right"></i> Try again
+          </button>
+        </div>
+      </mj-alert>
+    } @else if (AggregatesNotice) {
+      <mj-alert Variant="warning" Size="sm"
+        Title="Delivery statistics are unavailable"
+        [Message]="AggregatesNotice + ' Recent activity, providers and sending domains are still shown; counts, trend and funnel are empty.'">
+      </mj-alert>
+    }
     <!-- KPI STRIP -->
     <div class="kpi-strip">
       <div class="kpi-card sent">
@@ -218,22 +248,17 @@
           </div>
         </div>
         <div class="card-body no-padding">
-          <div class="optin-alert-banner" [class.has-pending]="DomainAlerts.PendingDoubleOptInCount > 0">
-            <div class="optin-alert-icon">
-              <i class="fa-solid fa-user-check"></i>
-            </div>
-            <div class="optin-alert-body">
-              <div class="optin-alert-title">Pending Double Opt-In Confirmations</div>
-              <div class="optin-alert-sub">
-                @if (DomainAlerts.PendingDoubleOptInCount > 0) {
-                  Awaiting recipient confirmation before marketing/subscribed sends
-                } @else {
-                  All recipient opt-in requests are confirmed
-                }
-              </div>
-            </div>
-            <span class="optin-alert-count">{{DomainAlerts.PendingDoubleOptInCount | number}}</span>
-          </div>
+          @if (DomainAlerts.PendingDoubleOptInCount > 0) {
+            <mj-alert Variant="warning" Size="sm" Icon="fa-solid fa-user-check"
+              [Title]="(DomainAlerts.PendingDoubleOptInCount | number) + ' pending double opt-in confirmations'"
+              Message="Awaiting recipient confirmation before marketing/subscribed sends">
+            </mj-alert>
+          } @else {
+            <mj-alert Variant="success" Size="sm" Icon="fa-solid fa-user-check"
+              Title="No pending double opt-in confirmations"
+              Message="All recipient opt-in requests are confirmed">
+            </mj-alert>
+          }
 
           <div class="domain-list">
             @for (domain of SendingDomains; track domain.ID) {
@@ -324,5 +349,4 @@
         </div>
       </div>
     </div>
-  </mj-page-body>
-</mj-page-layout>
+</ng-template>

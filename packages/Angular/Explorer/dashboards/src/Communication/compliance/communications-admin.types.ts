@@ -1,4 +1,4 @@
-import { CompositeKey, type IRemoteOperationProvider } from '@memberjunction/core';
+import { CompositeKey, type RemoteOpResult } from '@memberjunction/core';
 import { SharedService } from '@memberjunction/ng-shared';
 import { themeQuartz } from 'ag-grid-community';
 import type {
@@ -89,69 +89,6 @@ export type {
   MJCommunicationSuppressionEntity,
 };
 
-export interface CommsSimulateGateOpInput {
-  SenderID: string;
-  PrincipalID?: string;
-  RecordID?: string;
-  PreferenceID?: string;
-  MessageClass: string;
-  RecipientJurisdictionID?: string;
-}
-
-export interface CommsSimulateGateOpOutput {
-  Success: boolean;
-  Decision?: string;
-  Reason?: string;
-  Detail?: string;
-  ResultJSON?: string;
-  ErrorMessage?: string;
-}
-
-export interface CommsSendingDomainOpOutput {
-  Success: boolean;
-  Verified?: boolean;
-  Status?: string;
-  ProviderDomainID?: string;
-  DNSRecordsJSON?: string;
-  ErrorMessage?: string;
-}
-
-export interface CommsAdminMutationOpOutput {
-  Success: boolean;
-  ErrorMessage?: string;
-  WarningMessage?: string;
-}
-
-export interface CommsBlockEndpointOpOutput {
-  Success: boolean;
-  SuppressionID?: string;
-  ErrorMessage?: string;
-}
-
-export interface CommsEraseEndpointPIIOpInput {
-  EndpointID: string;
-  DryRun?: boolean;
-}
-
-export interface CommsEraseEndpointPIIOpOutput {
-  Success: boolean;
-  Found?: boolean;
-  DryRun?: boolean;
-  CommunicationEndpointID?: string;
-  ScrubbedLogs?: number;
-  ScrubbedActivities?: number;
-  ScrubbedAuditLogs?: number;
-  ErrorMessage?: string;
-}
-
-function isRemoteOperationProvider(provider: object | null | undefined): provider is IRemoteOperationProvider {
-  const candidate = provider as Partial<IRemoteOperationProvider> | null | undefined;
-  return Boolean(candidate) && typeof candidate?.RouteOperation === 'function';
-}
-
-/**
- * Dispatches a Communications Admin Remote Operation through `IRemoteOperationProvider.RouteOperation`.
- */
 export function CommsGridTheme() {
   return themeQuartz.withParams({
     fontFamily: 'inherit',
@@ -170,17 +107,15 @@ export function OpenNewCommsEntityRecord(entityName: string): void {
   SharedService.Instance.OpenEntityRecord(entityName, new CompositeKey());
 }
 
-export async function ExecuteCommsRemoteOp<TInput, TOutput>(
-  provider: object | null | undefined,
-  operationKey: string,
-  input: TInput,
-): Promise<TOutput> {
-  if (!isRemoteOperationProvider(provider)) {
-    throw new Error('Remote operation provider is not available.');
-  }
-  const result = await provider.RouteOperation<TInput, TOutput>(operationKey, input);
+/**
+ * Returns the typed output of a generated Communications operation's `Execute()` result, throwing
+ * when the call itself failed (no provider, not authorized, server error). `Execute` reports those
+ * on the result instead of throwing, so each caller funnels them into its own catch block here.
+ * An output whose own `Success` is false is returned as is: the caller decides how to show it.
+ */
+export function RequireCommsOpOutput<TOutput>(result: RemoteOpResult<TOutput>, fallbackMessage: string): TOutput {
   if (!result.Success || result.Output === undefined) {
-    throw new Error(result.ErrorMessage || `Remote operation '${operationKey}' failed.`);
+    throw new Error(result.ErrorMessage || fallbackMessage);
   }
   return result.Output;
 }

@@ -1,3 +1,10 @@
+:host(.comms-embedded) {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
 .card {
     background: var(--mj-bg-surface-card);
     border: 1px solid var(--mj-border-default);

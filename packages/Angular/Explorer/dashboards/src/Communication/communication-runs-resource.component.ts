@@ -1,10 +1,5 @@
 import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
-import {
-    ResourceData,
-    MJCommunicationRunEntity,
-    type CommsGetLogAggregatesInput,
-    type CommsGetLogAggregatesOutput,
-} from '@memberjunction/core-entities';
+import { ResourceData, MJCommunicationRunEntity, type CommsRunLogAggregate } from '@memberjunction/core-entities';
 import { EscapeSQLString, RegisterClass, UUIDMap } from '@memberjunction/global';
 import {
     BaseResourceComponent,
@@ -12,9 +7,9 @@ import {
     ReadUserJsonSetting,
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { CompositeKey, type IMetadataProvider, RunView } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, RunView, type RunViewResult } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
-import { ExecuteCommsRemoteOp } from './compliance/communications-admin.types';
+import { GetCommunicationStatusClass, LoadCommsLogAggregates } from './communication-ui.helpers';
 
 type RunStatus = MJCommunicationRunEntity['Status'];
 type RunStatusFilter = '' | RunStatus;
@@ -59,7 +54,8 @@ const VALID_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
     standalone: false,
     selector: 'mj-communication-runs-resource',
     templateUrl: './communication-runs-resource.component.html',
-    styleUrls: ['./communication-runs-resource.component.css']
+    styleUrls: ['./communication-runs-resource.component.css'],
+    host: { '[class.comms-embedded]': 'Embedded' },
 })
 export class CommunicationRunsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
   @Input() public override Provider: IMetadataProvider | null = null;
@@ -67,7 +63,19 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
     private static readonly DEFAULT_RUNS_LIMIT = 50; // recent runs displayed in the timeline page
     private static readonly EMPTY_RUN_COUNTS: RunLogCounts = { Total: 0, Complete: 0, Failed: 0, Pending: 0 };
 
+    /** When true the parent left-nav shell owns page identity; render `mj-page-header-interior` instead of the full page chrome. */
+    @Input() public Embedded = false;
+
     @Output() ViewRunLogsRequested = new EventEmitter<string>();
+
+    /** Set when the runs query failed; rendered as an error alert above the timeline. */
+    public LoadError = '';
+    /** Set when only the per-run log counts are unavailable; the run timeline still renders. */
+    public RunCountsNotice = '';
+
+    /** Monotonic token for {@link loadData} — a response is applied only if no newer load started after it. */
+    private loadRequestToken = 0;
+    private isDestroyed = false;
 
     public StatusFilter: RunStatusFilter = '';
     public Runs: RunTimelineRow[] = [];
@@ -135,6 +143,7 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
     }
 
     ngOnDestroy(): void {
+        this.isDestroyed = true;
         void FlushPendingUserJsonSetting(CommunicationRunsResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
@@ -182,72 +191,41 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
     }
 
     public async loadData(): Promise<void> {
+        const token = ++this.loadRequestToken;
+        this.isLoading = true;
+        this.cdr.detectChanges();
         try {
-            this.isLoading = true;
-            this.cdr.detectChanges();
-
-            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const yesterday = new Date();
-            yesterday.setDate(yesterday.getDate() - 1);
-            const yesterdayIso = EscapeSQLString(yesterday.toISOString());
-            const runsFilter = this.StatusFilter
-                ? `Status = '${EscapeSQLString(this.StatusFilter)}'`
-                : '';
-
-            const [runsResult, activeResult, completedResult, failedResult] = await rv.RunViews([
-                {
-                    EntityName: 'MJ: Communication Runs',
-                    ExtraFilter: runsFilter,
-                    OrderBy: 'StartedAt DESC',
-                    MaxRows: CommunicationRunsResourceComponent.DEFAULT_RUNS_LIMIT,
-                    Fields: [
-                        'ID', 'UserID', 'Direction', 'Status', 'StartedAt', 'EndedAt',
-                        'Comments', 'ErrorMessage', 'ChunkCount', 'DeliveryGuarantee', 'User',
-                    ],
-                    ResultType: 'simple',
-                },
-                {
-                    EntityName: 'MJ: Communication Runs',
-                    ExtraFilter: `Status = 'In-Progress'`,
-                    ResultType: 'count_only',
-                },
-                {
-                    EntityName: 'MJ: Communication Runs',
-                    ExtraFilter: `EndedAt >= '${yesterdayIso}' AND Status = 'Complete'`,
-                    ResultType: 'count_only',
-                },
-                {
-                    EntityName: 'MJ: Communication Runs',
-                    ExtraFilter: `EndedAt >= '${yesterdayIso}' AND Status = 'Failed'`,
-                    ResultType: 'count_only',
-                },
-            ]);
-
-            this.Runs = runsResult.Success ? (runsResult.Results as RunTimelineRow[]) : [];
-            this.Summary.active = activeResult.Success ? (activeResult.TotalRowCount ?? 0) : 0;
-            this.Summary.completed = completedResult.Success ? (completedResult.TotalRowCount ?? 0) : 0;
-
-            const failed24h = failedResult.Success ? (failedResult.TotalRowCount ?? 0) : 0;
-            const totalCompleted = this.Summary.completed + failed24h;
-            this.Summary.successRate = totalCompleted > 0
-                ? Math.round((this.Summary.completed / totalCompleted) * 100)
-                : 100;
-
-            await this.loadRunLogCounts(this.Runs);
+            const results = await this.runRunsViews();
+            if (this.isStaleLoad(token)) {
+                return;
+            }
+            const runs = results[0].Success ? (results[0].Results as RunTimelineRow[]) : [];
+            const counts = runs.length > 0
+                ? await LoadCommsLogAggregates(this.ProviderToUse, { Scope: 'Runs', RunIDs: runs.map((r) => r.ID) })
+                : { Output: null, ErrorMessage: '' };
+            if (this.isStaleLoad(token)) {
+                return;
+            }
+            this.LoadError = results[0].Success ? '' : (results[0].ErrorMessage || 'Failed to load communication runs.');
+            this.RunCountsNotice = counts.ErrorMessage;
+            this.Runs = runs;
+            this.applySummary(results);
+            this.applyRunLogCounts(counts.Output?.RunAggregates ?? []);
         } catch (error) {
-            console.error('Error loading runs:', error);
+            if (!this.isStaleLoad(token)) {
+                console.error('Error loading runs:', error);
+                this.LoadError = error instanceof Error ? error.message : 'Failed to load communication runs.';
+            }
         } finally {
-            this.isLoading = false;
-            this.cdr.detectChanges();
+            if (!this.isStaleLoad(token)) {
+                this.isLoading = false;
+                this.cdr.detectChanges();
+            }
         }
     }
 
     public GetRunDotClass(status: string): string {
-        const s = (status || '').toLowerCase();
-        if (s === 'complete') return 'complete';
-        if (s === 'failed') return 'failed';
-        if (s === 'in-progress') return 'in-progress';
-        return 'pending';
+        return GetCommunicationStatusClass(status, 'pending');
     }
 
     /** @deprecated Use {@link GetRunDotClass}. */
@@ -256,11 +234,7 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
     }
 
     public GetStatusClass(status: string): string {
-        const s = (status || '').toLowerCase();
-        if (s === 'complete') return 'complete';
-        if (s === 'failed') return 'failed';
-        if (s === 'in-progress') return 'in-progress';
-        return 'pending';
+        return GetCommunicationStatusClass(status, 'pending');
     }
 
     /** @deprecated Use {@link GetStatusClass}. */
@@ -310,25 +284,61 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
         });
     }
 
-    private async loadRunLogCounts(runs: RunTimelineRow[]): Promise<void> {
-        this.runCountsByRunId.Clear();
-        if (runs.length === 0) {
-            return;
-        }
+    /** True when a newer load has started (or the component is gone), so this response must be dropped. */
+    private isStaleLoad(token: number): boolean {
+        return this.isDestroyed || token !== this.loadRequestToken;
+    }
 
-        const output = await ExecuteCommsRemoteOp<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput>(
-            this.ProviderToUse,
-            'Communications.GetLogAggregates',
+    /** One batched round trip: [timeline page, active count, completed-24h count, failed-24h count]. */
+    private runRunsViews(): Promise<RunViewResult[]> {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        const yesterdayIso = EscapeSQLString(yesterday.toISOString());
+        return rv.RunViews([
             {
-                Scope: 'Runs',
-                RunIDs: runs.map((r) => r.ID),
+                EntityName: 'MJ: Communication Runs',
+                ExtraFilter: this.StatusFilter ? `Status = '${EscapeSQLString(this.StatusFilter)}'` : '',
+                OrderBy: 'StartedAt DESC',
+                MaxRows: CommunicationRunsResourceComponent.DEFAULT_RUNS_LIMIT,
+                Fields: [
+                    'ID', 'UserID', 'Direction', 'Status', 'StartedAt', 'EndedAt',
+                    'Comments', 'ErrorMessage', 'ChunkCount', 'DeliveryGuarantee', 'User',
+                ],
+                ResultType: 'simple',
             },
-        );
-        if (!output.Success || !output.RunAggregates) {
-            return;
-        }
+            {
+                EntityName: 'MJ: Communication Runs',
+                ExtraFilter: `Status = 'In-Progress'`,
+                ResultType: 'count_only',
+            },
+            {
+                EntityName: 'MJ: Communication Runs',
+                ExtraFilter: `EndedAt >= '${yesterdayIso}' AND Status = 'Complete'`,
+                ResultType: 'count_only',
+            },
+            {
+                EntityName: 'MJ: Communication Runs',
+                ExtraFilter: `EndedAt >= '${yesterdayIso}' AND Status = 'Failed'`,
+                ResultType: 'count_only',
+            },
+        ]);
+    }
 
-        for (const agg of output.RunAggregates) {
+    private applySummary(results: RunViewResult[]): void {
+        const countOf = (result: RunViewResult): number => (result.Success ? (result.TotalRowCount ?? 0) : 0);
+        const completed = countOf(results[2]);
+        const finished = completed + countOf(results[3]);
+        this.Summary = {
+            active: countOf(results[1]),
+            completed,
+            successRate: finished > 0 ? Math.round((completed / finished) * 100) : 100,
+        };
+    }
+
+    private applyRunLogCounts(aggregates: CommsRunLogAggregate[]): void {
+        this.runCountsByRunId.Clear();
+        for (const agg of aggregates) {
             this.runCountsByRunId.Set(agg.RunID, {
                 Total: agg.Total,
                 Complete: agg.Complete,

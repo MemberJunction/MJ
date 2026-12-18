@@ -1,19 +1,11 @@
-<div class="communication-dashboard-container">
-  <!-- TOOLBAR -->
-  <div class="studio-toolbar">
-    <div class="toolbar-brand">
-      <div class="brand-icon"><i class="fa-solid fa-satellite-dish"></i></div>
-      <span class="brand-label">Communications</span>
+<mj-page-layout>
+  <mj-page-header Title="Communications" Icon="fa-solid fa-envelopes-bulk">
+    <div actions>
+      <mj-refresh-button [Loading]="IsRefreshing" (Clicked)="OnRefresh()"></mj-refresh-button>
     </div>
-    <div class="toolbar-divider"></div>
-    <div class="toolbar-spacer"></div>
-    <button type="button" mjButton variant="secondary" size="sm" (click)="OnRefresh()" [disabled]="IsRefreshing">
-      <i class="fa-solid fa-rotate" [class.spinning]="IsRefreshing"></i> Refresh
-    </button>
-  </div>
+  </mj-page-header>
 
-  <!-- BODY -->
-  <div class="dashboard-body">
+  <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
     <mj-left-nav
       MobileTitle="Communications"
       [Sections]="NavSections"
@@ -31,21 +23,26 @@
           @case ('new-message') {
             <div class="tab-content">
               @if (HasVisited('new-message')) {
-                <mj-communications-new-message-resource [Provider]="ProviderToUse"></mj-communications-new-message-resource>
+                <mj-communications-new-message-resource [Provider]="ProviderToUse" [Embedded]="true" [InitialTemplateId]="PendingTemplateId"></mj-communications-new-message-resource>
               }
             </div>
           }
           @case ('monitor') {
             <div class="tab-content">
               @if (HasVisited('monitor')) {
-                <mj-communication-monitor-resource [Provider]="ProviderToUse"></mj-communication-monitor-resource>
+                <mj-communication-monitor-resource [Provider]="ProviderToUse" [Embedded]="true"></mj-communication-monitor-resource>
               }
             </div>
           }
           @case ('logs') {
             <div class="tab-content">
               @if (HasVisited('logs')) {
-                <mj-communication-logs-resource [Provider]="ProviderToUse"></mj-communication-logs-resource>
+                <mj-communication-logs-resource
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  [InitialRunId]="PendingLogsRunId"
+                  [InitialProviderFilter]="PendingLogsProviderFilter">
+                </mj-communication-logs-resource>
               }
             </div>
           }
@@ -54,6 +51,7 @@
               @if (HasVisited('providers')) {
                 <mj-communication-providers-resource
                   [Provider]="ProviderToUse"
+                  [Embedded]="true"
                   (ViewProviderLogsRequested)="OnViewProviderLogs($event)"
                   (NavigateToComplianceTab)="OnNavigateToComplianceTab($event)">
                 </mj-communication-providers-resource>
@@ -65,6 +63,7 @@
               @if (HasVisited('templates')) {
                 <mj-communication-templates-resource
                   [Provider]="ProviderToUse"
+                  [Embedded]="true"
                   (UseInNewMessageRequested)="OnUseTemplateInNewMessage($event)">
                 </mj-communication-templates-resource>
               }
@@ -75,6 +74,7 @@
               @if (HasVisited('runs')) {
                 <mj-communication-runs-resource
                   [Provider]="ProviderToUse"
+                  [Embedded]="true"
                   (ViewRunLogsRequested)="OnViewRunLogs($event)">
                 </mj-communication-runs-resource>
               }
@@ -105,5 +105,5 @@
         }
       </div>
     </mj-left-nav-content>
-  </div>
-</div>
+  </mj-page-body>
+</mj-page-layout>

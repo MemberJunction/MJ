@@ -1,20 +1,39 @@
-<mj-page-layout>
-  <mj-page-header
-    Title="Providers & Enterprise Mailbox Governance"
-    Icon="fa-solid fa-server"
-    Subtitle="Manage messaging & calendar providers, webhook ingress, enterprise mailbox scope boundaries, and dedicated Agent Utility Mailboxes">
-    <div actions>
-      <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
-      <button type="button" mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
-        <i class="fa-solid fa-robot"></i> <span class="action-btn-label">Add Utility Mailbox</span>
-      </button>
-      <button type="button" mjButton variant="primary" size="sm" (click)="AddNewProvider()">
-        <i class="fa-solid fa-plus"></i> <span class="action-btn-label">Add Provider</span>
-      </button>
-    </div>
-  </mj-page-header>
+@if (Embedded) {
+  <mj-page-header-interior
+    Title="Providers &amp; Ingress"
+    Subtitle="Manage messaging &amp; calendar providers, webhook ingress, enterprise mailbox scope boundaries, and dedicated Agent Utility Mailboxes"
+    Role="group"
+    AriaLabel="Provider actions">
+    <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+  </mj-page-header-interior>
+  <mj-page-body-interior>
+    <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+  </mj-page-body-interior>
+} @else {
+  <mj-page-layout>
+    <mj-page-header
+      Title="Providers & Enterprise Mailbox Governance"
+      Icon="fa-solid fa-server"
+      Subtitle="Manage messaging & calendar providers, webhook ingress, enterprise mailbox scope boundaries, and dedicated Agent Utility Mailboxes">
+      <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+    </mj-page-header>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
 
-  <mj-page-body>
+<ng-template #headerActions>
+  <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+  <button type="button" mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
+    <i class="fa-solid fa-robot"></i> <span class="action-btn-label">Add Utility Mailbox</span>
+  </button>
+  <button type="button" mjButton variant="primary" size="sm" (click)="AddNewProvider()">
+    <i class="fa-solid fa-plus"></i> <span class="action-btn-label">Add Provider</span>
+  </button>
+</ng-template>
+
+<ng-template #pageBody>
   @if (isLoading) {
     <div class="loading-state">
       <mj-loading text="Loading providers, credentials, and mailbox governance..."></mj-loading>
@@ -22,6 +41,20 @@
   }
 
   @if (!isLoading) {
+    @if (LoadError) {
+      <mj-alert Variant="error" Title="Couldn't load providers" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="loadData()">
+            <i class="fa-solid fa-rotate-right"></i> Try again
+          </button>
+        </div>
+      </mj-alert>
+    } @else if (StatsNotice) {
+      <mj-alert Variant="warning" Size="sm"
+        Title="Delivery statistics are unavailable"
+        [Message]="StatsNotice + ' Providers are listed without sent, success-rate and event counts.'">
+      </mj-alert>
+    }
     <!-- PROVIDERS GRID -->
     <div class="section-heading">
       <div class="section-heading-title">
@@ -165,16 +198,15 @@
     </div>
 
     @if (AgentUtilityMailboxes.length === 0) {
-      <div class="utility-empty-card">
-        <div class="utility-empty-icon"><i class="fa-solid fa-inbox"></i></div>
-        <div class="utility-empty-title">No Agent Utility Mailboxes Registered</div>
-        <div class="utility-empty-desc">
-          Register shared or per-user agent email addresses (e.g., <code>cos-exec&#64;company.com</code> or <code>sage&#64;company.com</code>) in <strong>MJ: AI Bridge Agent Identities</strong> so agents can send briefings and calendar invites safely when <code>EnterpriseScopeMode</code> is set to <code>UtilityMailboxesOnly</code>.
-        </div>
-        <button type="button" mjButton variant="secondary" size="sm" (click)="AddNewAgentIdentity()">
-          <i class="fa-solid fa-plus"></i> Register Utility Mailbox
-        </button>
-      </div>
+      <mj-empty-state
+        Icon="fa-solid fa-inbox"
+        Title="No Agent Utility Mailboxes Registered"
+        Message="Register shared or per-user agent email addresses (e.g., cos-exec@company.com or sage@company.com) in MJ: AI Bridge Agent Identities so agents can send briefings and calendar invites safely when EnterpriseScopeMode is set to UtilityMailboxesOnly."
+        ActionText="Register Utility Mailbox"
+        ActionIcon="fa-solid fa-plus"
+        ActionVariant="secondary"
+        (Action)="AddNewAgentIdentity()">
+      </mj-empty-state>
     } @else {
       <div class="utility-mailboxes-grid">
         @for (identity of AgentUtilityMailboxes; track identity.ID) {
@@ -367,7 +399,7 @@
               <label class="form-label">Allowed Email Domains (<code>AllowedEmailDomains</code>)</label>
               <input
                 type="text"
-                class="form-input"
+                class="mj-input"
                 placeholder="e.g. bluecypress.io, memberjunction.org (leave blank for any domain)"
                 [(ngModel)]="DraftAllowedEmailDomains" />
               <div class="form-hint">
@@ -390,14 +422,10 @@
             </div>
 
             @if (GovernanceSaveError) {
-              <div class="governance-alert error">
-                <i class="fa-solid fa-triangle-exclamation"></i> {{GovernanceSaveError}}
-              </div>
+              <mj-alert Variant="error" Size="sm" [Message]="GovernanceSaveError"></mj-alert>
             }
             @if (GovernanceSaveMessage) {
-              <div class="governance-alert success">
-                <i class="fa-solid fa-circle-check"></i> {{GovernanceSaveMessage}}
-              </div>
+              <mj-alert Variant="success" Size="sm" [Message]="GovernanceSaveMessage"></mj-alert>
             }
         </div>
       }
@@ -421,5 +449,4 @@
     [InitialCredentialId]="TestSendCredentialId"
     (Closed)="CloseTestSendModal()">
   </mj-comms-send-test-modal>
-  </mj-page-body>
-</mj-page-layout>
+</ng-template>

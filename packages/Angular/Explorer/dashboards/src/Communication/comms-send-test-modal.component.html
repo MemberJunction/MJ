@@ -15,23 +15,25 @@
 
   <div class="test-modal-body">
         @if (IsLoadingMetadata) {
-          <p class="test-muted-msg"><i class="fa-solid fa-spinner fa-spin"></i> Loading providers, senders, and templates…</p>
+          <div class="test-loading">
+            <mj-loading text="Loading providers, senders, and templates…" size="small"></mj-loading>
+          </div>
         } @else {
           <div class="test-grid-2">
             <label class="test-field">
               <span>To Address *</span>
-              <input class="test-input" type="email" [(ngModel)]="ToAddress" placeholder="you@example.com" />
+              <input class="mj-input" type="email" [(ngModel)]="ToAddress" placeholder="you@example.com" />
             </label>
             <label class="test-field">
               <span>From Address *</span>
-              <input class="test-input" type="email" [(ngModel)]="FromAddress" placeholder="noreply@yourdomain.com" />
+              <input class="mj-input" type="email" [(ngModel)]="FromAddress" placeholder="noreply@yourdomain.com" />
             </label>
           </div>
 
           <div class="test-grid-2">
             <label class="test-field">
               <span>Sender (optional)</span>
-              <select class="test-select" [(ngModel)]="SelectedSenderId" (ngModelChange)="OnSenderChange()">
+              <select class="mj-input mj-select" [(ngModel)]="SelectedSenderId" (ngModelChange)="OnSenderChange()">
                 <option value="">(None — Direct Provider)</option>
                 @for (s of Senders; track s.ID) {
                   <option [value]="s.ID">{{ s.Name }}{{ s.FromEmail ? ' (' + s.FromEmail + ')' : '' }}</option>
@@ -40,7 +42,7 @@
             </label>
             <label class="test-field">
               <span>Provider *</span>
-              <select class="test-select" [(ngModel)]="SelectedProviderId" (ngModelChange)="OnProviderChange()">
+              <select class="mj-input mj-select" [(ngModel)]="SelectedProviderId" (ngModelChange)="OnProviderChange()">
                 <option value="">Select a provider…</option>
                 @for (p of Providers; track p.ID) {
                   <option [value]="p.ID">{{ p.Name }}</option>
@@ -52,7 +54,7 @@
           <div class="test-grid-3">
             <label class="test-field">
               <span>Message Type</span>
-              <select class="test-select" [(ngModel)]="SelectedMessageTypeId">
+              <select class="mj-input mj-select" [(ngModel)]="SelectedMessageTypeId">
                 @for (mt of FilteredMessageTypes; track mt.ID) {
                   <option [value]="mt.ID">{{ mt.Name }}</option>
                 }
@@ -60,16 +62,19 @@
             </label>
             <label class="test-field">
               <span>Credential (optional)</span>
-              <select class="test-select" [(ngModel)]="SelectedCredentialId">
+              <select class="mj-input mj-select" [(ngModel)]="SelectedCredentialId" [disabled]="!CanChooseCredential">
                 <option value="">(Default / Environment)</option>
-                @for (c of Credentials; track c.ID) {
+                @for (c of RelevantCredentials; track c.ID) {
                   <option [value]="c.ID">{{ c.Name }}{{ c.IsActive ? '' : ' (Inactive)' }}</option>
                 }
               </select>
+              @if (!CanChooseCredential) {
+                <small class="test-field-hint">Give the provider a default credential to choose one here.</small>
+              }
             </label>
             <label class="test-field">
               <span>Message Class</span>
-              <select class="test-select" [(ngModel)]="MessageClass">
+              <select class="mj-input mj-select" [(ngModel)]="MessageClass">
                 @for (cls of MessageClassOptions; track cls) {
                   <option [value]="cls">{{ cls }}</option>
                 }
@@ -78,26 +83,14 @@
           </div>
 
           <div class="test-mode-row">
-            <div class="test-segmented" role="group" aria-label="Message content mode">
-              <button
-                type="button"
-                class="test-seg-btn"
-                [class.active]="ContentMode === 'custom'"
-                (click)="ContentMode = 'custom'"
-              >
-                <i class="fa-solid fa-pen"></i> Custom Message
-              </button>
-              <button
-                type="button"
-                class="test-seg-btn"
-                [class.active]="ContentMode === 'template'"
-                (click)="ContentMode = 'template'"
-              >
-                <i class="fa-solid fa-file-lines"></i> MJ Template
-              </button>
-            </div>
+            <mj-view-toggle
+              aria-label="Message content mode"
+              [Options]="ContentModeOptions"
+              [ActiveKey]="ContentMode"
+              (KeyChange)="OnContentModeChange($event)">
+            </mj-view-toggle>
             <label class="test-checkbox">
-              <input type="checkbox" [(ngModel)]="CheckComplianceGate" />
+              <input class="mj-checkbox" type="checkbox" [(ngModel)]="CheckComplianceGate" />
               <span>Enforce compliance gate</span>
             </label>
           </div>
@@ -106,7 +99,7 @@
             <div class="test-grid-2">
               <label class="test-field">
                 <span>Template *</span>
-                <select class="test-select" [(ngModel)]="SelectedTemplateId">
+                <select class="mj-input mj-select" [(ngModel)]="SelectedTemplateId">
                   <option value="">Select a template…</option>
                   @for (tpl of Templates; track tpl.ID) {
                     <option [value]="tpl.ID">{{ tpl.Name }}{{ tpl.Category ? ' · ' + tpl.Category : '' }}</option>
@@ -115,13 +108,13 @@
               </label>
               <label class="test-field">
                 <span>Subject Override (optional)</span>
-                <input class="test-input" type="text" [(ngModel)]="Subject" placeholder="Uses template name if blank" />
+                <input class="mj-input" type="text" [(ngModel)]="Subject" placeholder="Uses template name if blank" />
               </label>
             </div>
             <label class="test-field">
               <span>Sample Merge Data (JSON)</span>
               <textarea
-                class="test-textarea"
+                class="mj-input mj-textarea test-mono-area"
                 rows="3"
                 [(ngModel)]="TemplateDataJSON"
                 placeholder='{"FirstName": "Alex", "CompanyName": "Acme Corp"}'
@@ -130,13 +123,13 @@
           } @else {
             <label class="test-field">
               <span>Subject *</span>
-              <input class="test-input" type="text" [(ngModel)]="Subject" placeholder="Test Email from MemberJunction" />
+              <input class="mj-input" type="text" [(ngModel)]="Subject" placeholder="Test Email from MemberJunction" />
             </label>
             <div class="test-grid-2">
               <label class="test-field">
                 <span>Plain-Text Body</span>
                 <textarea
-                  class="test-textarea"
+                  class="mj-input mj-textarea"
                   rows="5"
                   [(ngModel)]="Body"
                   placeholder="Hello from MemberJunction Communications!"
@@ -145,7 +138,7 @@
               <label class="test-field">
                 <span>HTML Body (optional)</span>
                 <textarea
-                  class="test-textarea"
+                  class="mj-input mj-textarea"
                   rows="5"
                   [(ngModel)]="HTMLBody"
                   placeholder="<p>Hello from <strong>MemberJunction</strong>!</p>"
@@ -155,10 +148,7 @@
           }
 
           @if (ErrorMessage) {
-            <div class="test-alert test-alert--error">
-              <i class="fa-solid fa-triangle-exclamation"></i>
-              <span>{{ ErrorMessage }}</span>
-            </div>
+            <mj-alert Variant="error" Size="sm" [Message]="ErrorMessage" />
           }
 
           @if (LastResult) {

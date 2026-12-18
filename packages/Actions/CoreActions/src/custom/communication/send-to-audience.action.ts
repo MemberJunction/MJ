@@ -1,14 +1,18 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { LogError, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import {
+  ResolveAudienceChannelID,
+  SENDER_NOT_FOUND_ERROR,
   SendToAudience,
+  SendToAudienceInputError,
+  type SendAudienceParams,
   type SendToAudiencePreviewRecipient,
   type SendToAudienceResult,
 } from '@memberjunction/communication-engine';
 import type { AudienceSource } from '@memberjunction/lists-base';
 import type {
+  CommunicationSendResult,
   DeliveryGuarantee,
   Message,
   MessageClass,
@@ -21,19 +25,17 @@ const PREVIEW_RECIPIENTS_CAP = 50; // cap action output payload size for UI prev
 const VALID_MESSAGE_CLASSES: ReadonlySet<MessageClass> = new Set(['Marketing', 'Operational', 'Transactional']);
 const VALID_DELIVERY_GUARANTEES: ReadonlySet<DeliveryGuarantee> = new Set(['At Least Once', 'At Most Once']);
 
-interface ParsedSendInputs {
+/** Who the message goes to. */
+interface AudienceInputs {
   Source: AudienceSource;
   ExcludeSources?: AudienceSource[];
   RecipientField: string;
   FullNameField?: string;
   AdditionalFields?: string[];
-  ProviderName?: string;
-  ProviderMessageTypeName?: string;
-  ProviderID?: string;
-  From?: string;
-  Subject?: string;
-  Body?: string;
-  HTMLBody?: string;
+}
+
+/** Inputs that only the compliance pipeline understands. Any one of them selects that path. */
+interface PipelineInputs {
   SenderID?: string;
   PreferenceID?: string;
   MessageClass?: MessageClass;
@@ -44,16 +46,30 @@ interface ParsedSendInputs {
   DeliveryGuarantee?: DeliveryGuarantee;
   TrackOpens?: boolean;
   TrackClicks?: boolean;
-  PreviewOnly: boolean;
+}
+
+/** Provider selection and message content, shared by both paths. */
+interface ContentInputs {
+  ProviderName?: string;
+  ProviderMessageTypeName?: string;
+  ProviderID?: string;
+  From?: string;
+  Subject?: string;
+  Body?: string;
+  HTMLBody?: string;
   Credentials?: ProviderCredentialsBase;
+}
+
+interface ParsedSendInputs extends AudienceInputs, PipelineInputs, ContentInputs {
+  PreviewOnly: boolean;
   UseComplianceEnvelope: boolean;
 }
 
-interface TemplateContentRow {
-  ID: string;
-  TemplateText: string | null;
-  Type: string | null;
-  IsActive?: boolean | number | null;
+/** A rejected input. Thrown by the parsing helpers and returned as the action result. */
+class ActionInputError extends Error {
+  constructor(public readonly Result: ActionResultSimple) {
+    super(Result.Message ?? 'Invalid input');
+  }
 }
 
 /**
@@ -64,228 +80,304 @@ interface TemplateContentRow {
  * Supports both:
  *   - **Compliance Pipeline** (`SenderID`, `PreferenceID`, `MessageClass`,
  *     `ChannelID`, `TemplateID`, `ScheduledAt`, `IsDryRun`, `DeliveryGuarantee`),
- *     constructing `SendingEnvelope` + `MessagePayload`.
+ *     constructing `SendingEnvelope` + `MessagePayload`. Supplying any one of these
+ *     selects it. A `TemplateID` is rendered per recipient by the engine at dispatch.
  *   - **Direct Provider Path** (`ProviderName`, `ProviderMessageTypeName`, `From`,
- *     `Subject`, `Body`) for backward compatibility.
+ *     `Subject`, `Body`, `HTMLBody`) for backward compatibility. It applies no
+ *     suppression, consent or footer rules, so it is only reachable when no
+ *     `MessageClass` is given: a classified message always takes the pipeline.
+ *
+ * The action only parses inputs, delegates to `SendToAudience` in
+ * `@memberjunction/communication-engine`, and maps the result.
  */
 @RegisterClass(BaseAction, 'Send To Audience')
 export class SendToAudienceAction extends BaseAction {
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
-    const parsed = this.parseAndValidateInputs(params);
-    if ('Error' in parsed) {
-      return parsed.Error;
-    }
-
-    const inputs = parsed.Inputs;
     try {
+      const inputs = this.parseInputs(params);
       const result = inputs.UseComplianceEnvelope
         ? await this.executeEnvelopeSend(inputs, params)
         : await this.executeDirectProviderSend(inputs, params);
-
-      if ('Error' in result) {
-        return result.Error;
-      }
-
-      return this.formatResult(result.Data, params);
+      return this.formatResult(result, params);
     } catch (e) {
+      if (e instanceof ActionInputError) {
+        return e.Result;
+      }
+      if (e instanceof SendToAudienceInputError) {
+        return this.invalid(e.ParameterName, e.message);
+      }
       const message = e instanceof Error ? e.message : String(e);
       return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: message };
     }
   }
 
-  private parseAndValidateInputs(
-    params: RunActionParams,
-  ): { Inputs: ParsedSendInputs } | { Error: ActionResultSimple } {
+  // ---------------------------------------------------------------------------
+  // Input parsing
+  // ---------------------------------------------------------------------------
+
+  private parseInputs(params: RunActionParams): ParsedSendInputs {
+    const audience = this.parseAudienceInputs(params);
+    const pipeline = this.parsePipelineInputs(params);
+    const content = this.parseContentInputs(params);
+    const useComplianceEnvelope = this.requiresCompliancePipeline(pipeline);
+    if (!useComplianceEnvelope) {
+      this.requireDirectProviderInputs(content);
+    }
+    return {
+      ...audience,
+      ...pipeline,
+      ...content,
+      PreviewOnly: this.getBool(params, 'PreviewOnly', false),
+      UseComplianceEnvelope: useComplianceEnvelope,
+    };
+  }
+
+  /**
+   * Any pipeline input selects the compliance pipeline. `MessageClass` is one of them, so a
+   * message declared Marketing, Operational or Transactional can never take the direct provider
+   * path, which checks no suppressions, consent or footer obligations.
+   */
+  private requiresCompliancePipeline(pipeline: PipelineInputs): boolean {
+    return Boolean(
+      pipeline.SenderID ||
+        pipeline.PreferenceID ||
+        pipeline.MessageClass ||
+        pipeline.ChannelID ||
+        pipeline.TemplateID ||
+        pipeline.ScheduledAt ||
+        pipeline.IsDryRun ||
+        pipeline.DeliveryGuarantee,
+    );
+  }
+
+  private requireDirectProviderInputs(content: ContentInputs): void {
+    if (!content.ProviderName) throw new ActionInputError(this.missing('ProviderName'));
+    if (!content.ProviderMessageTypeName) throw new ActionInputError(this.missing('ProviderMessageTypeName'));
+    if (!content.From) throw new ActionInputError(this.missing('From'));
+  }
+
+  private parseAudienceInputs(params: RunActionParams): AudienceInputs {
     const sourceRaw = this.getStr(params, 'Source');
     if (!sourceRaw) {
-      return { Error: this.missing('Source') };
+      throw new ActionInputError(this.missing('Source'));
     }
     const source = this.parseJson<AudienceSource>(sourceRaw);
-    if (!source || typeof source !== 'object' || !('kind' in source)) {
-      return {
-        Error: this.invalid('Source', "'Source' must be JSON-stringified AudienceSource"),
-      };
+    if (!isAudienceSource(source)) {
+      throw new ActionInputError(this.invalid('Source', "'Source' must be JSON-stringified AudienceSource"));
     }
-
-    const excludeRaw = this.getStr(params, 'ExcludeSources');
-    let excludeSources: AudienceSource[] | undefined;
-    if (excludeRaw) {
-      const parsedExclude = this.parseJson<unknown[]>(excludeRaw);
-      if (
-        !Array.isArray(parsedExclude) ||
-        !parsedExclude.every((el) => el !== null && typeof el === 'object' && 'kind' in el)
-      ) {
-        return {
-          Error: this.invalid('ExcludeSources', "'ExcludeSources' must be a JSON array of AudienceSource objects"),
-        };
-      }
-      excludeSources = parsedExclude as AudienceSource[];
-    }
-
-    const additionalFieldsRaw = this.getStr(params, 'AdditionalFields');
-    let additionalFields: string[] | undefined;
-    if (additionalFieldsRaw) {
-      const parsedFields = this.parseJson<unknown[]>(additionalFieldsRaw);
-      if (
-        !Array.isArray(parsedFields) ||
-        !parsedFields.every((el) => typeof el === 'string' && el.trim().length > 0)
-      ) {
-        return {
-          Error: this.invalid('AdditionalFields', "'AdditionalFields' must be a JSON array of non-empty field names"),
-        };
-      }
-      additionalFields = parsedFields as string[];
-    }
-
+    const excludeSources = this.parseJsonArray(
+      params,
+      'ExcludeSources',
+      isAudienceSource,
+      "'ExcludeSources' must be a JSON array of AudienceSource objects",
+    );
+    const additionalFields = this.parseJsonArray(
+      params,
+      'AdditionalFields',
+      isNonEmptyString,
+      "'AdditionalFields' must be a JSON array of non-empty field names",
+    );
     const recipientField = this.getStr(params, 'RecipientField');
     if (!recipientField) {
-      return { Error: this.missing('RecipientField') };
+      throw new ActionInputError(this.missing('RecipientField'));
     }
-
-    const messageClassRaw = this.getStr(params, 'MessageClass');
-    let messageClass: MessageClass | undefined;
-    if (messageClassRaw) {
-      if (!VALID_MESSAGE_CLASSES.has(messageClassRaw as MessageClass)) {
-        return {
-          Error: this.invalid('MessageClass', "'MessageClass' must be 'Marketing', 'Operational', or 'Transactional'"),
-        };
-      }
-      messageClass = messageClassRaw as MessageClass;
-    }
-
-    const guaranteeRaw = this.getStr(params, 'DeliveryGuarantee');
-    let deliveryGuarantee: DeliveryGuarantee | undefined;
-    if (guaranteeRaw) {
-      if (!VALID_DELIVERY_GUARANTEES.has(guaranteeRaw as DeliveryGuarantee)) {
-        return {
-          Error: this.invalid('DeliveryGuarantee', "'DeliveryGuarantee' must be 'At Least Once' or 'At Most Once'"),
-        };
-      }
-      deliveryGuarantee = guaranteeRaw as DeliveryGuarantee;
-    }
-
-    const scheduledAtRaw = this.getStr(params, 'ScheduledAt');
-    let scheduledAt: Date | undefined;
-    if (scheduledAtRaw) {
-      const parsedDate = new Date(scheduledAtRaw);
-      if (Number.isNaN(parsedDate.getTime())) {
-        return {
-          Error: this.invalid('ScheduledAt', "'ScheduledAt' must be a valid ISO-8601 date string"),
-        };
-      }
-      scheduledAt = parsedDate;
-    }
-
-    const senderId = this.getStr(params, 'SenderID');
-    const preferenceId = this.getStr(params, 'PreferenceID');
-    const channelId = this.getStr(params, 'ChannelID');
-    const templateId = this.getStr(params, 'TemplateID');
-    const isDryRun = this.getBool(params, 'IsDryRun', false);
-    const useComplianceEnvelope = Boolean(
-      senderId || preferenceId || messageClass || channelId || templateId || scheduledAt || isDryRun || deliveryGuarantee,
-    );
-
-    const providerName = this.getStr(params, 'ProviderName');
-    const providerMessageTypeName = this.getStr(params, 'ProviderMessageTypeName');
-    const from = this.getStr(params, 'From');
-
-    if (!useComplianceEnvelope) {
-      if (!providerName) return { Error: this.missing('ProviderName') };
-      if (!providerMessageTypeName) return { Error: this.missing('ProviderMessageTypeName') };
-      if (!from) return { Error: this.missing('From') };
-    }
-
-    const credentialsRaw = this.getStr(params, 'Credentials');
-    let credentials: ProviderCredentialsBase | undefined;
-    if (credentialsRaw) {
-      const parsedCredentials = this.parseJson<unknown>(credentialsRaw);
-      if (!parsedCredentials || typeof parsedCredentials !== 'object' || Array.isArray(parsedCredentials)) {
-        return {
-          Error: this.invalid('Credentials', "'Credentials' must be a valid JSON object"),
-        };
-      }
-      credentials = parsedCredentials as ProviderCredentialsBase;
-    }
-
     return {
-      Inputs: {
-        Source: source,
-        ExcludeSources: excludeSources,
-        RecipientField: recipientField,
-        FullNameField: this.getStr(params, 'FullNameField'),
-        AdditionalFields: additionalFields,
-        ProviderName: providerName,
-        ProviderMessageTypeName: providerMessageTypeName,
-        ProviderID: this.getStr(params, 'ProviderID'),
-        From: from,
-        Subject: this.getStr(params, 'Subject'),
-        Body: this.getStr(params, 'Body'),
-        HTMLBody: this.getStr(params, 'HTMLBody'),
-        SenderID: senderId,
-        PreferenceID: preferenceId,
-        MessageClass: messageClass,
-        ChannelID: channelId,
-        TemplateID: templateId,
-        ScheduledAt: scheduledAt,
-        IsDryRun: isDryRun,
-        DeliveryGuarantee: deliveryGuarantee,
-        TrackOpens: this.getOptionalBool(params, 'TrackOpens'),
-        TrackClicks: this.getOptionalBool(params, 'TrackClicks'),
-        PreviewOnly: this.getBool(params, 'PreviewOnly', false),
-        Credentials: credentials,
-        UseComplianceEnvelope: useComplianceEnvelope,
-      },
+      Source: source,
+      ExcludeSources: excludeSources,
+      RecipientField: recipientField,
+      FullNameField: this.getStr(params, 'FullNameField'),
+      AdditionalFields: additionalFields,
+    };
+  }
+
+  private parsePipelineInputs(params: RunActionParams): PipelineInputs {
+    return {
+      SenderID: this.getStr(params, 'SenderID'),
+      PreferenceID: this.getStr(params, 'PreferenceID'),
+      MessageClass: this.parseOneOf(
+        params,
+        'MessageClass',
+        VALID_MESSAGE_CLASSES,
+        "'MessageClass' must be 'Marketing', 'Operational', or 'Transactional'",
+      ),
+      ChannelID: this.getStr(params, 'ChannelID'),
+      TemplateID: this.getStr(params, 'TemplateID'),
+      ScheduledAt: this.parseDate(params, 'ScheduledAt'),
+      IsDryRun: this.getBool(params, 'IsDryRun', false),
+      DeliveryGuarantee: this.parseOneOf(
+        params,
+        'DeliveryGuarantee',
+        VALID_DELIVERY_GUARANTEES,
+        "'DeliveryGuarantee' must be 'At Least Once' or 'At Most Once'",
+      ),
+      TrackOpens: this.getOptionalBool(params, 'TrackOpens'),
+      TrackClicks: this.getOptionalBool(params, 'TrackClicks'),
+    };
+  }
+
+  private parseContentInputs(params: RunActionParams): ContentInputs {
+    return {
+      ProviderName: this.getStr(params, 'ProviderName'),
+      ProviderMessageTypeName: this.getStr(params, 'ProviderMessageTypeName'),
+      ProviderID: this.getStr(params, 'ProviderID'),
+      From: this.getStr(params, 'From'),
+      Subject: this.getStr(params, 'Subject'),
+      Body: this.getStr(params, 'Body'),
+      HTMLBody: this.getStr(params, 'HTMLBody'),
+      Credentials: this.parseCredentials(params),
+    };
+  }
+
+  private parseCredentials(params: RunActionParams): ProviderCredentialsBase | undefined {
+    const raw = this.getStr(params, 'Credentials');
+    if (!raw) {
+      return undefined;
+    }
+    const parsed = this.parseJson<ProviderCredentialsBase>(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new ActionInputError(this.invalid('Credentials', "'Credentials' must be a valid JSON object"));
+    }
+    return parsed;
+  }
+
+  private parseJsonArray<T>(
+    params: RunActionParams,
+    name: string,
+    isElement: (value: unknown) => value is T,
+    message: string,
+  ): T[] | undefined {
+    const raw = this.getStr(params, name);
+    if (!raw) {
+      return undefined;
+    }
+    const parsed = this.parseJson<unknown>(raw);
+    if (!Array.isArray(parsed) || !parsed.every(isElement)) {
+      throw new ActionInputError(this.invalid(name, message));
+    }
+    return parsed;
+  }
+
+  private parseOneOf<T extends string>(
+    params: RunActionParams,
+    name: string,
+    allowed: ReadonlySet<T>,
+    message: string,
+  ): T | undefined {
+    const raw = this.getStr(params, name);
+    if (!raw) {
+      return undefined;
+    }
+    const match = Array.from(allowed).find((value) => value === raw);
+    if (!match) {
+      throw new ActionInputError(this.invalid(name, message));
+    }
+    return match;
+  }
+
+  private parseDate(params: RunActionParams, name: string): Date | undefined {
+    const raw = this.getStr(params, name);
+    if (!raw) {
+      return undefined;
+    }
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new ActionInputError(this.invalid(name, `'${name}' must be a valid ISO-8601 date string`));
+    }
+    return parsed;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Delegation
+  // ---------------------------------------------------------------------------
+
+  private audienceArgs(
+    inputs: ParsedSendInputs,
+    params: RunActionParams,
+  ): Pick<
+    SendAudienceParams,
+    | 'Source'
+    | 'ExcludeSources'
+    | 'RecipientField'
+    | 'FullNameField'
+    | 'AdditionalFields'
+    | 'Credentials'
+    | 'PreviewOnly'
+    | 'ContextUser'
+    | 'Provider'
+  > {
+    return {
+      Source: inputs.Source,
+      ExcludeSources: inputs.ExcludeSources,
+      RecipientField: inputs.RecipientField,
+      FullNameField: inputs.FullNameField,
+      AdditionalFields: inputs.AdditionalFields,
+      Credentials: inputs.Credentials,
+      PreviewOnly: inputs.PreviewOnly,
+      ContextUser: params.ContextUser,
+      Provider: params.Provider,
     };
   }
 
   private async executeDirectProviderSend(
     inputs: ParsedSendInputs,
     params: RunActionParams,
-  ): Promise<{ Data: SendToAudienceResult }> {
+  ): Promise<SendToAudienceResult> {
+    // Defense in depth behind requiresCompliancePipeline(): the direct path runs no compliance
+    // gate, so a classified message must never reach it, however the routing above changes.
+    if (inputs.MessageClass) {
+      throw new ActionInputError(
+        this.invalid(
+          'SenderID',
+          `A Sender is required: a '${inputs.MessageClass}' message must be sent through the compliance pipeline`,
+        ),
+      );
+    }
     // Partial<Message> stub completed by the engine per recipient.
     const messageStub: Partial<Message> = {
       From: inputs.From,
       To: '',
       Subject: inputs.Subject,
       Body: inputs.Body,
+      HTMLBody: inputs.HTMLBody,
     };
-
-    const data = await SendToAudience({
-      Source: inputs.Source,
-      ExcludeSources: inputs.ExcludeSources,
-      RecipientField: inputs.RecipientField,
-      FullNameField: inputs.FullNameField,
-      AdditionalFields: inputs.AdditionalFields,
+    return SendToAudience({
+      ...this.audienceArgs(inputs, params),
       ProviderName: inputs.ProviderName,
       ProviderMessageTypeName: inputs.ProviderMessageTypeName,
       Message: messageStub as Message,
-      Credentials: inputs.Credentials,
-      PreviewOnly: inputs.PreviewOnly,
-      ContextUser: params.ContextUser,
-      Provider: params.Provider,
     });
-    return { Data: data };
   }
 
   private async executeEnvelopeSend(
     inputs: ParsedSendInputs,
     params: RunActionParams,
-  ): Promise<{ Data: SendToAudienceResult } | { Error: ActionResultSimple }> {
-    const channelId = await this.resolveChannelId(inputs, params.Provider, params.ContextUser);
+  ): Promise<SendToAudienceResult> {
+    const channelId = await ResolveAudienceChannelID({
+      ChannelID: inputs.ChannelID,
+      ProviderMessageTypeName: inputs.ProviderMessageTypeName,
+      ProviderID: inputs.ProviderID,
+      ContextUser: params.ContextUser,
+      Provider: params.Provider,
+    });
     if (!channelId && !inputs.PreviewOnly) {
-      return { Error: this.missing('ChannelID') };
+      throw new ActionInputError(this.missing('ChannelID'));
     }
+    return SendToAudience({
+      ...this.audienceArgs(inputs, params),
+      Envelope: this.buildEnvelope(inputs, channelId ?? ''),
+      Payload: this.buildPayload(inputs),
+      // The engine validates the template and renders it for each recipient at dispatch.
+      TemplateID: inputs.TemplateID,
+    });
+  }
 
-    const payloadRes = await this.buildEnvelopePayload(inputs, params.Provider, params.ContextUser);
-    if ('Error' in payloadRes) {
-      return payloadRes;
-    }
-    const payload = payloadRes.Payload;
-    const envelope: SendingEnvelope = {
+  private buildEnvelope(inputs: ParsedSendInputs, channelId: string): SendingEnvelope {
+    return {
       ...(inputs.SenderID ? { SenderID: inputs.SenderID } : {}),
       ...(inputs.PreferenceID ? { PreferenceID: inputs.PreferenceID } : {}),
+      // An unclassified pipeline send is treated as the most restricted class.
       MessageClass: inputs.MessageClass ?? 'Marketing',
-      ChannelID: channelId ?? '',
+      ChannelID: channelId,
       ...(inputs.ProviderID ? { ProviderID: inputs.ProviderID } : {}),
       ...(inputs.DeliveryGuarantee ? { DeliveryGuarantee: inputs.DeliveryGuarantee } : {}),
       ...(inputs.ScheduledAt ? { ScheduledAt: inputs.ScheduledAt } : {}),
@@ -293,139 +385,40 @@ export class SendToAudienceAction extends BaseAction {
       ...(inputs.TrackClicks !== undefined ? { TrackClicks: inputs.TrackClicks } : {}),
       ...(inputs.IsDryRun ? { DryRun: true } : {}),
     };
-
-    const data = await SendToAudience({
-      Source: inputs.Source,
-      ExcludeSources: inputs.ExcludeSources,
-      RecipientField: inputs.RecipientField,
-      FullNameField: inputs.FullNameField,
-      AdditionalFields: inputs.AdditionalFields,
-      Envelope: envelope,
-      Payload: payload,
-      Credentials: inputs.Credentials,
-      PreviewOnly: inputs.PreviewOnly,
-      ContextUser: params.ContextUser,
-      Provider: params.Provider,
-    });
-    return { Data: data };
   }
 
-  private async resolveChannelId(
-    inputs: ParsedSendInputs,
-    provider: IMetadataProvider | undefined,
-    contextUser: UserInfo,
-  ): Promise<string | undefined> {
-    if (inputs.ChannelID) {
-      return inputs.ChannelID;
-    }
-    const mdProvider = provider ?? Metadata.Provider;
-    if (!mdProvider) {
-      return undefined;
-    }
-    const rv = RunView.FromMetadataProvider(mdProvider);
-    if (inputs.ProviderMessageTypeName) {
-      const pmtRes = await rv.RunView<{ CommunicationBaseMessageTypeID: string }>(
-        {
-          EntityName: 'MJ: Communication Provider Message Types',
-          ExtraFilter: `Name='${EscapeSQLString(inputs.ProviderMessageTypeName)}'`,
-          Fields: ['CommunicationBaseMessageTypeID'],
-          MaxRows: 1,
-          ResultType: 'simple',
-        },
-        contextUser,
-      );
-      if (!pmtRes.Success) {
-        LogError(`[SendToAudienceAction] Failed resolving ProviderMessageType '${inputs.ProviderMessageTypeName}': ${pmtRes.ErrorMessage ?? 'unknown error'}`);
-      } else if (pmtRes.Results.length > 0 && pmtRes.Results[0].CommunicationBaseMessageTypeID) {
-        return pmtRes.Results[0].CommunicationBaseMessageTypeID;
-      }
-    }
-    const baseRes = await rv.RunView<{ ID: string }>(
-      {
-        EntityName: 'MJ: Communication Base Message Types',
-        ExtraFilter: `Type='Email'`,
-        Fields: ['ID'],
-        MaxRows: 1,
-        ResultType: 'simple',
-      },
-      contextUser,
-    );
-    if (!baseRes.Success) {
-      LogError(`[SendToAudienceAction] Failed resolving default Email channel: ${baseRes.ErrorMessage ?? 'unknown error'}`);
-      return undefined;
-    }
-    return baseRes.Results.length > 0 ? baseRes.Results[0].ID : undefined;
-  }
-
-  private async buildEnvelopePayload(
-    inputs: ParsedSendInputs,
-    provider: IMetadataProvider | undefined,
-    contextUser: UserInfo,
-  ): Promise<{ Payload: MessagePayload } | { Error: ActionResultSimple }> {
-    let body = inputs.Body;
-    let htmlBody = inputs.HTMLBody;
-
-    if (inputs.TemplateID && body === undefined && htmlBody === undefined) {
-      const mdProvider = provider ?? Metadata.Provider;
-      if (!mdProvider) {
-        return { Error: this.invalid('TemplateID', 'Cannot load template content: no metadata provider available') };
-      }
-      const rv = RunView.FromMetadataProvider(mdProvider);
-      const contentRes = await rv.RunView<TemplateContentRow>(
-        {
-          EntityName: 'MJ: Template Contents',
-          ExtraFilter: `TemplateID='${EscapeSQLString(inputs.TemplateID)}'`,
-          OrderBy: 'Priority ASC',
-          Fields: ['ID', 'TemplateText', 'Type', 'IsActive'],
-          ResultType: 'simple',
-        },
-        contextUser,
-      );
-      if (!contentRes.Success) {
-        return {
-          Error: {
-            Success: false,
-            ResultCode: 'UNEXPECTED_ERROR',
-            Message: `Failed loading template '${inputs.TemplateID}': ${contentRes.ErrorMessage ?? 'unknown error'}`,
-          },
-        };
-      }
-      const activeRows = (contentRes.Results ?? []).filter(
-        (row) => row.IsActive !== false && row.IsActive !== 0 && Boolean(row.TemplateText),
-      );
-      if (activeRows.length === 0) {
-        return {
-          Error: this.invalid('TemplateID', `Template '${inputs.TemplateID}' has no active content`),
-        };
-      }
-      for (const row of activeRows) {
-        const typeName = (row.Type ?? '').toLowerCase();
-        if (typeName.includes('html') && htmlBody === undefined) {
-          htmlBody = row.TemplateText ?? undefined;
-        } else if (body === undefined) {
-          body = row.TemplateText ?? undefined;
-        }
-      }
-      if (body === undefined && htmlBody === undefined) {
-        body = activeRows[0].TemplateText ?? undefined;
-      }
-    }
-
+  private buildPayload(inputs: ParsedSendInputs): MessagePayload {
     return {
-      Payload: {
-        ...(inputs.Subject !== undefined ? { Subject: inputs.Subject } : {}),
-        ...(body !== undefined ? { Body: body } : {}),
-        ...(htmlBody !== undefined ? { HTMLBody: htmlBody } : {}),
-      },
+      ...(inputs.Subject !== undefined ? { Subject: inputs.Subject } : {}),
+      ...(inputs.Body !== undefined ? { Body: inputs.Body } : {}),
+      ...(inputs.HTMLBody !== undefined ? { HTMLBody: inputs.HTMLBody } : {}),
     };
   }
 
-  private formatResult(result: SendToAudienceResult, params: RunActionParams): ActionResultSimple {
-    const pipelineSend = result.SendResult;
-    const failed = pipelineSend
-      ? (pipelineSend.Outcomes?.filter((o) => o.Status === 'Failed').length ?? (pipelineSend.Success ? 0 : result.WillReceiveCount))
-      : result.Results.filter((r) => !r.Success).length;
+  // ---------------------------------------------------------------------------
+  // Result mapping
+  // ---------------------------------------------------------------------------
 
+  private formatResult(result: SendToAudienceResult, params: RunActionParams): ActionResultSimple {
+    const failed = this.countFailed(result);
+    this.pushAudienceOutputs(result, failed, params);
+    return result.SendResult
+      ? this.formatPipelineResult(result, result.SendResult, failed, params)
+      : this.formatDirectResult(result, failed);
+  }
+
+  private countFailed(result: SendToAudienceResult): number {
+    const pipelineSend = result.SendResult;
+    if (!pipelineSend) {
+      return result.Results.filter((r) => !r.Success).length;
+    }
+    return (
+      pipelineSend.Outcomes?.filter((o) => o.Status === 'Failed').length ??
+      (pipelineSend.Success ? 0 : result.WillReceiveCount)
+    );
+  }
+
+  private pushAudienceOutputs(result: SendToAudienceResult, failed: number, params: RunActionParams): void {
     params.Params.push({ Name: 'TotalAudienceSize', Type: 'Output', Value: result.TotalAudienceSize });
     params.Params.push({ Name: 'WillReceiveCount', Type: 'Output', Value: result.WillReceiveCount });
     params.Params.push({ Name: 'SkippedCount', Type: 'Output', Value: result.SkippedCount });
@@ -440,33 +433,50 @@ export class SendToAudienceAction extends BaseAction {
         .map((r) => this.redactPreviewRecipient(r));
       params.Params.push({ Name: 'PreviewRecipients', Type: 'Output', Value: JSON.stringify(redacted) });
     }
+  }
 
-    if (pipelineSend) {
-      params.Params.push({ Name: 'BlockedCount', Type: 'Output', Value: pipelineSend.BlockedCount });
-      params.Params.push({ Name: 'DeferredCount', Type: 'Output', Value: pipelineSend.DeferredCount });
-      params.Params.push({ Name: 'DryRunCount', Type: 'Output', Value: pipelineSend.DryRunCount ?? 0 });
-      params.Params.push({ Name: 'QueuedCount', Type: 'Output', Value: pipelineSend.QueuedCount });
-      if (pipelineSend.CommunicationRunID) {
-        params.Params.push({ Name: 'CommunicationRunID', Type: 'Output', Value: pipelineSend.CommunicationRunID });
-      }
-      if (!pipelineSend.Success) {
-        return {
-          Success: false,
-          ResultCode: 'UNEXPECTED_ERROR',
-          Message: pipelineSend.ErrorMessage ?? 'Compliance pipeline dispatch failed',
-        };
-      }
-      const isDryRun = (pipelineSend.DryRunCount ?? 0) > 0 && pipelineSend.QueuedCount === 0;
-      const summary = isDryRun
-        ? `Dry-run simulated ${pipelineSend.DryRunCount} recipient(s), ${pipelineSend.BlockedCount} blocked, ${result.SkippedCount} skipped`
-        : `Dispatched ${pipelineSend.QueuedCount} recipient(s), ${pipelineSend.BlockedCount} blocked, ${pipelineSend.DeferredCount} deferred, ${failed} failed, ${result.SkippedCount} skipped`;
-      return {
-        Success: failed === 0,
-        ResultCode: failed === 0 ? 'SUCCESS' : 'PARTIAL_SUCCESS',
-        Message: summary,
-      };
+  private formatPipelineResult(
+    result: SendToAudienceResult,
+    pipelineSend: CommunicationSendResult,
+    failed: number,
+    params: RunActionParams,
+  ): ActionResultSimple {
+    params.Params.push({ Name: 'BlockedCount', Type: 'Output', Value: pipelineSend.BlockedCount });
+    params.Params.push({ Name: 'DeferredCount', Type: 'Output', Value: pipelineSend.DeferredCount });
+    params.Params.push({ Name: 'DryRunCount', Type: 'Output', Value: pipelineSend.DryRunCount ?? 0 });
+    params.Params.push({ Name: 'QueuedCount', Type: 'Output', Value: pipelineSend.QueuedCount });
+    if (pipelineSend.CommunicationRunID) {
+      params.Params.push({ Name: 'CommunicationRunID', Type: 'Output', Value: pipelineSend.CommunicationRunID });
     }
+    if (!pipelineSend.Success) {
+      return this.pipelineFailure(pipelineSend);
+    }
+    const isDryRun = (pipelineSend.DryRunCount ?? 0) > 0 && pipelineSend.QueuedCount === 0;
+    const summary = isDryRun
+      ? `Dry-run simulated ${pipelineSend.DryRunCount} recipient(s), ${pipelineSend.BlockedCount} blocked, ${result.SkippedCount} skipped`
+      : `Dispatched ${pipelineSend.QueuedCount} recipient(s), ${pipelineSend.BlockedCount} blocked, ${pipelineSend.DeferredCount} deferred, ${failed} failed, ${result.SkippedCount} skipped`;
+    return {
+      Success: failed === 0,
+      ResultCode: failed === 0 ? 'SUCCESS' : 'PARTIAL_SUCCESS',
+      Message: summary,
+    };
+  }
 
+  private pipelineFailure(pipelineSend: CommunicationSendResult): ActionResultSimple {
+    if (pipelineSend.ErrorMessage === SENDER_NOT_FOUND_ERROR) {
+      return this.invalid(
+        'SenderID',
+        'A Sender is required: pass the SenderID of an active Communication Sender, or mark one as the default',
+      );
+    }
+    return {
+      Success: false,
+      ResultCode: 'UNEXPECTED_ERROR',
+      Message: pipelineSend.ErrorMessage ?? 'Compliance pipeline dispatch failed',
+    };
+  }
+
+  private formatDirectResult(result: SendToAudienceResult, failed: number): ActionResultSimple {
     const sent = result.Results.length - failed;
     return {
       Success: failed === 0,
@@ -484,6 +494,10 @@ export class SendToAudienceAction extends BaseAction {
       ...(recipient.FullName ? { FullName: recipient.FullName } : {}),
     };
   }
+
+  // ---------------------------------------------------------------------------
+  // Parameter helpers
+  // ---------------------------------------------------------------------------
 
   private getStr(params: RunActionParams, name: string): string | undefined {
     const p = params.Params.find((x) => x.Name.toLowerCase() === name.toLowerCase() && x.Type === 'Input');
@@ -521,6 +535,14 @@ export class SendToAudienceAction extends BaseAction {
   private invalid(name: string, message: string): ActionResultSimple {
     return { Success: false, ResultCode: 'INVALID_PARAMETER', Message: message || `'${name}' is invalid` };
   }
+}
+
+function isAudienceSource(value: unknown): value is AudienceSource {
+  return value !== null && typeof value === 'object' && 'kind' in value;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 /** Masks the local part of an email address or leading digits of a phone number for safe action logs. */

@@ -1,3 +1,10 @@
+:host(.comms-embedded) {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
 .loading-state {
     display: flex;
     align-items: center;
@@ -241,32 +248,6 @@
 }
 
 /* UTILITY MAILBOXES */
-.utility-empty-card {
-    background: var(--mj-bg-surface-card);
-    border: 1px dashed var(--mj-border-default);
-    border-radius: 12px;
-    padding: 28px 24px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-}
-.utility-empty-icon {
-    font-size: 26px;
-    color: var(--mj-text-muted);
-}
-.utility-empty-title {
-    font-size: 14px;
-    font-weight: 700;
-    color: var(--mj-text-primary);
-}
-.utility-empty-desc {
-    font-size: 12px;
-    color: var(--mj-text-muted);
-    max-width: 620px;
-    line-height: 1.5;
-}
 .utility-mailboxes-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
@@ -392,15 +373,6 @@
     margin-top: 2px;
     line-height: 1.4;
 }
-.form-input {
-    padding: 9px 12px;
-    border-radius: 8px;
-    border: 1px solid var(--mj-border-default);
-    background: var(--mj-bg-surface);
-    color: var(--mj-text-primary);
-    font-size: 13px;
-    font-family: inherit;
-}
 .form-hint {
     font-size: 11px;
     color: var(--mj-text-muted);
@@ -419,23 +391,6 @@
     color: var(--mj-text-primary);
     cursor: pointer;
 }
-.governance-alert {
-    padding: 10px 12px;
-    border-radius: 8px;
-    font-size: 12px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.governance-alert.error {
-    background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
-    color: var(--mj-status-error);
-}
-.governance-alert.success {
-    background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
-    color: var(--mj-status-success);
-}
-
 /* WEBHOOK & INGRESS MODAL DETAILS */
 .ingress-status-grid {
     display: grid;

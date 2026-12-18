@@ -17,6 +17,7 @@
  */
 import { promises as dns } from 'node:dns';
 import {
+  type AggregateExpression,
   AuthorizationEvaluator,
   BaseRemotableOperation,
   type IEntityDataProvider,
@@ -27,6 +28,7 @@ import {
   RunInEntityTransaction,
   RunView,
   type RunViewParams,
+  type RunViewResult,
   type UserInfo,
 } from '@memberjunction/core';
 import {
@@ -40,7 +42,6 @@ import {
   type CommsInspectJurisdictionInput,
   type CommsInspectJurisdictionOutput,
   type CommsJurisdictionEffectiveRegime,
-  type CommsLogTrendBucket,
   type CommsProviderLogAggregate,
   type CommsRevokeSuppressionInput,
   type CommsRunLogAggregate,
@@ -80,16 +81,25 @@ import {
   MJJurisdictionEntity,
   MJJurisdictionMemberEntity,
 } from '@memberjunction/core-entities';
-import { CommsActivityWorker, CommunicationEngine, ComplianceGate, JurisdictionResolver } from '@memberjunction/communication-engine';
 import {
+  BuildErasurePreviewLogFilter,
+  CommsActivityWorker,
+  CommunicationEngine,
+  ComplianceGate,
+  JurisdictionResolver,
+  type ComplianceMetadataSource,
+} from '@memberjunction/communication-engine';
+import {
+  CommunicationEngineBase,
   Message,
   type BaseMessageResult,
+  type MJCommunicationProviderEntityExtended,
   type DomainDNSRecord,
   type MessageClass,
   type ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { EscapeSQLString, GroupByUUID, IndexByUUID, IsValidUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IsOwner } from '@memberjunction/actions-base';
 import { TemplateEngineServer } from '@memberjunction/templates';
 
@@ -221,12 +231,8 @@ export function MergeDnsValidationRecords(
 
 function parseStoredDnsRecords(existingJson: string | null | undefined): DomainDNSRecord[] {
   if (!existingJson) return [];
-  try {
-    const parsed = JSON.parse(existingJson) as DomainDNSRecord[] | object;
-    return Array.isArray(parsed) ? parsed.filter((r) => typeof r?.Host === 'string') : [];
-  } catch {
-    return [];
-  }
+  const parsed = SafeJSONParse<DomainDNSRecord[] | object>(existingJson);
+  return Array.isArray(parsed) ? parsed.filter((r) => typeof r?.Host === 'string') : [];
 }
 
 /** Injectable DNS lookup primitives used by {@link VerifyDnsRecordsLive}. */
@@ -289,6 +295,105 @@ function normalizeMxExpectedExchange(value: string): string {
   return normalizeDnsName(host);
 }
 
+/** What one live DNS lookup found: the value to store when it matched, or why it did not. */
+type LiveDnsOutcome = { MatchedValue: string } | { LastError: string };
+
+/** The stored record with its host and value trimmed and the outcome of its live lookup applied. */
+function applyLiveDnsOutcome(rec: DomainDNSRecord, host: string, expected: string, outcome: LiveDnsOutcome): DomainDNSRecord {
+  const base = { Type: rec.Type, Purpose: rec.Purpose, Host: host };
+  return 'MatchedValue' in outcome
+    ? { ...base, Value: outcome.MatchedValue, Validated: true }
+    : { ...base, Value: expected, Validated: false, LastError: outcome.LastError };
+}
+
+/** Why a host must not be looked up (bad syntax, or outside the sending domain), if it must not. */
+function liveDnsHostRefusal(host: string, allowedDomain: string | undefined): string | undefined {
+  if (!isValidDnsHostname(host)) {
+    return `Invalid DNS host name '${host}'`;
+  }
+  if (allowedDomain && !isHostWithinDomain(host, allowedDomain)) {
+    return `DNS host '${host}' is outside sending domain '${allowedDomain}'`;
+  }
+  return undefined;
+}
+
+async function checkLiveCname(adapter: DnsLookupAdapter, host: string, expected: string): Promise<LiveDnsOutcome> {
+  const cnames = await withDnsTimeout(adapter.resolveCname(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
+  const expectedNorm = normalizeDnsName(expected);
+  if (expectedNorm.length > 0 && cnames.some((c) => normalizeDnsName(c) === expectedNorm)) {
+    return { MatchedValue: expected };
+  }
+  return {
+    LastError: cnames.length > 0
+      ? `CNAME resolves to '${cnames.join(', ')}' instead of '${expected}'`
+      : `No CNAME record found for '${host}'`,
+  };
+}
+
+async function checkLiveMx(adapter: DnsLookupAdapter, host: string, expected: string): Promise<LiveDnsOutcome> {
+  const mxRecords = await withDnsTimeout(adapter.resolveMx(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
+  const expectedExchange = normalizeMxExpectedExchange(expected);
+  if (expectedExchange.length > 0 && mxRecords.some((m) => normalizeDnsName(m.exchange) === expectedExchange)) {
+    return { MatchedValue: expected };
+  }
+  return {
+    LastError: mxRecords.length > 0
+      ? `MX resolves to '${mxRecords.map((m) => m.exchange).join(', ')}' instead of '${expected}'`
+      : `No MX record found for '${host}'`,
+  };
+}
+
+/** Whether one published TXT value satisfies the expected one. Any DMARC policy satisfies a DMARC record. */
+function txtValueMatches(published: string, expectedLower: string, isDmarc: boolean): boolean {
+  const lower = published.toLowerCase();
+  if (isDmarc && !expectedLower) return lower.startsWith('v=dmarc1');
+  if (lower === expectedLower) return true;
+  return isDmarc && lower.startsWith('v=dmarc1') && expectedLower.startsWith('v=dmarc1');
+}
+
+async function checkLiveTxt(adapter: DnsLookupAdapter, rec: DomainDNSRecord, host: string, expected: string): Promise<LiveDnsOutcome> {
+  const txtChunks = await withDnsTimeout(adapter.resolveTxt(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
+  const flattened = txtChunks.map((chunks) => chunks.join('').trim());
+  const expectedLower = expected.toLowerCase();
+  const matchedValue = flattened.find((val) => txtValueMatches(val, expectedLower, rec.Purpose === 'DMARC'));
+  if (matchedValue) {
+    return { MatchedValue: expected || matchedValue };
+  }
+  return {
+    LastError: flattened.length > 0
+      ? `TXT record(s) found on '${host}' do not match expected value`
+      : `No TXT record found for '${host}'`,
+  };
+}
+
+/** Looks one stored record up in live DNS and returns it with the result applied. Never throws. */
+async function verifyDnsRecordLive(
+  rec: DomainDNSRecord,
+  adapter: DnsLookupAdapter,
+  allowedDomain: string | undefined,
+): Promise<DomainDNSRecord> {
+  const host = rec.Host?.trim();
+  const expected = rec.Value?.trim() ?? '';
+  if (!host) {
+    return { ...rec, Validated: false, LastError: 'Missing DNS host name' };
+  }
+  const refusal = liveDnsHostRefusal(host, allowedDomain);
+  if (refusal) {
+    return applyLiveDnsOutcome(rec, host, expected, { LastError: refusal });
+  }
+  try {
+    const outcome =
+      rec.Type === 'CNAME'
+        ? await checkLiveCname(adapter, host, expected)
+        : rec.Type === 'MX'
+          ? await checkLiveMx(adapter, host, expected)
+          : await checkLiveTxt(adapter, rec, host, expected);
+    return applyLiveDnsOutcome(rec, host, expected, outcome);
+  } catch (ex) {
+    return applyLiveDnsOutcome(rec, host, expected, { LastError: ex instanceof Error ? ex.message : String(ex) });
+  }
+}
+
 /**
  * Verifies a list of `DomainDNSRecord` entries directly against live DNS (TXT, CNAME, MX).
  * Used when verifying manual/custom DNS records or providers without a native domain-auth API.
@@ -299,121 +404,12 @@ export async function VerifyDnsRecordsLive(
   adapter: DnsLookupAdapter = dns,
   allowedDomain?: string,
 ): Promise<DomainDNSRecord[]> {
-  const boundedRecords = records.slice(0, MAX_LIVE_DNS_RECORDS);
-  const overflowRecords = records.slice(MAX_LIVE_DNS_RECORDS);
   const results: DomainDNSRecord[] = [];
-  for (const rec of boundedRecords) {
-    const host = rec.Host?.trim();
-    const expected = rec.Value?.trim() ?? '';
-    if (!host) {
-      results.push({ ...rec, Validated: false, LastError: 'Missing DNS host name' });
-      continue;
-    }
-    if (!isValidDnsHostname(host)) {
-      results.push({
-        Type: rec.Type,
-        Purpose: rec.Purpose,
-        Host: host,
-        Value: expected,
-        Validated: false,
-        LastError: `Invalid DNS host name '${host}'`,
-      });
-      continue;
-    }
-    if (allowedDomain && !isHostWithinDomain(host, allowedDomain)) {
-      results.push({
-        Type: rec.Type,
-        Purpose: rec.Purpose,
-        Host: host,
-        Value: expected,
-        Validated: false,
-        LastError: `DNS host '${host}' is outside sending domain '${allowedDomain}'`,
-      });
-      continue;
-    }
-
-    try {
-      if (rec.Type === 'CNAME') {
-        const cnames = await withDnsTimeout(adapter.resolveCname(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
-        const expectedNorm = normalizeDnsName(expected);
-        const matched = expectedNorm.length > 0 && cnames.some((c) => normalizeDnsName(c) === expectedNorm);
-        results.push(
-          matched
-            ? { Type: rec.Type, Purpose: rec.Purpose, Host: host, Value: expected, Validated: true }
-            : {
-                Type: rec.Type,
-                Purpose: rec.Purpose,
-                Host: host,
-                Value: expected,
-                Validated: false,
-                LastError: cnames.length > 0
-                  ? `CNAME resolves to '${cnames.join(', ')}' instead of '${expected}'`
-                  : `No CNAME record found for '${host}'`,
-              },
-        );
-      } else if (rec.Type === 'MX') {
-        const mxRecords = await withDnsTimeout(adapter.resolveMx(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
-        const expectedExchange = normalizeMxExpectedExchange(expected);
-        const matched =
-          expectedExchange.length > 0 &&
-          mxRecords.some((m) => normalizeDnsName(m.exchange) === expectedExchange);
-        results.push(
-          matched
-            ? { Type: rec.Type, Purpose: rec.Purpose, Host: host, Value: expected, Validated: true }
-            : {
-                Type: rec.Type,
-                Purpose: rec.Purpose,
-                Host: host,
-                Value: expected,
-                Validated: false,
-                LastError: mxRecords.length > 0
-                  ? `MX resolves to '${mxRecords.map((m) => m.exchange).join(', ')}' instead of '${expected}'`
-                  : `No MX record found for '${host}'`,
-              },
-        );
-      } else {
-        const txtChunks = await withDnsTimeout(adapter.resolveTxt(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
-        const flattened = txtChunks.map((chunks) => chunks.join('').trim());
-        const expectedLower = expected.toLowerCase();
-        const matchedValue =
-          rec.Purpose === 'DMARC' && !expectedLower
-            ? flattened.find((val) => val.toLowerCase().startsWith('v=dmarc1'))
-            : flattened.find((val) => {
-                const lower = val.toLowerCase();
-                if (lower === expectedLower) return true;
-                if (rec.Purpose === 'DMARC' && lower.startsWith('v=dmarc1') && expectedLower.startsWith('v=dmarc1')) {
-                  return true;
-                }
-                return false;
-              });
-        results.push(
-          matchedValue
-            ? { Type: rec.Type, Purpose: rec.Purpose, Host: host, Value: expected || matchedValue, Validated: true }
-            : {
-                Type: rec.Type,
-                Purpose: rec.Purpose,
-                Host: host,
-                Value: expected,
-                Validated: false,
-                LastError: flattened.length > 0
-                  ? `TXT record(s) found on '${host}' do not match expected value`
-                  : `No TXT record found for '${host}'`,
-              },
-        );
-      }
-    } catch (ex) {
-      const msg = ex instanceof Error ? ex.message : String(ex);
-      results.push({
-        Type: rec.Type,
-        Purpose: rec.Purpose,
-        Host: host,
-        Value: expected,
-        Validated: false,
-        LastError: msg,
-      });
-    }
+  // Sequential on purpose: one verification never fans out more than one lookup at a time.
+  for (const rec of records.slice(0, MAX_LIVE_DNS_RECORDS)) {
+    results.push(await verifyDnsRecordLive(rec, adapter, allowedDomain));
   }
-  for (const overflow of overflowRecords) {
+  for (const overflow of records.slice(MAX_LIVE_DNS_RECORDS)) {
     results.push({
       ...overflow,
       Validated: false,
@@ -421,6 +417,23 @@ export async function VerifyDnsRecordsLive(
     });
   }
   return results;
+}
+
+/** The record purposes a sending domain must have validated before live DNS alone can verify it. */
+const REQUIRED_LIVE_DNS_PURPOSES: ReadonlyArray<DomainDNSRecord['Purpose']> = ['SPF', 'DKIM'];
+
+/**
+ * Why live-DNS results do not prove a sending domain, or `undefined` when they do. A domain is
+ * verified only when every record validates AND at least one SPF and one DKIM record are among
+ * them: a list holding only a DMARC or return-path record authenticates nothing.
+ */
+export function DescribeLiveDnsVerificationGap(checked: DomainDNSRecord[]): string | undefined {
+  const missing = REQUIRED_LIVE_DNS_PURPOSES.filter((purpose) => !checked.some((r) => r.Purpose === purpose && r.Validated));
+  if (missing.length > 0) {
+    return `Domain cannot be verified without a validated ${missing.join(' and ')} record. Add the missing record(s) and publish them in DNS.`;
+  }
+  const failing = checked.filter((r) => !r.Validated).length;
+  return failing > 0 ? `${failing} DNS record(s) did not validate against live DNS.` : undefined;
 }
 
 function mapReasonToSuppressionType(reason: MJCommunicationSuppressionEntity['Reason']): string | undefined {
@@ -448,7 +461,7 @@ async function resolveCredentialById(
     return undefined;
   }
   await CredentialEngine.Instance.Config(false, user, provider);
-  const cred = CredentialEngine.Instance.getCredentialById(credentialId);
+  const cred = CredentialEngine.Instance.GetCredentialById(credentialId);
   if (!cred) {
     throw new Error(`Credential '${credentialId}' was not found`);
   }
@@ -903,39 +916,54 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
     }
 
     if (!domain.ProviderDomainID) {
-      const storedRecords = parseStoredDnsRecords(domain.DNSRecords);
-      if (storedRecords.length === 0) {
-        return {
-          Success: false,
-          Status: domain.Status,
-          ErrorMessage: 'Domain authentication has not been created with the provider yet. Run Generate SPF/DKIM or add DNS records first.',
-        };
-      }
+      return this.verifyAgainstLiveDns(domain);
+    }
+    return this.verifyWithProvider(domain, provider, user);
+  }
 
-      const checked = await VerifyDnsRecordsLive(storedRecords, dns, domain.Domain);
-      const allValid = checked.length > 0 && checked.every((r) => r.Validated);
-      const now = new Date();
-      domain.LastVerifiedAt = now;
-      domain.DNSRecords = JSON.stringify(checked);
-      domain.Status = allValid ? 'Verified' : 'Pending';
-      if (allValid) {
-        domain.VerifiedAt = domain.VerifiedAt ?? now;
-      }
-      if (!(await domain.Save())) {
-        return {
-          Success: false,
-          ErrorMessage: domain.LatestResult?.CompleteMessage || 'Failed to save verification result',
-        };
-      }
+  /** Verifies a domain the provider does not manage by looking its stored records up in live DNS. */
+  private async verifyAgainstLiveDns(domain: MJCommunicationSendingDomainEntity): Promise<CommsSendingDomainAuthOutput> {
+    const storedRecords = parseStoredDnsRecords(domain.DNSRecords);
+    if (storedRecords.length === 0) {
       return {
-        Success: true,
-        Verified: allValid,
+        Success: false,
         Status: domain.Status,
-        ProviderDomainID: domain.ProviderDomainID ?? undefined,
-        DNSRecordsJSON: domain.DNSRecords ?? '[]',
+        ErrorMessage: 'Domain authentication has not been created with the provider yet. Run Generate SPF/DKIM or add DNS records first.',
       };
     }
 
+    const checked = await VerifyDnsRecordsLive(storedRecords, dns, domain.Domain);
+    const gap = DescribeLiveDnsVerificationGap(checked);
+    const allValid = gap === undefined;
+    const now = new Date();
+    domain.LastVerifiedAt = now;
+    domain.DNSRecords = JSON.stringify(checked);
+    domain.Status = allValid ? 'Verified' : 'Pending';
+    if (allValid) {
+      domain.VerifiedAt = domain.VerifiedAt ?? now;
+    }
+    if (!(await domain.Save())) {
+      return {
+        Success: false,
+        ErrorMessage: domain.LatestResult?.CompleteMessage || 'Failed to save verification result',
+      };
+    }
+    return {
+      Success: true,
+      Verified: allValid,
+      Status: domain.Status,
+      ProviderDomainID: domain.ProviderDomainID ?? undefined,
+      DNSRecordsJSON: domain.DNSRecords ?? '[]',
+      ErrorMessage: gap,
+    };
+  }
+
+  /** Verifies a provider-managed domain through the provider's domain-authentication API. */
+  private async verifyWithProvider(
+    domain: MJCommunicationSendingDomainEntity,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<CommsSendingDomainAuthOutput> {
     const providerEntity = CommunicationEngine.Instance.Providers.find((p) =>
       UUIDsEqual(p.ID, domain.CommunicationProviderID),
     );
@@ -952,6 +980,7 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
       },
       credentials,
     );
+
 
     const now = new Date();
     domain.LastVerifiedAt = now;
@@ -1268,7 +1297,9 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
     }
 
     if (input.DryRun) {
-      return this.previewErasureImpact(endpoint.ID, provider, user);
+      // Same address the worker matches on: the endpoint's normalized value, lower-cased.
+      const address = endpoint.NormalizedValue?.trim().toLowerCase() || undefined;
+      return this.previewErasureImpact(endpoint.ID, address, provider, user);
     }
 
     try {
@@ -1292,6 +1323,7 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
 
   private async previewErasureImpact(
     endpointId: string,
+    address: string | undefined,
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<CommsEraseEndpointPIIOutput> {
@@ -1301,7 +1333,7 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
       [
         {
           EntityName: 'MJ: Communication Logs',
-          ExtraFilter: `CommunicationEndpointID='${safeId}' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL)`,
+          ExtraFilter: BuildErasurePreviewLogFilter(endpointId, address),
           ResultType: 'count_only',
           BypassCache: true,
         },
@@ -1334,6 +1366,140 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
   }
 }
 
+type SendTestMode = CommsSendTestMessageInput['Mode'];
+type CommsMessageTypeLike = Pick<MJCommunicationProviderMessageTypeEntity, 'Name' | 'Status'>;
+/** The already-resolved parts of a test send that a failure echoes back to the caller. */
+type SendTestEcho = Pick<CommsSendTestMessageOutput, 'DryRun' | 'ProviderName' | 'MessageTypeName' | 'FromAddress' | 'ToAddress'>;
+
+/** A test send refused before reaching the provider; becomes a `Success: false` output. */
+class SendTestRefusedError extends Error {
+  constructor(message: string, public readonly Echo: SendTestEcho = {}) {
+    super(message);
+  }
+}
+
+/** The one shape every failed test send returns. */
+function failSendTest(mode: SendTestMode, errorMessage: string, echo: SendTestEcho = {}): CommsSendTestMessageOutput {
+  return { Success: false, Mode: mode, ...echo, ErrorMessage: errorMessage };
+}
+
+function isActiveMessageType(messageType: CommsMessageTypeLike): boolean {
+  return !messageType.Status || messageType.Status === 'Active';
+}
+
+/** The "default to Email" rule: when nothing names a message type, an Email one is preferred. */
+function isEmailMessageType(messageType: CommsMessageTypeLike): boolean {
+  return messageType.Name.trim().toLowerCase() === 'email';
+}
+
+/** The provider a test send uses when none is named: active, sending-capable, Email preferred. */
+function findDefaultSendingProvider(
+  providers: MJCommunicationProviderEntityExtended[],
+): MJCommunicationProviderEntityExtended | undefined {
+  const sendable = providers.filter((p) => p.Status === 'Active' && p.SupportsSending);
+  return (
+    sendable.find((p) => p.MessageTypes.some((mt) => isActiveMessageType(mt) && isEmailMessageType(mt))) ??
+    sendable.find((p) => p.MessageTypes.some(isActiveMessageType)) ??
+    sendable[0]
+  );
+}
+
+/** The message type a test send uses: the requested one, else an active Email one, else the first. */
+function resolveProviderMessageType(
+  messageTypes: MJCommunicationProviderMessageTypeEntity[],
+  requestedId: string | undefined,
+): MJCommunicationProviderMessageTypeEntity | undefined {
+  if (requestedId?.trim()) {
+    return messageTypes.find((mt) => UUIDsEqual(mt.ID, requestedId));
+  }
+  const active = messageTypes.filter(isActiveMessageType);
+  const pool = active.length > 0 ? active : messageTypes;
+  return pool.find(isEmailMessageType) ?? pool[0];
+}
+
+function parseSendTestTemplateData(raw: string | undefined): Record<string, unknown> {
+  if (!raw?.trim()) {
+    return {};
+  }
+  // SafeJSONParse returns null both for unparseable text and for a literal JSON `null`; neither is
+  // a usable template-data object, so both are refused with the same message.
+  const parsed = SafeJSONParse<Record<string, unknown> | unknown[] | string | number | boolean>(raw);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SendTestRefusedError('Invalid TemplateDataJSON: must be a valid JSON object (e.g. {"FirstName":"Ada"})');
+  }
+  return parsed;
+}
+
+/** Returns the trimmed recipient, refusing a missing one or any header field carrying a newline. */
+function validateSendTestHeaders(input: CommsSendTestMessageInput): string {
+  const toAddress = input.ToAddress?.trim() ?? '';
+  if (!toAddress) {
+    throw new SendTestRefusedError('ToAddress is required');
+  }
+  const headers = [toAddress, input.FromAddress, input.FromName, input.Subject];
+  if (headers.some(containsHeaderNewline)) {
+    throw new SendTestRefusedError('Header fields (ToAddress, FromAddress, FromName, Subject) must not contain newline characters');
+  }
+  return toAddress;
+}
+
+/**
+ * Why a caller-named credential may not be used for this provider/sender, or `undefined` when it
+ * may. A credential is accepted when it is the one bound to the sender (`CredentialID`) or to the
+ * provider (`DefaultCredentialID`), or when it has the same credential type as one of those.
+ * Communication providers declare no credential type of their own, so the bound credentials are
+ * the only reference: with none bound, a caller-named credential is refused rather than letting an
+ * unrelated secret (say, another vendor's API key) be handed to this provider's API.
+ * Expects `CredentialEngine` to be configured.
+ */
+function describeCredentialMismatch(
+  requestedId: string,
+  sender: MJCommunicationSenderEntity | undefined,
+  providerEntity: MJCommunicationProviderEntityExtended,
+): string | undefined {
+  const boundIds = [sender?.CredentialID, providerEntity.DefaultCredentialID].filter((id): id is string => Boolean(id));
+  if (boundIds.some((id) => UUIDsEqual(id, requestedId))) {
+    return undefined;
+  }
+  const requested = CredentialEngine.Instance.GetCredentialById(requestedId);
+  if (!requested) {
+    return `Credential '${requestedId}' was not found`;
+  }
+  const boundTypeIds = new UUIDSet();
+  for (const id of boundIds) {
+    const bound = CredentialEngine.Instance.GetCredentialById(id);
+    if (bound) boundTypeIds.Add(bound.CredentialTypeID);
+  }
+  if (boundTypeIds.Has(requested.CredentialTypeID)) {
+    return undefined;
+  }
+  return boundTypeIds.Size === 0
+    ? `Credential '${requested.Name}' cannot be used: provider '${providerEntity.Name}' and the selected sender have no bound credential to check it against. Set the provider's DefaultCredentialID first.`
+    : `Credential '${requested.Name}' is not bound to provider '${providerEntity.Name}' or the selected sender and is not of their credential type.`;
+}
+
+/** Everything a test send needs once its input has been validated and resolved. */
+interface SendTestPlan {
+  Mode: SendTestMode;
+  ToAddress: string;
+  FromAddress: string;
+  FromName: string | undefined;
+  Sender: MJCommunicationSenderEntity | undefined;
+  Provider: MJCommunicationProviderEntityExtended;
+  MessageType: MJCommunicationProviderMessageTypeEntity;
+  TemplateData: Record<string, unknown>;
+  Credentials: ProviderCredentialsBase | undefined;
+}
+
+function sendTestEcho(plan: SendTestPlan): SendTestEcho {
+  return {
+    ProviderName: plan.Provider.Name,
+    MessageTypeName: plan.MessageType.Name,
+    FromAddress: plan.FromAddress,
+    ToAddress: plan.ToAddress,
+  };
+}
+
 /** Server implementation of `Communications.SendTestMessage`. */
 @RegisterClass(BaseRemotableOperation, COMMS_SEND_TEST_MESSAGE_KEY)
 export class CommsSendTestMessageServerOperation extends CommunicationsSendTestMessageOperation {
@@ -1351,209 +1517,210 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<CommsSendTestMessageOutput> {
-    const mode: CommsSendTestMessageInput['Mode'] =
-      input.Mode === 'Preview' || input.Mode === 'DryRun' || input.Mode === 'Send'
-        ? input.Mode
-        : 'Preview';
-    const toAddress = input.ToAddress?.trim() ?? '';
-    if (!toAddress) {
-      return { Success: false, Mode: mode, ErrorMessage: 'ToAddress is required' };
+    const mode: SendTestMode =
+      input.Mode === 'Preview' || input.Mode === 'DryRun' || input.Mode === 'Send' ? input.Mode : 'Preview';
+    let plan: SendTestPlan;
+    let msg: Message;
+    try {
+      plan = await this.buildPlan(mode, input, provider, user);
+      msg = this.buildMessage(plan, input, user);
+      await this.applyContent(msg, plan, input, provider, user);
+    } catch (ex) {
+      if (ex instanceof SendTestRefusedError) {
+        return failSendTest(mode, ex.message, ex.Echo);
+      }
+      throw ex;
     }
-    if (
-      containsHeaderNewline(toAddress) ||
-      containsHeaderNewline(input.FromAddress) ||
-      containsHeaderNewline(input.FromName) ||
-      containsHeaderNewline(input.Subject)
-    ) {
-      return {
-        Success: false,
-        Mode: mode,
-        ErrorMessage: 'Header fields (ToAddress, FromAddress, FromName, Subject) must not contain newline characters',
-      };
-    }
+    return this.send(plan, msg, user);
+  }
 
-    const parsedTemplateData = this.parseTemplateData(input.TemplateDataJSON);
-    if (parsedTemplateData.Success === false) {
-      return { Success: false, Mode: mode, ErrorMessage: parsedTemplateData.ErrorMessage };
-    }
-
+  private async buildPlan(
+    mode: SendTestMode,
+    input: CommsSendTestMessageInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<SendTestPlan> {
+    const toAddress = validateSendTestHeaders(input);
+    const templateData = parseSendTestTemplateData(input.TemplateDataJSON);
     await CommunicationEngine.Instance.Config(false, user, provider);
 
-    let sender: MJCommunicationSenderEntity | undefined;
-    if (input.SenderID?.trim()) {
-      const senderEntity = await provider.GetEntityObject<MJCommunicationSenderEntity>(
-        'MJ: Communication Senders',
-        user,
-      );
-      if (!(await senderEntity.Load(input.SenderID.trim()))) {
-        return { Success: false, Mode: mode, ErrorMessage: `Sender '${input.SenderID}' not found` };
-      }
-      sender = senderEntity;
+    const sender = await this.loadSender(input.SenderID, provider, user);
+    const providerEntity = this.resolveProvider(input.ProviderID?.trim() || sender?.CommunicationProviderID || '');
+    const messageType = resolveProviderMessageType(providerEntity.MessageTypes, input.ProviderMessageTypeID);
+    if (!messageType) {
+      throw new SendTestRefusedError(`No active message type found for provider '${providerEntity.Name}'`, {
+        ProviderName: providerEntity.Name,
+      });
     }
 
-    const providerId = input.ProviderID?.trim() || sender?.CommunicationProviderID || '';
+    const route: SendTestEcho = { ProviderName: providerEntity.Name, MessageTypeName: messageType.Name };
+    const fromAddress = input.FromAddress?.trim() || sender?.FromEmail?.trim() || user.Email?.trim() || '';
+    if (!fromAddress) {
+      throw new SendTestRefusedError('FromAddress is required (or select a Sender with a configured FromEmail)', route);
+    }
+    const echo: SendTestEcho = { ...route, FromAddress: fromAddress, ToAddress: toAddress };
+    return {
+      Mode: mode,
+      ToAddress: toAddress,
+      FromAddress: fromAddress,
+      FromName: input.FromName?.trim() || sender?.FromName?.trim() || user.Name?.trim() || undefined,
+      Sender: sender,
+      Provider: providerEntity,
+      MessageType: messageType,
+      TemplateData: templateData,
+      Credentials: await this.resolveCredentials(input.CredentialID, sender, providerEntity, echo, provider, user),
+    };
+  }
+
+  private async loadSender(
+    senderId: string | undefined,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<MJCommunicationSenderEntity | undefined> {
+    if (!senderId?.trim()) {
+      return undefined;
+    }
+    const sender = await provider.GetEntityObject<MJCommunicationSenderEntity>('MJ: Communication Senders', user);
+    if (!(await sender.Load(senderId.trim()))) {
+      throw new SendTestRefusedError(`Sender '${senderId}' not found`);
+    }
+    return sender;
+  }
+
+  private resolveProvider(providerId: string): MJCommunicationProviderEntityExtended {
+    const providers = CommunicationEngine.Instance.Providers;
     const providerEntity = providerId
-      ? CommunicationEngine.Instance.Providers.find((p) => UUIDsEqual(p.ID, providerId))
-      : CommunicationEngine.Instance.Providers.find(
-          (p) =>
-            p.Status === 'Active' &&
-            p.SupportsSending &&
-            p.MessageTypes.some((mt) => (!mt.Status || mt.Status === 'Active') && mt.Name.trim().toLowerCase() === 'email'),
-        ) ??
-        CommunicationEngine.Instance.Providers.find(
-          (p) =>
-            p.Status === 'Active' &&
-            p.SupportsSending &&
-            p.MessageTypes.some((mt) => !mt.Status || mt.Status === 'Active'),
-        ) ??
-        CommunicationEngine.Instance.Providers.find((p) => p.Status === 'Active' && p.SupportsSending);
+      ? providers.find((p) => UUIDsEqual(p.ID, providerId))
+      : findDefaultSendingProvider(providers);
     if (!providerEntity) {
-      return {
-        Success: false,
-        Mode: mode,
-        ErrorMessage: providerId
+      throw new SendTestRefusedError(
+        providerId
           ? `Communication provider '${providerId}' not found`
           : 'No active sending-capable communication provider found',
-      };
+      );
     }
+    return providerEntity;
+  }
 
-    const providerMessageType = this.resolveProviderMessageType(
-      providerEntity.MessageTypes,
-      input.ProviderMessageTypeID,
-    );
-    if (!providerMessageType) {
-      return {
-        Success: false,
-        Mode: mode,
-        ProviderName: providerEntity.Name,
-        ErrorMessage: `No active message type found for provider '${providerEntity.Name}'`,
-      };
+  /**
+   * Resolves the credential for the send: the caller's when named (and allowed for this
+   * provider/sender), else the sender's, else the provider's default.
+   */
+  private async resolveCredentials(
+    requestedCredentialId: string | undefined,
+    sender: MJCommunicationSenderEntity | undefined,
+    providerEntity: MJCommunicationProviderEntityExtended,
+    echo: SendTestEcho,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<ProviderCredentialsBase | undefined> {
+    const requestedId = requestedCredentialId?.trim();
+    const credentialId = requestedId || sender?.CredentialID || providerEntity.DefaultCredentialID || null;
+    if (!credentialId) {
+      return undefined;
     }
-
-    const fromAddress = input.FromAddress?.trim() || sender?.FromEmail?.trim() || user.Email?.trim() || '';
-    const fromName = input.FromName?.trim() || sender?.FromName?.trim() || user.Name?.trim() || undefined;
-    if (!fromAddress) {
-      return {
-        Success: false,
-        Mode: mode,
-        ProviderName: providerEntity.Name,
-        MessageTypeName: providerMessageType.Name,
-        ErrorMessage: 'FromAddress is required (or select a Sender with a configured FromEmail)',
-      };
-    }
-
-    const credentialId = input.CredentialID?.trim() || sender?.CredentialID || providerEntity.DefaultCredentialID || null;
-    let credentials: ProviderCredentialsBase | undefined;
-    if (credentialId) {
-      try {
-        credentials = await resolveCredentialById(credentialId, user, 'CommsAdmin', provider);
-      } catch (err) {
-        return {
-          Success: false,
-          Mode: mode,
-          ProviderName: providerEntity.Name,
-          MessageTypeName: providerMessageType.Name,
-          FromAddress: fromAddress,
-          ToAddress: toAddress,
-          ErrorMessage: err instanceof Error ? err.message : String(err),
-        };
+    try {
+      if (requestedId) {
+        await CredentialEngine.Instance.Config(false, user, provider);
+        const mismatch = describeCredentialMismatch(requestedId, sender, providerEntity);
+        if (mismatch) {
+          throw new Error(mismatch);
+        }
       }
+      return await resolveCredentialById(credentialId, user, 'CommsAdmin', provider);
+    } catch (err) {
+      throw new SendTestRefusedError(err instanceof Error ? err.message : String(err), echo);
     }
+  }
 
+  private buildMessage(plan: SendTestPlan, input: CommsSendTestMessageInput, user: UserInfo): Message {
     const msg = new Message();
-    msg.To = toAddress;
-    msg.From = fromAddress;
-    msg.FromName = fromName;
-    msg.MessageType = providerMessageType;
+    msg.To = plan.ToAddress;
+    msg.From = plan.FromAddress;
+    msg.FromName = plan.FromName;
+    msg.MessageType = plan.MessageType;
     msg.MessageClass =
       input.MessageClass === 'Marketing' || input.MessageClass === 'Operational' || input.MessageClass === 'Transactional'
         ? input.MessageClass
         : 'Transactional';
     msg.CheckComplianceGate = Boolean(input.CheckComplianceGate);
-    msg.DryRun = mode === 'DryRun';
+    msg.DryRun = plan.Mode === 'DryRun';
     msg.ContextData = {
-      ...parsedTemplateData.Data,
-      ...(sender ? { SenderID: sender.ID, CommunicationSenderID: sender.ID } : {}),
+      ...plan.TemplateData,
+      ...(plan.Sender ? { SenderID: plan.Sender.ID, CommunicationSenderID: plan.Sender.ID } : {}),
     };
     msg.CorrelationData = {
       TestSend: true,
-      Mode: mode,
+      Mode: plan.Mode,
       RequestedByUserID: user.ID,
     };
+    return msg;
+  }
 
+  /** Sets the subject and body from the named template, or from the literal input when none is named. */
+  private async applyContent(
+    msg: Message,
+    plan: SendTestPlan,
+    input: CommsSendTestMessageInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<void> {
     if (input.TemplateID?.trim()) {
-      await TemplateEngineServer.Instance.Config(false, user, provider);
-      const tpl = TemplateEngineServer.Instance.Templates.find((t) => UUIDsEqual(t.ID, input.TemplateID));
-      if (!tpl) {
-        return {
-          Success: false,
-          Mode: mode,
-          ProviderName: providerEntity.Name,
-          MessageTypeName: providerMessageType.Name,
-          FromAddress: fromAddress,
-          ToAddress: toAddress,
-          ErrorMessage: `Template '${input.TemplateID}' not found`,
-        };
-      }
-      const hasText = Boolean(tpl.GetHighestPriorityContent('Text'));
-      const hasHtml = Boolean(tpl.GetHighestPriorityContent('HTML'));
-      if (hasText) {
-        msg.BodyTemplate = tpl;
-      } else if (hasHtml) {
-        msg.HTMLBodyTemplate = tpl;
-        msg.Body = input.Body ?? '';
-      } else {
-        return {
-          Success: false,
-          Mode: mode,
-          ProviderName: providerEntity.Name,
-          MessageTypeName: providerMessageType.Name,
-          FromAddress: fromAddress,
-          ToAddress: toAddress,
-          ErrorMessage: `Template '${tpl.Name}' has no Text or HTML content`,
-        };
-      }
-      msg.Subject = input.Subject?.trim() || tpl.Name;
-    } else {
-      const subject = input.Subject?.trim() ?? '';
-      const body = input.Body ?? '';
-      const htmlBody = input.HTMLBody ?? '';
-      if (!subject && !body.trim() && !htmlBody.trim()) {
-        return {
-          Success: false,
-          Mode: mode,
-          ProviderName: providerEntity.Name,
-          MessageTypeName: providerMessageType.Name,
-          FromAddress: fromAddress,
-          ToAddress: toAddress,
-          ErrorMessage: 'Provide a TemplateID or at least a Subject, Body, or HTMLBody',
-        };
-      }
-      msg.Subject = subject;
-      msg.Body = body;
-      msg.HTMLBody = htmlBody;
+      await this.applyTemplate(msg, plan, input, provider, user);
+      return;
     }
+    const subject = input.Subject?.trim() ?? '';
+    const body = input.Body ?? '';
+    const htmlBody = input.HTMLBody ?? '';
+    if (!subject && !body.trim() && !htmlBody.trim()) {
+      throw new SendTestRefusedError('Provide a TemplateID or at least a Subject, Body, or HTMLBody', sendTestEcho(plan));
+    }
+    msg.Subject = subject;
+    msg.Body = body;
+    msg.HTMLBody = htmlBody;
+  }
 
+  private async applyTemplate(
+    msg: Message,
+    plan: SendTestPlan,
+    input: CommsSendTestMessageInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<void> {
+    await TemplateEngineServer.Instance.Config(false, user, provider);
+    const tpl = TemplateEngineServer.Instance.Templates.find((t) => UUIDsEqual(t.ID, input.TemplateID));
+    if (!tpl) {
+      throw new SendTestRefusedError(`Template '${input.TemplateID}' not found`, sendTestEcho(plan));
+    }
+    if (tpl.GetHighestPriorityContent('Text')) {
+      msg.BodyTemplate = tpl;
+    } else if (tpl.GetHighestPriorityContent('HTML')) {
+      msg.HTMLBodyTemplate = tpl;
+      msg.Body = input.Body ?? '';
+    } else {
+      throw new SendTestRefusedError(`Template '${tpl.Name}' has no Text or HTML content`, sendTestEcho(plan));
+    }
+    msg.Subject = input.Subject?.trim() || tpl.Name;
+  }
+
+  private async send(plan: SendTestPlan, msg: Message, user: UserInfo): Promise<CommsSendTestMessageOutput> {
+    const isDryRun = plan.Mode === 'DryRun';
     try {
       const sendResult = await CommunicationEngine.Instance.SendSingleMessage(
-        providerEntity.Name,
-        providerMessageType.Name,
+        plan.Provider.Name,
+        plan.MessageType.Name,
         msg,
         undefined,
-        mode === 'Preview',
-        credentials,
+        plan.Mode === 'Preview',
+        plan.Credentials,
         user,
       );
       const complianceBlocked = sendResult.ComplianceBlocked === true;
-
       return {
         Success: sendResult.Success,
-        Mode: mode,
-        DryRun: mode === 'DryRun' ? true : sendResult.DryRun,
-        ProviderName: providerEntity.Name,
-        MessageTypeName: providerMessageType.Name,
-        FromAddress: fromAddress,
-        ToAddress: toAddress,
+        Mode: plan.Mode,
+        DryRun: isDryRun ? true : sendResult.DryRun,
+        ...sendTestEcho(plan),
         RenderedSubject: sendResult.Message?.ProcessedSubject ?? msg.Subject,
         RenderedBody: sendResult.Message?.ProcessedBody ?? msg.Body,
         RenderedHTMLBody: sendResult.Message?.ProcessedHTMLBody ?? msg.HTMLBody,
@@ -1566,50 +1733,69 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
     } catch (ex) {
       const errorMessage = ex instanceof Error ? ex.message : String(ex);
       LogError(`[CommsAdminOperations] SendTestMessage failed: ${errorMessage}`);
-      return {
-        Success: false,
-        Mode: mode,
-        DryRun: mode === 'DryRun' ? true : undefined,
-        ProviderName: providerEntity.Name,
-        MessageTypeName: providerMessageType.Name,
-        FromAddress: fromAddress,
-        ToAddress: toAddress,
-        ErrorMessage: errorMessage,
-      };
+      return failSendTest(plan.Mode, errorMessage, { DryRun: isDryRun ? true : undefined, ...sendTestEcho(plan) });
     }
   }
+}
 
-  private parseTemplateData(
-    raw: string | undefined,
-  ): { Success: true; Data: Record<string, unknown> } | { Success: false; ErrorMessage: string } {
-    if (!raw?.trim()) {
-      return { Success: true, Data: {} };
-    }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { Success: false, ErrorMessage: 'TemplateDataJSON must be a JSON object (e.g. {"FirstName":"Ada"})' };
-      }
-      return { Success: true, Data: parsed as Record<string, unknown> };
-    } catch (ex) {
-      return {
-        Success: false,
-        ErrorMessage: `Invalid TemplateDataJSON: ${ex instanceof Error ? ex.message : String(ex)}`,
-      };
+/**
+ * The one mapped jurisdiction through which a regime reaches the inspected jurisdiction: the mapping
+ * nearest to it in its expansion (itself first, then each containing group).
+ */
+function findNearestRegimeJurisdiction(
+  mappings: MJCommunicationComplianceRegimeJurisdictionEntity[],
+  expandedRank: UUIDMap<number>,
+): string | null {
+  let bestMatchId: string | null = null;
+  let bestRank = Number.POSITIVE_INFINITY;
+  for (const mapping of mappings) {
+    const rank = expandedRank.Get(mapping.JurisdictionID);
+    if (rank !== undefined && rank < bestRank) {
+      bestRank = rank;
+      bestMatchId = mapping.JurisdictionID;
     }
   }
+  return bestMatchId;
+}
 
-  private resolveProviderMessageType(
-    messageTypes: MJCommunicationProviderMessageTypeEntity[],
-    requestedId: string | undefined,
-  ): MJCommunicationProviderMessageTypeEntity | undefined {
-    if (requestedId?.trim()) {
-      return messageTypes.find((mt) => UUIDsEqual(mt.ID, requestedId));
-    }
-    const active = messageTypes.filter((mt) => !mt.Status || mt.Status === 'Active');
-    const pool = active.length > 0 ? active : messageTypes;
-    return pool.find((mt) => mt.Name.trim().toLowerCase() === 'email') ?? pool[0];
+/**
+ * Every regime attached to the jurisdiction or to a group containing it, direct matches first and
+ * then by name. Unlike `JurisdictionResolver.CollectActiveRegimes`, which answers "which regimes
+ * gate this send", this is an admin inspection view: it lists disabled regimes too, ignores
+ * `AppliesBy`, and reports which jurisdiction each regime matched through.
+ */
+function collectEffectiveRegimes(
+  source: ComplianceMetadataSource,
+  target: MJJurisdictionEntity,
+  expandedIds: string[],
+): CommsJurisdictionEffectiveRegime[] {
+  const jurisdictionsById = IndexByUUID(source.Jurisdictions, (j) => j.ID);
+  const mappingsByRegime = GroupByUUID(source.ComplianceRegimeJurisdictions, (rj) => rj.CommunicationComplianceRegimeID);
+  const rulesByRegime = GroupByUUID(source.ComplianceRegimeRules, (rr) => rr.CommunicationComplianceRegimeID);
+  const expandedRank = new UUIDMap<number>();
+  expandedIds.forEach((id, idx) => expandedRank.Set(id, idx));
+
+  const effectiveRegimes: CommsJurisdictionEffectiveRegime[] = [];
+  for (const regime of source.ComplianceRegimes) {
+    const bestMatchId = findNearestRegimeJurisdiction(mappingsByRegime.Get(regime.ID) ?? [], expandedRank);
+    if (!bestMatchId) continue;
+    const matched = jurisdictionsById.Get(bestMatchId);
+    effectiveRegimes.push({
+      RegimeID: regime.ID,
+      RegimeName: regime.Name,
+      Status: regime.Status,
+      AppliesBy: regime.AppliesBy,
+      IsDirect: UUIDsEqual(bestMatchId, target.ID),
+      MatchedJurisdictionID: bestMatchId,
+      MatchedJurisdictionCode: matched?.Code ?? '',
+      MatchedJurisdictionName: matched?.Name ?? bestMatchId,
+      ActiveRuleCount: (rulesByRegime.Get(regime.ID) ?? []).filter((r) => r.Status === 'Active').length,
+    });
   }
+  return effectiveRegimes.sort((x, y) => {
+    if (x.IsDirect !== y.IsDirect) return x.IsDirect ? -1 : 1;
+    return x.RegimeName.localeCompare(y.RegimeName);
+  });
 }
 
 /** Server implementation of `Communications.InspectJurisdiction`. */
@@ -1634,87 +1820,25 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
       return { Success: false, ErrorMessage: 'JurisdictionID is required' };
     }
 
-    const rv = RunView.FromMetadataProvider(provider);
-    const results = await rv.RunViews(
-      [
-        { EntityName: 'MJ: Jurisdictions', ResultType: 'entity_object' },
-        { EntityName: 'MJ: Jurisdiction Members', ResultType: 'entity_object' },
-        { EntityName: 'MJ: Communication Compliance Regimes', ResultType: 'entity_object' },
-        { EntityName: 'MJ: Communication Compliance Regime Jurisdictions', ResultType: 'entity_object' },
-        { EntityName: 'MJ: Communication Compliance Regime Rules', ResultType: 'entity_object' },
-      ],
-      user,
-    );
-    const failed = results.find((r) => !r.Success);
-    if (failed) {
-      return { Success: false, ErrorMessage: failed.ErrorMessage || 'Failed loading jurisdiction metadata' };
+    // Jurisdictions, memberships, regimes and their rules are small reference data the
+    // Communications engine already caches; read them from there instead of reloading per call.
+    let source: ComplianceMetadataSource;
+    let resolver: JurisdictionResolver;
+    try {
+      await CommunicationEngine.Instance.Config(false, user, provider);
+      source = CommunicationEngineBase.Instance;
+      resolver = new JurisdictionResolver(source);
+    } catch (ex) {
+      return { Success: false, ErrorMessage: ex instanceof Error ? ex.message : 'Failed loading jurisdiction metadata' };
     }
 
-    const jurisdictions = results[0].Results as MJJurisdictionEntity[];
-    const members = results[1].Results as MJJurisdictionMemberEntity[];
-    const regimes = results[2].Results as MJCommunicationComplianceRegimeEntity[];
-    const regimeJurisdictions = results[3].Results as MJCommunicationComplianceRegimeJurisdictionEntity[];
-    const regimeRules = results[4].Results as MJCommunicationComplianceRegimeRuleEntity[];
-
-    const resolver = new JurisdictionResolver({
-      Jurisdictions: jurisdictions,
-      JurisdictionMembers: members,
-      ComplianceRuleTypes: [],
-      ComplianceRegimes: regimes,
-      ComplianceRegimeJurisdictions: regimeJurisdictions,
-      ComplianceRegimeRules: regimeRules,
-    });
-
     const targetId = resolver.ResolveJurisdictionID(query);
-    const jurisdictionsById = IndexByUUID(jurisdictions, (j) => j.ID);
-    const target = targetId ? jurisdictionsById.Get(targetId) : undefined;
+    const target = targetId ? source.Jurisdictions.find((j) => UUIDsEqual(j.ID, targetId)) : undefined;
     if (!target) {
       return { Success: false, ErrorMessage: `Jurisdiction '${query}' not found` };
     }
 
     const expandedIds = resolver.ExpandJurisdiction(target.ID);
-    const expandedCodes = resolver.GetJurisdictionCodes(expandedIds);
-    const timezones = resolver.GetJurisdictionTimezones(target.ID);
-
-    const mappingsByRegime = GroupByUUID(regimeJurisdictions, (rj) => rj.CommunicationComplianceRegimeID);
-    const rulesByRegime = GroupByUUID(regimeRules, (rr) => rr.CommunicationComplianceRegimeID);
-    const expandedRank = new UUIDMap<number>();
-    expandedIds.forEach((id, idx) => expandedRank.Set(id, idx));
-
-    const effectiveRegimes: CommsJurisdictionEffectiveRegime[] = [];
-    for (const regime of regimes) {
-      const mappings = mappingsByRegime.Get(regime.ID) ?? [];
-      let bestMatchId: string | null = null;
-      let bestRank = Number.POSITIVE_INFINITY;
-      for (const mapping of mappings) {
-        const rank = expandedRank.Get(mapping.JurisdictionID);
-        if (rank !== undefined && rank < bestRank) {
-          bestRank = rank;
-          bestMatchId = mapping.JurisdictionID;
-        }
-      }
-      if (!bestMatchId) continue;
-
-      const matched = jurisdictionsById.Get(bestMatchId);
-      const activeRuleCount = (rulesByRegime.Get(regime.ID) ?? []).filter((r) => r.Status === 'Active').length;
-      effectiveRegimes.push({
-        RegimeID: regime.ID,
-        RegimeName: regime.Name,
-        Status: regime.Status,
-        AppliesBy: regime.AppliesBy,
-        IsDirect: UUIDsEqual(bestMatchId, target.ID),
-        MatchedJurisdictionID: bestMatchId,
-        MatchedJurisdictionCode: matched?.Code ?? '',
-        MatchedJurisdictionName: matched?.Name ?? bestMatchId,
-        ActiveRuleCount: activeRuleCount,
-      });
-    }
-
-    effectiveRegimes.sort((a, b) => {
-      if (a.IsDirect !== b.IsDirect) return a.IsDirect ? -1 : 1;
-      return a.RegimeName.localeCompare(b.RegimeName);
-    });
-
     return {
       Success: true,
       JurisdictionID: target.ID,
@@ -1723,29 +1847,38 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
       Type: target.Type,
       Status: target.Status,
       ExpandedJurisdictionIDs: expandedIds,
-      ExpandedJurisdictionCodes: expandedCodes,
-      Timezones: timezones,
-      EffectiveRegimes: effectiveRegimes,
+      ExpandedJurisdictionCodes: resolver.GetJurisdictionCodes(expandedIds),
+      Timezones: resolver.GetJurisdictionTimezones(target.ID),
+      EffectiveRegimes: collectEffectiveRegimes(source, target, expandedIds),
     };
   }
 }
 
+type PrincipalPreferenceState = MJCommunicationPrincipalPreferenceEntity['State'];
+
 type PrincipalPreferenceTransitionSpec = {
-  NextState: MJCommunicationPrincipalPreferenceEntity['State'];
+  /** The states this action may be applied from. Anything else is refused without a write. */
+  AllowedFrom: ReadonlyArray<PrincipalPreferenceState>;
+  NextState: PrincipalPreferenceState;
   AuditAction: MJCommunicationConsentAuditLogEntity['Action'];
-  SetConfirmedAt: boolean;
+  /** What the transition does to `ConfirmedAt`: stamp it, clear it, or leave it as it is. */
+  ConfirmedAt: 'Set' | 'Clear' | 'Keep';
 };
 
+/**
+ * The admin consent transitions, mirroring the buttons the Principal Preferences tab shows per
+ * state: Confirm and Revoke on Pending, Revoke on Opted In, Opt In on Opted Out.
+ */
 function resolvePrincipalPreferenceTransition(
   action: CommsTransitionPrincipalPreferenceInput['Action'] | string | undefined,
 ): PrincipalPreferenceTransitionSpec | null {
   switch (action) {
     case 'Confirm':
-      return { NextState: 'Opted In', AuditAction: 'Confirmed', SetConfirmedAt: true };
+      return { AllowedFrom: ['Pending'], NextState: 'Opted In', AuditAction: 'Confirmed', ConfirmedAt: 'Set' };
     case 'Revoke':
-      return { NextState: 'Opted Out', AuditAction: 'Revoked', SetConfirmedAt: false };
+      return { AllowedFrom: ['Opted In', 'Pending'], NextState: 'Opted Out', AuditAction: 'Revoked', ConfirmedAt: 'Clear' };
     case 'OptIn':
-      return { NextState: 'Opted In', AuditAction: 'Updated', SetConfirmedAt: false };
+      return { AllowedFrom: ['Opted Out'], NextState: 'Opted In', AuditAction: 'Updated', ConfirmedAt: 'Keep' };
     default:
       return null;
   }
@@ -1758,6 +1891,71 @@ function serializePrincipalPreferenceSnapshot(pref: MJCommunicationPrincipalPref
     ConfirmedAt: pref.ConfirmedAt instanceof Date ? pref.ConfirmedAt.toISOString() : pref.ConfirmedAt,
     ConsentSource: pref.ConsentSource,
   });
+}
+
+/** The validated parts of a transition request, or the message to refuse it with. */
+function parsePrincipalPreferenceTransition(
+  input: CommsTransitionPrincipalPreferenceInput,
+): { PreferenceID: string; Spec: PrincipalPreferenceTransitionSpec } | { ErrorMessage: string } {
+  const prefId = (input.PrincipalPreferenceID ?? '').trim();
+  if (!prefId) {
+    return { ErrorMessage: 'PrincipalPreferenceID is required' };
+  }
+  if (!IsValidUUID(prefId)) {
+    return { ErrorMessage: 'Invalid PrincipalPreferenceID' };
+  }
+  const spec = resolvePrincipalPreferenceTransition(input.Action);
+  if (!spec) {
+    return { ErrorMessage: `Unsupported Action '${String(input.Action)}'. Expected 'Confirm', 'Revoke', or 'OptIn'.` };
+  }
+  return { PreferenceID: prefId, Spec: spec };
+}
+
+/** Applies the transition to the loaded preference in memory; the caller saves it. */
+function applyPrincipalPreferenceTransition(
+  pref: MJCommunicationPrincipalPreferenceEntity,
+  spec: PrincipalPreferenceTransitionSpec,
+  user: UserInfo,
+  now: Date,
+): void {
+  pref.State = spec.NextState;
+  pref.ConsentSource = 'Admin';
+  pref.ChangedByUserID = user.ID;
+  if (spec.ConfirmedAt === 'Set') {
+    pref.ConfirmedAt = now;
+  } else if (spec.ConfirmedAt === 'Clear') {
+    // A revoked consent is no longer confirmed; the audit row keeps the previous timestamp.
+    pref.ConfirmedAt = null;
+  }
+}
+
+/** Saves the transitioned preference and its consent-audit row; throws when either cannot be saved. */
+async function savePrincipalPreferenceTransition(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  pref: MJCommunicationPrincipalPreferenceEntity,
+  spec: PrincipalPreferenceTransitionSpec,
+): Promise<string> {
+  const now = new Date();
+  const previousSnapshot = serializePrincipalPreferenceSnapshot(pref);
+  applyPrincipalPreferenceTransition(pref, spec, user, now);
+  if (!(await pref.Save())) {
+    throw new AdminWriteFailedError(pref.LatestResult?.CompleteMessage || 'Failed to save principal preference');
+  }
+
+  const audit = await provider.GetEntityObject<MJCommunicationConsentAuditLogEntity>('MJ: Communication Consent Audit Logs', user);
+  audit.CommunicationSuppressionID = null;
+  audit.CommunicationPrincipalPreferenceID = pref.ID;
+  audit.Action = spec.AuditAction;
+  audit.Source = 'Admin';
+  audit.PreviousValue = previousSnapshot;
+  audit.NewValue = serializePrincipalPreferenceSnapshot(pref);
+  audit.ChangedByUserID = user.ID;
+  audit.ChangedAt = now;
+  if (!(await audit.Save())) {
+    throw new AdminWriteFailedError(audit.LatestResult?.CompleteMessage || 'Failed to write consent audit log');
+  }
+  return audit.ID;
 }
 
 /** Server implementation of `Communications.TransitionPrincipalPreference`. */
@@ -1777,20 +1975,11 @@ export class CommsTransitionPrincipalPreferenceServerOperation extends Communica
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<CommsTransitionPrincipalPreferenceOutput> {
-    const prefId = (input.PrincipalPreferenceID ?? '').trim();
-    if (!prefId) {
-      return { Success: false, ErrorMessage: 'PrincipalPreferenceID is required' };
+    const request = parsePrincipalPreferenceTransition(input);
+    if ('ErrorMessage' in request) {
+      return { Success: false, ErrorMessage: request.ErrorMessage };
     }
-    if (!IsValidUUID(prefId)) {
-      return { Success: false, ErrorMessage: 'Invalid PrincipalPreferenceID' };
-    }
-    const spec = resolvePrincipalPreferenceTransition(input.Action);
-    if (!spec) {
-      return {
-        Success: false,
-        ErrorMessage: `Unsupported Action '${String(input.Action)}'. Expected 'Confirm', 'Revoke', or 'OptIn'.`,
-      };
-    }
+    const { PreferenceID: prefId, Spec: spec } = request;
 
     const pref = await provider.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
       'MJ: Communication Principal Preferences',
@@ -1799,46 +1988,19 @@ export class CommsTransitionPrincipalPreferenceServerOperation extends Communica
     if (!(await pref.Load(prefId))) {
       return { Success: false, ErrorMessage: `Principal preference '${prefId}' not found` };
     }
-
-    const now = new Date();
-    const previousSnapshot = serializePrincipalPreferenceSnapshot(pref);
+    // The client only offers the buttons valid for the state it last saw; the server decides.
+    if (!spec.AllowedFrom.includes(pref.State)) {
+      return {
+        Success: false,
+        ErrorMessage: `Cannot ${String(input.Action)} a principal preference in state '${pref.State}'. Allowed from: ${spec.AllowedFrom.join(', ')}.`,
+      };
+    }
 
     try {
       // State mutation and append-only consent audit log commit together, or both roll back.
-      const auditId = await RunInEntityTransaction(asTransactionalProvider(provider), async () => {
-        pref.State = spec.NextState;
-        pref.ConsentSource = 'Admin';
-        pref.ChangedByUserID = user.ID;
-        if (spec.SetConfirmedAt) {
-          pref.ConfirmedAt = now;
-        }
-        if (!(await pref.Save())) {
-          throw new AdminWriteFailedError(
-            pref.LatestResult?.CompleteMessage || 'Failed to save principal preference',
-          );
-        }
-
-        const audit = await provider.GetEntityObject<MJCommunicationConsentAuditLogEntity>(
-          'MJ: Communication Consent Audit Logs',
-          user,
-        );
-        audit.CommunicationSuppressionID = null;
-        audit.CommunicationPrincipalPreferenceID = pref.ID;
-        audit.Action = spec.AuditAction;
-        audit.Source = 'Admin';
-        audit.PreviousValue = previousSnapshot;
-        audit.NewValue = serializePrincipalPreferenceSnapshot(pref);
-        audit.ChangedByUserID = user.ID;
-        audit.ChangedAt = now;
-
-        if (!(await audit.Save())) {
-          throw new AdminWriteFailedError(
-            audit.LatestResult?.CompleteMessage || 'Failed to write consent audit log',
-          );
-        }
-        return audit.ID;
-      });
-
+      const auditId = await RunInEntityTransaction(asTransactionalProvider(provider), () =>
+        savePrincipalPreferenceTransition(provider, user, pref, spec),
+      );
       return {
         Success: true,
         PrincipalPreferenceID: pref.ID,
@@ -1871,14 +2033,13 @@ function normalizeUniqueIds(raw: string[] | undefined, maxCount: number): string
   if (!Array.isArray(raw) || raw.length === 0) {
     return [];
   }
-  const seen = new Set<string>();
+  const seen = new UUIDSet();
   const out: string[] = [];
   for (const id of raw) {
     const trimmed = typeof id === 'string' ? id.trim() : '';
     if (!trimmed || !IsValidUUID(trimmed)) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.Has(trimmed)) continue;
+    seen.Add(trimmed);
     out.push(trimmed);
     if (out.length >= maxCount) break;
   }
@@ -1931,69 +2092,167 @@ function findFailedRunView(
   return results.find((r) => !r.Success);
 }
 
-async function executeMonitorLogAggregates(
-  input: CommsGetLogAggregatesInput,
-  provider: IMetadataProvider,
-  user: UserInfo,
-): Promise<CommsGetLogAggregatesOutput> {
+/** A KPI aggregate the database provider refused or did not return. */
+class KpiAggregateUnavailableError extends Error {}
+
+/** One conditional count: how many of the view's filtered rows satisfy `predicate`. */
+function countWhen(alias: string, predicate: string): AggregateExpression {
+  return { expression: `SUM(CASE WHEN ${predicate} THEN 1 ELSE 0 END)`, alias };
+}
+
+/**
+ * The Monitor log KPIs that share the window filter, computed in one pass over the logs through
+ * `RunViewParams.Aggregates`. The total is the view's own row count.
+ */
+const MONITOR_LOG_KPI_AGGREGATES: AggregateExpression[] = [
+  countWhen('Outbound', "Direction = 'Sending'"),
+  countWhen('OutboundFailed', "Direction = 'Sending' AND Status = 'Failed'"),
+  countWhen('Inbound', "Direction = 'Receiving'"),
+  countWhen('ComplianceBlocked', COMPLIANCE_BLOCKED_SQL_PREDICATE),
+  countWhen('Failed', "Status = 'Failed'"),
+  countWhen('FailedComplianceBlocked', `Status = 'Failed' AND ${COMPLIANCE_BLOCKED_SQL_PREDICATE}`),
+  countWhen('Sms', "LOWER(CommunicationProviderMessageType) LIKE '%sms%'"),
+  countWhen('Push', "(LOWER(CommunicationProviderMessageType) LIKE '%push%' OR LOWER(CommunicationProviderMessageType) LIKE '%expo%')"),
+];
+
+/**
+ * The Monitor engagement-funnel KPIs, computed in one pass over the activities. `IsMachineEvent` is
+ * cast to INT because the provider rewrites `bit = 1` for PostgreSQL booleans only in a view's
+ * filter, not inside an aggregate expression; the cast compares the same way on both databases.
+ */
+const MONITOR_ACTIVITY_KPI_AGGREGATES: AggregateExpression[] = [
+  countWhen('MachineEvent', 'CAST(IsMachineEvent AS INT) = 1'),
+  countWhen('Delivered', "EventType = 'Delivered'"),
+  countWhen('Opened', "EventType = 'Opened' AND CAST(IsMachineEvent AS INT) = 0"),
+  countWhen('Clicked', "EventType = 'Clicked' AND CAST(IsMachineEvent AS INT) = 0"),
+  countWhen('Unsubscribed', "EventType = 'Unsubscribed'"),
+  countWhen('SoftBounce', "EventType = 'Soft Bounce'"),
+  countWhen('HardBounce', "EventType = 'Hard Bounce'"),
+  countWhen('SpamComplaint', "EventType = 'Spam Complaint'"),
+];
+
+/** Index of the log KPI view in the Monitor batch. */
+const MONITOR_LOG_KPI_INDEX = 0;
+/** Index of the activity KPI view in the Monitor batch. */
+const MONITOR_ACTIVITY_KPI_INDEX = 1;
+/** Number of fixed KPI views that precede the per-provider and per-bucket counts in the Monitor batch. */
+const MONITOR_KPI_VIEW_COUNT = 2;
+
+/**
+ * Reads a KPI view's conditional counts by alias. Throws when an aggregate is missing or was
+ * refused, so a KPI is never reported as zero because its expression did not run.
+ */
+function readKpiAggregates(result: RunViewResult<unknown>, expected: AggregateExpression[]): Map<string, number> {
+  const byAlias = new Map<string, number>();
+  for (const aggregate of expected) {
+    const found = result.AggregateResults?.find((r) => r.expression === aggregate.expression);
+    if (!found || found.error) {
+      throw new KpiAggregateUnavailableError(found?.error || `Aggregate '${aggregate.alias}' was not computed`);
+    }
+    // SUM over no rows is NULL, and PostgreSQL returns a bigint SUM as a string.
+    byAlias.set(aggregate.alias ?? aggregate.expression, Number(found.value ?? 0) || 0);
+  }
+  return byAlias;
+}
+
+/** The time window, filters and groupings one Monitor aggregate request covers. */
+interface MonitorAggregateScope {
+  WindowStart: Date;
+  LogFilter: string;
+  ActivityFilter: string;
+  DryRunClause: string;
+  ProviderIDs: string[];
+  BucketRanges: Array<{ Start: Date; End: Date }>;
+}
+
+function buildMonitorAggregateScope(input: CommsGetLogAggregatesInput): MonitorAggregateScope {
   const windowHours = clampAggregateWindowHours(input.WindowHours);
   const now = new Date();
   const windowStart = new Date(now.getTime() - windowHours * AGGREGATE_MS_PER_HOUR);
   const windowStartIso = EscapeSQLString(windowStart.toISOString());
   const dryRunClause = input.IncludeDryRun ? '' : ' AND IsDryRun = 0';
-  const baseLogFilter = `MessageDate >= '${windowStartIso}'${dryRunClause}`;
-  const baseActFilter = `OccurredAt >= '${windowStartIso}'`;
-  const providerIds = normalizeUniqueIds(input.ProviderIDs, MAX_AGGREGATE_PROVIDER_IDS);
-  const bucketRanges = buildTrendBucketRanges(windowStart, now, windowHours);
+  return {
+    WindowStart: windowStart,
+    LogFilter: `MessageDate >= '${windowStartIso}'${dryRunClause}`,
+    ActivityFilter: `OccurredAt >= '${windowStartIso}'`,
+    DryRunClause: dryRunClause,
+    ProviderIDs: normalizeUniqueIds(input.ProviderIDs, MAX_AGGREGATE_PROVIDER_IDS),
+    BucketRanges: buildTrendBucketRanges(windowStart, now, windowHours),
+  };
+}
 
+/**
+ * The Monitor batch: the two KPI views, then a (total, failed) count pair per provider, then a
+ * (total, failed) count pair per trend bucket. `RunViewParams.Aggregates` has no GROUP BY, so the
+ * per-provider and per-bucket numbers stay as `count_only` views.
+ */
+function buildMonitorAggregateQueries(scope: MonitorAggregateScope): RunViewParams[] {
   const queries: RunViewParams[] = [
-    // 0..8: log KPIs & channel counts
-    countQuery('MJ: Communication Logs', baseLogFilter),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Direction = 'Sending'`),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Direction = 'Sending' AND Status = 'Failed'`),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Direction = 'Receiving'`),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND ${COMPLIANCE_BLOCKED_SQL_PREDICATE}`),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Status = 'Failed'`),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND Status = 'Failed' AND ${COMPLIANCE_BLOCKED_SQL_PREDICATE}`),
-    countQuery('MJ: Communication Logs', `${baseLogFilter} AND LOWER(CommunicationProviderMessageType) LIKE '%sms%'`),
-    countQuery(
-      'MJ: Communication Logs',
-      `${baseLogFilter} AND (LOWER(CommunicationProviderMessageType) LIKE '%push%' OR LOWER(CommunicationProviderMessageType) LIKE '%expo%')`,
-    ),
-    // 9..17: engagement activity funnel counts
-    countQuery('MJ: Communication Activities', baseActFilter),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND IsMachineEvent = 1`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Delivered'`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Opened' AND IsMachineEvent = 0`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Clicked' AND IsMachineEvent = 0`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Unsubscribed'`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Soft Bounce'`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Hard Bounce'`),
-    countQuery('MJ: Communication Activities', `${baseActFilter} AND EventType = 'Spam Complaint'`),
+    { ...countQuery('MJ: Communication Logs', scope.LogFilter), Aggregates: MONITOR_LOG_KPI_AGGREGATES },
+    { ...countQuery('MJ: Communication Activities', scope.ActivityFilter), Aggregates: MONITOR_ACTIVITY_KPI_AGGREGATES },
   ];
-
-  const providerOffset = queries.length;
-  for (const providerId of providerIds) {
-    const escaped = EscapeSQLString(providerId);
+  for (const providerId of scope.ProviderIDs) {
+    const providerFilter = `${scope.LogFilter} AND CommunicationProviderID = '${EscapeSQLString(providerId)}'`;
     queries.push(
-      countQuery('MJ: Communication Logs', `${baseLogFilter} AND CommunicationProviderID = '${escaped}'`),
-      countQuery('MJ: Communication Logs', `${baseLogFilter} AND CommunicationProviderID = '${escaped}' AND Status = 'Failed'`),
+      countQuery('MJ: Communication Logs', providerFilter),
+      countQuery('MJ: Communication Logs', `${providerFilter} AND Status = 'Failed'`),
     );
   }
-
-  const bucketOffset = queries.length;
-  for (const range of bucketRanges) {
+  for (const range of scope.BucketRanges) {
     const startIso = EscapeSQLString(range.Start.toISOString());
     const endIso = EscapeSQLString(range.End.toISOString());
-    const rangeFilter = `MessageDate >= '${startIso}' AND MessageDate < '${endIso}'${dryRunClause}`;
+    const rangeFilter = `MessageDate >= '${startIso}' AND MessageDate < '${endIso}'${scope.DryRunClause}`;
     queries.push(
       countQuery('MJ: Communication Logs', rangeFilter),
       countQuery('MJ: Communication Logs', `${rangeFilter} AND Status = 'Failed'`),
     );
   }
+  return queries;
+}
 
+function mapMonitorKpis(
+  results: RunViewResult<unknown>[],
+): Pick<CommsGetLogAggregatesOutput, 'MonitorMetrics' | 'ChannelVolume'> {
+  const totalLogs = readCount(results, MONITOR_LOG_KPI_INDEX);
+  const logs = readKpiAggregates(results[MONITOR_LOG_KPI_INDEX], MONITOR_LOG_KPI_AGGREGATES);
+  const activities = readKpiAggregates(results[MONITOR_ACTIVITY_KPI_INDEX], MONITOR_ACTIVITY_KPI_AGGREGATES);
+  const kpi = (source: Map<string, number>, alias: string): number => source.get(alias) ?? 0;
+  const smsCount = kpi(logs, 'Sms');
+  const pushCount = kpi(logs, 'Push');
+  return {
+    MonitorMetrics: {
+      OutboundCount: kpi(logs, 'Outbound'),
+      OutboundFailedCount: kpi(logs, 'OutboundFailed'),
+      InboundCount: kpi(logs, 'Inbound'),
+      ComplianceBlockedCount: kpi(logs, 'ComplianceBlocked'),
+      ProviderFailedCount: Math.max(0, kpi(logs, 'Failed') - kpi(logs, 'FailedComplianceBlocked')),
+      TotalActivityCount: readCount(results, MONITOR_ACTIVITY_KPI_INDEX),
+      MachineEventCount: kpi(activities, 'MachineEvent'),
+      DeliveredCount: kpi(activities, 'Delivered'),
+      OpenedCount: kpi(activities, 'Opened'),
+      ClickedCount: kpi(activities, 'Clicked'),
+      UnsubscribedCount: kpi(activities, 'Unsubscribed'),
+      SoftBounceCount: kpi(activities, 'SoftBounce'),
+      HardBounceCount: kpi(activities, 'HardBounce'),
+      SpamComplaintCount: kpi(activities, 'SpamComplaint'),
+    },
+    ChannelVolume: {
+      EmailCount: Math.max(0, totalLogs - smsCount - pushCount),
+      SmsCount: smsCount,
+      PushCount: pushCount,
+      TotalCount: totalLogs,
+    },
+  };
+}
+
+async function executeMonitorLogAggregates(
+  input: CommsGetLogAggregatesInput,
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<CommsGetLogAggregatesOutput> {
+  const scope = buildMonitorAggregateScope(input);
   const rv = RunView.FromMetadataProvider(provider);
-  const results = await rv.RunViews(queries, user);
+  const results = await rv.RunViews(buildMonitorAggregateQueries(scope), user);
   const failed = findFailedRunView(results);
   if (failed) {
     return {
@@ -2003,58 +2262,31 @@ async function executeMonitorLogAggregates(
     };
   }
 
-  const totalLogs = readCount(results, 0);
-  const outboundCount = readCount(results, 1);
-  const outboundFailedCount = readCount(results, 2);
-  const inboundCount = readCount(results, 3);
-  const complianceBlockedCount = readCount(results, 4);
-  const totalFailedCount = readCount(results, 5);
-  const failedComplianceBlockedCount = readCount(results, 6);
-  const smsCount = readCount(results, 7);
-  const pushCount = readCount(results, 8);
-  const emailCount = Math.max(0, totalLogs - smsCount - pushCount);
+  let kpis: ReturnType<typeof mapMonitorKpis>;
+  try {
+    kpis = mapMonitorKpis(results);
+  } catch (ex) {
+    if (!(ex instanceof KpiAggregateUnavailableError)) throw ex;
+    return { Success: false, Scope: 'Monitor', ErrorMessage: `Failed to compute monitor log aggregates: ${ex.message}` };
+  }
 
-  const providerAggregates: CommsProviderLogAggregate[] = providerIds.map((providerId, i) => ({
-    ProviderID: providerId,
-    SentCount: readCount(results, providerOffset + i * 2),
-    FailedCount: readCount(results, providerOffset + i * 2 + 1),
-    EventCount: 0,
-  }));
-
-  const trendBuckets: CommsLogTrendBucket[] = bucketRanges.map((range, i) => ({
-    TimestampISO: range.Start.toISOString(),
-    TotalCount: readCount(results, bucketOffset + i * 2),
-    FailedCount: readCount(results, bucketOffset + i * 2 + 1),
-  }));
-
+  const bucketOffset = MONITOR_KPI_VIEW_COUNT + scope.ProviderIDs.length * 2;
   return {
     Success: true,
     Scope: 'Monitor',
-    WindowStartISO: windowStart.toISOString(),
-    MonitorMetrics: {
-      OutboundCount: outboundCount,
-      OutboundFailedCount: outboundFailedCount,
-      InboundCount: inboundCount,
-      ComplianceBlockedCount: complianceBlockedCount,
-      ProviderFailedCount: Math.max(0, totalFailedCount - failedComplianceBlockedCount),
-      TotalActivityCount: readCount(results, 9),
-      MachineEventCount: readCount(results, 10),
-      DeliveredCount: readCount(results, 11),
-      OpenedCount: readCount(results, 12),
-      ClickedCount: readCount(results, 13),
-      UnsubscribedCount: readCount(results, 14),
-      SoftBounceCount: readCount(results, 15),
-      HardBounceCount: readCount(results, 16),
-      SpamComplaintCount: readCount(results, 17),
-    },
-    ChannelVolume: {
-      EmailCount: emailCount,
-      SmsCount: smsCount,
-      PushCount: pushCount,
-      TotalCount: totalLogs,
-    },
-    TrendBuckets: trendBuckets,
-    ProviderAggregates: providerAggregates,
+    WindowStartISO: scope.WindowStart.toISOString(),
+    ...kpis,
+    TrendBuckets: scope.BucketRanges.map((range, i) => ({
+      TimestampISO: range.Start.toISOString(),
+      TotalCount: readCount(results, bucketOffset + i * 2),
+      FailedCount: readCount(results, bucketOffset + i * 2 + 1),
+    })),
+    ProviderAggregates: scope.ProviderIDs.map((providerId, i) => ({
+      ProviderID: providerId,
+      SentCount: readCount(results, MONITOR_KPI_VIEW_COUNT + i * 2),
+      FailedCount: readCount(results, MONITOR_KPI_VIEW_COUNT + i * 2 + 1),
+      EventCount: 0,
+    })),
   };
 }
 
@@ -2174,10 +2406,9 @@ export class CommsGetLogAggregatesServerOperation extends CommunicationsGetLogAg
   protected override async Authorize(
     _input: CommsGetLogAggregatesInput,
     user: UserInfo,
+    context?: RemoteOpServerContext,
   ): Promise<boolean> {
-    if (!user) {
-      throw new RemoteOperationError('UNAUTHORIZED', 'Authentication required');
-    }
+    assertCommsAdmin(user, context?.provider);
     return true;
   }
 

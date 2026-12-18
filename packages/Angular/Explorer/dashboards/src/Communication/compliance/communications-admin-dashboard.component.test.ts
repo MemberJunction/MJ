@@ -5,10 +5,8 @@ import type {
   MJCommunicationComplianceRegimeEntity,
   MJCommunicationComplianceRegimeJurisdictionEntity,
   MJCommunicationComplianceRegimeRuleEntity,
-  MJCommunicationConsentAuditLogEntity,
   MJCommunicationEndpointEntity,
   MJCommunicationPrincipalEntity,
-  MJCommunicationPrincipalPreferenceEntity,
   MJCommunicationSenderEntity,
   MJCommunicationSendingDomainEntity,
   MJCommunicationSuppressionEntity,
@@ -19,7 +17,11 @@ import { CommsPoliciesPrincipalsTabComponent } from './comms-policies-principals
 import { CommsGateSimulatorTabComponent } from './comms-gate-simulator-tab.component';
 import { CommsSendingDomainsTabComponent } from './comms-sending-domains-tab.component';
 import { CommsEndpointsSuppressionsTabComponent } from './comms-endpoints-suppressions-tab.component';
-import { CommsPrincipalPreferencesTabComponent } from './comms-principal-preferences-tab.component';
+import {
+  BuildPrincipalPreferenceFilter,
+  CommsPrincipalPreferencesTabComponent,
+  type PrincipalPreferenceRow,
+} from './comms-principal-preferences-tab.component';
 import { CommsRegimesJurisdictionsTabComponent } from './comms-regimes-jurisdictions-tab.component';
 import { CommunicationsAdminDashboardComponent } from './communications-admin-dashboard.component';
 import { CommunicationComplianceAdminResourceComponent } from './communication-compliance-admin-resource.component';
@@ -124,7 +126,7 @@ describe('Communications Admin Dashboard Components', () => {
       PreferenceID: undefined,
       MessageClass: 'Marketing',
       RecipientJurisdictionID: undefined,
-    });
+    }, expect.anything());
     expect(tab.DecisionResult?.Decision).toBe('Allowed');
     expect(tab.DecisionResult?.AuditSnapshot.ApplicableRegimes).toEqual(['CAN-SPAM']);
     expect(tab.ErrorMessage).toBe('');
@@ -175,12 +177,12 @@ describe('Communications Admin Dashboard Components', () => {
     expect(routeOp).toHaveBeenNthCalledWith(1, 'Communications.CreateSendingDomain', {
       DomainID: 'dom-1',
       AutomaticSecurity: true,
-    });
+    }, expect.anything());
     expect(domain.ProviderDomainID).toBe('sg-dom-1');
     expect(tab.SelectedRecords).toHaveLength(1);
 
     await tab.VerifyDns(domain);
-    expect(routeOp).toHaveBeenNthCalledWith(2, 'Communications.VerifySendingDomain', { DomainID: 'dom-1' });
+    expect(routeOp).toHaveBeenNthCalledWith(2, 'Communications.VerifySendingDomain', { DomainID: 'dom-1' }, expect.anything());
     expect(domain.Status).toBe('Verified');
     expect(domain.VerifiedAt).toBeInstanceOf(Date);
     expect(tab.StatusMessage).toContain('Verified');
@@ -213,14 +215,14 @@ describe('Communications Admin Dashboard Components', () => {
 
     expect(routeOp).toHaveBeenNthCalledWith(1, 'Communications.RevokeSuppression', {
       SuppressionID: 'supp-1',
-    });
+    }, expect.anything());
     expect(tab.ErrorMessage).toContain('SendGrid returned 404');
 
     const endpoint = { ID: 'ep-1' } as Partial<MJCommunicationEndpointEntity> as MJCommunicationEndpointEntity;
     await tab.AddAdminBlock(endpoint);
     expect(routeOp).toHaveBeenNthCalledWith(2, 'Communications.BlockEndpoint', {
       EndpointID: 'ep-1',
-    });
+    }, expect.anything());
     expect(searchSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -269,7 +271,7 @@ describe('Communications Admin Dashboard Components', () => {
     expect(routeOp).toHaveBeenNthCalledWith(1, 'Communications.EraseEndpointPII', {
       EndpointID: 'ep-gdpr-1',
       DryRun: true,
-    });
+    }, expect.anything());
     expect(tab.ShowEraseModal).toBe(true);
     expect(tab.ErasePreview?.ScrubbedLogs).toBe(12);
     expect(tab.ErasePreview?.ScrubbedActivities).toBe(34);
@@ -278,13 +280,143 @@ describe('Communications Admin Dashboard Components', () => {
     expect(routeOp).toHaveBeenNthCalledWith(2, 'Communications.EraseEndpointPII', {
       EndpointID: 'ep-gdpr-1',
       DryRun: false,
-    });
+    }, expect.anything());
     expect(tab.ShowEraseModal).toBe(false);
     expect(tab.StatusMessage).toContain('12 log(s)');
     expect(searchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('CommsPrincipalPreferencesTabComponent delegates transitions to Communications.TransitionPrincipalPreference and preserves state on failure', async () => {
+  it('CommsEndpointsSuppressionsTabComponent allows re-running GDPR PII erasure on an Erased endpoint', async () => {
+    const tab = new CommsEndpointsSuppressionsTabComponent();
+    vi.spyOn(tab, 'Search').mockResolvedValue(undefined);
+    const erased = { Success: true, Found: true, ScrubbedLogs: 3, ScrubbedActivities: 0, ScrubbedAuditLogs: 0 };
+    const routeOp = vi
+      .fn()
+      .mockResolvedValueOnce({ Success: true, Output: { ...erased, DryRun: true } })
+      .mockResolvedValueOnce({ Success: true, Output: { ...erased, DryRun: false } });
+    Object.defineProperty(tab, 'ProviderToUse', { get: () => ({ RouteOperation: routeOp }) });
+
+    const endpoint = {
+      ID: 'ep-erased-1',
+      NormalizedValue: 'erased',
+      Status: 'Erased',
+    } as Partial<MJCommunicationEndpointEntity> as MJCommunicationEndpointEntity;
+    tab.SelectedEndpoint = endpoint;
+
+    expect(tab.IsErased(endpoint)).toBe(true);
+    await tab.RequestEraseEndpointPII(endpoint);
+    expect(routeOp).toHaveBeenNthCalledWith(
+      1,
+      'Communications.EraseEndpointPII',
+      { EndpointID: 'ep-erased-1', DryRun: true },
+      expect.anything(),
+    );
+    expect(tab.ShowEraseModal).toBe(true);
+    expect(tab.EraseDialogTitle.toLowerCase()).toContain('re-run');
+    expect(tab.EraseConfirmText).toBe('Re-run Erasure');
+
+    await tab.ConfirmEraseEndpointPII();
+    expect(routeOp).toHaveBeenNthCalledWith(
+      2,
+      'Communications.EraseEndpointPII',
+      { EndpointID: 'ep-erased-1', DryRun: false },
+      expect.anything(),
+    );
+    expect(tab.ShowEraseModal).toBe(false);
+    expect(tab.StatusMessage).toContain('3 log(s)');
+  });
+
+  it('CommsEndpointsSuppressionsTabComponent keeps the erase dialog open and shows the server error when erasure fails', async () => {
+    const tab = new CommsEndpointsSuppressionsTabComponent();
+    const searchSpy = vi.spyOn(tab, 'Search').mockResolvedValue(undefined);
+    const routeOp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: true,
+        Output: { Success: true, Found: true, DryRun: true, ScrubbedLogs: 5, ScrubbedActivities: 2, ScrubbedAuditLogs: 0 },
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Output: { Success: false, ErrorMessage: 'Scrub failed on 2 activity rows' },
+      });
+    Object.defineProperty(tab, 'ProviderToUse', { get: () => ({ RouteOperation: routeOp }) });
+
+    const endpoint = {
+      ID: 'ep-fail-1',
+      NormalizedValue: 'user@example.com',
+      Status: 'Active',
+    } as Partial<MJCommunicationEndpointEntity> as MJCommunicationEndpointEntity;
+    tab.SelectedEndpoint = endpoint;
+
+    await tab.RequestEraseEndpointPII(endpoint);
+    expect(tab.EraseConfirmText).toBe('Scrub PII Now');
+    await tab.ConfirmEraseEndpointPII();
+
+    expect(tab.ShowEraseModal).toBe(true);
+    expect(tab.EraseErrorMessage).toContain('Scrub failed on 2 activity rows');
+    expect(tab.ErrorMessage).toContain('Scrub failed on 2 activity rows');
+    expect(tab.StatusMessage).toBe('');
+    expect(searchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CommsSendingDomainsTabComponent shows the server message when DNS verification fails', async () => {
+    const tab = new CommsSendingDomainsTabComponent();
+    const routeOp = vi.fn().mockResolvedValueOnce({
+      Success: true,
+      Output: { Success: false, Verified: false, Status: 'Failed', ErrorMessage: 'DKIM CNAME not found for s1._domainkey' },
+    });
+    Object.defineProperty(tab, 'ProviderToUse', { get: () => ({ RouteOperation: routeOp }) });
+    const domain = {
+      ID: 'dom-1',
+      Domain: 'example.com',
+      Status: 'Pending',
+      DNSRecords: null,
+      VerifiedAt: null,
+    } as Partial<MJCommunicationSendingDomainEntity> as MJCommunicationSendingDomainEntity;
+
+    await tab.VerifyDns(domain);
+
+    expect(tab.ErrorMessage).toContain('DKIM CNAME not found for s1._domainkey');
+    expect(tab.StatusMessage).toBe('');
+    expect(domain.Status).not.toBe('Verified');
+    expect(domain.VerifiedAt).toBeNull();
+  });
+
+  describe('BuildPrincipalPreferenceFilter', () => {
+    const none = { SearchText: '', State: '' as const, PreferenceID: '' };
+
+    it('returns an empty filter when nothing is set', () => {
+      expect(BuildPrincipalPreferenceFilter(none)).toBe('');
+      expect(BuildPrincipalPreferenceFilter({ ...none, SearchText: '   ' })).toBe('');
+    });
+
+    it('filters by state and preference on the server', () => {
+      expect(BuildPrincipalPreferenceFilter({ ...none, State: 'Opted Out', PreferenceID: 'pref-1' })).toBe(
+        "State = 'Opted Out' AND CommunicationPreferenceID = 'pref-1'",
+      );
+    });
+
+    it('searches every text column and combines with the other filters', () => {
+      const filter = BuildPrincipalPreferenceFilter({ ...none, State: 'Pending', SearchText: ' maya ' });
+      expect(filter.startsWith("State = 'Pending' AND (")).toBe(true);
+      for (const column of ['Entity', 'RecordID', 'CommunicationPreference', 'CommunicationSender', 'ConsentSource']) {
+        expect(filter).toContain(`${column} LIKE '%maya%' ESCAPE '\\'`);
+      }
+    });
+
+    it('escapes quotes so search text cannot break out of the literal', () => {
+      const filter = BuildPrincipalPreferenceFilter({ ...none, SearchText: "x' OR 1=1 --" });
+      expect(filter).toContain("LIKE '%x'' OR 1=1 --%'");
+      expect(filter).not.toContain("'%x' OR");
+    });
+
+    it('escapes LIKE wildcards so they match literally', () => {
+      const filter = BuildPrincipalPreferenceFilter({ ...none, SearchText: '50%_[a]\\' });
+      expect(filter).toContain("LIKE '%50\\%\\_\\[a]\\\\%' ESCAPE '\\'");
+    });
+  });
+
+  it('CommsPrincipalPreferencesTabComponent delegates transitions to Communications.TransitionPrincipalPreference and reloads the list', async () => {
     const tab = new CommsPrincipalPreferencesTabComponent();
     const routeSpy = vi.fn().mockResolvedValueOnce({
       Success: true,
@@ -302,33 +434,47 @@ describe('Communications Admin Dashboard Components', () => {
       get: () => ({ CurrentUser: { ID: 'user-admin-1' }, RouteOperation: routeSpy }),
     });
 
-    const pendingRow = {
+    const pendingRow: PrincipalPreferenceRow = {
       ID: 'pp-1',
       Entity: 'Contacts',
+      EntityID: 'ent-1',
       RecordID: 'rec-1',
       CommunicationPreferenceID: 'pref-1',
       CommunicationPreference: 'Marketing Newsletter',
       CommunicationSender: 'Acme Corp',
       State: 'Pending',
       OptInMethod: 'Double',
-      ConfirmedAt: null,
       ConsentSource: 'Signup Form',
-      ChangedByUserID: null,
-    } as Partial<MJCommunicationPrincipalPreferenceEntity> as MJCommunicationPrincipalPreferenceEntity;
+      ExpiresAt: null,
+    };
+    // The server is the source of truth: each reload returns what is stored, not what the client assumed.
+    const storedRow: PrincipalPreferenceRow = { ...pendingRow, State: 'Opted In', ConsentSource: 'Admin' };
+    const runViews = vi.fn().mockResolvedValue([
+      { Success: true, Results: [storedRow], TotalRowCount: 1 },
+      { Success: true, Results: [], TotalRowCount: 1 },
+      { Success: true, Results: [], TotalRowCount: 0 },
+      { Success: true, Results: [], TotalRowCount: 0 },
+    ]);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as Partial<RunView> as RunView);
 
     tab.Preferences = [pendingRow];
     await tab.ConfirmPreference(pendingRow);
 
-    expect(routeSpy).toHaveBeenCalledWith('Communications.TransitionPrincipalPreference', {
-      PrincipalPreferenceID: 'pp-1',
-      Action: 'Confirm',
-    });
-    expect(pendingRow.State).toBe('Opted In');
-    expect(pendingRow.ConfirmedAt).toBeInstanceOf(Date);
-    expect(pendingRow.ConsentSource).toBe('Admin');
-    expect(pendingRow.ChangedByUserID).toBe('user-admin-1');
+    expect(routeSpy).toHaveBeenCalledWith(
+      'Communications.TransitionPrincipalPreference',
+      { PrincipalPreferenceID: 'pp-1', Action: 'Confirm' },
+      expect.anything(),
+    );
+    // The row passed in is never mutated optimistically; the reloaded list carries the stored state.
+    expect(pendingRow.State).toBe('Pending');
+    expect(runViews).toHaveBeenCalledTimes(1);
+    expect(tab.Preferences).toEqual([storedRow]);
+    expect(tab.OptedInCount).toBe(1);
+    expect(tab.PendingCount).toBe(0);
+    expect(tab.StatusMessage).toContain('Confirmed');
+    expect(tab.ErrorMessage).toBe('');
 
-    // Failure check when remote operation returns Success: false
+    // A rejected transition shows the server's reason and still reloads the list.
     routeSpy.mockResolvedValueOnce({
       Success: true,
       Output: {
@@ -336,9 +482,18 @@ describe('Communications Admin Dashboard Components', () => {
         ErrorMessage: 'Failed to save audit log',
       },
     });
-    await tab.RevokePreference(pendingRow);
-    expect(pendingRow.State).toBe('Opted In');
+    await tab.RevokePreference(storedRow);
+    expect(runViews).toHaveBeenCalledTimes(2);
+    expect(tab.Preferences[0].State).toBe('Opted In');
+    expect(tab.StatusMessage).toBe('');
     expect(tab.ErrorMessage).toContain('Failed to save audit log');
+    expect(tab.ErrorMessage).toContain('reloaded');
+
+    // A transport-level failure (operation not routed) is surfaced the same way.
+    routeSpy.mockResolvedValueOnce({ Success: false, ResultCode: 'FORBIDDEN', ErrorMessage: 'Not authorized' });
+    await tab.RevokePreference(storedRow);
+    expect(runViews).toHaveBeenCalledTimes(3);
+    expect(tab.ErrorMessage).toContain('Not authorized');
   });
 
   it('CommsSendingDomainsTabComponent resolves credential names from Metadata.Credentials', () => {

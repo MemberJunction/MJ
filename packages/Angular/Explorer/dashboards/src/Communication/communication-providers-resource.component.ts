@@ -4,8 +4,6 @@ import {
     MJCommunicationProviderEntity,
     MJAIBridgeAgentIdentityEntity,
     MJCredentialEntity,
-    type CommsGetLogAggregatesInput,
-    type CommsGetLogAggregatesOutput,
     type CommsProviderLogAggregate,
 } from '@memberjunction/core-entities';
 import {
@@ -21,11 +19,14 @@ import {
     ReadUserJsonSetting,
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { type IMetadataProvider, RunView, CompositeKey } from '@memberjunction/core';
-import { ExecuteCommsRemoteOp } from './compliance/communications-admin.types';
+import { type IMetadataProvider, RunView, CompositeKey, type RunViewResult } from '@memberjunction/core';
+import { CopyTextToClipboard, LoadCommsLogAggregates } from './communication-ui.helpers';
+import type { CommunicationLogsProviderFilter } from './communication-logs-resource.component';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
-type ProviderCredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive' | 'CredentialType'>;
+/** Columns projected for the credential-binding lookup; the row type below matches it exactly. */
+const PROVIDER_CREDENTIAL_FIELDS = ['ID', 'Name', 'IsActive', 'CredentialType'] as const satisfies ReadonlyArray<keyof MJCredentialEntity>;
+type ProviderCredentialRow = Pick<MJCredentialEntity, (typeof PROVIDER_CREDENTIAL_FIELDS)[number]>;
 type CredentialBindStatus = 'Active' | 'Inactive' | 'Unbound';
 type ComplianceTabTarget = 'senders' | 'domains';
 
@@ -65,14 +66,21 @@ interface WebhookIngressViewModel {
     standalone: false,
     selector: 'mj-communication-providers-resource',
     templateUrl: './communication-providers-resource.component.html',
-    styleUrls: ['./communication-providers-resource.component.css']
+    styleUrls: ['./communication-providers-resource.component.css'],
+    host: { '[class.comms-embedded]': 'Embedded' },
 })
 export class CommunicationProvidersResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     @Input() public override Provider: IMetadataProvider | null = null;
     private static readonly PREFS_SETTING = 'mj.communication.providers.prefs.v1';
     private static readonly COPIED_BADGE_DURATION_MS = 2_000; // brief visual confirmation duration after copying a route
 
-    @Output() ViewProviderLogsRequested = new EventEmitter<string>();
+    private static readonly STATS_WINDOW_HOURS = 24; // provider cards report "last 24h" delivery statistics
+
+    /** When true the parent left-nav shell owns page identity; render `mj-page-header-interior` instead of the full page chrome. */
+    @Input() public Embedded = false;
+
+    /** Emits the provider (id + display name) whose logs should be shown; the Logs surface filters by `CommunicationProviderID`. */
+    @Output() ViewProviderLogsRequested = new EventEmitter<CommunicationLogsProviderFilter>();
     @Output() NavigateToComplianceTab = new EventEmitter<ComplianceTabTarget>();
 
     private pendingProviderParam: string | null = null;
@@ -122,6 +130,11 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     public set providerCards(value: ProviderCardData[]) {
         this.ProviderCards = value;
     }
+
+    /** Set when the provider list itself failed to load; rendered as an error alert. */
+    public LoadError = '';
+    /** Set when only the 24h delivery statistics are unavailable; provider cards still render with empty stats. */
+    public StatsNotice = '';
 
     constructor(private cdr: ChangeDetectorRef, private navService: NavigationService) {
         super();
@@ -173,72 +186,78 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     public async loadData(): Promise<void> {
+        this.isLoading = true;
+        this.cdr.detectChanges();
         try {
-            this.isLoading = true;
-            this.cdr.detectChanges();
-
-            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [providersResult, identitiesResult, credentialsResult] = await rv.RunViews([
-                {
-                    EntityName: 'MJ: Communication Providers',
-                    OrderBy: 'Name ASC',
-                    ResultType: 'entity_object',
-                },
-                {
-                    EntityName: 'MJ: AI Bridge Agent Identities',
-                    ExtraFilter: `IdentityType = 'Email'`,
-                    OrderBy: 'DisplayName ASC, IdentityValue ASC',
-                    ResultType: 'entity_object',
-                },
-                {
-                    EntityName: 'MJ: Credentials',
-                    Fields: ['ID', 'Name', 'IsActive', 'CredentialType'],
-                    ResultType: 'simple',
-                },
-            ]);
-
+            const [providersResult, identitiesResult, credentialsResult] = await this.runProviderViews();
             this.credentials = credentialsResult.Success ? (credentialsResult.Results as ProviderCredentialRow[]) : [];
-            const credentialsById = IndexByUUID(this.credentials);
-            const providers = providersResult.Success ? (providersResult.Results as MJCommunicationProviderEntity[]) : [];
-
-            const aggregatesByProvider = new UUIDMap<CommsProviderLogAggregate>();
-            this.eventCountByProviderId.Clear();
-            if (providers.length > 0) {
-                const aggOutput = await ExecuteCommsRemoteOp<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput>(
-                    this.ProviderToUse,
-                    'Communications.GetLogAggregates',
-                    {
-                        Scope: 'Providers',
-                        WindowHours: 24,
-                        ProviderIDs: providers.map((p) => p.ID),
-                    },
-                );
-                if (aggOutput.Success && aggOutput.ProviderAggregates) {
-                    for (const agg of aggOutput.ProviderAggregates) {
-                        aggregatesByProvider.Set(agg.ProviderID, agg);
-                        this.eventCountByProviderId.Set(agg.ProviderID, agg.EventCount);
-                    }
-                }
-            }
-
-            if (providersResult.Success) {
-                this.ProviderCards = providers.map((p) =>
-                    this.buildProviderCard(
-                        p,
-                        aggregatesByProvider.Get(p.ID) ?? null,
-                        credentialsById,
-                    ),
-                );
-            }
+            this.LoadError = providersResult.Success ? '' : (providersResult.ErrorMessage || 'Failed to load communication providers.');
             if (identitiesResult.Success) {
                 this.AgentUtilityMailboxes = identitiesResult.Results as MJAIBridgeAgentIdentityEntity[];
             }
+            if (providersResult.Success) {
+                const providers = providersResult.Results as MJCommunicationProviderEntity[];
+                const aggregatesByProvider = await this.loadProviderAggregates(providers);
+                const credentialsById = IndexByUUID(this.credentials);
+                this.ProviderCards = providers.map((p) =>
+                    this.buildProviderCard(p, aggregatesByProvider.Get(p.ID) ?? null, credentialsById),
+                );
+            }
         } catch (error) {
             console.error('Error loading providers:', error);
+            this.LoadError = error instanceof Error ? error.message : 'Failed to load communication providers.';
         } finally {
             this.isLoading = false;
             this.cdr.detectChanges();
         }
+    }
+
+    /** One batched round trip: [providers, agent utility mailboxes, credentials]. */
+    private runProviderViews(): Promise<RunViewResult[]> {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        return rv.RunViews([
+            {
+                EntityName: 'MJ: Communication Providers',
+                OrderBy: 'Name ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: 'MJ: AI Bridge Agent Identities',
+                ExtraFilter: `IdentityType = 'Email'`,
+                OrderBy: 'DisplayName ASC, IdentityValue ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: 'MJ: Credentials',
+                Fields: [...PROVIDER_CREDENTIAL_FIELDS],
+                ResultType: 'simple',
+            },
+        ]);
+    }
+
+    /**
+     * 24h delivery statistics per provider. The aggregate operation is limited to communications
+     * administrators, so a refusal is expected for other users: it sets {@link StatsNotice} and
+     * returns an empty map, and the cards render with empty stats instead of not rendering at all.
+     */
+    private async loadProviderAggregates(providers: MJCommunicationProviderEntity[]): Promise<UUIDMap<CommsProviderLogAggregate>> {
+        const aggregatesByProvider = new UUIDMap<CommsProviderLogAggregate>();
+        this.eventCountByProviderId.Clear();
+        this.StatsNotice = '';
+        if (providers.length === 0) {
+            return aggregatesByProvider;
+        }
+        const aggregates = await LoadCommsLogAggregates(this.ProviderToUse, {
+            Scope: 'Providers',
+            WindowHours: CommunicationProvidersResourceComponent.STATS_WINDOW_HOURS,
+            ProviderIDs: providers.map((p) => p.ID),
+        });
+        this.StatsNotice = aggregates.ErrorMessage;
+        for (const agg of aggregates.Output?.ProviderAggregates ?? []) {
+            aggregatesByProvider.Set(agg.ProviderID, agg);
+            this.eventCountByProviderId.Set(agg.ProviderID, agg.EventCount);
+        }
+        return aggregatesByProvider;
     }
 
     public OpenWebhookIngressPanel(provider: MJCommunicationProviderEntity): void {
@@ -269,9 +288,11 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
         this.cdr.detectChanges();
     }
 
-    public CopyRouteToClipboard(route: string, key: 'webhook' | 'inbound'): void {
-        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-            void navigator.clipboard.writeText(route);
+    public async CopyRouteToClipboard(route: string, key: 'webhook' | 'inbound'): Promise<void> {
+        const copied = await CopyTextToClipboard(route);
+        if (!copied) {
+            // No "Copied" badge when nothing reached the clipboard (API unavailable or permission refused).
+            return;
         }
         this.CopiedRouteKey = key;
         if (this.copiedResetTimer) {
@@ -366,7 +387,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     public ViewProviderLogs(provider: MJCommunicationProviderEntity): void {
-        this.ViewProviderLogsRequested.emit(provider.Name);
+        this.ViewProviderLogsRequested.emit({ ProviderID: provider.ID, ProviderName: provider.Name });
     }
 
     /** @deprecated Use {@link ViewProviderLogs}. */

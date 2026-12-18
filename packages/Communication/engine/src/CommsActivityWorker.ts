@@ -76,7 +76,10 @@ export interface EraseEndpointPIIResult {
   Found: boolean;
   /** The erased endpoint. */
   CommunicationEndpointID?: string;
-  /** Logs whose `RecipientAddress` was cleared. */
+  /**
+   * Logs that had personal data cleared: `RecipientAddress`, `CorrelationData`, `DeferredPayload`,
+   * `MessageContent`, and `SenderAddress` where the endpoint was the sender.
+   */
   ScrubbedLogs: number;
   /** Activity rows whose `IPAddress`, `UserAgent` and `RawPayload` were cleared. */
   ScrubbedActivities: number;
@@ -238,10 +241,28 @@ export class CommsActivityWorker {
   }
 
   /**
-   * GDPR erasure routine: marks the endpoint `Erased`, clears `NormalizedValue`
-   * while preserving `ValueHash` and all `CommunicationSuppression` rows, clears
-   * `RecipientAddress` on the endpoint's logs, and clears `IPAddress`, `UserAgent` and
-   * `RawPayload` on its activity rows. Consent audit log rows are append-only and are not changed.
+   * GDPR erasure routine. Clears personal data from the endpoint's logs (`RecipientAddress`,
+   * `CorrelationData`, `DeferredPayload`, `MessageContent`, and `SenderAddress` where the endpoint
+   * sent the message) and activity rows (`IPAddress`, `UserAgent`, `RawPayload`,
+   * `CorrelationData`), then marks the endpoint `Erased` and clears `NormalizedValue` while
+   * preserving `ValueHash` and all `CommunicationSuppression` rows. Consent audit log rows are
+   * append-only and are not changed.
+   *
+   * Order and atomicity: the rows are scrubbed first and the endpoint is marked `Erased` only
+   * after every scrub succeeded, so an endpoint never reads `Erased` because of this call while
+   * rows it scrubbed over still hold personal data. The work is deliberately NOT wrapped in one
+   * database transaction: an endpoint can own many thousands of log and activity rows, each saved
+   * through `BaseEntity.Save()` (Record Changes, cache invalidation), and one transaction over
+   * all of them would hold locks on the busiest comms tables for the whole run and roll every
+   * scrub back on a late failure. Each scrub only removes data, so partial progress is safe to
+   * keep, and the endpoint's status is the completion marker.
+   *
+   * Idempotent: calling it again, including on an endpoint already marked `Erased`, scrubs
+   * whatever is left and returns the number of rows that still needed scrubbing. A failure throws,
+   * and a retry picks up where it stopped.
+   *
+   * After the endpoint is marked `Erased` (which blocks new sends to it) one more pass runs, to
+   * catch a log written by a send that was in flight during the first pass.
    *
    * @param endpointIdOrAddress - An `MJ: Communication Endpoints` ID, or a raw address.
    * @param channelID - `MJ: Communication Base Message Types` ID, used when matching by address.
@@ -265,6 +286,63 @@ export class CommsActivityWorker {
       };
     }
 
+    // Read the address before it is cleared: it is what finds logs tied to the endpoint by
+    // address alone (inbound replies, classic sends with no endpoint link).
+    const address = this.resolveErasureAddress(endpoint, endpointIdOrAddress, channelID);
+    const firstPass = await this.scrubEndpointRows(endpoint.ID, address, contextUser);
+    await this.markEndpointErased(endpoint);
+    const closingPass = await this.scrubEndpointRows(endpoint.ID, address, contextUser);
+
+    return {
+      Found: true,
+      CommunicationEndpointID: endpoint.ID,
+      ScrubbedLogs: firstPass.Logs + closingPass.Logs,
+      ScrubbedActivities: firstPass.Activities + closingPass.Activities,
+      // CommunicationConsentAuditLog is append-only (enforced by trgCommunicationConsentAuditLog_AppendOnly); never mutated on erasure.
+      ScrubbedAuditLogs: 0,
+    };
+  }
+
+  /** One scrub pass over the endpoint's logs and activities. Throws if any row cannot be scrubbed. */
+  private async scrubEndpointRows(
+    endpointID: string,
+    address: string | undefined,
+    contextUser: UserInfo,
+  ): Promise<{ Logs: number; Activities: number }> {
+    const Logs = await this.scrubLogsForEndpoint(endpointID, address, contextUser);
+    const Activities = await this.scrubActivitiesForEndpoint(endpointID, contextUser);
+    return { Logs, Activities };
+  }
+
+  /**
+   * The endpoint's normalized address, for matching logs by address. An endpoint already marked
+   * `Erased` has none, so a retry falls back to the address the caller passed, when it passed one
+   * rather than an ID.
+   */
+  private resolveErasureAddress(
+    endpoint: MJCommunicationEndpointEntity,
+    endpointIdOrAddress: string,
+    channelID: string,
+  ): string | undefined {
+    const stored = endpoint.NormalizedValue?.trim();
+    if (stored) {
+      return stored.toLowerCase();
+    }
+    const input = endpointIdOrAddress.trim();
+    if (!input || UUID_REGEX.test(input)) {
+      return undefined;
+    }
+    const channelType = CommunicationEngineBase.Instance.BaseMessageTypes.find((t) =>
+      UUIDsEqual(t.ID, channelID),
+    )?.Type;
+    return (NormalizeEndpointAddress(input, channelType)?.NormalizedValue ?? input).toLowerCase();
+  }
+
+  /** Marks the endpoint `Erased` and clears its address. A no-op when that is already done. */
+  private async markEndpointErased(endpoint: MJCommunicationEndpointEntity): Promise<void> {
+    if (endpoint.Status === 'Erased' && endpoint.NormalizedValue === null) {
+      return;
+    }
     endpoint.Status = 'Erased';
     endpoint.NormalizedValue = null;
     if (!(await endpoint.Save())) {
@@ -272,24 +350,6 @@ export class CommsActivityWorker {
         `Erasure could not update endpoint ${endpoint.ID}: ${endpoint.LatestResult?.CompleteMessage ?? 'unknown error'}`,
       );
     }
-
-    const { scrubbedCount: scrubbedLogs } = await this.scrubLogsForEndpoint(
-      endpoint.ID,
-      contextUser,
-    );
-    const scrubbedActivities = await this.scrubActivitiesForEndpoint(
-      endpoint.ID,
-      contextUser,
-    );
-
-    return {
-      Found: true,
-      CommunicationEndpointID: endpoint.ID,
-      ScrubbedLogs: scrubbedLogs,
-      ScrubbedActivities: scrubbedActivities,
-      // CommunicationConsentAuditLog is append-only (enforced by trgCommunicationConsentAuditLog_AppendOnly); never mutated on erasure.
-      ScrubbedAuditLogs: 0,
-    };
   }
 
   /**
@@ -1468,16 +1528,25 @@ export class CommsActivityWorker {
     return byHash.Success && byHash.Results.length > 0 ? byHash.Results[0] : undefined;
   }
 
+  /**
+   * Clears personal data from every log tied to the endpoint: logs linked by
+   * `CommunicationEndpointID` (messages sent to it, and inbound messages it sent), plus, when the
+   * address is known, logs that carry the address as recipient or sender without the link. Only
+   * logs still holding one of {@link ERASABLE_LOG_FIELDS} are read, so a repeat pass is cheap.
+   */
   private async scrubLogsForEndpoint(
     endpointID: string,
+    address: string | undefined,
     contextUser: UserInfo,
-  ): Promise<{ scrubbedCount: number; logIDs: string[] }> {
+  ): Promise<number> {
     const rv = this.getRunView();
     const res = await rv.RunView<MJCommunicationLogEntity>(
       {
         EntityName: 'MJ: Communication Logs',
-        ExtraFilter: `CommunicationEndpointID='${EscapeSQLString(endpointID)}'`,
+        ExtraFilter: buildErasableLogFilter(endpointID, address),
         ResultType: 'entity_object',
+        // Erasure must see the rows as they are now, not a cached result from before a send.
+        BypassCache: true,
       },
       contextUser,
     );
@@ -1486,22 +1555,16 @@ export class CommsActivityWorker {
     }
 
     let scrubbedCount = 0;
-    const logIDs: string[] = [];
     for (const log of res.Results) {
-      logIDs.push(log.ID);
-      if (log.RecipientAddress !== null || log.CorrelationData !== null || log.DeferredPayload !== null) {
-        log.RecipientAddress = null;
-        log.CorrelationData = null;
-        // A deferred message not yet sent holds its rendered body, which can carry personal data.
-        log.DeferredPayload = null;
-        if (await log.Save()) {
-          scrubbedCount++;
-        } else {
-          throw new Error(`Erasure could not scrub communication log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
+      if (!clearLogPersonalData(log, endpointID, address)) {
+        continue;
       }
+      if (!(await log.Save())) {
+        throw new Error(`Erasure could not scrub communication log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+      }
+      scrubbedCount++;
     }
-    return { scrubbedCount, logIDs };
+    return scrubbedCount;
   }
 
   private async scrubActivitiesForEndpoint(
@@ -1514,6 +1577,7 @@ export class CommsActivityWorker {
         EntityName: 'MJ: Communication Activities',
         ExtraFilter: `CommunicationEndpointID='${EscapeSQLString(endpointID)}'`,
         ResultType: 'entity_object',
+        BypassCache: true,
       },
       contextUser,
     );
@@ -1542,6 +1606,119 @@ export class CommsActivityWorker {
     }
     return scrubbedCount;
   }
+}
+
+/**
+ * `MJ: Communication Logs` columns that can hold an erased person's data: the two addresses, the
+ * caller's correlation data, a deferred message's stored body, and the `MessageContent` JSON
+ * (`From`, `To`, `Subject`, `Body`). All are nullable. Keep in step with
+ * {@link BuildErasurePreviewLogFilter} below.
+ */
+const ERASABLE_LOG_FIELDS = [
+  'RecipientAddress',
+  'SenderAddress',
+  'CorrelationData',
+  'DeferredPayload',
+  'MessageContent',
+] as const satisfies ReadonlyArray<keyof MJCommunicationLogEntity>;
+
+/**
+ * Filter for the logs erasure must scrub: tied to the endpoint by ID or, when the address is
+ * known, by recipient or sender address, and still holding at least one erasable column.
+ */
+function buildErasableLogFilter(endpointID: string, address: string | undefined): string {
+  const ownership = [`CommunicationEndpointID='${EscapeSQLString(endpointID)}'`];
+  if (address) {
+    const quoted = `'${EscapeSQLString(address)}'`;
+    ownership.push(`LOWER(RecipientAddress)=${quoted}`, `LOWER(SenderAddress)=${quoted}`);
+  }
+  const stillPopulated = ERASABLE_LOG_FIELDS.map((field) => `${field} IS NOT NULL`);
+  return `(${ownership.join(' OR ')}) AND (${stillPopulated.join(' OR ')})`;
+}
+
+/**
+ * `MJ: Communication Logs` columns erasure always nulls on a log it owns. `SenderAddress` is nulled
+ * only where the endpoint was the sender, so it is handled separately in
+ * {@link BuildErasurePreviewLogFilter}.
+ */
+const ALWAYS_ERASED_LOG_COLUMNS = ['RecipientAddress', 'CorrelationData', 'DeferredPayload', 'MessageContent'] as const;
+
+/**
+ * Filter for the logs an erasure of this endpoint would scrub, for a dry-run count. It expresses in
+ * SQL what {@link buildErasableLogFilter} plus {@link clearLogPersonalData} decide together, so a
+ * count matches what erasure reports as scrubbed:
+ * a log belongs to the endpoint by ID or, when its address is known, by recipient or sender
+ * address; it counts when a column erasure always nulls is still populated, or when it still
+ * holds a `SenderAddress` that is the endpoint's own (matched by address, or an inbound log linked
+ * to the endpoint). The organization's sender address on a message sent to the endpoint is kept,
+ * so it does not make a log count.
+ */
+export function BuildErasurePreviewLogFilter(endpointID: string, address: string | undefined): string {
+  const linkedToEndpoint = `CommunicationEndpointID='${EscapeSQLString(endpointID)}'`;
+  const ownership = [linkedToEndpoint];
+  const endpointIsSender = [`(Direction='Receiving' AND ${linkedToEndpoint})`];
+  if (address) {
+    const quoted = `'${EscapeSQLString(address)}'`;
+    ownership.push(`LOWER(RecipientAddress)=${quoted}`, `LOWER(SenderAddress)=${quoted}`);
+    endpointIsSender.push(`LOWER(SenderAddress)=${quoted}`);
+  }
+  const stillPopulated = [
+    ...ALWAYS_ERASED_LOG_COLUMNS.map((column) => `${column} IS NOT NULL`),
+    `(SenderAddress IS NOT NULL AND (${endpointIsSender.join(' OR ')}))`,
+  ];
+  return `(${ownership.join(' OR ')}) AND (${stillPopulated.join(' OR ')})`;
+}
+
+/**
+ * Whether the log's `SenderAddress` belongs to the endpoint being erased: it equals the address,
+ * or the log is an inbound message linked to the endpoint (the link on a `Receiving` log is the
+ * sender's endpoint). On a message sent TO the endpoint the sender is the organization, and its
+ * address is kept.
+ */
+function isEndpointTheSender(
+  log: MJCommunicationLogEntity,
+  endpointID: string,
+  address: string | undefined,
+): boolean {
+  if (!log.SenderAddress) {
+    return false;
+  }
+  if (address && log.SenderAddress.trim().toLowerCase() === address) {
+    return true;
+  }
+  return (
+    log.Direction === 'Receiving' &&
+    Boolean(log.CommunicationEndpointID) &&
+    UUIDsEqual(log.CommunicationEndpointID, endpointID)
+  );
+}
+
+/** Nulls the log's personal-data columns in memory. Returns false when there was nothing to clear. */
+function clearLogPersonalData(
+  log: MJCommunicationLogEntity,
+  endpointID: string,
+  address: string | undefined,
+): boolean {
+  const clearSender = isEndpointTheSender(log, endpointID, address);
+  const hasData =
+    clearSender ||
+    log.RecipientAddress !== null ||
+    log.CorrelationData !== null ||
+    log.DeferredPayload !== null ||
+    log.MessageContent !== null;
+  if (!hasData) {
+    return false;
+  }
+  log.RecipientAddress = null;
+  log.CorrelationData = null;
+  // A deferred message not yet sent holds its rendered body, which can carry personal data.
+  log.DeferredPayload = null;
+  // From / To / Subject / Body of the message as it was sent or received.
+  log.MessageContent = null;
+  if (clearSender) {
+    log.SenderAddress = null;
+  }
+  return true;
 }
 
 interface TransactionalProvider {

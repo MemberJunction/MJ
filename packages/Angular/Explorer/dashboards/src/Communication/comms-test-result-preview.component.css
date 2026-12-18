@@ -78,38 +78,6 @@
   color: var(--mj-text-primary);
 }
 
-.test-segmented {
-  display: inline-flex;
-  border: 1px solid var(--mj-border-default);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--mj-bg-surface-sunken);
-}
-
-.test-seg-btn {
-  border: none;
-  background: transparent;
-  color: var(--mj-text-secondary);
-  padding: 0.375rem 0.75rem;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.test-segmented--sm .test-seg-btn {
-  padding: 0.2rem 0.55rem;
-  font-size: 0.75rem;
-}
-
-.test-seg-btn.active {
-  background: var(--mj-bg-surface);
-  color: var(--mj-brand-primary);
-  font-weight: 600;
-}
-
 .test-preview-pre {
   margin: 0;
   padding: 0.75rem;

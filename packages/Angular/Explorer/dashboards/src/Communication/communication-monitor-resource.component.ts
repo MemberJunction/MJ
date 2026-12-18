@@ -6,7 +6,6 @@ import {
     MJCommunicationActivityEntity,
     MJCommunicationSendingDomainEntity,
     type CommsChannelVolumeSummary,
-    type CommsGetLogAggregatesInput,
     type CommsGetLogAggregatesOutput,
     type CommsLogTrendBucket,
     type CommsMonitorLogMetrics,
@@ -20,8 +19,9 @@ import {
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
 import { CompositeKey, type IMetadataProvider, RunView, RunViewResult } from '@memberjunction/core';
+import type { ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { TimeSeriesConfig } from '../AI/components/charts/time-series-chart.component';
-import { ExecuteCommsRemoteOp } from './compliance/communications-admin.types';
+import { LoadCommsLogAggregates } from './communication-ui.helpers';
 
 type MonitorLogRow = Pick<
     MJCommunicationLogEntity,
@@ -127,7 +127,8 @@ interface ComplianceDecisionPayload {
     standalone: false,
     selector: 'mj-communication-monitor-resource',
     templateUrl: './communication-monitor-resource.component.html',
-    styleUrls: ['./communication-monitor-resource.component.css']
+    styleUrls: ['./communication-monitor-resource.component.css'],
+    host: { '[class.comms-embedded]': 'Embedded' },
 })
 export class CommunicationMonitorResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     @Input() public override Provider: IMetadataProvider | null = null;
@@ -143,9 +144,27 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         { Hours: 720, Label: '30d' },
     ];
 
+    /** When true the parent left-nav shell owns page identity; render `mj-page-header-interior` instead of the full page chrome. */
+    @Input() public Embedded = false;
+
+    /** {@link WindowOptions} in the shape `mj-view-toggle` takes (key = hours). */
+    public readonly WindowToggleOptions: ViewToggleOption[] = this.WindowOptions.map((o) => ({
+        key: String(o.Hours),
+        label: o.Label,
+        title: `Last ${o.Label}`,
+    }));
+
     public WindowHours = CommunicationMonitorResourceComponent.DEFAULT_WINDOW_HOURS;
     public IncludeDryRun = false;
     public isLoading = false;
+    /** Set when the monitor queries themselves failed; rendered as an error alert above the (empty) cards. */
+    public LoadError = '';
+    /** Set when only the aggregate statistics are unavailable; the lists the user can read still render. */
+    public AggregatesNotice = '';
+
+    /** Monotonic token for {@link loadData} — a response is applied only if no newer load started after it. */
+    private loadRequestToken = 0;
+    private isDestroyed = false;
 
     public Stats: MonitorStats = this.createEmptyStats();
 
@@ -253,6 +272,7 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
     }
 
     ngOnDestroy(): void {
+        this.isDestroyed = true;
         void FlushPendingUserJsonSetting(CommunicationMonitorResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
@@ -280,6 +300,11 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         void this.loadData();
     }
 
+    /** `(KeyChange)` handler for the time-window `mj-view-toggle`. */
+    public OnWindowKey(key: string): void {
+        this.SetWindowHours(Number(key));
+    }
+
     public ToggleIncludeDryRun(): void {
         this.IncludeDryRun = !this.IncludeDryRun;
         this.persistPreferences();
@@ -296,76 +321,97 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
     }
 
     public async loadData(): Promise<void> {
+        const token = ++this.loadRequestToken;
+        this.isLoading = true;
+        this.cdr.detectChanges();
         try {
-            this.isLoading = true;
-            this.cdr.detectChanges();
-
-            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const dryRunClause = this.IncludeDryRun ? '' : ' AND IsDryRun = 0';
-            const recentFilter = this.IncludeDryRun ? '' : 'IsDryRun = 0';
-            const logFields = [
-                'ID', 'MessageDate', 'Status', 'Direction', 'CommunicationProvider',
-                'CommunicationProviderMessageType', 'RecipientAddress', 'CommunicationSender',
-                'MessageClass', 'IsDryRun', 'ComplianceDecision',
-            ];
-
-            const results = await rv.RunViews([
-                {
-                    EntityName: 'MJ: Communication Logs',
-                    ExtraFilter: `Status = 'Pending' AND ScheduledAt IS NOT NULL${dryRunClause}`,
-                    ResultType: 'count_only',
-                },
-                {
-                    EntityName: 'MJ: Communication Logs',
-                    ExtraFilter: `Status = 'Pending'${dryRunClause}`,
-                    ResultType: 'count_only',
-                },
-                {
-                    EntityName: 'MJ: Communication Logs',
-                    ExtraFilter: recentFilter,
-                    OrderBy: 'MessageDate DESC',
-                    MaxRows: CommunicationMonitorResourceComponent.RECENT_ACTIVITY_ROWS,
-                    Fields: logFields,
-                    ResultType: 'simple',
-                },
-                {
-                    EntityName: 'MJ: Communication Providers',
-                    OrderBy: 'Name ASC',
-                    Fields: ['ID', 'Name', 'Status'],
-                    ResultType: 'simple',
-                },
-                {
-                    EntityName: 'MJ: Communication Sending Domains',
-                    OrderBy: 'Domain ASC',
-                    Fields: ['ID', 'Domain', 'Status', 'CommunicationProvider', 'LastVerifiedAt', 'VerifiedAt'],
-                    ResultType: 'simple',
-                },
-                {
-                    EntityName: 'MJ: Communication Principal Preferences',
-                    ExtraFilter: `State = 'Pending'`,
-                    ResultType: 'count_only',
-                },
-            ]);
-
+            const results = await this.runMonitorViews();
+            if (this.isStaleLoad(token)) {
+                return;
+            }
             const providers = results[3]?.Success ? (results[3].Results as MonitorProviderRow[]) : [];
-            const aggregateOutput = await ExecuteCommsRemoteOp<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput>(
-                this.ProviderToUse,
-                'Communications.GetLogAggregates',
-                {
-                    Scope: 'Monitor',
-                    WindowHours: this.WindowHours,
-                    IncludeDryRun: this.IncludeDryRun,
-                    ProviderIDs: providers.map((p) => p.ID),
-                },
-            );
-
-            this.applyLoadResults(results, aggregateOutput);
+            const aggregates = await LoadCommsLogAggregates(this.ProviderToUse, {
+                Scope: 'Monitor',
+                WindowHours: this.WindowHours,
+                IncludeDryRun: this.IncludeDryRun,
+                ProviderIDs: providers.map((p) => p.ID),
+            });
+            if (this.isStaleLoad(token)) {
+                return;
+            }
+            this.LoadError = this.describeViewFailures(results);
+            this.AggregatesNotice = aggregates.ErrorMessage;
+            this.applyLoadResults(results, aggregates.Output);
         } catch (error) {
-            console.error('Error loading monitor data:', error);
+            if (!this.isStaleLoad(token)) {
+                console.error('Error loading monitor data:', error);
+                this.LoadError = error instanceof Error ? error.message : 'Failed to load monitor data.';
+            }
         } finally {
-            this.isLoading = false;
-            this.cdr.detectChanges();
+            if (!this.isStaleLoad(token)) {
+                this.isLoading = false;
+                this.cdr.detectChanges();
+            }
         }
+    }
+
+    /** True when a newer load has started (or the component is gone), so this response must be dropped. */
+    private isStaleLoad(token: number): boolean {
+        return this.isDestroyed || token !== this.loadRequestToken;
+    }
+
+    /** One batched round trip for everything the monitor reads directly; order is relied on by {@link applyLoadResults}. */
+    private runMonitorViews(): Promise<RunViewResult[]> {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const dryRunClause = this.IncludeDryRun ? '' : ' AND IsDryRun = 0';
+        const logFields = [
+            'ID', 'MessageDate', 'Status', 'Direction', 'CommunicationProvider',
+            'CommunicationProviderMessageType', 'RecipientAddress', 'CommunicationSender',
+            'MessageClass', 'IsDryRun', 'ComplianceDecision',
+        ];
+        return rv.RunViews([
+            {
+                EntityName: 'MJ: Communication Logs',
+                ExtraFilter: `Status = 'Pending' AND ScheduledAt IS NOT NULL${dryRunClause}`,
+                ResultType: 'count_only',
+            },
+            {
+                EntityName: 'MJ: Communication Logs',
+                ExtraFilter: `Status = 'Pending'${dryRunClause}`,
+                ResultType: 'count_only',
+            },
+            {
+                EntityName: 'MJ: Communication Logs',
+                ExtraFilter: this.IncludeDryRun ? '' : 'IsDryRun = 0',
+                OrderBy: 'MessageDate DESC',
+                MaxRows: CommunicationMonitorResourceComponent.RECENT_ACTIVITY_ROWS,
+                Fields: logFields,
+                ResultType: 'simple',
+            },
+            {
+                EntityName: 'MJ: Communication Providers',
+                OrderBy: 'Name ASC',
+                Fields: ['ID', 'Name', 'Status'],
+                ResultType: 'simple',
+            },
+            {
+                EntityName: 'MJ: Communication Sending Domains',
+                OrderBy: 'Domain ASC',
+                Fields: ['ID', 'Domain', 'Status', 'CommunicationProvider', 'LastVerifiedAt', 'VerifiedAt'],
+                ResultType: 'simple',
+            },
+            {
+                EntityName: 'MJ: Communication Principal Preferences',
+                ExtraFilter: `State = 'Pending'`,
+                ResultType: 'count_only',
+            },
+        ]);
+    }
+
+    /** First error reported by the batched queries, or '' when they all succeeded. */
+    private describeViewFailures(results: RunViewResult[]): string {
+        const failed = results.find((r) => !r.Success);
+        return failed ? (failed.ErrorMessage || 'Some monitor data could not be loaded.') : '';
     }
 
     public IsComplianceBlocked(log: MonitorLogRow): boolean {
@@ -538,7 +584,7 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         };
     }
 
-    private applyLoadResults(results: RunViewResult[], aggregate: CommsGetLogAggregatesOutput): void {
+    private applyLoadResults(results: RunViewResult[], aggregate: CommsGetLogAggregatesOutput | null): void {
         const [
             scheduledQueueResult,
             pendingResult,
@@ -557,7 +603,7 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         const domains = domainsResult.Success ? (domainsResult.Results as SendingDomainRow[]) : [];
         const pendingOptIn = pendingOptInResult.Success ? (pendingOptInResult.TotalRowCount ?? 0) : 0;
 
-        if (aggregate.Success && aggregate.MonitorMetrics) {
+        if (aggregate?.MonitorMetrics) {
             this.applyMonitorMetrics(nextStats, aggregate.MonitorMetrics);
         } else {
             this.HasActivityData = false;
@@ -566,9 +612,9 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         }
 
         this.Stats = nextStats;
-        this.ChartData = this.mapTrendBuckets(aggregate.TrendBuckets ?? []);
-        this.ChannelBreakdown = this.buildChannelBreakdown(aggregate.ChannelVolume);
-        this.ProviderHealth = this.buildProviderHealth(providers, aggregate.ProviderAggregates ?? []);
+        this.ChartData = this.mapTrendBuckets(aggregate?.TrendBuckets ?? []);
+        this.ChannelBreakdown = this.buildChannelBreakdown(aggregate?.ChannelVolume);
+        this.ProviderHealth = this.buildProviderHealth(providers, aggregate?.ProviderAggregates ?? []);
         this.computeDomainAlerts(domains, pendingOptIn);
     }
 

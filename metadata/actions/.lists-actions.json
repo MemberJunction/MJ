@@ -2976,8 +2976,8 @@
             "ID": "B60010BA-7FA4-4A03-8BBC-8FE864841DEF"
           },
           "sync": {
-            "lastModified": "2026-12-17T22:48:54.043Z",
-            "checksum": "c7b8d8143e62d07a578ae65d32573ce57286c043f0fe922edba94e130ff72b61"
+            "lastModified": "2026-11-10T23:41:36.917Z",
+            "checksum": "d374110c8186e9401c6c46f9a30d5ea624e8af0212b193ee95218c80a6366803"
           }
         },
         {
@@ -2994,8 +2994,8 @@
             "ID": "CABC8869-C3FA-4A8A-BADA-228B47F2FFA9"
           },
           "sync": {
-            "lastModified": "2026-12-17T22:48:54.051Z",
-            "checksum": "6aca38fa19d74d8d3cc9cdd10c56ae16fd7fea3aa4ee6ae5c2e66e2e84b4a31c"
+            "lastModified": "2026-11-10T23:41:36.939Z",
+            "checksum": "b879b37a6266bb0bc3793c333820a5cbcf2d3336d3ae2e210eff251096a9dcf3"
           }
         },
         {
@@ -3012,8 +3012,8 @@
             "ID": "5A2C5B6A-2179-4CA1-BCAC-94E7A9392BD4"
           },
           "sync": {
-            "lastModified": "2026-12-17T22:48:54.060Z",
-            "checksum": "7faf6d93074aa42e3abd8fad4f61c193da0f4a9630aa4ca52dfa6b79be458dc5"
+            "lastModified": "2026-11-10T23:41:36.960Z",
+            "checksum": "cdc3d370e6bd9ac465275bfaeb0134d29907e0f0d8a143e67456f3ab6f366962"
           }
         },
         {
@@ -3346,7 +3346,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional HTML message body for MessagePayload.",
+            "Description": "Optional HTML message body. Sent on both the compliance pipeline (MessagePayload.HTMLBody) and the direct provider path (Message.HTMLBody).",
             "IsRequired": false
           },
           "primaryKey": {

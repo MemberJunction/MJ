@@ -9,7 +9,7 @@
     <div class="comms-actions-row">
       @if (RevokedCount > 0) {
         <label class="comms-checkbox-inline">
-          <input type="checkbox" [(ngModel)]="ShowRevoked" />
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ShowRevoked" />
           <span>Show Revoked ({{ RevokedCount }})</span>
         </label>
       }
@@ -44,11 +44,11 @@
   <div class="comms-form-grid" style="margin-bottom: 16px;">
     <label class="comms-field">
       <span>Domain</span>
-      <input class="comms-input" type="text" [(ngModel)]="NewDomain" placeholder="mail.example.com" />
+      <input class="mj-input" type="text" [(ngModel)]="NewDomain" placeholder="mail.example.com" />
     </label>
     <label class="comms-field">
       <span>Provider</span>
-      <select class="comms-select" [(ngModel)]="NewProviderId">
+      <select class="mj-input" [(ngModel)]="NewProviderId">
         @for (prov of Providers; track prov.ID) {
           <option [value]="prov.ID">{{ prov.Name }}</option>
         }
@@ -56,7 +56,7 @@
     </label>
     <label class="comms-field">
       <span>Credential (optional)</span>
-      <select class="comms-select" [(ngModel)]="NewCredentialId">
+      <select class="mj-input" [(ngModel)]="NewCredentialId">
         <option value="">(Default / Provider Credential)</option>
         @for (cred of Metadata?.Credentials ?? []; track cred.ID) {
           <option [value]="cred.ID">
@@ -88,10 +88,10 @@
   />
 
   @if (ErrorMessage) {
-    <p class="comms-error-msg">{{ ErrorMessage }}</p>
+    <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
   }
   @if (StatusMessage) {
-    <p class="comms-status-msg">{{ StatusMessage }}</p>
+    <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
   }
 </div>
 
@@ -135,11 +135,11 @@
       <div class="comms-form-grid">
         <label class="comms-field">
           <span>Domain</span>
-          <input class="comms-input" type="text" [(ngModel)]="EditDomain" />
+          <input class="mj-input" type="text" [(ngModel)]="EditDomain" />
         </label>
         <label class="comms-field">
           <span>Provider</span>
-          <select class="comms-select" [(ngModel)]="EditProviderId">
+          <select class="mj-input" [(ngModel)]="EditProviderId">
             @for (prov of Providers; track prov.ID) {
               <option [value]="prov.ID">{{ prov.Name }}</option>
             }
@@ -147,7 +147,7 @@
         </label>
         <label class="comms-field">
           <span>Credential</span>
-          <select class="comms-select" [(ngModel)]="EditCredentialId">
+          <select class="mj-input" [(ngModel)]="EditCredentialId">
             <option value="">(Default / Provider Credential)</option>
             @for (cred of Metadata?.Credentials ?? []; track cred.ID) {
               <option [value]="cred.ID">
@@ -158,16 +158,22 @@
         </label>
         <label class="comms-field">
           <span>Provider Domain ID</span>
-          <input class="comms-input" type="text" [(ngModel)]="EditProviderDomainId" placeholder="(auto-populated by provider)" />
+          <input class="mj-input" type="text" [(ngModel)]="EditProviderDomainId" placeholder="(auto-populated by provider)" />
         </label>
-        <label class="comms-field">
+        <div class="comms-field">
           <span>Status</span>
-          <select class="comms-select" [(ngModel)]="EditStatus">
-            @for (st of DomainStatusOptions; track st) {
-              <option [value]="st">{{ st }}</option>
-            }
-          </select>
-        </label>
+          <div class="comms-readonly-value">
+            <span
+              class="comms-pill"
+              [class.comms-pill--verified]="SelectedDomain.Status === 'Verified'"
+              [class.comms-pill--pending]="SelectedDomain.Status === 'Pending'"
+              [class.comms-pill--failed]="SelectedDomain.Status === 'Failed' || SelectedDomain.Status === 'Revoked'"
+            >
+              {{ SelectedDomain.Status }}
+            </span>
+            <span class="comms-cell-secondary">Set by Verify DNS and Revoke — not editable here.</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -190,25 +196,25 @@
       <div class="comms-form-grid">
         <label class="comms-field">
           <span>Return-Path Subdomain (optional)</span>
-          <input class="comms-input" type="text" [(ngModel)]="ProvisionSubdomain" placeholder="e.g. em1234" />
+          <input class="mj-input" type="text" [(ngModel)]="ProvisionSubdomain" placeholder="e.g. em1234" />
         </label>
         <label class="comms-field">
           <span>Custom DKIM Selector (optional)</span>
-          <input class="comms-input" type="text" [(ngModel)]="ProvisionCustomDkimSelector" placeholder="e.g. mj1 (3 chars)" maxlength="12" />
+          <input class="mj-input" type="text" [(ngModel)]="ProvisionCustomDkimSelector" placeholder="e.g. mj1 (3 chars)" maxlength="12" />
         </label>
       </div>
 
       <div class="comms-checkbox-row">
         <label class="comms-checkbox-inline">
-          <input type="checkbox" [(ngModel)]="ProvisionAutomaticSecurity" />
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ProvisionAutomaticSecurity" />
           <span>Automatic Security (CNAME DKIM rotation)</span>
         </label>
         <label class="comms-checkbox-inline">
-          <input type="checkbox" [(ngModel)]="ProvisionCustomSpf" />
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ProvisionCustomSpf" />
           <span>Custom SPF</span>
         </label>
         <label class="comms-checkbox-inline">
-          <input type="checkbox" [(ngModel)]="ProvisionDefault" />
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ProvisionDefault" />
           <span>Set as Provider Default Domain</span>
         </label>
       </div>
@@ -278,7 +284,7 @@
       <div class="comms-form-grid">
         <label class="comms-field">
           <span>Purpose</span>
-          <select class="comms-select" [(ngModel)]="DraftRecordPurpose">
+          <select class="mj-input" [(ngModel)]="DraftRecordPurpose">
             @for (p of DnsPurposeOptions; track p) {
               <option [value]="p">{{ p }}</option>
             }
@@ -286,7 +292,7 @@
         </label>
         <label class="comms-field">
           <span>Type</span>
-          <select class="comms-select" [(ngModel)]="DraftRecordType">
+          <select class="mj-input" [(ngModel)]="DraftRecordType">
             @for (t of DnsTypeOptions; track t) {
               <option [value]="t">{{ t }}</option>
             }
@@ -294,11 +300,11 @@
         </label>
         <label class="comms-field">
           <span>Host</span>
-          <input class="comms-input" type="text" [(ngModel)]="DraftRecordHost" [placeholder]="'_dmarc.' + SelectedDomain.Domain" />
+          <input class="mj-input" type="text" [(ngModel)]="DraftRecordHost" [placeholder]="'_dmarc.' + SelectedDomain.Domain" />
         </label>
         <label class="comms-field">
           <span>Value</span>
-          <input class="comms-input" type="text" [(ngModel)]="DraftRecordValue" placeholder="v=DMARC1; p=none;" />
+          <input class="mj-input" type="text" [(ngModel)]="DraftRecordValue" placeholder="v=DMARC1; p=none;" />
         </label>
         <div class="comms-field" style="justify-content: flex-end;">
           <button
@@ -395,9 +401,12 @@
         </table>
       </div>
     } @else {
-      <p class="comms-card-subtitle">
-        No DNS records configured yet. Click "Generate Provider DNS" for provider-managed records or add custom DNS records above.
-      </p>
+      <mj-empty-state
+        Size="compact"
+        Icon="fa-solid fa-globe"
+        Title="No DNS records configured yet"
+        Message='Click "Generate Provider DNS" for provider-managed records or add custom DNS records above.'
+      />
     }
   </div>
 }

@@ -44,34 +44,12 @@
           <span class="test-subject-line">
             <strong>Subject:</strong> {{ Result.RenderedSubject || '(empty)' }}
           </span>
-          <div class="test-segmented test-segmented--sm">
-            <button
-              type="button"
-              class="test-seg-btn"
-              [class.active]="ActivePreviewTab === 'text'"
-              (click)="ActivePreviewTab = 'text'"
-            >
-              Text
-            </button>
-            @if (Result.RenderedHTMLBody) {
-              <button
-                type="button"
-                class="test-seg-btn"
-                [class.active]="ActivePreviewTab === 'html-rendered'"
-                (click)="ActivePreviewTab = 'html-rendered'"
-              >
-                HTML Preview
-              </button>
-              <button
-                type="button"
-                class="test-seg-btn"
-                [class.active]="ActivePreviewTab === 'html-source'"
-                (click)="ActivePreviewTab = 'html-source'"
-              >
-                HTML Source
-              </button>
-            }
-          </div>
+          <mj-view-toggle
+            aria-label="Preview format"
+            [Options]="PreviewTabOptions"
+            [ActiveKey]="ActivePreviewTab"
+            (KeyChange)="OnPreviewTabChange($event)">
+          </mj-view-toggle>
         </div>
         @if (ActivePreviewTab === 'text') {
           <pre class="test-preview-pre">{{ Result.RenderedBody || '(no plain-text body)' }}</pre>

@@ -1,16 +1,35 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RunActionParams, type ActionParam } from '@memberjunction/actions-base';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { SendAudienceParams, SendToAudienceResult } from '@memberjunction/communication-engine';
+import type {
+  ResolveAudienceChannelParams,
+  SendAudienceParams,
+  SendToAudienceResult,
+} from '@memberjunction/communication-engine';
 
-const mockState = vi.hoisted(() => ({
-  sendToAudienceCalls: [] as SendAudienceParams[],
-  sendToAudienceResult: null as SendToAudienceResult | null,
-  sendToAudienceError: null as Error | null,
-  runViewResults: new Map<string, { Success: boolean; Results: Record<string, unknown>[]; ErrorMessage?: string }>(),
-}));
+const mockState = vi.hoisted(() => {
+  /** Stand-in for the engine's input error; the action maps it to INVALID_PARAMETER. */
+  class SendToAudienceInputError extends Error {
+    constructor(
+      public readonly ParameterName: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  }
+  return {
+    SendToAudienceInputError,
+    sendToAudienceCalls: [] as SendAudienceParams[],
+    sendToAudienceResult: null as SendToAudienceResult | null,
+    sendToAudienceError: null as Error | null,
+    channelCalls: [] as ResolveAudienceChannelParams[],
+    resolvedChannelID: undefined as string | undefined,
+  };
+});
 
 vi.mock('@memberjunction/communication-engine', () => ({
+  SENDER_NOT_FOUND_ERROR: 'Sender not found',
+  SendToAudienceInputError: mockState.SendToAudienceInputError,
   SendToAudience: vi.fn(async (args: SendAudienceParams) => {
     mockState.sendToAudienceCalls.push(args);
     if (mockState.sendToAudienceError) {
@@ -18,20 +37,12 @@ vi.mock('@memberjunction/communication-engine', () => ({
     }
     return mockState.sendToAudienceResult;
   }),
+  // The real resolver returns an explicit ChannelID as given and otherwise reads the engine cache.
+  ResolveAudienceChannelID: vi.fn(async (args: ResolveAudienceChannelParams) => {
+    mockState.channelCalls.push(args);
+    return args.ChannelID ?? mockState.resolvedChannelID;
+  }),
 }));
-
-vi.mock('@memberjunction/core', async () => {
-  const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
-  class MockRunView {
-    public static FromMetadataProvider(): MockRunView {
-      return new MockRunView();
-    }
-    public async RunView(params: { EntityName: string }) {
-      return mockState.runViewResults.get(params.EntityName) ?? { Success: true, Results: [] };
-    }
-  }
-  return { ...actual, RunView: MockRunView };
-});
 
 import { SendToAudienceAction } from '../custom/communication/send-to-audience.action.js';
 
@@ -58,7 +69,8 @@ describe('SendToAudienceAction', () => {
     action = new SendToAudienceAction();
     mockState.sendToAudienceCalls = [];
     mockState.sendToAudienceError = null;
-    mockState.runViewResults.clear();
+    mockState.channelCalls = [];
+    mockState.resolvedChannelID = undefined;
     mockState.sendToAudienceResult = {
       TotalAudienceSize: 10,
       WillReceiveCount: 8,
@@ -131,13 +143,6 @@ describe('SendToAudienceAction', () => {
   });
 
   it('constructs SendingEnvelope + MessagePayload with ExcludeSources, TemplateID, ScheduledAt, and IsDryRun', async () => {
-    mockState.runViewResults.set('MJ: Template Contents', {
-      Success: true,
-      Results: [
-        { ID: 'tc-1', Type: 'HTML', TemplateText: '<p>Hello {{FirstName}}</p>' },
-        { ID: 'tc-2', Type: 'Plain Text', TemplateText: 'Hello {{FirstName}}' },
-      ],
-    });
     mockState.sendToAudienceResult = {
       TotalAudienceSize: 100,
       WillReceiveCount: 80,
@@ -194,11 +199,10 @@ describe('SendToAudienceAction', () => {
       ScheduledAt: new Date(scheduledIso),
       DryRun: true,
     });
-    expect(call.Payload).toEqual({
-      Subject: 'Q4 Launch',
-      Body: 'Hello {{FirstName}}',
-      HTMLBody: '<p>Hello {{FirstName}}</p>',
-    });
+    // The template is passed by reference: the engine renders it per recipient. No template
+    // source text may ever be copied into the payload by the action.
+    expect(call.TemplateID).toBe('tpl-q4');
+    expect(call.Payload).toEqual({ Subject: 'Q4 Launch' });
     expect(getOutput(params, 'ExcludedCount')?.Value).toBe(15);
     expect(getOutput(params, 'BlockedCount')?.Value).toBe(12);
     expect(getOutput(params, 'DryRunCount')?.Value).toBe(68);
@@ -279,38 +283,139 @@ describe('SendToAudienceAction', () => {
     expect((await action.Run(badFields)).ResultCode).toBe('INVALID_PARAMETER');
   });
 
-  it('fails loudly when TemplateID fails to load or has no active content', async () => {
-    mockState.runViewResults.set('MJ: Template Contents', {
-      Success: false,
-      Results: [],
-      ErrorMessage: 'Template store unavailable',
-    });
-    const dbErrParams = makeParams({
-      Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
-      RecipientField: 'Email',
-      SenderID: 'sender-1',
-      ChannelID: 'chan-email',
-      TemplateID: 'tpl-missing',
-    });
-    const dbErrRes = await action.Run(dbErrParams);
-    expect(dbErrRes.Success).toBe(false);
-    expect(dbErrRes.Message).toContain('Template store unavailable');
-    expect(mockState.sendToAudienceCalls).toHaveLength(0);
+  it('reports an engine template rejection as INVALID_PARAMETER and sends nothing else', async () => {
+    mockState.sendToAudienceError = new mockState.SendToAudienceInputError(
+      'TemplateID',
+      "Template 'Old Promo' has no active Text or HTML content",
+    );
+    const res = await action.Run(
+      makeParams({
+        Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+        RecipientField: 'Email',
+        SenderID: 'sender-1',
+        ChannelID: 'chan-email',
+        TemplateID: 'tpl-inactive',
+      }),
+    );
+    expect(res.Success).toBe(false);
+    expect(res.ResultCode).toBe('INVALID_PARAMETER');
+    expect(res.Message).toContain('no active Text or HTML content');
+    expect(mockState.sendToAudienceCalls).toHaveLength(1);
+  });
 
-    mockState.runViewResults.set('MJ: Template Contents', {
-      Success: true,
-      Results: [{ ID: 'tc-1', Type: 'HTML', TemplateText: '<p>Old</p>', IsActive: false }],
-    });
-    const emptyParams = makeParams({
+  it('passes explicit Body and HTMLBody through beside a TemplateID without merging content itself', async () => {
+    mockState.sendToAudienceResult = { ...mockState.sendToAudienceResult!, Results: [], SendResult: pipelineResult() };
+    await action.Run(
+      makeParams({
+        Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+        RecipientField: 'Email',
+        SenderID: 'sender-1',
+        ChannelID: 'chan-email',
+        TemplateID: 'tpl-1',
+        Body: 'Plain override',
+        HTMLBody: '<p>HTML override</p>',
+      }),
+    );
+    const call = mockState.sendToAudienceCalls[0];
+    expect(call.TemplateID).toBe('tpl-1');
+    expect(call.Payload).toEqual({ Body: 'Plain override', HTMLBody: '<p>HTML override</p>' });
+  });
+
+  it('carries HTMLBody into the direct provider message', async () => {
+    const res = await action.Run(
+      makeParams({
+        Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
+        RecipientField: 'Email',
+        ProviderName: 'SendGrid',
+        ProviderMessageTypeName: 'SingleEmail',
+        From: 'hello@acme.com',
+        Subject: 'Hello',
+        Body: 'World',
+        HTMLBody: '<p>World</p>',
+      }),
+    );
+    expect(res.Success).toBe(true);
+    const call = mockState.sendToAudienceCalls[0];
+    expect(call.Envelope).toBeUndefined();
+    expect(call.Message?.Body).toBe('World');
+    expect(call.Message?.HTMLBody).toBe('<p>World</p>');
+  });
+
+  describe('compliance routing by MessageClass', () => {
+    const directProviderInputs = {
       Source: JSON.stringify({ kind: 'list', listId: 'list-1' }),
       RecipientField: 'Email',
-      SenderID: 'sender-1',
-      ChannelID: 'chan-email',
-      TemplateID: 'tpl-inactive',
+      ProviderName: 'SendGrid',
+      ProviderMessageTypeName: 'SingleEmail',
+      From: 'hello@acme.com',
+      Subject: 'Hello',
+      Body: 'World',
+    };
+
+    it.each(['Marketing', 'Operational', 'Transactional'] as const)(
+      'never sends a %s message down the direct provider path, even with full provider inputs and no Sender',
+      async (messageClass) => {
+        mockState.resolvedChannelID = 'chan-from-cache';
+        mockState.sendToAudienceResult = { ...mockState.sendToAudienceResult!, Results: [], SendResult: pipelineResult() };
+
+        const res = await action.Run(makeParams({ ...directProviderInputs, MessageClass: messageClass }));
+
+        expect(res.Success).toBe(true);
+        expect(mockState.sendToAudienceCalls).toHaveLength(1);
+        const call = mockState.sendToAudienceCalls[0];
+        expect(call.Envelope).toMatchObject({ MessageClass: messageClass, ChannelID: 'chan-from-cache' });
+        expect(call.Envelope?.SenderID).toBeUndefined();
+        // None of the direct-path arguments may be present on a gated send.
+        expect(call.ProviderName).toBeUndefined();
+        expect(call.ProviderMessageTypeName).toBeUndefined();
+        expect(call.Message).toBeUndefined();
+        expect(mockState.channelCalls[0]).toMatchObject({ ProviderMessageTypeName: 'SingleEmail' });
+      },
+    );
+
+    it('fails with a clear Sender-required error when the pipeline finds no sender', async () => {
+      mockState.resolvedChannelID = 'chan-from-cache';
+      mockState.sendToAudienceResult = {
+        ...mockState.sendToAudienceResult!,
+        Results: [],
+        SendResult: { ...pipelineResult(), Success: false, QueuedCount: 0, BlockedCount: 8, ErrorMessage: 'Sender not found' },
+      };
+
+      const res = await action.Run(makeParams({ ...directProviderInputs, MessageClass: 'Marketing' }));
+
+      expect(res.Success).toBe(false);
+      expect(res.ResultCode).toBe('INVALID_PARAMETER');
+      expect(res.Message).toContain('A Sender is required');
     });
-    const emptyRes = await action.Run(emptyParams);
-    expect(emptyRes.Success).toBe(false);
-    expect(emptyRes.ResultCode).toBe('INVALID_PARAMETER');
-    expect(mockState.sendToAudienceCalls).toHaveLength(0);
+
+    it('still takes the direct provider path when no MessageClass or other pipeline input is given', async () => {
+      const res = await action.Run(makeParams(directProviderInputs));
+      expect(res.Success).toBe(true);
+      expect(mockState.sendToAudienceCalls[0].Envelope).toBeUndefined();
+      expect(mockState.sendToAudienceCalls[0].ProviderName).toBe('SendGrid');
+      expect(mockState.channelCalls).toHaveLength(0);
+    });
+
+    it('returns MISSING_PARAMETER for ChannelID when a pipeline send cannot resolve a channel', async () => {
+      const res = await action.Run(
+        makeParams({ Source: directProviderInputs.Source, RecipientField: 'Email', MessageClass: 'Marketing', Body: 'Hi' }),
+      );
+      expect(res.Success).toBe(false);
+      expect(res.ResultCode).toBe('MISSING_PARAMETER');
+      expect(res.Message).toContain('ChannelID');
+      expect(mockState.sendToAudienceCalls).toHaveLength(0);
+    });
   });
 });
+
+function pipelineResult(): NonNullable<SendToAudienceResult['SendResult']> {
+  return {
+    Success: true,
+    CommunicationRunID: 'run-1',
+    IsAsyncRun: false,
+    TotalCount: 8,
+    QueuedCount: 8,
+    BlockedCount: 0,
+    DeferredCount: 0,
+  };
+}

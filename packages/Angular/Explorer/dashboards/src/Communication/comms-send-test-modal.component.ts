@@ -10,25 +10,34 @@ import {
 import { FormsModule } from '@angular/forms';
 import { RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
+  MJAlertComponent,
   MJButtonDirective,
   MJDialogActionsComponent,
   MJDialogComponent,
   MJDialogTitlebarComponent,
+  MJViewToggleComponent,
+  type ViewToggleOption,
 } from '@memberjunction/ng-ui-components';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
   CommsSendTestMessageInput,
   CommsSendTestMessageOutput,
   MJCommunicationProviderEntity,
   MJCommunicationProviderMessageTypeEntity,
   MJCommunicationSenderEntity,
+  MJCredentialEntity,
+  MJTemplateEntity,
 } from '@memberjunction/core-entities';
+import { OpenCommsEntityRecord } from './compliance/communications-admin.types';
 import {
-  ExecuteCommsRemoteOp,
-  OpenCommsEntityRecord,
-  type CommsCredentialSummary,
-} from './compliance/communications-admin.types';
+  type ComposeEngines,
+  ExecuteSendTestMessage,
+  FindEmailOrFirst,
+  LoadComposeEngines,
+  SortByName,
+} from './comms-compose-helpers';
 import {
   BuildSendTestMessageInput,
   FormatSendTestResultHeadline,
@@ -37,17 +46,21 @@ import {
 } from './comms-template-test.helpers';
 import { CommsTestResultPreviewComponent } from './comms-test-result-preview.component';
 
-interface SimpleTemplateRow {
-  ID: string;
-  Name: string;
-  Category: string | null;
-}
+type SenderRow = Pick<
+  MJCommunicationSenderEntity,
+  'ID' | 'Name' | 'FromEmail' | 'CommunicationProviderID' | 'CredentialID' | 'IsDefault'
+>;
+
+type CredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive' | 'CredentialTypeID'>;
 
 @Component({
   selector: 'mj-comms-send-test-modal',
   standalone: true,
   imports: [
     FormsModule,
+    SharedGenericModule,
+    MJAlertComponent,
+    MJViewToggleComponent,
     MJButtonDirective,
     MJDialogComponent,
     MJDialogTitlebarComponent,
@@ -60,6 +73,10 @@ interface SimpleTemplateRow {
 })
 export class CommsSendTestModalComponent extends BaseAngularComponent {
   public readonly MessageClassOptions = TEST_MESSAGE_CLASS_OPTIONS;
+  public readonly ContentModeOptions: ViewToggleOption[] = [
+    { key: 'custom', icon: 'fa-solid fa-pen', label: 'Custom Message' },
+    { key: 'template', icon: 'fa-solid fa-file-lines', label: 'MJ Template' },
+  ];
 
   private _open = false;
 
@@ -95,11 +112,12 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
   public ErrorMessage = '';
   public LastResult: CommsSendTestMessageOutput | null = null;
 
-  public Senders: MJCommunicationSenderEntity[] = [];
+  public Senders: SenderRow[] = [];
   public Providers: MJCommunicationProviderEntity[] = [];
   public MessageTypes: MJCommunicationProviderMessageTypeEntity[] = [];
-  public Credentials: CommsCredentialSummary[] = [];
-  public Templates: SimpleTemplateRow[] = [];
+  /** Every credential the user can read. The dropdown shows {@link RelevantCredentials} only. */
+  public Credentials: CredentialRow[] = [];
+  public Templates: MJTemplateEntity[] = [];
 
   public ToAddress = '';
   public FromAddress = '';
@@ -123,6 +141,27 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
   public get FilteredMessageTypes(): MJCommunicationProviderMessageTypeEntity[] {
     if (!this.SelectedProviderId) return [];
     return this.MessageTypes.filter((mt) => UUIDsEqual(mt.CommunicationProviderID, this.SelectedProviderId));
+  }
+
+  /**
+   * The credentials the server accepts for the selected provider and sender, by the same rule as
+   * `Communications.SendTestMessage`: the sender's own credential, the provider's default
+   * credential, or any credential of the same credential type as one of those. Providers carry
+   * no credential type of their own, so when neither has a credential bound the list is empty
+   * and the server would refuse any named credential.
+   */
+  public get RelevantCredentials(): CredentialRow[] {
+    const boundIds = this.boundCredentialIds();
+    if (boundIds.Size === 0) return [];
+    const typeIds = new UUIDSet(
+      this.Credentials.filter((c) => boundIds.Has(c.ID)).map((c) => c.CredentialTypeID),
+    );
+    return this.Credentials.filter((c) => boundIds.Has(c.ID) || typeIds.Has(c.CredentialTypeID));
+  }
+
+  /** True when a credential can be chosen: the provider or the sender has one bound. */
+  public get CanChooseCredential(): boolean {
+    return this.boundCredentialIds().Size > 0;
   }
 
   public get CanExecute(): boolean {
@@ -153,7 +192,11 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
 
   public OnSenderChange(): void {
     const sender = this.Senders.find((s) => UUIDsEqual(s.ID, this.SelectedSenderId));
-    if (!sender) return;
+    if (!sender) {
+      this.dropIrrelevantCredential();
+      this.cdr.markForCheck();
+      return;
+    }
     if (sender.FromEmail) {
       this.FromAddress = sender.FromEmail;
     }
@@ -164,15 +207,22 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
     if (sender.CredentialID) {
       this.SelectedCredentialId = sender.CredentialID;
     }
+    this.dropIrrelevantCredential();
     this.cdr.markForCheck();
   }
 
   public OnProviderChange(): void {
     const provider = this.Providers.find((p) => UUIDsEqual(p.ID, this.SelectedProviderId));
     this.pickDefaultMessageType();
+    this.dropIrrelevantCredential();
     if (provider?.DefaultCredentialID && !this.SelectedCredentialId) {
       this.SelectedCredentialId = provider.DefaultCredentialID;
     }
+    this.cdr.markForCheck();
+  }
+
+  public OnContentModeChange(key: string): void {
+    this.ContentMode = key === 'template' ? 'template' : 'custom';
     this.cdr.markForCheck();
   }
 
@@ -206,11 +256,7 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
         HTMLBody: this.HTMLBody,
       });
 
-      const output = await ExecuteCommsRemoteOp<CommsSendTestMessageInput, CommsSendTestMessageOutput>(
-        this.ProviderToUse,
-        'Communications.SendTestMessage',
-        input,
-      );
+      const output = await ExecuteSendTestMessage(this.ProviderToUse, input);
       this.LastResult = output;
       if (output.Success) {
         this.Sent.emit(output);
@@ -229,52 +275,62 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
     this.cdr.markForCheck();
 
     try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const [sendersRes, providersRes, typesRes, credsRes, templatesRes] = await rv.RunViews([
-        {
-          EntityName: 'MJ: Communication Senders',
-          ExtraFilter: `Status='Active'`,
-          OrderBy: 'IsDefault DESC, Name ASC',
-          ResultType: 'entity_object',
-        },
-        {
-          EntityName: 'MJ: Communication Providers',
-          ExtraFilter: `Status='Active' AND SupportsSending=1`,
-          OrderBy: 'Name ASC',
-          ResultType: 'entity_object',
-        },
-        {
-          EntityName: 'MJ: Communication Provider Message Types',
-          ExtraFilter: `Status='Active'`,
-          OrderBy: 'Name ASC',
-          ResultType: 'entity_object',
-        },
-        {
-          EntityName: 'MJ: Credentials',
-          Fields: ['ID', 'Name', 'IsActive', 'CredentialType'],
-          OrderBy: 'Name ASC',
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Templates',
-          ExtraFilter: `IsActive=1`,
-          Fields: ['ID', 'Name', 'Category'],
-          OrderBy: 'Name ASC',
-          ResultType: 'simple',
-        },
-      ]);
-
-      this.Senders = sendersRes.Success ? (sendersRes.Results as MJCommunicationSenderEntity[]) : [];
-      this.Providers = providersRes.Success ? (providersRes.Results as MJCommunicationProviderEntity[]) : [];
-      this.MessageTypes = typesRes.Success ? (typesRes.Results as MJCommunicationProviderMessageTypeEntity[]) : [];
-      this.Credentials = credsRes.Success ? (credsRes.Results as CommsCredentialSummary[]) : [];
-      this.Templates = templatesRes.Success ? (templatesRes.Results as SimpleTemplateRow[]) : [];
+      const [engines] = await Promise.all([LoadComposeEngines(this.ProviderToUse), this.loadSendersAndCredentials()]);
+      this.assignEngineMetadata(engines);
       this.metadataLoaded = true;
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to load test email options.';
     } finally {
       this.IsLoadingMetadata = false;
       this.cdr.markForCheck();
+    }
+  }
+
+  /** Providers, message types and templates come from the engines' caches; nothing is queried here. */
+  private assignEngineMetadata(engines: ComposeEngines): void {
+    this.Providers = SortByName(engines.Comms.Providers.filter((p) => p.Status === 'Active' && p.SupportsSending));
+    this.MessageTypes = SortByName(engines.Comms.ProviderMessageTypes.filter((mt) => mt.Status === 'Active'));
+    this.Templates = SortByName(engines.Templates.Templates.filter((t) => t.IsActive));
+  }
+
+  /** Senders and credentials have no engine cache, so they load as narrow read-only rows. */
+  private async loadSendersAndCredentials(): Promise<void> {
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const [sendersRes, credsRes] = await rv.RunViews([
+      {
+        EntityName: 'MJ: Communication Senders',
+        ExtraFilter: `Status='Active'`,
+        OrderBy: 'IsDefault DESC, Name ASC',
+        Fields: ['ID', 'Name', 'FromEmail', 'CommunicationProviderID', 'CredentialID', 'IsDefault'],
+        ResultType: 'simple',
+      },
+      {
+        EntityName: 'MJ: Credentials',
+        Fields: ['ID', 'Name', 'IsActive', 'CredentialTypeID'],
+        OrderBy: 'Name ASC',
+        ResultType: 'simple',
+      },
+    ]);
+    this.Senders = sendersRes?.Success ? (sendersRes.Results as SenderRow[]) ?? [] : [];
+    this.Credentials = credsRes?.Success ? (credsRes.Results as CredentialRow[]) ?? [] : [];
+  }
+
+  /** IDs of the selected sender's credential and the selected provider's default credential. */
+  private boundCredentialIds(): UUIDSet {
+    const ids = new UUIDSet();
+    const provider = this.Providers.find((p) => UUIDsEqual(p.ID, this.SelectedProviderId));
+    if (provider?.DefaultCredentialID) ids.Add(provider.DefaultCredentialID);
+    const sender = this.Senders.find((s) => UUIDsEqual(s.ID, this.SelectedSenderId));
+    if (sender?.CredentialID) ids.Add(sender.CredentialID);
+    return ids;
+  }
+
+  /** Clears the selected credential when it does not belong with the selected provider/sender. */
+  private dropIrrelevantCredential(): void {
+    if (!this.SelectedCredentialId) return;
+    const stillRelevant = this.RelevantCredentials.some((c) => UUIDsEqual(c.ID, this.SelectedCredentialId));
+    if (!stillRelevant) {
+      this.SelectedCredentialId = '';
     }
   }
 
@@ -303,6 +359,7 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
 
     if (this.InitialCredentialId) {
       this.SelectedCredentialId = this.InitialCredentialId;
+      this.dropIrrelevantCredential();
     } else if (!this.SelectedCredentialId && this.SelectedProviderId) {
       const prov = this.Providers.find((p) => UUIDsEqual(p.ID, this.SelectedProviderId));
       if (prov?.DefaultCredentialID) {
@@ -328,12 +385,6 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
   }
 
   private pickDefaultMessageType(): void {
-    const types = this.FilteredMessageTypes;
-    if (types.length === 0) {
-      this.SelectedMessageTypeId = '';
-      return;
-    }
-    const emailType = types.find((mt) => mt.Name.trim().toLowerCase() === 'email') ?? types[0];
-    this.SelectedMessageTypeId = emailType.ID;
+    this.SelectedMessageTypeId = FindEmailOrFirst(this.FilteredMessageTypes, (mt) => mt.Name)?.ID ?? '';
   }
 }
