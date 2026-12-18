@@ -103,6 +103,7 @@ export class RunOwnershipService {
     private lostNotified = false;
     private cancelNotified = false;
     private renewInFlight = false;
+    private released = false;
 
     /**
      * @param provider the run's OWN provider connection (per-run, never a shared
@@ -166,6 +167,9 @@ export class RunOwnershipService {
         }
         this.fenceToken = Number(row.FenceToken);
         this.lastKnownLeaseExpiresAt = new Date(row.LeaseExpiresAt);
+        this.released = false;
+        this.lostNotified = false;
+        this.cancelNotified = false;
         return true;
     }
 
@@ -239,7 +243,11 @@ export class RunOwnershipService {
      * discipline.
      */
     public async Release(finalStatus: TerminalRunStatus): Promise<boolean> {
+        this.released = true;
         this.StopHeartbeat();
+        if (this.fenceToken == null) {
+            return false;
+        }
         const rows = await this.provider.ExecuteSQL<{ ID: string }>(
             this.buildSprocCall('spReleaseCompanyIntegrationRun', ['RunID', 'OwnerToken', 'FinalStatus', 'FenceToken']),
             [this.runID, this.ownerToken, finalStatus, this.fenceToken],
@@ -331,14 +339,19 @@ export class RunOwnershipService {
 
     /** One heartbeat tick: renew, then fan out lost/cancel notifications once each. */
     private async heartbeatOnce(opts?: HeartbeatOptions): Promise<void> {
-        if (this.renewInFlight) {
-            return; // never stack renewals behind a slow DB
+        if (this.renewInFlight || this.released) {
+            return; // never stack renewals behind a slow DB or renew after release
         }
         this.renewInFlight = true;
+        const activeFence = this.fenceToken;
         try {
             const progress = opts?.progressSupplier ? opts.progressSupplier() : null;
             const result = await this.Renew(progress);
+            if (this.released || this.fenceToken !== activeFence) {
+                return;
+            }
             if (!result.Renewed) {
+                this.StopHeartbeat(); // stop before callback so a throwing onLost cannot leak the timer
                 if (!this.lostNotified) {
                     this.lostNotified = true;
                     LogStatusEx({
@@ -348,7 +361,6 @@ export class RunOwnershipService {
                     });
                     opts?.onLost?.();
                 }
-                this.StopHeartbeat(); // no point renewing a lost lease
                 return;
             }
             if (result.CancelRequested && !this.cancelNotified) {
