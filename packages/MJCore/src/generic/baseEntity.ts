@@ -1020,6 +1020,14 @@ export class BaseEntityResult {
      */
     ConstraintViolation?: WriteConstraintViolation | null;
 
+    /**
+     * True when the database refused a save or delete on security grounds (a row-level security
+     * policy, or a permission its login does not hold); false or absent otherwise. Repeating the
+     * write gets the same refusal, so code that retries checks this through `IsAccessDenied()`
+     * rather than reading `Message`. Set on the server that ran the statement; not sent to clients.
+     */
+    AccessDenied?: boolean;
+
     constructor(success?: boolean, message?: string, type? : 'create' | 'update' | 'delete') {
         this.Success = success === undefined ? false : success;
         this.Type = type === undefined ? 'create' : type;
@@ -6509,6 +6517,7 @@ export abstract class BaseEntity<T = unknown> {
                         if (parentLatest?.ConcurrencyConflict) {
                             newResult.ConcurrencyConflict = parentLatest.ConcurrencyConflict;
                         }
+                        newResult.AccessDenied = parentLatest?.AccessDenied === true;
                         if (parentLatest?.ConstraintViolation) {
                             newResult.ConstraintViolation = parentLatest.ConstraintViolation;
                         }
@@ -7061,6 +7070,7 @@ export abstract class BaseEntity<T = unknown> {
         entry.Errors = source.Errors ? [...source.Errors] : [];
         entry.MessageIncludesErrors = !source.Message && entry.Errors.length > 0;
         entry.ConstraintViolation = source.ConstraintViolation ?? null;
+        entry.AccessDenied = source.AccessDenied === true;
         entry.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
         this.RegisterResultHistoryEntry(entry);
     }
