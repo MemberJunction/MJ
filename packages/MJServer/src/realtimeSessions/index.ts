@@ -13,6 +13,7 @@ export * from './verificationWorkflow.js';
 export * from './sessionConfigStamps.js';
 export * from './SessionVerificationPortsBase.js';
 export * from './RealtimeSessionVerificationService.js';
+export * from './verifyLinkRouter.js';
 export * from './RealtimeVerifyRouter.js';
 export * from './ownedRealtimeSession.js';
 export * from './RecordingAssemblyScheduler.js';

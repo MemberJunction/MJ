@@ -1,0 +1,342 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import express from 'express';
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import {
+    BuildVerificationEmail,
+    BuildVerifyConfirmHtml,
+    BuildVerifyErrorHtml,
+    BuildVerifyFailureHtml,
+    BuildVerifySuccessHtml,
+    CreateVerifyLinkRouter,
+    type VerifyLinkRedeemResult,
+} from '../../realtimeSessions/core.js';
+
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+interface TestServer {
+    BaseUrl: string;
+    Close: () => Promise<void>;
+}
+
+async function startRouterServer(mountPath: string, router: express.Router): Promise<TestServer> {
+    const app = express();
+    app.use(mountPath, router);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') {
+        throw new Error('Failed to bind ephemeral port');
+    }
+    return {
+        BaseUrl: `http://127.0.0.1:${addr.port}`,
+        Close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+    };
+}
+
+function assertSecurityHeaders(headers: Headers): void {
+    expect(headers.get('cache-control')).toBe('no-store');
+    expect(headers.get('referrer-policy')).toBe('no-referrer');
+    expect(headers.get('x-content-type-options')).toBe('nosniff');
+    expect(headers.get('x-frame-options')).toBe('DENY');
+    expect(headers.get('content-security-policy')).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    );
+}
+
+describe('CreateVerifyLinkRouter', () => {
+    const servers: TestServer[] = [];
+
+    afterEach(async () => {
+        while (servers.length > 0) {
+            const s = servers.pop();
+            if (s) {
+                await s.Close();
+            }
+        }
+    });
+
+    it('GET /:token renders the confirmation form without invoking RedeemLink and sets security headers', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' }),
+        );
+        servers.push(srv);
+
+        const res = await fetch(`${srv.BaseUrl}/custom/verify/tok_abc_123`);
+        const body = await res.text();
+
+        expect(res.status).toBe(200);
+        assertSecurityHeaders(res.headers);
+        expect(redeem).not.toHaveBeenCalled();
+        expect(body).toBe(BuildVerifyConfirmHtml('tok_abc_123', '/custom/verify'));
+    });
+
+    it('POST / returns 200 on success, 410 on invalid/expired/used, 500 on persist_failed or thrown error', async () => {
+        const outcomes: Array<VerifyLinkRedeemResult | Error> = [
+            { Success: true },
+            { Success: false, ErrorCode: 'invalid_link' },
+            { Success: false, ErrorCode: 'persist_failed' },
+            new Error('boom'),
+        ];
+        const seenTokens: string[] = [];
+        const redeem = vi.fn(async (token: string): Promise<VerifyLinkRedeemResult> => {
+            seenTokens.push(token);
+            const next = outcomes.shift();
+            if (next instanceof Error) {
+                throw next;
+            }
+            return next ?? { Success: false, ErrorCode: 'invalid_link' };
+        });
+
+        const srv = await startRouterServer(
+            '/realtime/verify',
+            CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/realtime/verify' }),
+        );
+        servers.push(srv);
+
+        const post = (token: string) =>
+            fetch(`${srv.BaseUrl}/realtime/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token }).toString(),
+            });
+
+        const r1 = await post('good-token');
+        expect(r1.status).toBe(200);
+        assertSecurityHeaders(r1.headers);
+        expect(await r1.text()).toBe(BuildVerifySuccessHtml());
+
+        const r2 = await post('expired-token');
+        expect(r2.status).toBe(410);
+        assertSecurityHeaders(r2.headers);
+        expect(await r2.text()).toBe(BuildVerifyFailureHtml());
+
+        const r3 = await post('persist-err-token');
+        expect(r3.status).toBe(500);
+        assertSecurityHeaders(r3.headers);
+        expect(await r3.text()).toBe(BuildVerifyErrorHtml());
+
+        const r4 = await post('throw-token');
+        expect(r4.status).toBe(500);
+        assertSecurityHeaders(r4.headers);
+        expect(await r4.text()).toBe(BuildVerifyErrorHtml());
+
+        expect(seenTokens).toEqual(['good-token', 'expired-token', 'persist-err-token', 'throw-token']);
+    });
+
+    it('supports custom Pages overrides and enforces per-IP rate limiting with 429 failure page', async () => {
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: true }));
+        const srv = await startRouterServer(
+            '/cc/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/cc/verify',
+                RateLimitWindowMs: 60_000,
+                RateLimitMaxRequests: 2,
+                Pages: {
+                    BuildConfirmHtml: (tok, act) => `<confirm tok="${tok}" act="${act}"/>`,
+                    BuildFailureHtml: () => '<custom-failure/>',
+                },
+            }),
+        );
+        servers.push(srv);
+
+        const r1 = await fetch(`${srv.BaseUrl}/cc/verify/t1`);
+        expect(r1.status).toBe(200);
+        expect(await r1.text()).toBe('<confirm tok="t1" act="/cc/verify"/>');
+
+        const r2 = await fetch(`${srv.BaseUrl}/cc/verify/t2`);
+        expect(r2.status).toBe(200);
+
+        const r3 = await fetch(`${srv.BaseUrl}/cc/verify/t3`);
+        expect(r3.status).toBe(429);
+        assertSecurityHeaders(r3.headers);
+        expect(await r3.text()).toBe('<custom-failure/>');
+    });
+});
+
+describe('email verification HTML byte-identical baseline', () => {
+    it('preserves exact email body and HTML pages byte-for-byte', () => {
+        const email = BuildVerificationEmail({
+            Name: 'Pat',
+            Code: '123456',
+            LinkUrl: 'https://api.example.com/realtime/verify/mj_rv_abc',
+            TtlMinutes: 30,
+        });
+        expect(email).toEqual({
+            Subject: 'Confirm your email address',
+            Text:
+                'Hi Pat,\n\n' +
+                'Confirm your email address to continue your conversation. Open this link:\n\n' +
+                'https://api.example.com/realtime/verify/mj_rv_abc\n\n' +
+                'Or, if you opened this email on a different device, type this code into your conversation:\n\n' +
+                '123456\n\n' +
+                'The link and the code work once and expire in 30 minutes.\n\n' +
+                'If you did not ask for this, you can ignore this email — nothing happens unless the link is opened or the code is entered.',
+            Html:
+                '<p>Hi Pat,</p>' +
+                '<p>Confirm your email address to continue your conversation.</p>' +
+                '<p><a href="https://api.example.com/realtime/verify/mj_rv_abc">Confirm my email address</a></p>' +
+                '<p>Or, if you opened this email on a different device, type this code into your conversation:</p>' +
+                '<p style="font-size:1.5em;letter-spacing:.15em"><strong>123456</strong></p>' +
+                '<p>The link and the code work once and expire in 30 minutes.</p>' +
+                '<p>If you did not ask for this, you can ignore this email — nothing happens unless the link is opened or the code is entered.</p>',
+        });
+
+        expect(BuildVerifyConfirmHtml('tok_123', '/realtime/verify')).toBe(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Confirm your email</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:#f5f5f5; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  .card { background:#fff; padding:2.5rem; border-radius:12px; box-shadow:0 1px 4px rgba(0,0,0,.12); max-width:24rem; text-align:center; margin:1rem; }
+  h1 { font-size:1.25rem; margin:0 0 .5rem; color:#1f2937; }
+  p { color:#4b5563; margin:0 0 1.5rem; font-size:.95rem; }
+  p:last-child { margin-bottom:0; }
+  button { background:#264FAF; color:#fff; border:0; border-radius:8px; padding:.75rem 1.5rem; font-size:1rem; cursor:pointer; width:100%; }
+  button:hover { background:#1e3f8c; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Confirm your email address</h1>
+    <p>Press the button to confirm. Then return to your conversation.</p>
+    <form method="POST" action="/realtime/verify">
+      <input type="hidden" name="token" value="tok_123">
+      <button type="submit">Confirm my email address</button>
+    </form>
+  </div>
+</body>
+</html>`);
+
+        expect(BuildVerifySuccessHtml()).toBe(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>You&#39;re verified</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:#f5f5f5; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  .card { background:#fff; padding:2.5rem; border-radius:12px; box-shadow:0 1px 4px rgba(0,0,0,.12); max-width:24rem; text-align:center; margin:1rem; }
+  h1 { font-size:1.25rem; margin:0 0 .5rem; color:#1f2937; }
+  p { color:#4b5563; margin:0 0 1.5rem; font-size:.95rem; }
+  p:last-child { margin-bottom:0; }
+  button { background:#264FAF; color:#fff; border:0; border-radius:8px; padding:.75rem 1.5rem; font-size:1rem; cursor:pointer; width:100%; }
+  button:hover { background:#1e3f8c; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>You're verified</h1>
+    <p>Return to your conversation — it will carry on from where you left off. You can close this tab.</p>
+  </div>
+</body>
+</html>`);
+
+        expect(BuildVerifyFailureHtml()).toBe(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Link not valid</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:#f5f5f5; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  .card { background:#fff; padding:2.5rem; border-radius:12px; box-shadow:0 1px 4px rgba(0,0,0,.12); max-width:24rem; text-align:center; margin:1rem; }
+  h1 { font-size:1.25rem; margin:0 0 .5rem; color:#1f2937; }
+  p { color:#4b5563; margin:0 0 1.5rem; font-size:.95rem; }
+  p:last-child { margin-bottom:0; }
+  button { background:#264FAF; color:#fff; border:0; border-radius:8px; padding:.75rem 1.5rem; font-size:1rem; cursor:pointer; width:100%; }
+  button:hover { background:#1e3f8c; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>This link is no longer valid</h1>
+    <p>It may have expired or already been used. Return to your conversation to request a new one.</p>
+  </div>
+</body>
+</html>`);
+
+        expect(BuildVerifyErrorHtml()).toBe(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Something went wrong</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:#f5f5f5; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  .card { background:#fff; padding:2.5rem; border-radius:12px; box-shadow:0 1px 4px rgba(0,0,0,.12); max-width:24rem; text-align:center; margin:1rem; }
+  h1 { font-size:1.25rem; margin:0 0 .5rem; color:#1f2937; }
+  p { color:#4b5563; margin:0 0 1.5rem; font-size:.95rem; }
+  p:last-child { margin-bottom:0; }
+  button { background:#264FAF; color:#fff; border:0; border-radius:8px; padding:.75rem 1.5rem; font-size:1rem; cursor:pointer; width:100%; }
+  button:hover { background:#1e3f8c; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>We could not complete this just now</h1>
+    <p>Please open the link from your email again in a moment.</p>
+  </div>
+</body>
+</html>`);
+    });
+});
+
+describe('@memberjunction/server/realtime-sessions subpath export', () => {
+    it('imports cleanly without DB_* env vars or config.js boot when dist is built', () => {
+        const builtCore = path.join(PACKAGE_ROOT, 'dist', 'realtimeSessions', 'core.js');
+        if (!existsSync(builtCore)) {
+            // Skip only when running tests against unbuilt source; CI & build-then-test always build first.
+            return;
+        }
+        const script = `
+            const mod = await import('@memberjunction/server/realtime-sessions');
+            const required = [
+                'RealtimeSessionVerificationWorkflow',
+                'RealtimeSessionEventService',
+                'SessionVerificationPortsBase',
+                'CreateVerifyLinkRouter',
+                'SlidingWindowRateLimiter',
+                'GenerateVerificationCode',
+                'HashVerificationCode',
+                'HashVerificationToken',
+                'HashesEqual',
+                'BuildVerificationEmail',
+                'BuildVerifyConfirmHtml',
+                'BuildVerifySuccessHtml',
+                'BuildVerifyFailureHtml',
+                'BuildVerifyErrorHtml',
+                'AuthorizeSessionAccess',
+                'LoadOwnedRealtimeSession',
+            ];
+            const missing = required.filter((k) => !(k in mod));
+            if (missing.length > 0) {
+                console.error('MISSING:' + missing.join(','));
+                process.exit(1);
+            }
+            console.log('SUBPATH_IMPORT_OK:' + required.length);
+        `;
+        const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+            cwd: PACKAGE_ROOT,
+            env: { PATH: process.env.PATH ?? '' },
+            encoding: 'utf8',
+        });
+        expect(stdout.trim()).toBe('SUBPATH_IMPORT_OK:16');
+    });
+});
