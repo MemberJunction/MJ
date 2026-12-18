@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
 import { ResourceData, MJCommunicationRunEntity, MJCommunicationLogEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, GroupByUUID, RegisterClass, UUIDMap } from '@memberjunction/global';
 import {
@@ -7,7 +7,7 @@ import {
     ReadUserJsonSetting,
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { CompositeKey, RunView } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, RunView } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 
 type RunStatus = MJCommunicationRunEntity['Status'];
@@ -431,6 +431,7 @@ const VALID_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
   `]
 })
 export class CommunicationRunsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+  @Input() public override Provider: IMetadataProvider | null = null;
     private static readonly PREFS_SETTING = 'mj.communication.runs.prefs.v1';
     private static readonly DEFAULT_RUNS_LIMIT = 50; // recent runs displayed in the timeline page
     private static readonly EMPTY_RUN_COUNTS: RunLogCounts = { Total: 0, Complete: 0, Failed: 0, Pending: 0 };

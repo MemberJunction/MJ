@@ -1,4 +1,3 @@
-import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RunView } from '@memberjunction/core';
@@ -25,7 +24,7 @@ interface PreferenceSnapshot {
 @Component({
   selector: 'mj-comms-principal-preferences-tab',
   standalone: true,
-  imports: [CommonModule, FormsModule, MJButtonDirective],
+  imports: [FormsModule, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -56,6 +55,12 @@ interface PreferenceSnapshot {
           <i class="fa-solid fa-ban"></i>
           Opted Out: {{ OptedOutCount }}
         </span>
+        @if (TotalMatchingCount > Preferences.length) {
+          <span class="comms-pill comms-pill--pending" title="Only the most recently updated rows are shown">
+            <i class="fa-solid fa-circle-info"></i>
+            Showing {{ Preferences.length }} of {{ TotalMatchingCount }}
+          </span>
+        }
       </div>
 
       <div class="comms-toolbar">
@@ -249,6 +254,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
   @Input() public Metadata: CommsAdminLoadedMetadata | null = null;
 
   public Preferences: MJCommunicationPrincipalPreferenceEntity[] = [];
+  public TotalMatchingCount = 0;
   public SearchText = '';
   public StateFilter: PrincipalPreferenceStateFilter = '';
   public PreferenceFilterId = '';
@@ -300,6 +306,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
         throw new Error(res.ErrorMessage || 'Failed to load principal preferences.');
       }
       this.Preferences = res.Results;
+      this.TotalMatchingCount = Math.max(res.TotalRowCount ?? 0, res.Results.length);
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to load principal preferences.';
     } finally {
@@ -464,8 +471,9 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
         EntityName: 'MJ: Communication Consent Audit Logs',
         ExtraFilter: `CommunicationPrincipalPreferenceID = '${EscapeSQLString(preferenceId)}'`,
         OrderBy: 'ChangedAt DESC, __mj_CreatedAt DESC',
+        Fields: ['ID', 'ChangedAt', '__mj_CreatedAt', 'Action', 'Source', 'ChangedByUser', 'NewValue'],
         MaxRows: CommsPrincipalPreferencesTabComponent.MAX_AUDIT_LOG_ROWS,
-        ResultType: 'entity_object',
+        ResultType: 'simple',
       });
       if (!res.Success) {
         throw new Error(res.ErrorMessage || 'Failed to load consent audit log.');

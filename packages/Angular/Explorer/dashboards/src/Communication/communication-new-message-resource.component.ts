@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { GroupByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseResourceComponent,
@@ -15,7 +15,7 @@ import {
   MJCommunicationProviderMessageTypeEntity,
   MJCommunicationSenderEntity,
 } from '@memberjunction/core-entities';
-import { RunView } from '@memberjunction/core';
+import { type IMetadataProvider, RunView } from '@memberjunction/core';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import type { AudienceSource } from '@memberjunction/lists-base';
 import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -1345,6 +1345,7 @@ const MAX_PREVIEW_SAMPLE_ROWS = 10; // UI table cap for displaying sample masked
   `],
 })
 export class CommunicationsNewMessageResource extends BaseResourceComponent implements OnInit, OnDestroy {
+  @Input() public override Provider: IMetadataProvider | null = null;
   private static readonly PREFS_SETTING = 'mj.communication.newMessage.prefs.v1';
 
   public readonly MessageClassOptions: readonly MessageClassValue[] = ['Marketing', 'Operational', 'Transactional'];

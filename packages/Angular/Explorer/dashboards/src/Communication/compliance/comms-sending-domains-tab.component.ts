@@ -526,7 +526,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
   private readonly cdr = inject(ChangeDetectorRef);
   private _metadata: CommsAdminLoadedMetadata | null = null;
   private credentialsById = new UUIDMap<CommsCredentialSummary>();
-  private providersById = new UUIDMap<MJCommunicationProviderEntity>();
+  private providersById = new UUIDMap<Pick<MJCommunicationProviderEntity, 'ID' | 'Name'>>();
 
   @Input()
   public set Metadata(value: CommsAdminLoadedMetadata | null) {
@@ -548,7 +548,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
 
   @Output() public RefreshRequested = new EventEmitter<void>();
 
-  public Providers: MJCommunicationProviderEntity[] = [];
+  public Providers: Array<Pick<MJCommunicationProviderEntity, 'ID' | 'Name'>> = [];
   public NewDomain = '';
   public NewProviderId = '';
   public NewCredentialId = '';
@@ -638,11 +638,12 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
   public async ngOnInit(): Promise<void> {
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const res = await rv.RunView<MJCommunicationProviderEntity>({
+      const res = await rv.RunView<Pick<MJCommunicationProviderEntity, 'ID' | 'Name'>>({
         EntityName: 'MJ: Communication Providers',
         ExtraFilter: `Status='Active'`,
+        Fields: ['ID', 'Name'],
         OrderBy: 'Name',
-        ResultType: 'entity_object',
+        ResultType: 'simple',
       });
       if (res.Success) {
         this.Providers = res.Results;

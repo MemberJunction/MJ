@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, EventEmitter, Output } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, EventEmitter, Output } from '@angular/core';
 import {
   ResourceData,
   MJTemplateEntity,
@@ -13,7 +13,7 @@ import {
   ReadUserJsonSetting,
   WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { RunView, CompositeKey } from '@memberjunction/core';
+import { type IMetadataProvider, RunView, CompositeKey } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 
 type ComplianceFilterValue = '' | 'ready' | 'missing_unsubscribe';
@@ -75,6 +75,7 @@ const SAMPLE_MERGE_VALUES: Readonly<Record<string, string>> = {
         </div>
         <div toolbar>
           <mj-page-search
+            [Value]="SearchText"
             Placeholder="Search templates..."
             (ValueChange)="OnSearchValue($event)">
           </mj-page-search>
@@ -605,6 +606,7 @@ const SAMPLE_MERGE_VALUES: Readonly<Record<string, string>> = {
   `],
 })
 export class CommunicationTemplatesResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+  @Input() public override Provider: IMetadataProvider | null = null;
   private static readonly PREFS_SETTING = 'mj.communication.templates.prefs.v1';
 
   /** Emits the selected template ID when the user clicks "Use →" or "Use in New Message →". */
@@ -672,7 +674,7 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
     this.applyQueryParams(params);
-    this.applyFilter();
+    this.applyFilter(false);
   }
 
   public async LoadData(): Promise<void> {
@@ -969,16 +971,18 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
     return Array.from(new Set(cards.map((c) => c.CategoryName))).sort();
   }
 
-  private applyFilter(): void {
-    WriteUserJsonSettingDebounced(CommunicationTemplatesResourceComponent.PREFS_SETTING, {
-      CategoryFilter: this.CategoryFilter,
-      ComplianceFilter: this.ComplianceFilter,
-    });
-    this.UpdateQueryParams({
-      category: this.CategoryFilter || null,
-      compliance: this.ComplianceFilter || null,
-      q: this.searchTerm || null,
-    });
+  private applyFilter(syncUrl = true): void {
+    if (syncUrl) {
+      WriteUserJsonSettingDebounced(CommunicationTemplatesResourceComponent.PREFS_SETTING, {
+        CategoryFilter: this.CategoryFilter,
+        ComplianceFilter: this.ComplianceFilter,
+      });
+      this.UpdateQueryParams({
+        category: this.CategoryFilter || null,
+        compliance: this.ComplianceFilter || null,
+        q: this.searchTerm || null,
+      });
+    }
 
     let filtered = this.AllTemplates;
     if (this.CategoryFilter) {

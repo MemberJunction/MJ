@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import {
     ResourceData,
     MJCommunicationLogEntity,
@@ -13,7 +13,7 @@ import {
     ReadUserJsonSetting,
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { CompositeKey, RunView, RunViewResult } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, RunView, RunViewResult } from '@memberjunction/core';
 import { TimeSeriesConfig } from '../AI/components/charts/time-series-chart.component';
 
 type MonitorLogRow = Pick<
@@ -1024,6 +1024,7 @@ interface ComplianceDecisionPayload {
   `]
 })
 export class CommunicationMonitorResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    @Input() public override Provider: IMetadataProvider | null = null;
     private static readonly PREFS_SETTING = 'mj.communication.monitor.prefs.v1';
     private static readonly MS_PER_HOUR = 3_600_000; // milliseconds in one hour for window filtering and hourly buckets
     private static readonly MS_PER_DAY = 86_400_000; // milliseconds in one day for multi-day chart bucketing

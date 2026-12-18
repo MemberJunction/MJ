@@ -1,8 +1,8 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, HostListener } from '@angular/core';
 import { ResourceData, MJCommunicationLogEntity, MJCommunicationActivityEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
-import { CompositeKey, RunView } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, RunView } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 
 type LogStatus = MJCommunicationLogEntity['Status'];
@@ -1451,6 +1451,7 @@ interface LogThreadGroup {
     `]
 })
 export class CommunicationLogsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    @Input() public override Provider: IMetadataProvider | null = null;
     private static readonly PREFS_SETTING = 'mj.communication.logs.prefs.v1';
     private static readonly PAGE_SIZE = 50; // Initial page size for interactive log browsing; Load More fetches subsequent pages without a hard total cap
     private static readonly SHORT_ID_LENGTH = 8; // Standard 8-char prefix shown for Run #xxxxxxxx chips
@@ -1697,12 +1698,12 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-        const previousRunId = this.RunIdFilter;
+        const previousFilter = this.buildServerFilter();
         this.applyQueryParams(params, true);
-        if (!UUIDsEqual(previousRunId, this.RunIdFilter)) {
+        if (this.buildServerFilter() !== previousFilter) {
             void this.LoadData(false);
         } else {
-            this.applyFilter();
+            this.applyFilter(false);
         }
     }
 
@@ -1771,11 +1772,18 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public OnFilterValuesChange(values: Record<string, unknown>): void {
+        const previousFilter = this.buildServerFilter();
         this.StatusFilter = this.parseStatusFilter(values['status']);
         this.DirectionFilter = this.parseDirectionFilter(values['direction']);
         this.MessageClassFilter = this.parseMessageClassFilter(values['messageClass']);
         this.DryRunFilter = this.parseDryRunFilter(values['dryRun']);
-        this.applyFilter();
+        this.persistPrefs();
+        this.syncQueryParams();
+        if (this.buildServerFilter() !== previousFilter) {
+            void this.LoadData(false);
+        } else {
+            this.applyFilter(false);
+        }
     }
 
     /** @deprecated Use {@link OnFilterValuesChange}. */
@@ -1784,11 +1792,18 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public ResetFilters(): void {
+        const previousFilter = this.buildServerFilter();
         this.StatusFilter = '';
         this.DirectionFilter = '';
         this.MessageClassFilter = '';
         this.DryRunFilter = '';
-        this.applyFilter();
+        this.persistPrefs();
+        this.syncQueryParams();
+        if (this.buildServerFilter() !== previousFilter) {
+            void this.LoadData(false);
+        } else {
+            this.applyFilter(false);
+        }
     }
 
     /** @deprecated Use {@link ResetFilters}. */
@@ -2043,10 +2058,20 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     private buildServerFilter(): string {
-        if (!this.RunIdFilter) {
-            return '';
+        const clauses: string[] = [];
+        if (this.RunIdFilter) {
+            clauses.push(`CommunicationRunID = '${EscapeSQLString(this.RunIdFilter)}'`);
         }
-        return `CommunicationRunID = '${EscapeSQLString(this.RunIdFilter)}'`;
+        if (this.StatusFilter) {
+            clauses.push(`Status = '${EscapeSQLString(this.StatusFilter)}'`);
+        }
+        if (this.DirectionFilter) {
+            clauses.push(`Direction = '${EscapeSQLString(this.DirectionFilter)}'`);
+        }
+        if (this.MessageClassFilter) {
+            clauses.push(`MessageClass = '${EscapeSQLString(this.MessageClassFilter)}'`);
+        }
+        return clauses.join(' AND ');
     }
 
     private mergeLoadedLogs(incoming: MJCommunicationLogEntity[], append: boolean, reportedTotal: number | undefined): void {
@@ -2137,9 +2162,11 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         });
     }
 
-    private applyFilter(): void {
-        this.persistPrefs();
-        this.syncQueryParams();
+    private applyFilter(syncUrl = true): void {
+        if (syncUrl) {
+            this.persistPrefs();
+            this.syncQueryParams();
+        }
 
         const needle = this.searchText.trim().toLowerCase();
         this.FilteredLogs = this.Logs.filter(log => this.matchesFilters(log, needle));

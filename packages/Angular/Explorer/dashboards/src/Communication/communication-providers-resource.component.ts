@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter } from '@angular/core';
 import {
     ResourceData,
     MJCommunicationProviderEntity,
@@ -22,7 +22,7 @@ import {
     ReadUserJsonSetting,
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
-import { RunView, CompositeKey } from '@memberjunction/core';
+import { type IMetadataProvider, RunView, CompositeKey } from '@memberjunction/core';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
 type ProviderLogSummaryRow = Pick<MJCommunicationLogEntity, 'ID' | 'CommunicationProviderID' | 'Status'>;
@@ -1053,6 +1053,7 @@ interface WebhookIngressViewModel {
   `]
 })
 export class CommunicationProvidersResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    @Input() public override Provider: IMetadataProvider | null = null;
     private static readonly PREFS_SETTING = 'mj.communication.providers.prefs.v1';
     private static readonly COPIED_BADGE_DURATION_MS = 2_000; // brief visual confirmation duration after copying a route
 
@@ -1328,7 +1329,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             if (saved) {
                 this.GovernanceSaveMessage = 'Enterprise governance and calendar capabilities saved.';
                 await this.loadData();
-                const refreshed = this.ProviderCards.find((c) => UUIDsEqual(c.Provider.ID, savedId))?.Provider;
+                const refreshed = this.ProviderCards.find((c) => UUIDsEqual(c.Entity.ID, savedId))?.Entity;
                 if (refreshed) {
                     this.ActiveGovernanceProvider = refreshed;
                 }

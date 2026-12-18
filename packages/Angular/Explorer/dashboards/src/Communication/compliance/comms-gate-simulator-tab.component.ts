@@ -236,10 +236,17 @@ export class CommsGateSimulatorTabComponent extends BaseAngularComponent {
     this.cdr.markForCheck();
 
     try {
+      const fields = Array.from(
+        new Set([
+          ...entityInfo.PrimaryKeys.map((pk) => pk.Name),
+          ...(entityInfo.NameField ? [entityInfo.NameField.Name] : []),
+        ]),
+      );
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const res = await rv.RunView<Record<string, string | number | boolean | Date | null>>({
         EntityName: entityInfo.Name,
         UserSearchString: this.RecordSearchText.trim() || undefined,
+        Fields: fields.length > 0 ? fields : undefined,
         MaxRows: CommsGateSimulatorTabComponent.MAX_RECORD_SEARCH_ROWS,
         ResultType: 'simple',
       });
