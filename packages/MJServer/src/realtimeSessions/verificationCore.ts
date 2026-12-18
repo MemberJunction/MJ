@@ -128,11 +128,26 @@ function readVerified(value: unknown): VerifiedIdentity | undefined {
     if (!isRecord(value)) {
         return undefined;
     }
-    const { Email, Name, VerifiedAt, Method } = value;
-    if (!isNonEmptyString(Email) || typeof Name !== 'string' || !isNonEmptyString(VerifiedAt) || (Method !== 'link' && Method !== 'code')) {
+    const { Email, Name, VerifiedAt, Method, Channel, PhoneLast4 } = value;
+    if (typeof Name !== 'string' || !isNonEmptyString(VerifiedAt) || (Method !== 'link' && Method !== 'code')) {
         return undefined;
     }
-    return { Email, Name, VerifiedAt, Method };
+    if (Channel !== undefined && Channel !== 'email' && Channel !== 'sms') {
+        return undefined;
+    }
+    if (PhoneLast4 !== undefined && (typeof PhoneLast4 !== 'string' || !/^\d{4}$/.test(PhoneLast4))) {
+        return undefined;
+    }
+    if (Channel === 'sms') {
+        if (typeof Email !== 'string' || typeof PhoneLast4 !== 'string') {
+            return undefined;
+        }
+        return { Email: '', Name, VerifiedAt, Method, Channel: 'sms', PhoneLast4 };
+    }
+    if (!isNonEmptyString(Email)) {
+        return undefined;
+    }
+    return Channel === 'email' ? { Email, Name, VerifiedAt, Method, Channel: 'email' } : { Email, Name, VerifiedAt, Method };
 }
 
 /**
@@ -279,7 +294,7 @@ export function IsWellFormedOpaqueVerificationToken(
 }
 
 const REDACT_EMAIL_PATTERN = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}/g;
-const REDACT_PHONE_PATTERN = /\+?\d[\d\s().-]{5,}\d/g;
+const REDACT_PHONE_PATTERN = /\+?\d[\d\s()./-]{5,}\d(?:\s*(?:x|ext\.?)\s*\d+)?/gi;
 
 /**
  * Redacts phone numbers and email addresses from untrusted communication-provider error text

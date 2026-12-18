@@ -224,6 +224,11 @@ export interface VerificationChallengeStore {
     /**
      * Called ONLY after transport delivery (`SendSms`/`SendEmail`) succeeds. Marks `challengeId`
      * delivered/active and supersedes any earlier pending challenges for `scopeKey`.
+     *
+     * **Failure guarantee:** If `ConfirmChallengeDelivered` throws or fails AFTER transport delivery
+     * has already dispatched the code/link to the user, the workflow will NOT roll back the
+     * challenge. Store implementations MUST either keep the reserved challenge redeemable or
+     * recover idempotently so a delivered code/link is not silently orphaned.
      */
     ConfirmChallengeDelivered(challengeId: string, scopeKey: string, nowMs: number): Promise<void>;
 

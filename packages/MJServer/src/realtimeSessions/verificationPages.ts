@@ -35,12 +35,25 @@ export interface VerificationSmsInput {
     BrandName?: string;
 }
 
+/** Longest sender/brand prefix accepted in SMS verification copy. */
+export const MAX_SMS_BRAND_NAME_LENGTH = 40;
+
+const URL_LIKE_PATTERN = /(?:https?:\/\/|www\.)\S+/gi;
+
 /**
  * Builds a concise, scanner-safe verification SMS body.
- * Never embeds recipient PII or phone numbers.
+ * Never embeds recipient PII or phone numbers. Strips URLs and control characters from `BrandName`
+ * and caps its length at {@link MAX_SMS_BRAND_NAME_LENGTH} characters.
  */
 export function BuildVerificationSms(input: VerificationSmsInput): string {
-    const brand = (input.BrandName ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const brand = (input.BrandName ?? '')
+        .replace(URL_LIKE_PATTERN, '')
+        // eslint-disable-next-line no-control-regex -- strip control chars from sender label
+        .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MAX_SMS_BRAND_NAME_LENGTH)
+        .trim();
     const prefix = brand ? `${brand}: ` : '';
     const ttl = `${input.TtlMinutes} minute${input.TtlMinutes === 1 ? '' : 's'}`;
     const linkPart = input.LinkUrl?.trim() ? ` Or confirm here: ${input.LinkUrl.trim()}` : '';
