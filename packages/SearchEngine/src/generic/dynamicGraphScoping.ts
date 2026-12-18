@@ -76,10 +76,17 @@ export function ReadDimensionGraphIds(
 }
 
 /**
- * Resolves active graph IDs from `GraphEngine.Instance.Graphs` matching the caller's
- * `PrimaryScopeRecordID` (and `PrimaryScopeEntityID` when supplied), optionally including
- * truly global graphs (`ScopeRecordID` and `ScopeEntityID` both empty) when
+ * Resolves active graph IDs from the in-memory `GraphEngine.Instance.Graphs` snapshot matching
+ * the caller's `PrimaryScopeRecordID` (and `PrimaryScopeEntityID` when supplied), optionally
+ * including truly global graphs (`ScopeRecordID` and `ScopeEntityID` both empty) when
  * `includeGlobalGraphs === true`.
+ *
+ * Caller notes:
+ * - Reads the cached `GraphEngine.Instance.Graphs` snapshot (unlike live `RunViews` queries),
+ *   so newly created or updated graphs appear once `GraphEngine` refreshes.
+ * - Omitting `PrimaryScopeEntityID` matches *any* `ScopeEntityID` carrying the same
+ *   `ScopeRecordID`. For strict multi-tenant isolation, always pass both `PrimaryScopeEntityID`
+ *   and `PrimaryScopeRecordID` with `includeGlobalGraphs: false` (the default).
  *
  * Fails closed (`[]`) whenever `GraphEngine.Instance.Loaded` is false or neither a
  * `PrimaryScopeRecordID` nor `includeGlobalGraphs === true` is present.

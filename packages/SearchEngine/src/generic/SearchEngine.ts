@@ -1859,6 +1859,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 });
             }
         } else if (constraints.Graphs && constraints.Graphs.length > 0) {
+            const lanePrefix = HasDynamicGraphScopingConfig(constraints.ScopeConfig)
+                ? 'dynamic-scope-config-graph'
+                : 'legacy-scope-config-graph';
             for (let i = 0; i < constraints.Graphs.length; i++) {
                 const legacy = constraints.Graphs[i];
                 const lookupKey = legacy.GraphID || legacy.GraphName || '';
@@ -1883,7 +1886,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 lanes.push({
                     Kind: 'Graph',
                     Target: graphRecord.Name || legacy.GraphName || graphRecord.ID,
-                    LaneID: legacy.SearchScopeGraphID ?? `legacy-scope-config-graph-${i}`,
+                    LaneID: legacy.SearchScopeGraphID ?? `${lanePrefix}-${i}`,
                     Status: status,
                     RenderedFilter: null,
                     Reason: reason,

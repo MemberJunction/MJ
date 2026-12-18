@@ -56,7 +56,7 @@ let defaultGraphPermissionProvider: GraphPermissionProvider | null = null;
 
 /**
  * Resolves the active {@link GraphPermissionProvider} via `MJGlobal.Instance.ClassFactory`,
- * allowing downstream multi-tenant layers (e.g. BCSaaS) to subclass and re-register under
+ * allowing downstream multi-tenant layers to subclass and re-register under
  * {@link GRAPH_PERMISSION_PROVIDER_KEY} without modifying MJ core. Falls back to the stock
  * {@link GraphPermissionProvider} when no override is registered.
  *
@@ -64,6 +64,18 @@ let defaultGraphPermissionProvider: GraphPermissionProvider | null = null;
  * `@RequiresSubclass()`, which causes `CreateInstance` to throw when no subclass is
  * registered for {@link GRAPH_PERMISSION_PROVIDER_KEY}. Registered overrides should be
  * stateless with respect to request/tenant context (all methods accept `contextUser`).
+ *
+ * Runtime contracts for downstream subclasses:
+ * - **Narrowing vs. widening `RunView` reads:** `UI: Accessible Graphs` SQL RLS queries
+ *   `[__mj].[GraphPermission]` directly in SQL, so a TS `GraphPermissionProvider` subclass can
+ *   *narrow* access on its own, while *widening* `RunView` reads for non-Owner/non-Admin callers
+ *   also requires matching `GraphPermission` rows or a host-level RLS filter.
+ * - **Owner & Admin semantics:** `Type === 'Owner'` bypasses `GetGraphPermissionProvider()`
+ *   entirely, and `IsGraphAdminUser(user)` returns `true` unless the custom provider returns
+ *   `MatchedPermission: { Effect: 'Deny' }`.
+ * - **Single `ClassFactory` slot:** The highest-priority registration wins; if multiple
+ *   downstream packages independently register under {@link GRAPH_PERMISSION_PROVIDER_KEY} in the
+ *   same host, they must chain subclasses or back access with shared SQL rows.
  */
 export function GetGraphPermissionProvider(): GraphPermissionProvider {
     const resolution = MJGlobal.Instance.ClassFactory.TryCreateInstance<GraphPermissionProvider>(
