@@ -73,7 +73,7 @@
     "@angular/router": "^21.2.22",
     "ng-packagr": "^21.2.7",
     "typescript": "~5.9.3",
-    "vitest": "^4.0.18",
+    "vitest": "^4.1.11",
     "@memberjunction/ng-test-utils": "6.3.0-edge.6",
     "@angular/compiler-cli": "21.2.22"
   },
