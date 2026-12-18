@@ -11,10 +11,12 @@
  * entity ID (the FK on ProcessRun), memoized per run. The ProcessRun/Detail audit rows the substrate
  * writes are its own output and left as-is (like the server-cache mutation checks), so no teardown.
  */
-import { RunView } from '@memberjunction/core';
+import { randomUUID } from 'node:crypto';
+import { DatabaseProviderBase, RunView } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
-import { RecordSetProcessor, FunctionRecordProcessor, NoOpTracker } from '@memberjunction/record-set-processor';
-import { ArraySource } from '@memberjunction/record-set-processor-base';
+import type { MJAIAgentRunEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
+import { RecordSetProcessor, RecordProcessExecutor, FunctionRecordProcessor, NoOpTracker } from '@memberjunction/record-set-processor';
+import { ArraySource, RecordProcessorRegistry } from '@memberjunction/record-set-processor-base';
 import type { IProcessRunTracker, ProcessCursor, RecordRef, RunCounts, RunHandle } from '@memberjunction/record-set-processor-base';
 import { Assert, AssertEqual, settle } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
@@ -393,6 +395,106 @@ export const RecordProcessChecks: NamedCheck[] = [
             AssertEqual(result.Processed, 6, `AP11: halt lands at the NEXT batch boundary (6, not 5) — got ${result.Processed}`);
             Assert(tracker.LastCursor?.Offset === 6, `AP11: the checkpointed cursor equals the processed count (got ${tracker.LastCursor?.Offset})`);
             Assert(tracker.Checkpoints.length === 2, `AP11: exactly 2 checkpoints before the halt (got ${tracker.Checkpoints.length})`);
+        }
+    },
+    {
+        Id: 'record-process.AP12',
+        Name: 'AP12: spend ceiling aggregate sums COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0) against the live database',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const [entRes, agentRes] = await rv.RunViews([
+                { EntityName: 'MJ: Entities', Fields: ['ID', 'Name'], ResultType: 'simple', MaxRows: 1 },
+                { EntityName: 'MJ: AI Agents', Fields: ['ID'], ResultType: 'simple', MaxRows: 1 },
+            ], ctx.User);
+            const entity = entRes.Results?.[0] as { ID?: string; Name?: string } | undefined;
+            const agent = agentRes.Results?.[0] as { ID?: string } | undefined;
+            Assert(!!entity?.ID && !!entity?.Name, 'AP12: could not resolve a seed entity');
+            Assert(!!agent?.ID, 'AP12: could not resolve a seed AI agent');
+
+            const scopeRecordId = randomUUID().toUpperCase();
+            const createdRuns: MJAIAgentRunEntity[] = [];
+            const processorKey = `SpendCeilingFallbackTest_${randomUUID().replace(/-/g, '')}`;
+            RecordProcessorRegistry.Instance.Register(processorKey, () => new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })));
+            const dbProvider = ctx.Provider instanceof DatabaseProviderBase ? ctx.Provider : null;
+            if (dbProvider) {
+                await dbProvider.BeginTransaction();
+            }
+
+            try {
+                // 3 top-level rows (ParentRunID = NULL): 6.00 (null rollup) + 3.50 (non-zero rollup) + 0.75 (zero rollup) = $10.25
+                const fixtures: Array<{ totalCost: number; totalCostRollup: number | null }> = [
+                    { totalCost: 6.0, totalCostRollup: null },
+                    { totalCost: 0.5, totalCostRollup: 3.5 },
+                    { totalCost: 0.75, totalCostRollup: 0 },
+                ];
+                const now = new Date();
+                for (const fx of fixtures) {
+                    const run = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+                    run.NewRecord();
+                    run.AgentID = agent!.ID!;
+                    run.UserID = ctx.User.ID;
+                    run.Status = 'Completed';
+                    run.StartedAt = now;
+                    run.CompletedAt = now;
+                    run.ParentRunID = null;
+                    run.PrimaryScopeEntityID = entity!.ID!;
+                    run.PrimaryScopeRecordID = scopeRecordId;
+                    run.TotalCost = fx.totalCost;
+                    run.TotalCostRollup = fx.totalCostRollup;
+                    Assert(await run.Save(), `AP12: failed to save AIAgentRun: ${run.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    createdRuns.push(run);
+                }
+
+                const makeRp = async (maxUsdPerDay: number): Promise<MJRecordProcessEntity> => {
+                    const rp = await ctx.Provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', ctx.User);
+                    rp.NewRecord();
+                    rp.Name = `AP12 Spend Ceiling (${maxUsdPerDay})`;
+                    rp.EntityID = entity!.ID!;
+                    rp.Status = 'Active';
+                    rp.WorkType = processorKey as MJRecordProcessEntity['WorkType'];
+                    rp.ScopeType = 'Filter';
+                    rp.ScopeFilter = '1 = 0';
+                    rp.Configuration = JSON.stringify({
+                        runtime: {
+                            spendCeiling: {
+                                maxUsdPerDay,
+                                window: 'utc-day',
+                                scope: { kind: 'primary-scope', entityName: entity!.Name!, recordId: scopeRecordId },
+                            },
+                        },
+                    });
+                    return rp;
+                };
+
+                // At $10.00 ceiling: $10.25 >= $10.00 must pause before batch 1 (Processed = 0).
+                const paused = await new RecordProcessExecutor().Run(await makeRp(10.0), {
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Tracker: new NoOpTracker(),
+                    Scope: { Kind: 'records', RecordIDs: ['ap12-r1'] },
+                });
+                AssertEqual(paused.Status, 'Paused', `AP12: expected Paused at $10.00 ceiling (got ${paused.Status}: ${paused.ErrorMessage ?? ''})`);
+                AssertEqual(paused.Processed, 0, `AP12: expected 0 processed when paused before batch 1 (got ${paused.Processed})`);
+                Assert((paused.ErrorMessage ?? '').includes('$10.25 / $10.00 UTC day'), `AP12: expected '$10.25 / $10.00 UTC day' in reason (got "${paused.ErrorMessage ?? ''}")`);
+
+                // At $10.26 ceiling: $10.25 < $10.26 must proceed and complete.
+                const ok = await new RecordProcessExecutor().Run(await makeRp(10.26), {
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Tracker: new NoOpTracker(),
+                    Scope: { Kind: 'records', RecordIDs: ['ap12-r1'] },
+                });
+                AssertEqual(ok.Status, 'Completed', `AP12: expected Completed at $10.26 ceiling (got ${ok.Status}: ${ok.ErrorMessage ?? ''})`);
+                AssertEqual(ok.Processed, 1, `AP12: expected 1 processed at $10.26 ceiling (got ${ok.Processed})`);
+            } finally {
+                if (dbProvider) {
+                    try { await dbProvider.RollbackTransaction(); } catch { /* best-effort rollback */ }
+                } else {
+                    for (const run of createdRuns) {
+                        try { await run.Delete(); } catch { /* best-effort cleanup */ }
+                    }
+                }
+            }
         }
     },
 ];
