@@ -2,6 +2,7 @@ import {
     BaseEngine,
     CompositeKey,
     EntityInfo,
+    EntityPermissionType,
     IMetadataProvider,
     LogError,
     LogStatus,
@@ -1159,6 +1160,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     /** When this process last started a touch, keyed `credentialId|column` (lower-cased). */
     private _lastTimestampTouchAt: Map<string, number> = new Map();
 
+    /** Set once a missing right to create audit rows is logged; it would otherwise repeat on every read. */
+    private _auditRefusalLogged = false;
+
     /**
      * Serializes writes to a single credential row within this process.
      *
@@ -1285,6 +1289,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             const md = provider ?? this.ProviderToUse;
             const writer = await WellKnownUserSource.Instance.GetSystemUserOr(md, contextUser);
             const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', writer);
+            if (!auditLog.CheckPermissions(EntityPermissionType.Create, false)) {
+                // Checked first because a refused Save() reports the user's name and email.
+                if (!this._auditRefusalLogged) {
+                    this._auditRefusalLogged = true;
+                    LogError("Failed to log credential access: the writing user may not create 'MJ: Audit Logs' rows. Logged once per process.");
+                }
+                return;
+            }
             auditLog.NewRecord();
 
             auditLog.UserID = contextUser.ID;

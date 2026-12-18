@@ -232,6 +232,28 @@ describe('FeatureValueCacheService', () => {
             expect(mockSave).not.toHaveBeenCalled();
         });
 
+        it('counts the hits of a batch one at a time, not all at once', async () => {
+            let running = 0;
+            let peak = 0;
+            const stored = storedCacheRow({ HitCount: 0, Save: vi.fn(async () => {
+                peak = Math.max(peak, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                running--;
+                return true;
+            }) });
+            const keys = ['k1', 'k2', 'k3', 'k4'];
+            MockRunView.mockResults = keys.map((k) => ({ ID: `cache-${k}`, KeyHash: k, OutputsJSON: '{}', HitCount: 0, ExpiresAt: null }));
+
+            const hits = await FeatureValueCacheService.Instance.BatchLookup({
+                promptID: 'prompt-1', promptVersionHash: 'p', constraintHash: 'c', aiModelID: 'model-1', parametersHash: 'params-1',
+                provider: lookupProvider, keyHashes: keys, contextUser: mockUser,
+            });
+
+            expect(hits.size).toBe(4);
+            await vi.waitFor(() => expect(stored.Save).toHaveBeenCalledTimes(4));
+            expect(peak).toBe(1);
+        });
+
         it('matches a prompt without an Active model on AIModelID IS NULL', async () => {
             const mockRunView = MockRunView;
             await FeatureValueCacheService.Instance.Lookup({

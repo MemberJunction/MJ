@@ -165,6 +165,8 @@ export async function StampRecordAsSystem(_request: unknown): Promise<string> {
     return 'Stamped';
 }
 
+export const EntityPermissionType = { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' } as const;
+
 export class CompositeKey {
     constructor(public readonly ID: string) {}
     public static FromID(id: string): CompositeKey {

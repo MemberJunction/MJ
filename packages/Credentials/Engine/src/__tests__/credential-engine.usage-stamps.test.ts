@@ -35,6 +35,7 @@ interface EngineInternals {
     _credentials: MJCredentialEntity[];
     _credentialTypes: MJCredentialTypeEntity[];
     _lastTimestampTouchAt: Map<string, number>;
+    _auditRefusalLogged: boolean;
     _credentialWriteChains: Map<string, Promise<void>>;
 }
 
@@ -49,6 +50,7 @@ function seedEngine() {
         ID: CREDENTIAL_ID, Name: 'Key', CredentialTypeID: TYPE_ID, Values: JSON.stringify({ apiKey: 'k' }), IsActive: true, IsDefault: false, ExpiresAt: null,
     } as unknown as MJCredentialEntity];
     internals._lastTimestampTouchAt.clear();
+    internals._auditRefusalLogged = false;
     engine.TimestampTouchIntervalMs = 60_000;
 
     /** One entry per save: which entity, as whom, and which fields were set on it. */
@@ -142,12 +144,16 @@ describe('CredentialEngine usage stamps for a caller who may not edit credential
         expect(audit[0]).toMatchObject({ Saved: true, User: SYSTEM.ID, Set: { UserID: READER.ID, Status: 'Success' } });
     });
 
-    it('reports an audit row that did not save', async () => {
+    it('reports a refused audit row once, not on every read, and names no person', async () => {
         systemUserIs(null);
         const { engine, refuseAuditFromCallers, drain } = seedEngine();
         refuseAuditFromCallers();
-        await engine.GetCredential('Key', { contextUser: READER });
-        await drain();
-        expect(loggedText()).toContain('Failed to log credential access');
+        for (let i = 0; i < 5; i++) {
+            await engine.GetCredential('Key', { contextUser: READER });
+            await drain();
+        }
+        const lines = vi.mocked(LogError).mock.calls.map(c => String(c[0])).filter(l => l.includes('credential access'));
+        expect(lines).toHaveLength(1);
+        expect(loggedText()).not.toContain(READER.Email);
     });
 });

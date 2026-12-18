@@ -387,15 +387,22 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
                 continue;
             }
 
-            if (params.recordHit !== false) {
-                // fire-and-forget: a failed hit count must not fail the lookup
-                void this.recordHitCount(entry.ID, params);
-            }
-
             results.set(entry.KeyHash, entry);
         }
 
+        if (params.recordHit !== false) {
+            // fire-and-forget: a failed hit count must not fail the lookup
+            void this.recordHits(Array.from(results.values(), (entry) => entry.ID), params);
+        }
+
         return results;
+    }
+
+    /** Counts the hits one at a time: each is a load and a save, and a batch can hold hundreds of keys. */
+    private async recordHits(entryIDs: string[], params: BatchCacheLookupParams): Promise<void> {
+        for (const entryID of entryIDs) {
+            await this.recordHitCount(entryID, params);
+        }
     }
 
     /**

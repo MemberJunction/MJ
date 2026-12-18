@@ -9,6 +9,7 @@
 
 import { Metadata, RunView, UserInfo, WellKnownUserSource, IMetadataProvider } from '@memberjunction/core';
 import { MJMCPToolExecutionLogEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { MCPLoggingConfig, MCPToolCallResult, MCPExecutionLogEntry } from './types.js';
 
 /**
@@ -55,6 +56,23 @@ export class ExecutionLogger {
     }
 
     /**
+     * The caller's own log row, to finish. The system user can load every row, so the check that this
+     * one belongs to the caller is made here. Returns null, and logs why, when there is none.
+     */
+    private async loadOwnLog(logId: string, caller: UserInfo, provider?: IMetadataProvider): Promise<MJMCPToolExecutionLogEntity | null> {
+        const logEntity = await this.logEntityForWriting(caller, provider);
+        if (!await logEntity.Load(logId)) {
+            console.error('[MCPClient] Failed to load execution log to finish it:', logId);
+            return null;
+        }
+        if (!UUIDsEqual(logEntity.UserID, caller.ID)) {
+            console.error(`[MCPClient] Execution log ${logId} belongs to another user and was not changed`);
+            return null;
+        }
+        return logEntity;
+    }
+
+    /**
      * Creates a new log entry at the start of tool execution
      *
      * @param connectionId - MCP connection ID
@@ -97,7 +115,7 @@ export class ExecutionLogger {
 
             const saved = await logEntity.Save();
             if (!saved) {
-                console.error('[MCPClient] Failed to create execution log entry:', logEntity.LatestResult?.Message);
+                console.error('[MCPClient] Failed to create execution log entry:', logEntity.LatestResult?.CompleteMessage);
                 return null;
             }
 
@@ -154,11 +172,8 @@ export class ExecutionLogger {
         }
 
         try {
-            const logEntity = await this.logEntityForWriting(contextUser, provider);
-
-            const loaded = await logEntity.Load(logId);
-            if (!loaded) {
-                console.error('[MCPClient] Failed to load execution log for completion:', logId);
+            const logEntity = await this.loadOwnLog(logId, contextUser, provider);
+            if (!logEntity) {
                 return;
             }
 
@@ -193,13 +208,12 @@ export class ExecutionLogger {
 
             const saved = await logEntity.Save();
             if (!saved) {
-                console.error('[MCPClient] Failed to complete execution log:', logEntity.LatestResult?.Message);
+                console.error('[MCPClient] Failed to complete execution log:', logEntity.LatestResult?.CompleteMessage);
             }
-
-            // Remove from pending
-            this.pendingLogs.delete(logId);
         } catch (error) {
             console.error('[MCPClient] Error completing execution log:', error);
+        } finally {
+            this.pendingLogs.delete(logId);
         }
     }
 
@@ -234,10 +248,8 @@ export class ExecutionLogger {
         }
 
         try {
-            const logEntity = await this.logEntityForWriting(contextUser, provider);
-
-            const loaded = await logEntity.Load(logId);
-            if (!loaded) {
+            const logEntity = await this.loadOwnLog(logId, contextUser, provider);
+            if (!logEntity) {
                 return;
             }
 
@@ -250,9 +262,10 @@ export class ExecutionLogger {
             if (!await logEntity.Save()) {
                 console.error('[MCPClient] Failed to record a failed tool call:', logEntity.LatestResult?.CompleteMessage);
             }
-            this.pendingLogs.delete(logId);
         } catch (logError) {
             console.error('[MCPClient] Error failing execution log:', logError);
+        } finally {
+            this.pendingLogs.delete(logId);
         }
     }
 

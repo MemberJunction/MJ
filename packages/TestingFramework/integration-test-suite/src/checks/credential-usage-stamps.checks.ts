@@ -9,15 +9,18 @@
  * email. A unit test with a mocked `Save()` cannot see that, because the refusal comes from the role
  * rows in the database.
  *
- * The caller here is the harness user narrowed to the UI role in memory, so no user or role row is
- * written. The fixture credential is deleted in teardown.
+ * The caller here is the seeded role-less user, given the UI role in memory only, so no user or role
+ * row is written. It must not be the harness user: under `mj test` that is the MJ system user, the same
+ * identity the engine writes as, and CUS5 could not tell the two apart. Teardown deletes the fixture
+ * credential and the audit rows the reads wrote.
  */
-import { RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, UserInfo, UserRoleInfo, WellKnownUserSource, type BaseEntity } from '@memberjunction/core';
 import type { MJCredentialEntity, MJCredentialTypeEntity } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { Assert, AssertEqual, IntegrationCheckRegistry, Settle, SkipCheck } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
+import { NOGRANT_EMAIL } from './runquery-cache.checks';
 import { EncryptionUnavailableReason, MUTATION_TIER_OFF_REASON, MutationTierOn } from './fixture-gates';
 
 const BUNDLE = 'credential-usage-stamps';
@@ -25,6 +28,8 @@ const ENTITY = 'MJ: Credentials';
 /** The stamp is fire-and-forget; this is how long a check waits for it to land. */
 const STAMP_DEADLINE_MS = 5_000;
 const STAMP_POLL_MS = 50;
+/** Long enough for a second, unwanted stamp to land after the first. */
+const EXTRA_STAMP_SETTLE_MS = 500;
 /** Reads made inside one throttle interval. */
 const REPEATED_READS = 5;
 /** Rounds of "a stamp and a key rotation at the same time". */
@@ -52,14 +57,20 @@ function fx(): StampFixture {
     return fixture!;
 }
 
-/** The harness user holding only the UI role: the stock caller who uses credentials and may not edit them. */
-function uiOnlyUser(ctx: IntegrationCheckContext): UserInfo {
+/** The seeded role-less user, holding only the UI role: the stock caller who uses credentials and may not edit them. */
+async function uiOnlyUser(ctx: IntegrationCheckContext): Promise<UserInfo> {
     const ui = ctx.Provider.Roles.find(r => r.Name?.trim().toLowerCase() === 'ui');
     Assert(ui != null, "the 'UI' role is required to act as a restricted caller and was not found");
+    const found = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; Name: string; Email: string }>({
+        EntityName: 'MJ: Users', ExtraFilter: `Email='${EscapeSQLString(NOGRANT_EMAIL)}'`, Fields: ['ID', 'Name', 'Email'], ResultType: 'simple',
+    }, ctx.User);
+    Assert(found.Success && found.Results.length === 1, `the seeded user ${NOGRANT_EMAIL} was not found; push metadata-optional/integration-test: ${found.ErrorMessage}`);
+    const row = found.Results[0];
     const user = new UserInfo(ctx.Provider, {
-        ID: ctx.User.ID, Name: ctx.User.Name, Email: ctx.User.Email, Type: 'User', IsActive: true,
-        UserRoles: [new UserRoleInfo({ UserID: ctx.User.ID, RoleID: ui!.ID })],
+        ID: row.ID, Name: row.Name, Email: row.Email, Type: 'User', IsActive: true,
+        UserRoles: [new UserRoleInfo({ UserID: row.ID, RoleID: ui!.ID })],
     });
+    Assert(!WellKnownUserSource.Instance.IsSystemUser(user), 'fixture invalid: the restricted caller is the MJ system user');
     Assert(!ctx.Provider.EntityByName(ENTITY)!.GetUserPermisions(user).CanUpdate, `fixture invalid: the UI role may update ${ENTITY}`);
     return user;
 }
@@ -85,6 +96,32 @@ async function stampLands(ctx: IntegrationCheckContext, column: StampColumn, aft
         await new Promise(resolve => setTimeout(resolve, STAMP_POLL_MS));
     }
     return false;
+}
+
+/** IDs of the rows of `entityName` that match `filter`, read past every cache. */
+async function idsWhere(ctx: IntegrationCheckContext, entityName: string, filter: string): Promise<string[]> {
+    const rows = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>({
+        EntityName: entityName, ExtraFilter: filter, Fields: ['ID'], ResultType: 'simple', BypassCache: true,
+    }, ctx.User);
+    Assert(rows.Success, `reading ${entityName} failed: ${rows.ErrorMessage}`);
+    return rows.Results.map(r => r.ID);
+}
+
+/** How many times the fixture credential has been updated, from its change history. */
+async function updateCount(ctx: IntegrationCheckContext): Promise<number> {
+    return (await idsWhere(ctx, 'MJ: Record Changes', `RecordID LIKE '%${fx().CredentialID}%' AND Type='Update'`)).length;
+}
+
+/** Deletes one row. Logs a failure instead of throwing, so one refused delete does not stop the cleanup. */
+async function deleteRow(ctx: IntegrationCheckContext, entityName: string, id: string): Promise<void> {
+    try {
+        const row = await ctx.Provider.GetEntityObject<BaseEntity>(entityName, ctx.User);
+        if (await row.InnerLoad(CompositeKey.FromID(id)) && !await row.Delete()) { // first-pk-ok: only 'MJ: Credentials' and 'MJ: Audit Logs'
+            console.error(`[${BUNDLE}] could not delete ${entityName} ${id}: ${row.LatestResult?.CompleteMessage}`);
+        }
+    } catch (e) {
+        console.error(`[${BUNDLE}] deleting ${entityName} ${id} threw:`, e);
+    }
 }
 
 /** Runs `fn` and returns what LogError wrote to the console meanwhile. */
@@ -122,6 +159,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         const engine = CredentialEngine.Instance;
         await engine.Config(false, ctx.User);
         const type = await credentialType(ctx);
+        const reader = await uiOnlyUser(ctx); // before the save, so a missing user leaves no credential behind
         const row = await ctx.Provider.GetEntityObject<MJCredentialEntity>(ENTITY, ctx.User);
         row.NewRecord();
         row.CredentialTypeID = type.ID;
@@ -133,7 +171,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             Assert(skipReason != null, `fixture create failed: ${message}`);
             return;
         }
-        fixture = { CredentialID: row.ID, CredentialTypeID: type.ID, Reader: uiOnlyUser(ctx), IntervalMs: engine.TimestampTouchIntervalMs };
+        fixture = { CredentialID: row.ID, CredentialTypeID: type.ID, Reader: reader, IntervalMs: engine.TimestampTouchIntervalMs };
         await engine.Config(true, ctx.User);
         Assert(engine.GetCredentialById(row.ID) != null, 'CredentialEngine does not hold the fixture credential');
     },
@@ -145,16 +183,22 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             return;
         }
         CredentialEngine.Instance.TimestampTouchIntervalMs = f.IntervalMs;
-        const row = await ctx.Provider.GetEntityObject<MJCredentialEntity>(ENTITY, ctx.User);
-        if (await row.Load(f.CredentialID)) {
-            Assert(await row.Delete(), `fixture delete failed: ${row.LatestResult?.CompleteMessage}`);
+        await Settle(EXTRA_STAMP_SETTLE_MS); // a stamp still in flight would save onto the deleted row
+        const auditRows = await idsWhere(ctx, 'MJ: Audit Logs', `RecordID='${f.CredentialID}'`).catch((e: Error) => {
+            console.error(`[${BUNDLE}] ${e.message}`);
+            return [];
+        });
+        for (const id of auditRows) {
+            await deleteRow(ctx, 'MJ: Audit Logs', id);
         }
+        await deleteRow(ctx, ENTITY, f.CredentialID);
     },
 });
 
 async function checkCus1ReaderStampsLastUsedAt(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
     const before = await stored(ctx);
+    const updatesBefore = await updateCount(ctx);
     let landed = false;
     const errors = await errorsDuring(async () => {
         for (let i = 0; i < REPEATED_READS; i++) {
@@ -162,9 +206,11 @@ async function checkCus1ReaderStampsLastUsedAt(ctx: IntegrationCheckContext): Pr
             AssertEqual(resolved.values.apiKey, 'it243-original', 'CUS1: the restricted caller resolves the key');
         }
         landed = await stampLands(ctx, 'LastUsedAt', before.LastUsedAt);
+        await Settle(EXTRA_STAMP_SETTLE_MS);
     });
     AssertEqual(errors.length, 0, `CUS1: ${REPEATED_READS} reads logged no error; first: ${errors[0]?.slice(0, 160)}`);
     Assert(landed, 'CUS1: LastUsedAt did not advance after a read by a caller who cannot edit credentials');
+    AssertEqual(await updateCount(ctx) - updatesBefore, 1, `CUS1: ${REPEATED_READS} reads inside one interval save one stamp`);
     AssertEqual((await stored(ctx)).Values, before.Values, 'CUS1: the stamp left Values unchanged');
 }
 
@@ -239,7 +285,7 @@ async function checkCus5AuditNamesTheCaller(ctx: IntegrationCheckContext): Promi
 }
 
 export const CredentialUsageStampChecks: NamedCheck[] = [
-    { Id: `${BUNDLE}.CUS1`, Name: 'CUS1: a caller who cannot edit credentials advances LastUsedAt, logs nothing, and leaves Values alone', Fn: checkCus1ReaderStampsLastUsedAt, RequiresMutation: true },
+    { Id: `${BUNDLE}.CUS1`, Name: 'CUS1: a caller who cannot edit credentials advances LastUsedAt once per interval, logs nothing, and leaves Values alone', Fn: checkCus1ReaderStampsLastUsedAt, RequiresMutation: true },
     { Id: `${BUNDLE}.CUS2`, Name: 'CUS2: the same caller advances LastValidatedAt through ValidateCredential', Fn: checkCus2ReaderStampsLastValidatedAt, RequiresMutation: true },
     { Id: `${BUNDLE}.CUS3`, Name: 'CUS3: a stamp racing a key rotation outside the engine never reverts the new key', Fn: checkCus3StampNeverRevertsARotation, RequiresMutation: true },
     { Id: `${BUNDLE}.CUS4`, Name: 'CUS4: the caller still cannot save a credential', Fn: checkCus4ReaderStillCannotEdit, RequiresMutation: true },

@@ -61,7 +61,7 @@ function stub(entityName: string, o: StubOptions) {
         EntityName: entityName, Key: KEY, Provider: provider, Caller: caller,
         Apply: r => { r.LastUsedAt = new Date(0); },
     });
-    return { record, calls, stamp };
+    return { record, calls, stamp, provider };
 }
 
 describe('StampRecordAsSystem', () => {
@@ -95,8 +95,7 @@ describe('StampRecordAsSystem', () => {
         expect(calls.users).toEqual([]);
     });
 
-    it('logs a missing right once, names no person, and never reaches the database', async () => {
-        systemUser = null;
+    it('logs a refused system user once, by ID, and never reaches the database', async () => {
         const { calls, stamp } = stub('E4', { Editors: [] });
         for (let i = 0; i < 3; i++) {
             await expect(stamp(READER)).resolves.toBe('Refused');
@@ -105,9 +104,35 @@ describe('StampRecordAsSystem', () => {
         expect(logError).toHaveBeenCalledTimes(1);
         const message = String(logError.mock.calls[0][0]);
         expect(message).toContain('E4');
-        expect(message).toContain(READER.ID);
-        expect(message).not.toContain(READER.Email);
-        expect(message).not.toContain(READER.Name);
+        expect(message).toContain(SYSTEM.ID);
+        expect(message).not.toContain(SYSTEM.Email);
+    });
+
+    it('without a system user, logs refused callers once in total, identifies none, and says what is missing', async () => {
+        systemUser = null;
+        const { stamp } = stub('E8', { Editors: [] });
+        for (const id of ['reader-1', 'reader-2', 'reader-3']) {
+            await expect(stamp({ ...READER, ID: id } as UserInfo)).resolves.toBe('Refused');
+        }
+        expect(logError).toHaveBeenCalledTimes(1);
+        const message = String(logError.mock.calls[0][0]);
+        expect(message).toContain('no system user');
+        expect(message).not.toMatch(/reader-\d|Dana|dana@example/);
+    });
+
+    it('saves what an async Apply sets', async () => {
+        const { record, provider } = stub('E9', { Editors: [SYSTEM.ID] });
+        let savedValue: Date | null = null;
+        const outcome = await StampRecordAsSystem<BaseEntity & { LastUsedAt: Date | null }>({
+            EntityName: 'E9', Key: KEY, Provider: provider,
+            Apply: async r => {
+                r.Save = async () => { savedValue = record.LastUsedAt; return true; };
+                await Promise.resolve();
+                r.LastUsedAt = new Date(0);
+            },
+        });
+        expect(outcome).toBe('Stamped');
+        expect(savedValue).toEqual(new Date(0));
     });
 
     it('reports a deleted record without logging', async () => {

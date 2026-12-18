@@ -17,7 +17,7 @@ export interface SystemStampRequest<T extends BaseEntity> {
      * Sets the bookkeeping fields on the freshly loaded record. The save runs with the system user's
      * rights, so set only values the server itself produced, never a value the caller supplied.
      */
-    Apply: (record: T) => void;
+    Apply: (record: T) => void | Promise<void>;
 }
 
 /**
@@ -28,7 +28,7 @@ export interface SystemStampRequest<T extends BaseEntity> {
  */
 export type SystemStampOutcome = 'Stamped' | 'NotFound' | 'Refused' | 'Failed';
 
-/** `entity|user` pairs whose refusal is logged, so a permanent refusal on a hot path logs once per process. */
+/** Refusals already logged, so a permanent refusal on a hot path logs once per process and entity. */
 const loggedRefusals = new Set<string>();
 
 /**
@@ -43,25 +43,26 @@ const loggedRefusals = new Set<string>();
  * Granting them update rights instead would let them edit the whole record.
  *
  * Never throws, because a failed stamp must not fail the work that caused it. A missing right is
- * detected before any database call and logged once per entity and user, by user ID only.
+ * detected before any database call and logged once per entity, without a name or email.
  */
 export async function StampRecordAsSystem<T extends BaseEntity>(request: SystemStampRequest<T>): Promise<SystemStampOutcome> {
     const { EntityName, Key, Provider } = request;
     try {
-        const user = await WellKnownUserSource.Instance.GetSystemUserOr(Provider, request.Caller);
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(Provider);
+        const user = systemUser ?? request.Caller;
         if (!user) {
-            logRefusalOnce(EntityName, undefined);
+            logRefusalOnce(EntityName, null);
             return 'Refused';
         }
         const record = await Provider.GetEntityObject<T>(EntityName, user);
         if (!record.CheckPermissions(EntityPermissionType.Read, false) || !record.CheckPermissions(EntityPermissionType.Update, false)) {
-            logRefusalOnce(EntityName, user.ID);
+            logRefusalOnce(EntityName, systemUser);
             return 'Refused';
         }
         if (!await record.InnerLoad(Key)) {
             return 'NotFound';
         }
-        request.Apply(record);
+        await request.Apply(record);
         if (!await record.Save()) {
             LogError(`StampRecordAsSystem: saving ${EntityName} ${Key.ToString()} failed: ${record.LatestResult?.CompleteMessage ?? 'no result message'}`);
             return 'Failed';
@@ -73,13 +74,15 @@ export async function StampRecordAsSystem<T extends BaseEntity>(request: SystemS
     }
 }
 
-function logRefusalOnce(entityName: string, userID: string | undefined): void {
-    const key = `${entityName}|${userID ?? ''}`.toLowerCase();
+/** The caller is never identified: without a system user, each refused caller would otherwise add a line. */
+function logRefusalOnce(entityName: string, systemUser: UserInfo | null): void {
+    const key = `${entityName}|${systemUser ? 'system' : 'caller'}`.toLowerCase();
     if (loggedRefusals.has(key)) {
         return;
     }
     loggedRefusals.add(key);
-    LogError(userID
-        ? `StampRecordAsSystem: user ${userID} may not read and update ${entityName}, so usage stamps on it are not recorded. Give the MJ system user a role that can. Logged once per process.`
-        : `StampRecordAsSystem: no system user and no caller, so usage stamps on ${entityName} are not recorded. Logged once per process.`);
+    const reason = systemUser
+        ? `the MJ system user (${systemUser.ID}) may not read and update it. Give that user a role that can`
+        : 'this process found no system user, and the caller may not read and update it';
+    LogError(`StampRecordAsSystem: usage stamps on ${entityName} are not recorded: ${reason}. Logged once per process.`);
 }
