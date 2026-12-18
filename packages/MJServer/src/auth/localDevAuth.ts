@@ -14,6 +14,12 @@
  *    - `X-Forwarded-For` (if present) contains only loopback addresses.
  *    - `Host` header is `localhost`, `127.0.0.1`, or `::1`.
  *    - `Origin` / `Referer` headers (if present) resolve to `localhost`, `127.0.0.1`, or `::1`.
+ *      The bundled desktop shell origin `app://mj-shell` (exact string; Referer may continue
+ *      with `/`, `?`, or `#` only) is accepted ONLY when the operator explicitly opts in with
+ *      `MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true`, `NODE_ENV` is not `production`, and local dev
+ *      auth is enabled. No other `app://` host is ever accepted. Because `app://` → loopback
+ *      HTTP is cross-site, `Sec-Fetch-Site: cross-site` is exempted only for that same exact
+ *      Origin while the opt-in holds. A missing Origin is still rejected as cross-site.
  *    - Socket remote address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`). Local Docker
  *      bridge/host-gateway source addresses are accepted ONLY when the operator explicitly opts
  *      in with `MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE=true` and no external `X-Forwarded-For` is
@@ -43,6 +49,12 @@ import { ApiRoute } from '../apiRoot.js';
 import { MagicLinkKeyManager } from './magicLink/MagicLinkKeys.js';
 import { MAGIC_LINK_JWKS_PATH } from './magicLink/MagicLinkRouter.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled } from './initializeProviders.js';
+import {
+  IsDesktopShellDevOriginOptIn,
+  IsExactBundledDesktopShellOrigin,
+  IsLocalDevDesktopCorsOriginAllowed,
+  RefererHasBundledDesktopShellOrigin,
+} from './desktopShellDevOrigin.js';
 
 export { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled };
 
@@ -199,9 +211,18 @@ export function VerifyLocalhostRequest(
     }
   }
 
-  // 1b. Reject browser cross-site requests via Sec-Fetch-Site
+  // 1b. Reject browser cross-site requests via Sec-Fetch-Site.
+  // The bundled shell (`app://mj-shell` → loopback HTTP) is cross-site by fetch metadata.
+  // That single origin is exempted only when the desktop opt-in, non-production, and local
+  // dev auth all hold. A missing Origin, or any other origin, stays rejected.
+  const originHeaderEarly = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const desktopOriginOptIn = IsLocalDevDesktopCorsOriginAllowed(
+    originHeaderEarly,
+    env,
+    IsLocalDevAuthEnabled(env)
+  );
   const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : undefined;
-  if (secFetchSite === 'cross-site') {
+  if (secFetchSite === 'cross-site' && !desktopOriginOptIn) {
     return {
       Allowed: false,
       Reason: `Cross-site request (Sec-Fetch-Site: ${secFetchSite}) rejected.`,
@@ -218,27 +239,45 @@ export function VerifyLocalhostRequest(
     };
   }
 
-  // 3. Inspect Origin header if present
-  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  // 3. Inspect Origin header if present. `app://mj-shell` is exact-match and opt-in only.
+  const originHeader = originHeaderEarly;
   if (originHeader) {
-    const originHost = extractHostnameFromUrlHeader(originHeader);
-    if (!originHost || !LOCALHOST_HOSTNAMES.has(originHost)) {
-      return {
-        Allowed: false,
-        Reason: `Non-localhost Origin header '${originHeader}' rejected.`,
-      };
+    if (IsExactBundledDesktopShellOrigin(originHeader)) {
+      if (!IsDesktopShellDevOriginOptIn(env, IsLocalDevAuthEnabled(env))) {
+        return {
+          Allowed: false,
+          Reason: `Bundled desktop shell origin '${originHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`,
+        };
+      }
+    } else {
+      const originHost = extractHostnameFromUrlHeader(originHeader);
+      if (!originHost || !LOCALHOST_HOSTNAMES.has(originHost)) {
+        return {
+          Allowed: false,
+          Reason: `Non-localhost Origin header '${originHeader}' rejected.`,
+        };
+      }
     }
   }
 
-  // 4. Inspect Referer header if present
+  // 4. Inspect Referer header if present. Desktop Referer uses the same explicit opt-in.
   const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
   if (refererHeader) {
-    const refererHost = extractHostnameFromUrlHeader(refererHeader);
-    if (!refererHost || !LOCALHOST_HOSTNAMES.has(refererHost)) {
-      return {
-        Allowed: false,
-        Reason: `Non-localhost Referer header '${refererHeader}' rejected.`,
-      };
+    if (RefererHasBundledDesktopShellOrigin(refererHeader)) {
+      if (!IsDesktopShellDevOriginOptIn(env, IsLocalDevAuthEnabled(env))) {
+        return {
+          Allowed: false,
+          Reason: `Bundled desktop shell Referer '${refererHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`,
+        };
+      }
+    } else {
+      const refererHost = extractHostnameFromUrlHeader(refererHeader);
+      if (!refererHost || !LOCALHOST_HOSTNAMES.has(refererHost)) {
+        return {
+          Allowed: false,
+          Reason: `Non-localhost Referer header '${refererHeader}' rejected.`,
+        };
+      }
     }
   }
 
