@@ -19,7 +19,7 @@
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/external-data-sources": "6.3.0-edge.6",
-    "mongodb": "^6.10.0"
+    "mongodb": "^7.9.0"
   },
   "devDependencies": {
     "@types/node": "24.10.11",
