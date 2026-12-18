@@ -141,9 +141,8 @@ export class EntityDocumentAvailabilityEngine extends BaseEngine<EntityDocumentA
   /**
    * Return the active Entity Document rows for a given entity, matched by EntityID
    * (case-insensitive UUID comparison). Used by the Cluster view-type renderer to
-   * resolve a **deterministic** source document for the entity's vectors — picking
-   * the first active doc explicitly rather than letting the server choose one
-   * non-deterministically.
+   * resolve a **deterministic** source document for the entity's vectors, with
+   * `PickPreferredEntityDocument`; the rows themselves come in no particular order.
    *
    * @param entity The entity to find active documents for.
    * @returns The active Entity Document rows for that entity (possibly empty).

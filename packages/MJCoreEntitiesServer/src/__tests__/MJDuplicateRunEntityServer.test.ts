@@ -75,26 +75,34 @@ import { CheckRunEntityDocument, MJDuplicateRunEntityServer, PickDuplicateDetect
 describe('PickDuplicateDetectionDocument', () => {
     it('prefers a Record Duplicate document over a newer Search document', () => {
         const picked = PickDuplicateDetectionDocument([
-            { ID: 'search-doc', Type: 'Search' },
-            { ID: 'dupe-doc', Type: 'Record Duplicate' },
+            { ID: 'search-doc', Type: 'Search', VectorIndexID: 'index-1' },
+            { ID: 'dupe-doc', Type: 'Record Duplicate', VectorIndexID: 'index-1' },
         ]);
         expect(picked?.ID).toBe('dupe-doc');
     });
 
     it('takes the newest of several Record Duplicate documents (the list is newest first)', () => {
         const picked = PickDuplicateDetectionDocument([
-            { ID: 'newer', Type: 'Record Duplicate' },
-            { ID: 'older', Type: 'Record Duplicate' },
+            { ID: 'newer', Type: 'Record Duplicate', VectorIndexID: 'index-1' },
+            { ID: 'older', Type: 'Record Duplicate', VectorIndexID: 'index-1' },
         ]);
         expect(picked?.ID).toBe('newer');
     });
 
     it('falls back to the newest document of any type when none is Record Duplicate', () => {
         const picked = PickDuplicateDetectionDocument([
-            { ID: 'search-newest', Type: 'Search' },
-            { ID: 'search-older', Type: 'Search' },
+            { ID: 'search-newest', Type: 'Search', VectorIndexID: 'index-1' },
+            { ID: 'search-older', Type: 'Search', VectorIndexID: 'index-1' },
         ]);
         expect(picked?.ID).toBe('search-newest');
+    });
+
+    it('passes over a newer document that has no vector index, such as a Canon one', () => {
+        const picked = PickDuplicateDetectionDocument([
+            { ID: 'canon-doc', Type: 'Canon', VectorIndexID: null },
+            { ID: 'search-doc', Type: 'Search', VectorIndexID: 'index-1' },
+        ]);
+        expect(picked?.ID).toBe('search-doc');
     });
 
     it('returns null when the entity has no active document', () => {

@@ -247,7 +247,7 @@ jobs:
             # save path and the SQL Server provider that binds the binary column, the job and
             # document metadata, and the BF checks that read the result. Keep in step with the
             # vector-writing paths in the `full` key of .github/actions/restore-sqlserver-db-snapshot.
-            if echo "$CHANGED" | grep -qE '^(packages/AI/Vectors/|packages/AI/EntityDocuments/|packages/AI/Prompts/src/embedding/|packages/AI/Providers/LocalEmbeddings/|packages/Scheduling/|packages/Actions/CoreActions/src/custom/utilities/vectorize-entity\.action\.ts|packages/MJGlobal/src/util/BinaryEncoding\.ts|packages/MJCore/src/generic/baseEntity\.ts|packages/SQLServerDataProvider/src/|metadata/scheduled-jobs/|metadata/entity-documents/|packages/TestingFramework/integration-test-suite/src/checks/binary-fields\.checks\.ts)'; then
+            if echo "$CHANGED" | grep -qE '^(packages/AI/Vectors/|packages/AI/EntityDocuments/|packages/AI/Prompts/src/embedding/|packages/AI/Providers/LocalEmbeddings/|packages/Scheduling/|packages/Actions/CoreActions/src/custom/utilities/vectorize-entity\.action\.ts|packages/MJGlobal/src/util/BinaryEncoding\.ts|packages/MJCore/src/generic/baseEntity\.ts|packages/SQLServerDataProvider/src/|metadata/scheduled-jobs/|metadata/entity-documents/|metadata/entity-document-types/|packages/TestingFramework/integration-test-suite/src/checks/binary-fields\.checks\.ts)'; then
               echo "vectors=true" >> "$GITHUB_OUTPUT"
             else
               echo "vectors=false" >> "$GITHUB_OUTPUT"
@@ -1176,6 +1176,26 @@ jobs:
             done
             exit 1
           fi
+
+      # The client shard waits for Entity Vector Sync - Daily to FINISH, and a run that failed has
+      # finished too. BF2/BF3 read whatever rows it wrote, so a run that failed on some documents
+      # still left them green, and the job shipped failing on every install (MJ#7923). Only a PR on
+      # the vector path is checked: its run is this PR's own (see "Reset baked vector-sync state"),
+      # where any other PR may carry one baked into the snapshot by older code.
+      - name: Verify Entity Vector Sync - Daily succeeded
+        if: matrix.worker == 'client' && github.event_name == 'pull_request' && needs.changes.outputs.vectors == 'true'
+        run: |
+          set -euo pipefail
+          RUNS=$(docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' \
+            -d test -h -1 -W -b -I -Q "SET NOCOUNT ON; SELECT r.[Status], r.[ErrorMessage] FROM [__mj].[ScheduledJobRun] r
+              INNER JOIN [__mj].[ScheduledJob] j ON j.[ID] = r.[ScheduledJobID]
+              WHERE j.[Name] = 'Entity Vector Sync - Daily' ORDER BY r.[StartedAt] DESC;")
+          if [[ "${RUNS}" != Completed* ]]; then
+            echo "::error::The latest Entity Vector Sync - Daily run did not succeed. Every Active Search Entity Document must vectorize."
+            echo "${RUNS:-(the job never ran)}"
+            exit 1
+          fi
+          echo "Entity Vector Sync - Daily completed."
 
       # IT92 and IT134 are the only checks that prove field-level security through MJAPI's
       # GraphQL and REST endpoints. The suite counts a skipped check as a skip, not a failure, so a

@@ -32,6 +32,7 @@ import {
     PotentialDuplicate,
     DuplicateDetectionOptions,
     DuplicateDetectionProgress,
+    PickPreferredEntityDocument,
 } from "@memberjunction/core";
 import { BaseResponse, VectorDBBase, VectorDatabaseConfiguration } from "@memberjunction/ai-vectordb";
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from "@memberjunction/global";
@@ -564,7 +565,7 @@ export class DuplicateRecordDetector extends VectorBase {
         } else {
             const docs = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
                 .filter((d) => d.Status === 'Active');
-            entityDocument = docs.sort(compareOldestFirst)[0] ?? null;
+            entityDocument = PickPreferredEntityDocument(docs);
         }
         if (!entityDocument) {
             return [];
@@ -655,9 +656,9 @@ export class DuplicateRecordDetector extends VectorBase {
      * `EnableLLMReasoning` on whose `ReasoningMode` is `'Decision'` or `'DecisionThenPrompt'`. The
      * check makes a decision-model call on every pause in typing, so switching reasoning off on the
      * document turns the check off too, as it turns off reasoning in batch runs
-     * ({@link IsReasoningGateOpen}). When several qualify, the oldest wins (earliest
-     * `__mj_CreatedAt`, then lowest ID), so adding a document never silently changes which one an
-     * entity uses.
+     * ({@link IsReasoningGateOpen}). When several qualify,
+     * {@link PickPreferredEntityDocument} decides: one with a vector index, then the oldest, so
+     * adding a document never silently changes which one an entity uses.
      *
      * @returns the document, or null when the check is not configured for the entity
      */
@@ -665,7 +666,7 @@ export class DuplicateRecordDetector extends VectorBase {
         await KnowledgeHubMetadataEngine.Instance.Config(false, this.CurrentUser);
         const documents = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
             .filter(d => d.Status === 'Active' && d.EnableLLMReasoning && ENTRY_CHECK_REASONING_MODES.has(d.ReasoningMode));
-        return documents.sort(compareOldestFirst)[0] ?? null;
+        return PickPreferredEntityDocument(documents);
     }
 
     /**
@@ -2682,15 +2683,6 @@ function boundEnteredValues(values: Record<string, unknown>): Record<string, unk
  */
 function truncateText(text: string, max: number = DUPLICATE_ENTRY_CHECK_MAX_FIELD_TEXT_LENGTH): string {
     return text.length <= max ? text : `${text.slice(0, max - 1)}\u2026`;
-}
-
-/**
- * Orders entity documents oldest first: by `__mj_CreatedAt`, then by ID, so the order is total
- * and stable across calls.
- */
-function compareOldestFirst(a: MJEntityDocumentEntity, b: MJEntityDocumentEntity): number {
-    const byAge = (a.__mj_CreatedAt?.getTime() ?? 0) - (b.__mj_CreatedAt?.getTime() ?? 0);
-    return byAge !== 0 ? byAge : NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID));
 }
 
 /**

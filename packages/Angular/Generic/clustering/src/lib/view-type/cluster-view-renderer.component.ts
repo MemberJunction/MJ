@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectorRef, OnInit, OnDestroy, ViewEncapsulation, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
-import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import { EntityInfo, IMetadataProvider, PickPreferredEntityDocument } from '@memberjunction/core';
 import { MJListDetailEntity, MJListEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
@@ -644,7 +644,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   /**
-   * Resolve the entity's first active Entity Document ID **explicitly** (deterministic),
+   * Resolve the entity's preferred active Entity Document ID **explicitly** (deterministic),
    * loading the availability engine cache if needed. Returns `null` when the entity has no
    * active document.
    */
@@ -653,7 +653,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     const p = this.ProviderToUse;
     await engine.Config(false, p.CurrentUser, p);
     const docs = engine.GetActiveEntityDocumentsForEntity(entity);
-    return docs.length > 0 ? docs[0].ID : null;
+    return PickPreferredEntityDocument(docs)?.ID ?? null;
   }
 
   /**

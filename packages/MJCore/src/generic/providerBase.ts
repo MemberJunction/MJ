@@ -4,6 +4,7 @@ import { FrozenViewProjection } from './frozenViewProjection';
 import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNormalization';
 import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
 import { IsTransportError } from './transportError';
+import { PickPreferredEntityDocument, type EntityDocumentCandidate } from "./entityDocumentSelection";
 import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetItemResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
@@ -3359,7 +3360,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Caller supplies an explicit ID override; otherwise we filter for an
      * Active EntityDocument joined to the 'Search' type via the denormalized
      * `Type` column on `vwEntityDocuments` (avoids a SQL subquery and keeps
-     * this metadata-layer code provider-agnostic).
+     * this metadata-layer code provider-agnostic). An entity can have more than one;
+     * {@link PickPreferredEntityDocument} decides, not the order the database returns rows in.
      *
      * Returns just the EntityDocument PK and its AIModelID; concrete semantic-pass
      * implementations look up the model from `AIEngine` to recover the driver
@@ -3375,19 +3377,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const filter = explicitId
             ? `ID='${explicitId.replace(/'/g, "''")}'`
             : `EntityID='${entityID.replace(/'/g, "''")}' AND Status='Active' AND Type='Search'`;
-        const r = await this.RunView<{
-            ID: string;
-            AIModelID: string | null;
-        }>({
+        const r = await this.RunView<EntityDocumentCandidate & { AIModelID: string | null }>({
             EntityName: 'MJ: Entity Documents',
             ExtraFilter: filter,
+            Fields: ['ID', 'AIModelID', 'VectorIndexID', '__mj_CreatedAt'],
             ResultType: 'simple',
-            MaxRows: 1,
             SkipTotalRowCount: true,
         }, contextUser);
 
-        if (!r.Success || (r.Results?.length ?? 0) === 0) return null;
-        const row = r.Results![0];
+        if (!r.Success) {
+            LogError(`SearchEntity: could not load the Entity Document for entity ${entityID}: ${r.ErrorMessage}`);
+            return null;
+        }
+        const row = PickPreferredEntityDocument(r.Results ?? []);
+        if (!row) return null;
         return {
             id: row.ID,
             aiModelId: row.AIModelID ?? null,

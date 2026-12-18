@@ -450,6 +450,20 @@ describe('DuplicateRecordDetector.CheckRecordValues', () => {
 
             expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-old');
         });
+
+        it('passes over an older document that has no vector index', async () => {
+            mocks.GetEntityDocumentsForEntity.mockReturnValue([
+                entityDocument({ ID: 'doc-no-index', VectorIndexID: null, AIModelID: null, __mj_CreatedAt: new Date('2025-01-01T00:00:00Z') }),
+                entityDocument({ ID: 'doc-indexed', VectorIndexID: 'vi-indexed' }),
+            ]);
+
+            await new DuplicateRecordDetector().CheckRecordValues('Accounts', ENTERED, USER);
+            expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-indexed');
+
+            mocks.QueryIndex.mockClear();
+            await new DuplicateRecordDetector().FindCandidatesForValues('Accounts', ENTERED, USER);
+            expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-indexed');
+        });
     });
 
     describe('the unsaved record', () => {

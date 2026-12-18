@@ -12,7 +12,7 @@
 
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChild, Input, Output, EventEmitter } from '@angular/core';
 import { Subject } from 'rxjs';
-import { CompositeKey, Metadata, EntityFieldInfo } from '@memberjunction/core';
+import { CompositeKey, Metadata, EntityFieldInfo, PickPreferredEntityDocument } from '@memberjunction/core';
 import { ResourceData, UserInfoEngine, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
@@ -673,11 +673,12 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
 
         this.EntityDocOptions = docs.map(d => ({ ID: d.ID, Name: d.Name }));
 
-        // Auto-select the first doc (or clear if none)
-        if (docs.length > 0 && !this.ActiveConfig.EntityDocumentID) {
-            this.ActiveConfig.EntityDocumentID = docs[0].ID;
-        } else if (docs.length === 0) {
+        // Auto-select the entity's preferred document (or clear if none)
+        const preferred = PickPreferredEntityDocument(docs);
+        if (!preferred) {
             this.ActiveConfig.EntityDocumentID = '';
+        } else if (!this.ActiveConfig.EntityDocumentID) {
+            this.ActiveConfig.EntityDocumentID = preferred.ID;
         }
     }
 
@@ -760,7 +761,8 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         }
         const engine = KnowledgeHubMetadataEngine.Instance;
         const docs = engine.GetEntityDocumentsForEntity(config.EntityName).filter(d => d.Status === 'Active');
-        return docs.length > 0 ? [docs[0].ID] : [];
+        const preferred = PickPreferredEntityDocument(docs);
+        return preferred ? [preferred.ID] : [];
     }
 
     /** Parse the JSON metadata string from the vector DB into a record */
