@@ -104,7 +104,7 @@ export function FormatExpandedExternalId(
     suffixFormat: string = '#{n}'
 ): string {
     if (suffixFormat.includes('{n}')) {
-        return `${baseId}${suffixFormat.replace('{n}', String(expansionIndex))}`;
+        return `${baseId}${suffixFormat.replace('{n}', () => String(expansionIndex))}`;
     }
     return `${baseId}${suffixFormat}${expansionIndex}`;
 }
