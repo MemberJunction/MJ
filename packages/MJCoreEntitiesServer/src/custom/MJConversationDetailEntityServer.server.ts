@@ -1,6 +1,6 @@
 import { BaseEntity, EntitySaveOptions } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
-import { MJConversationDetailEntity } from "@memberjunction/core-entities";
+import { MJConversationDetailEntityExtended } from "@memberjunction/core-entities";
 
 /**
  * Server-side subclass of MJConversationDetailEntity that automatically tracks
@@ -14,9 +14,12 @@ import { MJConversationDetailEntity } from "@memberjunction/core-entities";
  * UI can derive "edited after summarization" from the flag plus the row's Sequence
  * being below the current summary boundary — no summary regeneration required (the
  * summary is explicitly lossy; agents page in exact rows via the retrieval tools).
+ *
+ * Extends {@link MJConversationDetailEntityExtended} so its conversation permission check
+ * runs on the server: this class sets the edit flag, then `super.Save` applies the check.
  */
 @RegisterClass(BaseEntity, "MJ: Conversation Details")
-export class MJConversationDetailEntityServer extends MJConversationDetailEntity {
+export class MJConversationDetailEntityServer extends MJConversationDetailEntityExtended {
     /**
      * Override Save to detect message changes and set the OriginalMessageChanged flag.
      * This is done as pre-processing before calling super.Save() to ensure it's a single DB round trip.

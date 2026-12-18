@@ -27,7 +27,7 @@ import { ReplaySubject } from 'rxjs';
 import { BuildSchemaOptions, buildSchemaSync, GraphQLTimestamp, PubSubEngine } from 'type-graphql';
 import { PubSub } from 'graphql-subscriptions';
 import sql from 'mssql';
-import { WebSocketServer } from 'ws';
+import { CreateGraphQLWebSocketServer } from './graphqlWebSocketServer.js';
 import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import buildApolloServer from './apolloServer/index.js';
 import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
@@ -60,7 +60,7 @@ import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
-import { LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, SetVerboseLogging } from '@memberjunction/core';
+import { LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, SetVerboseLogging, SetSystemUserLookup } from '@memberjunction/core';
 import { getSystemUser } from './auth/index.js';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { ActionEngineServer } from '@memberjunction/actions';
@@ -250,6 +250,9 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   SetVerboseLogging(startupLog.IsAtLeast('verbose'));
   // File storage access checks read permission rows as the MJ system user; without this source they deny all access.
   StorageAccessEvaluator.SetSystemUserSource(() => UserCache.Instance.GetSystemUser());
+  // Server code that cannot depend on a data provider (e.g. CredentialEngine's shared cache) finds the system user
+  // here. The SQL Server setup registers it too; this covers PostgreSQL hosts.
+  SetSystemUserLookup(() => UserCache.Instance.GetSystemUser());
   // Transient boot spinner (standard level + TTY only); cleared by PrintSummary.
   startupLog.StartBoot();
   const lap = (label: string, since: number) => startupLog.EndPhase(label, since);
@@ -916,7 +919,7 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   // `noServer` so we own the HTTP `upgrade` routing ourselves (below) and can dispatch by path between
   // the graphql-ws server and the realtime proxy. (In `{ server, path }` mode, ws destroys any socket whose
   // path doesn't match, which would kill the proxy's `/realtime-proxy` upgrades — hence the explicit router.)
-  const webSocketServer = new WebSocketServer({ noServer: true });
+  const webSocketServer = CreateGraphQLWebSocketServer();
 
   // Single upgrade router: the realtime proxy claims its own path first (an authenticated byte-tunnel that
   // lets self-hosted realtime providers — e.g. HuggingFace speech-to-speech — run the shipped client-direct

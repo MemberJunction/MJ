@@ -19,6 +19,7 @@
 import { Router, urlencoded, type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { RegisterMediaUpgradeRoute } from './media-upgrade-router.js';
+import { MEDIA_SOCKET_MAX_MESSAGE_BYTES } from './mediaSocketLimits.js';
 import { LogError, LogStatus, UserInfo, IMetadataProvider, Metadata } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import {
@@ -118,16 +119,22 @@ function attachMediaStreamServer(registry: TwilioCallMediaRegistry): void {
     // noServer: the shared path-routing upgrade dispatcher (media-upgrade-router) owns the HTTP
     // 'upgrade' event — a second {server}-bound WS server would fight GraphQL's socket and 400 the
     // handshake (Twilio error 31920). We register our path and the dispatcher routes to it.
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MEDIA_SOCKET_MAX_MESSAGE_BYTES });
     wss.on('connection', (socket: WebSocket) => wireMediaSocket(socket, registry));
     RegisterMediaUpgradeRoute(TWILIO_MEDIA_WSS_PATH, wss);
     LogStatus(`[Telephony][Twilio] Media-Streams WSS route registered at ${TWILIO_MEDIA_WSS_PATH}`);
 }
 
-/** Wires one Media-Streams socket: bind on `start`, dispatch inbound frames, tear down on close. */
+/**
+ * Wires one Media-Streams socket: bind on `start`, dispatch inbound frames, tear down on close.
+ * A socket error (for example an oversized message) is logged, and ws then closes the socket.
+ */
 function wireMediaSocket(socket: WebSocket, registry: TwilioCallMediaRegistry): void {
     let callSid: string | null = null;
     const adapter = { send: (data: string) => socket.send(data), close: () => socket.close() };
+    socket.on('error', (err: Error) => {
+        LogError(`[Telephony][Twilio] media socket error for call ${callSid ?? 'unknown'}: ${err.message}`);
+    });
 
     socket.on('message', (raw: unknown) => {
         const message = parseWsMessage(raw);

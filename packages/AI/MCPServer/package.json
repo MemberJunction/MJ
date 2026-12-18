@@ -40,7 +40,7 @@
     "@memberjunction/server": "5.51.9",
     "@memberjunction/server-bootstrap-lite": "5.51.9",
     "@memberjunction/sqlserver-dataprovider": "5.51.9",
-    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "cosmiconfig": "9.0.0",
     "dotenv": "^17.2.4",
     "express": "^5.2.1",
