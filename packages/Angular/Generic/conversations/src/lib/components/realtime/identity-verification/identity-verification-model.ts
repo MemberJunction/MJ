@@ -280,8 +280,24 @@ export class IdentityVerificationModel {
     if (this.view.Status === 'verified') {
       return false;
     }
-    const email = clean(payload.VerifiedEmail, MAX_FIELD_LENGTH);
     const name = clean(payload.VerifiedName, MAX_FIELD_LENGTH);
+    if (payload.Channel === 'sms') {
+      const phoneLast4 = payload.VerifiedPhoneLast4 ?? '';
+      const destination = phoneLast4 ? `***${phoneLast4}` : '';
+      this.view = {
+        ...this.view,
+        Status: 'verified',
+        Name: name.length > 0 ? { Value: name, Source: this.view.Name.Source ?? 'user', Confirmed: true } : this.view.Name,
+        Destination: destination,
+        Problem: '',
+        ProblemCode: '',
+        ResendAvailableAt: 0
+      };
+      this.sentFor = null;
+      this.publish({ Author: 'system', Event: { Name: 'verified', Payload: { channel: 'sms', phoneLast4, name, method: payload.Method } } });
+      return true;
+    }
+    const email = clean(payload.VerifiedEmail, MAX_FIELD_LENGTH);
     this.view = {
       ...this.view,
       Status: 'verified',

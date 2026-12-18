@@ -55,14 +55,18 @@ export type RealtimeSessionJSONObject = { [key: string]: RealtimeSessionJSONValu
  * change — this event, not a token swap, is how a running session learns the person is verified.
  */
 export interface IdentityVerifiedEventPayload {
-    /** The email address the person proved they control, lower-cased and trimmed. */
+    /** The email address the person proved they control, lower-cased and trimmed (may be `''` for phone-only SMS verification). */
     VerifiedEmail: string;
     /** The name the person gave when they asked for verification, as stored (trimmed, length-capped). */
     VerifiedName: string;
     /** ISO-8601 instant the verification completed (server clock). */
     VerifiedAt: string;
-    /** How the person proved it: they followed the emailed link, or typed the emailed code. */
+    /** How the person proved it: they followed the link, or entered the typed code. */
     Method: 'link' | 'code';
+    /** Delivery channel that proved the identity. Absent on legacy email events (defaults to `'email'`). */
+    Channel?: 'email' | 'sms';
+    /** Masked last 4 digits of the verified phone number (never the raw phone number) when `Channel === 'sms'`. */
+    VerifiedPhoneLast4?: string;
     /**
      * The session's NEW absolute deadline (ISO-8601), present only when verification extended it.
      * The server is authoritative: the janitor enforces this value regardless of what a client does
@@ -154,6 +158,8 @@ function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.length > 0;
 }
 
+const MASKED_PHONE_LAST4_PATTERN = /^\d{4}$/;
+
 /**
  * Type guard for {@link IdentityVerifiedEventPayload}: checks every required field's type, so a
  * handler can trust the payload after the guard instead of trusting the sender.
@@ -162,8 +168,22 @@ export function IsIdentityVerifiedEventPayload(value: unknown): value is Identit
     if (!isJSONObject(value)) {
         return false;
     }
+    const channel = value['Channel'];
+    if (channel !== undefined && channel !== 'email' && channel !== 'sms') {
+        return false;
+    }
+    const phoneLast4 = value['VerifiedPhoneLast4'];
+    if (phoneLast4 !== undefined && (typeof phoneLast4 !== 'string' || !MASKED_PHONE_LAST4_PATTERN.test(phoneLast4))) {
+        return false;
+    }
+    if (typeof value['VerifiedEmail'] !== 'string') {
+        return false;
+    }
+    const hasEmail = value['VerifiedEmail'].length > 0;
+    const hasValidPhoneLast4 = typeof phoneLast4 === 'string' && MASKED_PHONE_LAST4_PATTERN.test(phoneLast4);
+    const hasVerifiedContact = channel === 'sms' ? hasEmail || hasValidPhoneLast4 : hasEmail;
     return (
-        isNonEmptyString(value['VerifiedEmail']) &&
+        hasVerifiedContact &&
         typeof value['VerifiedName'] === 'string' &&
         isNonEmptyString(value['VerifiedAt']) &&
         (value['Method'] === 'link' || value['Method'] === 'code') &&

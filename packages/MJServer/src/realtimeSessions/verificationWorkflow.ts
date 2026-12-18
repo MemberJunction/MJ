@@ -45,25 +45,41 @@ import { SlidingWindowRateLimiter } from './SlidingWindowRateLimiter.js';
 import {
     EvaluateEmailDomainPolicy,
     ParseEmailAddress,
+    ParsePhoneDestination,
     ReadIdentityVerificationPolicyLayer,
     ResolveIdentityVerificationPolicy,
     type IdentityVerificationPolicy,
     type ResolvedIdentityVerificationPolicy,
+    type VerificationChannel,
 } from './verificationPolicy.js';
 import {
     ComputeVerifiedDeadline,
     EvaluateRedemption,
+    GenerateOpaqueVerificationToken,
+    GenerateVerificationCode,
+    HashVerificationCode,
+    HashVerificationToken,
+    HashesEqual,
+    IsWellFormedOpaqueVerificationToken,
     IssueVerification,
     NormalizeVerificationCode,
     ParseConfigObject,
     ParseVerificationToken,
     ReadIdentityVerificationState,
+    RedactProviderErrorText,
     SanitizeVerificationName,
     WriteIdentityVerificationState,
     type IdentityVerificationState,
     type VerifiedIdentity,
 } from './verificationCore.js';
-import { BuildVerificationEmail } from './verificationPages.js';
+import { randomBytes } from 'node:crypto';
+import { BuildVerificationEmail, BuildVerificationSms } from './verificationPages.js';
+import type {
+    BoundSessionRoutingSnapshot,
+    StoredChallengeRecord,
+    VerificationChallengeStore,
+    VerificationQuotaBucket,
+} from './verificationChallengeStore.js';
 
 // ───────────────────────── ports ─────────────────────────
 
@@ -122,12 +138,22 @@ export interface OutboundEmail {
     Html: string;
 }
 
+/** An SMS message to send. */
+export interface OutboundSms {
+    To: string;
+    Body: string;
+}
+
 /** What the audit trail records for a completed verification. */
 export interface VerificationAuditEntry {
     AgentSessionID: string;
     OwnerUserID: string;
     Email: string;
     Method: VerifiedIdentity['Method'];
+    /** Delivery channel (`'email'` or `'sms'`). Absent on legacy email entries. */
+    Channel?: VerificationChannel;
+    /** Masked last 4 digits of the verified phone number when `Channel === 'sms'`. */
+    PhoneLast4?: string;
     ClientIp?: string;
     /** The session's deadline after verification, when it was extended. */
     MaxSessionDeadlineIso?: string;
@@ -172,6 +198,23 @@ export interface VerificationPorts {
     MutateSessionConfig<T>(agentSessionId: string, caller: VerificationCaller, mutate: ConfigMutation<T>): Promise<ConfigMutationResult<T>>;
     /** Sends an email. Must not throw; reports failure in the result. */
     SendEmail(email: OutboundEmail): Promise<{ Success: boolean; ErrorMessage?: string }>;
+    /** Optional SMS transport for `'sms'` channel verifications. Must not throw; reports failure in the result. */
+    SendSms?(sms: OutboundSms): Promise<{ Success: boolean; ErrorMessage?: string }>;
+    /**
+     * Optional pluggable, tenant-neutral challenge & lockout store for multi-replica atomic CAS,
+     * session-optional flows, and persistent lockout. When omitted, the built-in `AIAgentSession.Config`
+     * flow is used.
+     */
+    ChallengeStore?: VerificationChallengeStore;
+    /**
+     * Optional scope-authorization guard invoked by `RequestChallengeVerification`,
+     * `SubmitChallengeCode`, and `GetChallengeStatus` BEFORE reading/mutating `ChallengeStore` or
+     * dispatching messages. Return `true` iff `caller` is permitted to operate on `scopeKey`.
+     *
+     * Strongly recommended for every store-backed deployment. If omitted, the calling application
+     * MUST derive `scopeKey` exclusively server-side after authorizing `caller` itself.
+     */
+    AuthorizeScope?(scopeKey: string, caller: PrincipalCaller): Promise<boolean>;
     /** Publishes `identity.verified` to the session. Must not throw. */
     PublishVerified(
         routing: { AgentSessionID: string; OwnerUserID: string; ScopeKey: string | null },
@@ -188,13 +231,16 @@ export type VerificationErrorCode =
     | 'verification_unavailable' // feature off / not configured
     | 'invalid_input' // missing/blank name or malformed session id
     | 'invalid_email' // not an acceptable address
+    | 'invalid_phone' // not an acceptable E.164 phone number
     | 'session_not_found' // no such session, or not yours (indistinguishable on purpose)
     | 'session_closed' // the session has ended
     | 'domain_blocked' // the address's domain is on the block list
     | 'consumer_domain' // policy requires a business address
     | 'send_limit_reached' // the session has used all its verification emails
     | 'rate_limited' // too many requests (IP / domain / address / attempts)
+    | 'locked_out' // temporarily locked after too many failed attempts
     | 'email_send_failed' // the email could not be delivered; nothing was consumed
+    | 'sms_send_failed' // the SMS could not be delivered; nothing was consumed
     | 'no_pending_verification' // nothing to redeem
     | 'code_expired' // the pending verification expired
     | 'invalid_code' // wrong code
@@ -213,21 +259,84 @@ export interface VerificationOperationResult {
     ErrorCode?: VerificationErrorCode;
     /** A message safe to show a person. */
     Message?: string;
+    /** Delivery channel (`'email'` or `'sms'`). */
+    Channel?: VerificationChannel;
     /** When the pending link/code expires (ISO). */
     ExpiresAt?: string;
     /** Verification emails this session may still trigger. */
     SendsRemaining?: number;
     /** Wrong code entries left before the pending verification is voided. */
     AttemptsRemaining?: number;
-    /** Seconds to wait before retrying, when rate limited. */
+    /** Seconds to wait before retrying, when rate limited or locked out. */
     RetryAfterSeconds?: number;
     /** The verified address, once verified. */
     VerifiedEmail?: string;
+    /** Masked last 4 digits of the verified phone number (never the raw phone), once verified via SMS. */
+    VerifiedPhoneLast4?: string;
     /** When verification completed (ISO). */
     VerifiedAt?: string;
     /** The session's deadline after verification, when it was extended (ISO). */
     MaxSessionDeadlineIso?: string;
 }
+
+/** Input for {@link RealtimeSessionVerificationWorkflow.RequestChallengeVerification}. */
+export interface RequestChallengeVerificationInput {
+    /**
+     * Opaque caller-supplied scope key identifying the verification target (tenant-neutral).
+     * Must be authorized via `ports.AuthorizeScope` or derived strictly server-side after caller auth.
+     */
+    ScopeKey: string;
+    /** Delivery channel (`'email'` or `'sms'`). */
+    Channel: VerificationChannel;
+    /** Destination address: email address when `Channel === 'email'`, E.164 phone number when `Channel === 'sms'`. */
+    Destination: string;
+    /** Display name associated with the person being verified. */
+    Name: string;
+    /**
+     * Optional live `AIAgentSession.ID` to bind at request time. The workflow authorizes access as
+     * the **requesting** principal (`caller`), never as a system user. Only a session bound here
+     * receives `identity.verified` (and session-config verification/deadline updates) on redemption.
+     */
+    AgentSessionID?: string | null;
+    /** Optional public verify mount path (defaults to `'/realtime/verify'`). Pass `null` to send code-only SMS without a magic link. */
+    VerifyLinkPath?: string | null;
+    /** Optional override for `PublicBaseUrl` when constructing the magic link URL. */
+    PublicBaseUrl?: string | null;
+    /** Optional TTL override in minutes (clamped to policy bounds `1..1440`; defaults to policy `linkTtlMinutes`). */
+    TtlMinutes?: number;
+    /** Minimum cooldown between consecutive sends for `ScopeKey` in milliseconds (default `0`; must be finite `>= 0`). */
+    ResendCooldownMs?: number;
+    /**
+     * Time-window-bounded quota buckets checked atomically by the store (every bucket MUST have
+     * finite `WindowMs > 0` and `Limit >= 1`). For `'sms'`, when omitted or empty, a safe default
+     * per-destination bucket (5 sends per hour, keyed by hashed phone) is enforced automatically to
+     * prevent SMS pumping.
+     */
+    QuotaBuckets?: ReadonlyArray<VerificationQuotaBucket>;
+    /** Optional short sender/brand label for SMS messages (URLs stripped, capped at 40 chars). */
+    BrandName?: string;
+}
+
+/**
+ * Input for {@link RealtimeSessionVerificationWorkflow.SubmitChallengeCode}.
+ * Deliberately omits `AgentSessionID`: session binding happens exclusively at request time.
+ */
+export interface SubmitChallengeCodeInput {
+    /**
+     * Opaque scope key originally passed to {@link RequestChallengeVerificationInput.ScopeKey}.
+     * Must be authorized via `ports.AuthorizeScope` or derived strictly server-side after caller auth.
+     */
+    ScopeKey: string;
+    /** Six-digit code entered or spoken by the person. */
+    Code: string;
+    /** Optional override for maximum failed attempts before lockout (clamped `1..10`; defaults to policy `maxCodeAttempts`). */
+    MaxCodeAttempts?: number;
+}
+
+/** Default per-destination SMS quota applied when a caller supplies no explicit `QuotaBuckets`. */
+export const DEFAULT_SMS_DESTINATION_QUOTA_LIMIT = 5;
+/** Default sliding window (1 hour) for the built-in SMS per-destination anti-pumping quota. */
+export const DEFAULT_SMS_DESTINATION_QUOTA_WINDOW_MS = 3_600_000;
 
 /** Builds a failure result. */
 function failure(
@@ -240,12 +349,15 @@ function failure(
 
 /** Result for a session that is already verified (idempotent success). */
 function alreadyVerified(state: IdentityVerificationState): VerificationOperationResult {
+    const isSms = state.Verified?.Channel === 'sms';
     return {
         Success: true,
         VerificationState: 'verified',
-        VerifiedEmail: state.Verified?.Email,
+        ...(state.Verified?.Channel ? { Channel: state.Verified.Channel } : {}),
+        VerifiedEmail: state.Verified?.Email || undefined,
+        ...(state.Verified?.PhoneLast4 ? { VerifiedPhoneLast4: state.Verified.PhoneLast4 } : {}),
         VerifiedAt: state.Verified?.VerifiedAt,
-        Message: 'Your email is already verified.',
+        Message: isSms ? 'Your identity is already verified.' : 'Your email is already verified.',
     };
 }
 
@@ -359,21 +471,28 @@ export class RealtimeSessionVerificationWorkflow {
     }
 
     /**
-     * Redeems an emailed link token. The capability IS the token, so there is no principal; every
-     * failure — malformed, unknown, expired, used, voided — is the same result so the response cannot
-     * be used to learn anything about a session.
+     * Redeems a verification link token. The capability IS the token, so there is no principal;
+     * every failure — malformed, unknown, expired, used, voided — is the same result so the
+     * response cannot be used to learn anything about a session or challenge.
+     *
+     * Routes session-bound tokens (`mj_rv_<session>_<rand>`) to the built-in `Session.Config` path
+     * and opaque store tokens (`mj_rv_<64hex>`) to {@link RedeemChallengeLink} when `ChallengeStore`
+     * is configured.
      */
     public async RedeemLink(token: string, caller: Extract<VerificationCaller, { Kind: 'link' }>): Promise<VerificationOperationResult> {
         if (!this.ports.GetSettings().Enabled) {
             return failure('verification_unavailable', UNAVAILABLE);
         }
         const parsed = ParseVerificationToken(token);
-        if (!parsed) {
-            return failure('invalid_link', 'This link is no longer valid.');
+        if (parsed) {
+            return this.withSessionLock(parsed.AgentSessionID, () =>
+                this.redeem(parsed.AgentSessionID, caller, { Kind: 'token', Token: token }),
+            );
         }
-        return this.withSessionLock(parsed.AgentSessionID, () =>
-            this.redeem(parsed.AgentSessionID, caller, { Kind: 'token', Token: token }),
-        );
+        if (this.ports.ChallengeStore && IsWellFormedOpaqueVerificationToken(token)) {
+            return this.RedeemChallengeLink(token, caller);
+        }
+        return failure('invalid_link', 'This link is no longer valid.');
     }
 
     /**
@@ -402,6 +521,572 @@ export class RealtimeSessionVerificationWorkflow {
             ExpiresAt: pendingLive?.ExpiresAt,
             SendsRemaining: Math.max(0, policy.maxSendsPerSession - state.SendCount),
             AttemptsRemaining: pendingLive ? Math.max(0, policy.maxCodeAttempts - pendingLive.CodeAttempts) : undefined,
+        };
+    }
+
+    // ───────────── store-backed multi-channel operations (Email + SMS) ─────────────
+
+    /**
+     * Issues a store-backed verification challenge over `'email'` or `'sms'`.
+     *
+     * - Requires `ports.ChallengeStore` and a usable `CodeHashKey` (fail-closed otherwise).
+     * - If `ports.AuthorizeScope` is supplied, enforces scope authorization BEFORE touching the
+     *   store or dispatching; otherwise the caller MUST derive `ScopeKey` server-side after auth.
+     * - On `'sms'`, `VerifiedEmail` is NEVER populated (always `''`); unproven caller-supplied
+     *   email addresses are never accepted or emitted.
+     * - On `'sms'`, if `QuotaBuckets` is omitted/empty, enforces a built-in per-destination cap
+     *   (`5` sends / hour, hashed key) against SMS pumping.
+     * - If `input.AgentSessionID` is supplied, authorizes the session as the **requesting**
+     *   principal (`caller`), never as a system user, and stores the bound session snapshot on the
+     *   challenge row so redemption cannot be steered to another session.
+     * - Reserves the challenge atomically WITHOUT voiding prior active challenges; supersedes prior
+     *   challenges only after delivery succeeds, and rolls back only the unsent challenge on failure.
+     * - Redacts provider error text in logs and returns generic error messages to callers.
+     */
+    public async RequestChallengeVerification(
+        input: RequestChallengeVerificationInput,
+        caller: PrincipalCaller,
+    ): Promise<VerificationOperationResult> {
+        const store = this.ports.ChallengeStore;
+        const settings = this.ports.GetSettings();
+        if (!store || !settings.Enabled || !settings.CodeHashKey) {
+            return failure('verification_unavailable', 'Identity verification is not available.', { Channel: input.Channel });
+        }
+        const scopeKey = (input.ScopeKey ?? '').trim();
+        if (!scopeKey) {
+            return failure('invalid_input', 'Verification scope is required.', { Channel: input.Channel });
+        }
+        const name = SanitizeVerificationName(input.Name);
+        if (!name) {
+            return failure('invalid_input', 'Please enter a valid name.', { Channel: input.Channel });
+        }
+        if (input.ResendCooldownMs !== undefined && (!Number.isFinite(input.ResendCooldownMs) || input.ResendCooldownMs < 0)) {
+            return failure('invalid_input', 'ResendCooldownMs must be a finite non-negative number.', { Channel: input.Channel });
+        }
+        const resendCooldownMs = input.ResendCooldownMs !== undefined ? Math.floor(input.ResendCooldownMs) : 0;
+
+        const callerBuckets = input.QuotaBuckets ?? [];
+        for (const bucket of callerBuckets) {
+            if (
+                !bucket.Key?.trim() ||
+                !Number.isFinite(bucket.Limit) ||
+                bucket.Limit < 1 ||
+                !Number.isFinite(bucket.WindowMs) ||
+                bucket.WindowMs <= 0
+            ) {
+                return failure('invalid_input', 'Every quota bucket must specify a non-empty key, positive limit, and finite positive WindowMs.', {
+                    Channel: input.Channel,
+                });
+            }
+        }
+
+        const scopeAllowed = await this.authorizeScope(scopeKey, caller);
+        if (!scopeAllowed) {
+            return failure('session_not_found', SESSION_NOT_FOUND, { Channel: input.Channel });
+        }
+
+        const policy = ResolveIdentityVerificationPolicy([
+            settings.PolicyDefaults,
+            input.TtlMinutes !== undefined ? { linkTtlMinutes: input.TtlMinutes } : undefined,
+        ]);
+
+        let normalizedDestination: string;
+        let storedEmail = '';
+        let phoneLast4: string | undefined;
+
+        if (input.Channel === 'sms') {
+            if (!this.ports.SendSms) {
+                return failure('verification_unavailable', 'SMS verification is not available.', { Channel: 'sms' });
+            }
+            const parsedPhone = ParsePhoneDestination(input.Destination);
+            if (parsedPhone.Ok === false) {
+                return failure('invalid_phone', 'Please provide a valid phone number.', { Channel: 'sms' });
+            }
+            normalizedDestination = parsedPhone.Phone;
+            phoneLast4 = parsedPhone.Last4;
+            // SECURITY: SMS verification proves phone possession only — NEVER echo an unproven email.
+            storedEmail = '';
+        } else {
+            const parsedEmail = ParseEmailAddress(input.Destination);
+            if (parsedEmail.Ok === false) {
+                return failure('invalid_email', 'Please enter a valid email address.', { Channel: 'email' });
+            }
+            const domainDecision = EvaluateEmailDomainPolicy(parsedEmail.Domain, policy);
+            if (domainDecision.Allowed === false) {
+                return domainDecision.Reason === 'domain_blocked'
+                    ? failure('domain_blocked', 'Email addresses from that domain cannot be used here.', { Channel: 'email' })
+                    : failure('consumer_domain', 'Please use your work email address.', { Channel: 'email' });
+            }
+            normalizedDestination = parsedEmail.Email;
+            storedEmail = parsedEmail.Email;
+        }
+
+        // Always compute the destination hash server-side from the normalised destination so a caller
+        // cannot bypass the built-in anti-pumping bucket by supplying rotating hashes.
+        const destinationHash = HashVerificationToken(normalizedDestination);
+        const effectiveQuotaBuckets: ReadonlyArray<VerificationQuotaBucket> =
+            input.Channel === 'sms' && callerBuckets.length === 0
+                ? [
+                      {
+                          Key: `sms-dest:${destinationHash}`,
+                          Limit: DEFAULT_SMS_DESTINATION_QUOTA_LIMIT,
+                          WindowMs: DEFAULT_SMS_DESTINATION_QUOTA_WINDOW_MS,
+                          Name: 'default_sms_per_destination',
+                      },
+                  ]
+                : callerBuckets;
+
+        const effectiveBaseUrl = (input.PublicBaseUrl === undefined ? settings.PublicBaseUrl : input.PublicBaseUrl)?.trim().replace(/\/+$/, '');
+        const includeLink = input.VerifyLinkPath !== null;
+        if (input.Channel === 'email' && !effectiveBaseUrl) {
+            return failure('verification_unavailable', UNAVAILABLE, { Channel: 'email' });
+        }
+
+        // Core-enforced session binding: authorize as the REQUESTING principal at request time.
+        let boundAgentSessionId: string | null = null;
+        let boundSessionRouting: BoundSessionRoutingSnapshot | null = null;
+        if (input.AgentSessionID !== undefined && input.AgentSessionID !== null && input.AgentSessionID.trim() !== '') {
+            const access = await this.authorize(input.AgentSessionID, caller, false);
+            if (access.Ok === false) {
+                return { ...access.Result, Channel: input.Channel };
+            }
+            boundAgentSessionId = access.Session.AgentSessionID;
+            boundSessionRouting = {
+                OwnerUserID: access.Session.OwnerUserID,
+                ScopeKey: access.Session.ConversationExternalID,
+            };
+        }
+
+        const nowMs = this.ports.Now();
+        const expiresAtMs = nowMs + policy.linkTtlMinutes * 60_000;
+        const expiresAtIso = new Date(expiresAtMs).toISOString();
+        const code = GenerateVerificationCode();
+        const codeSalt = randomBytes(16).toString('base64url');
+        const codeHash = HashVerificationCode(code, codeSalt, scopeKey, settings.CodeHashKey);
+        const token = GenerateOpaqueVerificationToken();
+        const tokenHash = HashVerificationToken(token);
+
+        let reserved: Awaited<ReturnType<VerificationChallengeStore['ReserveChallenge']>>;
+        try {
+            reserved = await store.ReserveChallenge({
+                ScopeKey: scopeKey,
+                Channel: input.Channel,
+                TokenHash: tokenHash,
+                CodeHash: codeHash,
+                CodeSalt: codeSalt,
+                DestinationHash: destinationHash,
+                Name: name,
+                Email: storedEmail,
+                PhoneLast4: phoneLast4,
+                BoundAgentSessionID: boundAgentSessionId,
+                BoundSessionRouting: boundSessionRouting,
+                NowMs: nowMs,
+                ExpiresAtMs: expiresAtMs,
+                ResendCooldownMs: resendCooldownMs,
+                QuotaBuckets: effectiveQuotaBuckets,
+            });
+        } catch (err) {
+            LogError(`RealtimeSessionVerification: ReserveChallenge threw: ${RedactProviderErrorText(err instanceof Error ? err.message : String(err))}`);
+            return failure('persist_failed', 'We could not start verification. Please try again.', { Channel: input.Channel });
+        }
+
+        if (reserved.Kind === 'already_verified') {
+            return {
+                Success: true,
+                VerificationState: 'verified',
+                Channel: input.Channel,
+                VerifiedEmail: input.Channel === 'sms' ? undefined : reserved.VerifiedEmail,
+                VerifiedPhoneLast4: reserved.VerifiedPhoneLast4,
+                VerifiedAt: reserved.VerifiedAt,
+                Message: 'Identity is already verified.',
+            };
+        }
+        if (reserved.Kind === 'locked_out') {
+            return failure('locked_out', 'Verification is temporarily locked due to too many failed attempts.', {
+                Channel: input.Channel,
+                RetryAfterSeconds: reserved.RetryAfterSeconds,
+            });
+        }
+        if (reserved.Kind === 'rate_limited') {
+            return failure('rate_limited', 'Too many verification requests. Please try again later.', {
+                Channel: input.Channel,
+                RetryAfterSeconds: reserved.RetryAfterSeconds,
+            });
+        }
+        if (reserved.Kind === 'send_limit') {
+            return failure('send_limit_reached', 'The maximum number of verification messages has been reached.', {
+                Channel: input.Channel,
+                SendsRemaining: 0,
+            });
+        }
+        if (reserved.Kind !== 'reserved') {
+            LogError(`RealtimeSessionVerification: reserve failed for scope: ${RedactProviderErrorText(reserved.ErrorMessage)}`);
+            return failure('persist_failed', 'We could not start verification. Please try again.', { Channel: input.Channel });
+        }
+
+        const verifyPath = (input.VerifyLinkPath ?? '/realtime/verify').replace(/\/+$/, '');
+        const linkUrl = includeLink && effectiveBaseUrl ? `${effectiveBaseUrl}${verifyPath}/${token}` : undefined;
+
+        let delivery: { Success: boolean; ErrorMessage?: string };
+        try {
+            if (input.Channel === 'sms') {
+                const body = BuildVerificationSms({
+                    Code: code,
+                    LinkUrl: linkUrl,
+                    TtlMinutes: policy.linkTtlMinutes,
+                    BrandName: input.BrandName,
+                });
+                delivery = await this.ports.SendSms!({ To: normalizedDestination, Body: body });
+            } else {
+                const emailContent = BuildVerificationEmail({
+                    Name: name,
+                    Code: code,
+                    LinkUrl: linkUrl ?? `${effectiveBaseUrl}${verifyPath}/${token}`,
+                    TtlMinutes: policy.linkTtlMinutes,
+                });
+                delivery = await this.ports.SendEmail({
+                    To: normalizedDestination,
+                    Subject: emailContent.Subject,
+                    Text: emailContent.Text,
+                    Html: emailContent.Html,
+                });
+            }
+        } catch (err) {
+            delivery = { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+        }
+
+        if (!delivery.Success) {
+            LogError(
+                `RealtimeSessionVerification: ${input.Channel} delivery failed: ${RedactProviderErrorText(delivery.ErrorMessage)}`,
+            );
+            try {
+                await store.RollbackChallenge(reserved.ChallengeID, scopeKey, this.ports.Now());
+            } catch (rollbackErr) {
+                LogError(
+                    `RealtimeSessionVerification: rollback failed for challenge ${reserved.ChallengeID}: ${RedactProviderErrorText(rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr))}`,
+                );
+            }
+            return input.Channel === 'sms'
+                ? failure('sms_send_failed', 'We could not send the verification message. Please try again later.', { Channel: 'sms' })
+                : failure('email_send_failed', 'We could not send the email. Please check the address and try again.', { Channel: 'email' });
+        }
+
+        try {
+            await store.ConfirmChallengeDelivered(reserved.ChallengeID, scopeKey, this.ports.Now());
+        } catch (confirmErr) {
+            LogError(
+                `RealtimeSessionVerification: ConfirmChallengeDelivered threw after send for challenge ${reserved.ChallengeID}: ${RedactProviderErrorText(confirmErr instanceof Error ? confirmErr.message : String(confirmErr))}`,
+            );
+            return failure('persist_failed', 'We could not finalize your verification request. Please try again.', {
+                Channel: input.Channel,
+            });
+        }
+
+        return {
+            Success: true,
+            VerificationState: 'pending',
+            Channel: input.Channel,
+            ExpiresAt: expiresAtIso,
+            SendsRemaining: reserved.SendsRemaining,
+            Message:
+                input.Channel === 'sms'
+                    ? linkUrl
+                        ? 'We texted you a verification code and link.'
+                        : 'We texted you a verification code.'
+                    : 'We emailed you a link and a code.',
+        };
+    }
+
+    /**
+     * Redeems a typed/spoken 6-digit code against `ports.ChallengeStore` atomically (checking
+     * lockout and single-use CAS in one store operation).
+     *
+     * - If `ports.AuthorizeScope` is supplied, enforces scope authorization before touching the store.
+     *   Otherwise the calling application MUST derive `ScopeKey` server-side after caller auth.
+     * - Session binding is read exclusively from the challenge row written at request time; any
+     *   session id supplied at redeem time is ignored.
+     */
+    public async SubmitChallengeCode(
+        input: SubmitChallengeCodeInput,
+        caller: PrincipalCaller,
+    ): Promise<VerificationOperationResult> {
+        const store = this.ports.ChallengeStore;
+        const settings = this.ports.GetSettings();
+        if (!store || !settings.Enabled || !settings.CodeHashKey) {
+            return failure('verification_unavailable', 'Identity verification is not available.');
+        }
+        const scopeKey = (input.ScopeKey ?? '').trim();
+        if (!scopeKey) {
+            return failure('invalid_input', 'Verification scope is required.');
+        }
+        const scopeAllowed = await this.authorizeScope(scopeKey, caller);
+        if (!scopeAllowed) {
+            return failure('session_not_found', SESSION_NOT_FOUND);
+        }
+        const code = NormalizeVerificationCode(input.Code);
+        if (!code) {
+            return failure('invalid_code', 'That code is not valid. Check it and try again.');
+        }
+        const policy = ResolveIdentityVerificationPolicy([
+            settings.PolicyDefaults,
+            input.MaxCodeAttempts !== undefined ? { maxCodeAttempts: input.MaxCodeAttempts } : undefined,
+        ]);
+
+        let redeemed: Awaited<ReturnType<VerificationChallengeStore['RedeemCodeAtomically']>>;
+        try {
+            redeemed = await store.RedeemCodeAtomically({
+                ScopeKey: scopeKey,
+                NowMs: this.ports.Now(),
+                MaxCodeAttempts: policy.maxCodeAttempts,
+                VerifyCodeHash: (candidate) => {
+                    const expected = HashVerificationCode(code, candidate.CodeSalt, scopeKey, settings.CodeHashKey);
+                    return HashesEqual(expected, candidate.CodeHash);
+                },
+            });
+        } catch (err) {
+            LogError(`RealtimeSessionVerification: RedeemCodeAtomically threw: ${RedactProviderErrorText(err instanceof Error ? err.message : String(err))}`);
+            return failure('persist_failed', 'We could not check that code. Please try again.');
+        }
+
+        switch (redeemed.Kind) {
+            case 'verified':
+                return this.completeChallengeVerification(redeemed.Challenge, 'code', caller);
+            case 'already_verified':
+                return {
+                    Success: true,
+                    VerificationState: 'verified',
+                    VerifiedEmail: redeemed.VerifiedEmail,
+                    VerifiedPhoneLast4: redeemed.VerifiedPhoneLast4,
+                    VerifiedAt: redeemed.VerifiedAt,
+                    Message: 'Identity is already verified.',
+                };
+            case 'locked_out':
+                return failure('locked_out', 'Verification is temporarily locked due to too many failed attempts.', {
+                    RetryAfterSeconds: redeemed.RetryAfterSeconds,
+                    AttemptsRemaining: 0,
+                });
+            case 'attempts_exhausted':
+                return failure('attempts_exhausted', 'Too many incorrect codes. Request a new one.', {
+                    AttemptsRemaining: 0,
+                    RetryAfterSeconds: redeemed.RetryAfterSeconds,
+                });
+            case 'no_pending':
+                return failure('no_pending_verification', 'There is no verification waiting. Request a new code.');
+            case 'expired':
+                return failure('code_expired', 'That code has expired. Request a new one.');
+            case 'invalid_code':
+                return failure('invalid_code', 'That code is not correct.', {
+                    VerificationState: 'pending',
+                    AttemptsRemaining: redeemed.AttemptsRemaining,
+                });
+            case 'error':
+            default:
+                LogError(`RealtimeSessionVerification: code redemption failed: ${RedactProviderErrorText(redeemed.ErrorMessage)}`);
+                return failure('persist_failed', 'We could not check that code. Please try again.');
+        }
+    }
+
+    /**
+     * Redeems an opaque 256-bit magic-link token against `ports.ChallengeStore` atomically.
+     * Returns a uniform `invalid_link` refusal for malformed, unknown, expired, or used tokens.
+     */
+    public async RedeemChallengeLink(
+        token: string,
+        caller: Extract<VerificationCaller, { Kind: 'link' }>,
+    ): Promise<VerificationOperationResult> {
+        const store = this.ports.ChallengeStore;
+        if (!store || !this.ports.GetSettings().Enabled) {
+            return failure('verification_unavailable', 'Identity verification is not available.');
+        }
+        if (!IsWellFormedOpaqueVerificationToken(token)) {
+            return failure('invalid_link', 'This link is no longer valid.');
+        }
+        let redeemed: Awaited<ReturnType<VerificationChallengeStore['RedeemTokenAtomically']>>;
+        try {
+            redeemed = await store.RedeemTokenAtomically({
+                TokenHash: HashVerificationToken(token),
+                NowMs: this.ports.Now(),
+            });
+        } catch (err) {
+            LogError(`RealtimeSessionVerification: RedeemTokenAtomically threw: ${RedactProviderErrorText(err instanceof Error ? err.message : String(err))}`);
+            return failure('persist_failed', 'We could not record your verification. Please try again.');
+        }
+        if (redeemed.Kind === 'verified') {
+            return this.completeChallengeVerification(redeemed.Challenge, 'link', caller);
+        }
+        if (redeemed.Kind === 'error') {
+            LogError(`RealtimeSessionVerification: link redemption failed: ${RedactProviderErrorText(redeemed.ErrorMessage)}`);
+            return failure('persist_failed', 'We could not record your verification. Please try again.');
+        }
+        return failure('invalid_link', 'This link is no longer valid.');
+    }
+
+    /**
+     * Reads durable verification and lockout state from `ports.ChallengeStore`.
+     *
+     * If `ports.AuthorizeScope` is supplied, enforces scope authorization before reading the store.
+     * Otherwise the calling application MUST derive `ScopeKey` server-side after caller auth.
+     */
+    public async GetChallengeStatus(
+        input: { ScopeKey: string },
+        caller: PrincipalCaller,
+    ): Promise<VerificationOperationResult> {
+        const store = this.ports.ChallengeStore;
+        if (!store || !this.ports.GetSettings().Enabled) {
+            return failure('verification_unavailable', 'Identity verification is not available.');
+        }
+        const scopeKey = (input.ScopeKey ?? '').trim();
+        if (!scopeKey) {
+            return failure('invalid_input', 'Verification scope is required.');
+        }
+        const scopeAllowed = await this.authorizeScope(scopeKey, caller);
+        if (!scopeAllowed) {
+            return failure('session_not_found', SESSION_NOT_FOUND);
+        }
+        let status: Awaited<ReturnType<VerificationChallengeStore['GetChallengeStatus']>>;
+        try {
+            status = await store.GetChallengeStatus(scopeKey, this.ports.Now());
+        } catch (err) {
+            LogError(`RealtimeSessionVerification: GetChallengeStatus threw: ${RedactProviderErrorText(err instanceof Error ? err.message : String(err))}`);
+            return failure('persist_failed', 'We could not read verification status. Please try again.');
+        }
+        if (status.LockedOut) {
+            return failure('locked_out', 'Verification is temporarily locked due to too many failed attempts.', {
+                Channel: status.Channel,
+                RetryAfterSeconds: status.RetryAfterSeconds,
+                AttemptsRemaining: 0,
+            });
+        }
+        return {
+            Success: true,
+            VerificationState: status.VerificationState,
+            Channel: status.Channel,
+            ExpiresAt: status.ExpiresAt,
+            SendsRemaining: status.SendsRemaining,
+            AttemptsRemaining: status.AttemptsRemaining,
+            VerifiedEmail: status.Channel === 'sms' ? undefined : status.VerifiedEmail,
+            VerifiedPhoneLast4: status.VerifiedPhoneLast4,
+            VerifiedAt: status.VerifiedAt,
+        };
+    }
+
+    /** Enforces optional `ports.AuthorizeScope` fail-closed. */
+    private async authorizeScope(scopeKey: string, caller: PrincipalCaller): Promise<boolean> {
+        if (!this.ports.AuthorizeScope) {
+            return true;
+        }
+        try {
+            return (await this.ports.AuthorizeScope(scopeKey, caller)) === true;
+        } catch (err) {
+            LogError(
+                `RealtimeSessionVerification: AuthorizeScope threw for user ${caller.ContextUser.ID}: ${RedactProviderErrorText(err instanceof Error ? err.message : String(err))}`,
+            );
+            return false;
+        }
+    }
+
+    /**
+     * Completes a store-backed verification:
+     * 1. When a session was authorized & bound at request time, updates its `Config.identityVerification`
+     *    and extends `maxSessionDeadlineIso` (matching the built-in email path so `GetStatus`, the
+     *    janitor, and the unverified-session cap all see the session as verified).
+     * 2. Publishes `identity.verified` (with `VerifiedEmail: ''` and masked `VerifiedPhoneLast4` on
+     *    SMS — never an unproven email or raw phone number).
+     * 3. Writes the audit entry.
+     */
+    private async completeChallengeVerification(
+        challenge: StoredChallengeRecord,
+        method: VerifiedIdentity['Method'],
+        caller: VerificationCaller,
+    ): Promise<VerificationOperationResult> {
+        // SECURITY: SMS channel NEVER emits an email address as proven.
+        const verifiedEmail = challenge.Channel === 'sms' ? '' : challenge.Email;
+        const verifiedPhoneLast4 = challenge.Channel === 'sms' ? challenge.PhoneLast4 : undefined;
+        let deadlineIso: string | undefined;
+
+        if (challenge.BoundAgentSessionID && challenge.BoundSessionRouting) {
+            const settings = this.ports.GetSettings();
+            const verifiedRecord: VerifiedIdentity = {
+                Email: verifiedEmail,
+                Name: challenge.Name,
+                VerifiedAt: challenge.VerifiedAtIso,
+                Method: method,
+                Channel: challenge.Channel,
+                ...(verifiedPhoneLast4 ? { PhoneLast4: verifiedPhoneLast4 } : {}),
+            };
+            const sessionUpdate = await this.ports.MutateSessionConfig<{ DeadlineIso: string | undefined }>(
+                challenge.BoundAgentSessionID,
+                caller,
+                (current) => {
+                    const state = ReadIdentityVerificationState(current.ConfigRaw, ReadIdentityVerificationPolicyLayer);
+                    const policy = ResolveIdentityVerificationPolicy([settings.PolicyDefaults, state.Policy]);
+                    const nextDeadline =
+                        current.Status !== 'Closed'
+                            ? ComputeVerifiedDeadline({
+                                  CurrentDeadlineIso: readDeadline(current.ConfigRaw),
+                                  SessionStartedAtMs: current.StartedAtMs,
+                                  VerifiedMaxSeconds: policy.verifiedMaxSeconds,
+                              })
+                            : undefined;
+                    const { Pending: _dropped, ...rest } = state;
+                    const nextState: IdentityVerificationState = { ...rest, Verified: verifiedRecord };
+                    return {
+                        NextConfigRaw: WriteIdentityVerificationState(current.ConfigRaw, nextState, nextDeadline),
+                        Outcome: { DeadlineIso: nextDeadline },
+                    };
+                },
+            );
+            if (!sessionUpdate.Persisted) {
+                LogError(
+                    `RealtimeSessionVerification: failed to update bound session ${challenge.BoundAgentSessionID} after challenge redemption: ${RedactProviderErrorText(sessionUpdate.ErrorMessage)}`,
+                );
+                return failure('persist_failed', 'We could not record your verification on the session. Please try again.', {
+                    Channel: challenge.Channel,
+                });
+            }
+            deadlineIso = sessionUpdate.Outcome?.DeadlineIso;
+
+            if (sessionUpdate.Session?.Status !== 'Closed') {
+                this.ports.PublishVerified(
+                    {
+                        AgentSessionID: challenge.BoundAgentSessionID,
+                        OwnerUserID: challenge.BoundSessionRouting.OwnerUserID,
+                        ScopeKey: challenge.BoundSessionRouting.ScopeKey,
+                    },
+                    {
+                        VerifiedEmail: verifiedEmail,
+                        VerifiedName: challenge.Name,
+                        VerifiedAt: challenge.VerifiedAtIso,
+                        Method: method,
+                        Channel: challenge.Channel,
+                        ...(verifiedPhoneLast4 ? { VerifiedPhoneLast4: verifiedPhoneLast4 } : {}),
+                        ...(deadlineIso ? { MaxSessionDeadlineIso: deadlineIso } : {}),
+                    },
+                );
+            }
+            await this.ports.WriteAudit({
+                AgentSessionID: challenge.BoundAgentSessionID,
+                OwnerUserID: challenge.BoundSessionRouting.OwnerUserID,
+                Email: verifiedEmail,
+                Method: method,
+                Channel: challenge.Channel,
+                PhoneLast4: verifiedPhoneLast4,
+                ClientIp: caller.ClientIp,
+                MaxSessionDeadlineIso: deadlineIso,
+            });
+            LogStatus(
+                `RealtimeSessionVerification: session ${challenge.BoundAgentSessionID} verified by ${challenge.Channel}/${method}${deadlineIso ? `; deadline extended to ${deadlineIso}` : ''}.`,
+            );
+        }
+        return {
+            Success: true,
+            VerificationState: 'verified',
+            Channel: challenge.Channel,
+            VerifiedEmail: verifiedEmail || undefined,
+            VerifiedPhoneLast4: verifiedPhoneLast4,
+            VerifiedAt: challenge.VerifiedAtIso,
+            MaxSessionDeadlineIso: deadlineIso,
+            Message: "You're verified.",
         };
     }
 
@@ -484,7 +1169,7 @@ export class RealtimeSessionVerificationWorkflow {
         });
         const sent = await this.ports.SendEmail({ To: recipient.Email, Subject: email.Subject, Text: email.Text, Html: email.Html });
         if (!sent.Success) {
-            LogError(`RealtimeSessionVerification: email to the verifier of session ${session.AgentSessionID} failed: ${sent.ErrorMessage ?? 'unknown error'}`);
+            LogError(`RealtimeSessionVerification: email to the verifier of session ${session.AgentSessionID} failed: ${RedactProviderErrorText(sent.ErrorMessage)}`);
             await this.rollbackPending(session.AgentSessionID, caller, issued.Pending.TokenHash);
             return failure('email_send_failed', 'We could not send the email. Please check the address and try again.');
         }

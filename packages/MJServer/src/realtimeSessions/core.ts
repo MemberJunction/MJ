@@ -15,6 +15,7 @@ export * from './verificationPolicy.js';
 export * from './verificationCore.js';
 export * from './SlidingWindowRateLimiter.js';
 export * from './verificationPages.js';
+export * from './verificationChallengeStore.js';
 export * from './verificationWorkflow.js';
 export * from './sessionConfigStamps.js';
 export * from './SessionVerificationPortsBase.js';

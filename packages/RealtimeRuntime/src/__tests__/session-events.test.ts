@@ -425,6 +425,25 @@ describe('RealtimeSessionRuntime — session events', () => {
         await runtime.EndRealtimeSession();
     });
 
+    it('identity.verified (SMS): reports SMS verification with masked last4 and never claims email control', async () => {
+        const { runtime, provider } = await startRuntime();
+        provider.Publish('identity.verified', {
+            VerifiedEmail: '',
+            VerifiedName: 'Pat Caller',
+            VerifiedAt: '2030-01-01T00:00:00Z',
+            Method: 'code',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+        });
+        const note = EventsFakeClient.Notes.find((n) => n.startsWith('[identity] verified'));
+        expect(note).toBeDefined();
+        const framed = JSON.parse(note!.slice('[identity] verified '.length, note!.indexOf(' (background')));
+        expect(framed).toEqual({ channel: 'sms', phoneLast4: '4567', name: 'Pat Caller', method: 'code' });
+        expect(note).toContain('verified by SMS to a number ending in 4567');
+        expect(note).not.toMatch(/email/i);
+        await runtime.EndRealtimeSession();
+    });
+
     it('identity.verified: extends the client deadline from the payload, only ever later', async () => {
         const { runtime, provider } = await startRuntime();
         runtime.SetSessionDeadline(new Date('2030-01-01T01:00:00Z'));

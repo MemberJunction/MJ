@@ -345,6 +345,26 @@ describe('IdentityVerificationModel — the server decides', () => {
     expect(m.View.Name.Value).toBe('Ada L.');
   });
 
+  it('MarkVerified (SMS) sets masked destination and does not mark Email confirmed', () => {
+    const { m } = model();
+    m.Fill({ field: 'email', value: 'unproven@victim.example' }, 'agent');
+    expect(m.View.Email.Confirmed).toBe(false);
+    expect(
+      m.MarkVerified(
+        verifiedPayload({
+          VerifiedEmail: '',
+          VerifiedName: 'Pat Caller',
+          Channel: 'sms',
+          VerifiedPhoneLast4: '4567',
+        }),
+      ),
+    ).toBe(true);
+    expect(m.View.Status).toBe('verified');
+    expect(m.View.Destination).toBe('***4567');
+    expect(m.View.Email.Confirmed).toBe(false);
+    expect(m.View.Email.Value).toBe('unproven@victim.example');
+  });
+
   it('keeps what the person entered when a recovered event carries no name', () => {
     const { m } = readyModel();
     m.MarkVerified(verifiedPayload({ VerifiedName: '', Recovered: true }));

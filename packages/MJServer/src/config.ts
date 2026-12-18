@@ -1067,6 +1067,10 @@ const identityVerificationSchema = z.object({
   communicationProvider: z.string().optional(),
   /** From address of the verification email. */
   fromAddress: z.string().optional(),
+  /** Optional CommunicationEngine provider that delivers verification SMS messages (e.g. 'Twilio'). */
+  smsCommunicationProvider: z.string().optional(),
+  /** Optional sender phone number / messaging service ID for verification SMS messages. */
+  smsFromNumber: z.string().optional(),
   /**
    * Server-only secret the typed verification code is HMAC'd under before it is stored on the session
    * (at least 16 characters; 32+ random characters recommended). REQUIRED: without it verification is

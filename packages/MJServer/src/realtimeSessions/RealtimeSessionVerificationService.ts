@@ -26,10 +26,12 @@ import { ReadIdentityVerificationPolicyLayer } from './verificationPolicy.js';
 import {
     RealtimeSessionVerificationWorkflow,
     type OutboundEmail,
+    type OutboundSms,
     type PrincipalCaller,
     type VerificationOperationResult,
     type VerificationSettings,
 } from './verificationWorkflow.js';
+import { RedactProviderErrorText } from './verificationCore.js';
 import { ConfiguredPublicUrl } from '../apiRoot.js';
 
 /** Purpose label for principal-resolution diagnostics. */
@@ -102,9 +104,31 @@ export class RuntimeVerificationPorts extends SessionVerificationPortsBase {
             message.Body = email.Text;
             message.HTMLBody = email.Html;
             const result = await engine.SendSingleMessage(cfg.communicationProvider, 'Email', message);
-            return result?.Success ? { Success: true } : { Success: false, ErrorMessage: result?.Error ?? 'unknown provider error' };
+            return result?.Success ? { Success: true } : { Success: false, ErrorMessage: RedactProviderErrorText(result?.Error) };
         } catch (error) {
-            return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+            return { Success: false, ErrorMessage: RedactProviderErrorText(error instanceof Error ? error.message : String(error)) };
+        }
+    }
+
+    public async SendSms(sms: OutboundSms): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const cfg = configInfo.realtime?.identityVerification;
+        const user = this.ResolveServiceUser();
+        if (!cfg?.smsCommunicationProvider || !user) {
+            return { Success: false, ErrorMessage: 'No SMS communication provider or service principal is configured.' };
+        }
+        try {
+            const engine = CommunicationEngine.Instance;
+            await engine.Config(false, user);
+            const message = new Message();
+            message.DryRun = cfg.deliveryMode === 'dry-run';
+            message.ContainsSecrets = !message.DryRun;
+            message.From = cfg.smsFromNumber ?? '';
+            message.To = sms.To;
+            message.Body = sms.Body;
+            const result = await engine.SendSingleMessage(cfg.smsCommunicationProvider, 'SMS', message);
+            return result?.Success ? { Success: true } : { Success: false, ErrorMessage: RedactProviderErrorText(result?.Error) };
+        } catch (error) {
+            return { Success: false, ErrorMessage: RedactProviderErrorText(error instanceof Error ? error.message : String(error)) };
         }
     }
 
