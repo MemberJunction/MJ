@@ -32,7 +32,8 @@ export type DesktopWindowSurfaceMode =
   | 'mini-bar'
   | 'widget'
   | 'control-border'
-  | 'control-hud';
+  | 'control-hud'
+  | 'control-consent';
 
 /**
  * Root Angular 21 component for MemberJunction Native Desktop (`app://mj-shell/index.html`).
@@ -85,6 +86,18 @@ export type DesktopWindowSurfaceMode =
       @case ('control-hud') {
         @if (ControlBridge.CurrentState.MdmDesktopControlPermitted) {
           <mj-desktop-control-hud></mj-desktop-control-hud>
+        }
+      }
+      @case ('control-consent') {
+        @if (PendingControlConsent$ | async; as pendingLease) {
+          <mj-desktop-control-consent-modal
+            [Lease]="pendingLease"
+            [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+            [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+            [Platform]="ControlBridge.CurrentState.Platform"
+            (Approved)="OnControlConsentApproved($event)"
+            (Denied)="OnControlConsentDenied($event)"
+          ></mj-desktop-control-consent-modal>
         }
       }
       @default {
@@ -389,6 +402,10 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   public ngOnInit(): void {
     applySurfaceAttribute(this.SurfaceMode);
+    if (this.SurfaceMode === 'control-consent') {
+      void this.ControlBridge.RefreshState();
+      return;
+    }
     if (this.SurfaceMode === 'main') {
       void this.StateService.Initialize();
       this.subscriptions.add(
@@ -643,7 +660,8 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
       content === 'mini-bar' ||
       content === 'widget' ||
       content === 'control-border' ||
-      content === 'control-hud'
+      content === 'control-hud' ||
+      content === 'control-consent'
     ) {
       return content;
     }
@@ -668,6 +686,9 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     if (path.endsWith('/control-hud.html')) {
       return 'control-hud';
     }
+    if (path.endsWith('/control-consent.html')) {
+      return 'control-consent';
+    }
     const hash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
     if (hash.startsWith('quick-summon')) {
       return 'quick-summon';
@@ -686,6 +707,9 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     }
     if (hash.startsWith('control-hud')) {
       return 'control-hud';
+    }
+    if (hash.startsWith('control-consent')) {
+      return 'control-consent';
     }
   }
   return 'main';

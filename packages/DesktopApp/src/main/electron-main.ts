@@ -75,6 +75,10 @@ import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js'
 import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
 import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
 import {
+    CreateControlConsentLaunchBinding,
+    DesktopStandaloneConsentController,
+} from './desktop-standalone-consent.js';
+import {
     CreateDisplayPickerLaunchBinding,
     DesktopStandaloneScreenPickerController,
     IsBundledDesktopShellTarget,
@@ -1397,7 +1401,14 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
 
 const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
     readonly FileName: string;
-    readonly SurfaceName: 'quick-summon' | 'tray' | 'mini-bar' | 'widget' | 'control-border' | 'control-hud';
+    readonly SurfaceName:
+        | 'quick-summon'
+        | 'tray'
+        | 'mini-bar'
+        | 'widget'
+        | 'control-border'
+        | 'control-hud'
+        | 'control-consent';
     readonly Title: string;
 }> = [
     { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', Title: 'MemberJunction Quick Summon' },
@@ -1406,6 +1417,7 @@ const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
     { FileName: 'widget.html', SurfaceName: 'widget', Title: 'MemberJunction Desktop Widget' },
     { FileName: 'control-border.html', SurfaceName: 'control-border', Title: 'MemberJunction Desktop Control Indicator' },
     { FileName: 'control-hud.html', SurfaceName: 'control-hud', Title: 'MemberJunction Desktop Control HUD' },
+    { FileName: 'control-consent.html', SurfaceName: 'control-consent', Title: 'Desktop Control Request' },
 ];
 
 async function registerCompanionSurfaceHtmlDocuments(
@@ -1527,6 +1539,7 @@ export async function StartDesktopElectronApp(
         MiniBarController: shell.MiniBarController,
         MediaPermissionsManager: shell.MediaPermissionsManager,
         ControlManager: shell.ControlManager,
+        GetConsentWindow: () => shell.GetConsentWindow(),
         DesktopControlEnabled: brandBundle.RuntimeConfig.capabilities.desktopControlEnabled,
     });
     shell.SetRouterHandle(ipcRouter);
@@ -1685,6 +1698,7 @@ function wireDesktopShell(
     ControlManager: DesktopControlHostManager;
     ControlBackend: DesktopHostControlBackend;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
+    GetConsentWindow: () => ElectronBrowserWindow | null;
     DisposeDisplayPicker: () => void;
 } {
     const protocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
@@ -1707,6 +1721,23 @@ function wireDesktopShell(
     const controlAuditSink = new GraphQLDesktopControlAuditSink({
         AuthAdapter: authAdapter,
     });
+    const bundledShell = IsBundledDesktopShellTarget(targetUrl);
+    let controlManagerRef: DesktopControlHostManager | null = null;
+    const standaloneConsent = bundledShell
+        ? null
+        : new DesktopStandaloneConsentController({
+              WindowFactory: adapters.WindowFactory,
+              ScreenHost: adapters.ScreenHost,
+              PreloadScriptPath: preloadPath,
+              DenyPending: (requestId, leaseId) => {
+                  void controlManagerRef?.RespondToConsentRequest(requestId, false, { ExpectedLeaseId: leaseId });
+              },
+          });
+    const controlConsentBinding = CreateControlConsentLaunchBinding({
+        TargetUrl: targetUrl,
+        EmitRequested: (lease) => routerRef?.EmitControlConsentRequested(lease),
+        StandaloneConsent: standaloneConsent,
+    });
     const controlManager = new DesktopControlHostManager({
         Platform: platform,
         InputBackend: controlInputBackend,
@@ -1723,6 +1754,7 @@ function wireDesktopShell(
               },
         PreloadScriptPath: preloadPath,
         OnStateChanged: (snapshot) => {
+            controlConsentBinding.SyncState(snapshot);
             routerRef?.EmitControlStateChanged(snapshot);
             if (miniBarController.CurrentState.Active) {
                 void miniBarController.UpdateState({
@@ -1730,16 +1762,16 @@ function wireDesktopShell(
                 });
             }
         },
-        OnConsentRequested: (lease) => routerRef?.EmitControlConsentRequested(lease),
+        OnConsentRequested: (lease) => controlConsentBinding.HandleRequested(lease),
         OnAuditEntry: (entry) => routerRef?.EmitControlAuditEntry(entry),
     });
+    controlManagerRef = controlManager;
     const controlBackend = new DesktopHostControlBackend({
         ControlManager: controlManager,
         ScreenHost: adapters.ScreenHost,
     });
 
     let mediaPermissionsManager: DesktopMediaPermissionsManager | null = null;
-    const bundledShell = IsBundledDesktopShellTarget(targetUrl);
     const standalonePicker = bundledShell
         ? null
         : new DesktopStandaloneScreenPickerController({
@@ -1924,7 +1956,9 @@ function wireDesktopShell(
         SetRouterHandle: (handle) => {
             routerRef = handle;
         },
+        GetConsentWindow: () => standaloneConsent?.Window ?? null,
         DisposeDisplayPicker: () => {
+            controlConsentBinding.Dispose();
             displayPickerBinding.Dispose();
         },
     };

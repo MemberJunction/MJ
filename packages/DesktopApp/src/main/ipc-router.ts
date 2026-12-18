@@ -213,6 +213,8 @@ export interface DesktopIpcRouterOptions {
     /** Whether opt-in OS desktop control is enabled for this brand build (default `true`). */
     readonly DesktopControlEnabled?: boolean;
     readonly NotetakerController?: DesktopNotetakerController;
+    /** Optional standalone consent dialog window (external `--url` launches). */
+    readonly GetConsentWindow?: () => ElectronBrowserWindow | null;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
 }
@@ -251,7 +253,9 @@ export interface DesktopIpcRouterHandle {
  */
 export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): DesktopIpcRouterHandle {
     const handlers = buildInvokeHandlerMap(options);
-    const broadcast = options.BroadcastToWindows ?? ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload));
+    const broadcast =
+        options.BroadcastToWindows ??
+        ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload, options.GetConsentWindow?.() ?? null));
     let disposed = false;
 
     for (const [channel, handler] of handlers.entries()) {
@@ -782,7 +786,7 @@ function registerControlIpcHandlers(
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
-        assertMainWindowSender(options, context, DESKTOP_IPC_CHANNELS.ControlRespondConsent);
+        assertMainWindowOrConsentSender(options, context, DESKTOP_IPC_CHANNELS.ControlRespondConsent);
         const parsed = parseControlConsentResponsePayload(payload);
         const result = await options.ControlManager.RespondToConsentRequest(parsed.RequestId, parsed.Approved, {
             ExpectedLeaseId: parsed.LeaseId,
@@ -919,10 +923,18 @@ async function dispatchWidgetIntent(
     }
 }
 
-function broadcastToShellWindows(shell: DesktopAppShell, channel: DesktopIpcChannel, payload: JsonValue): void {
+function broadcastToShellWindows(
+    shell: DesktopAppShell,
+    channel: DesktopIpcChannel,
+    payload: JsonValue,
+    consentWindow: ElectronBrowserWindow | null = null
+): void {
     const targets: ElectronBrowserWindow[] = [];
     if (shell.MainWindow) {
         targets.push(shell.MainWindow);
+    }
+    if (consentWindow && !consentWindow.IsDestroyed()) {
+        targets.push(consentWindow);
     }
     if (shell.QuickSummonWindow) {
         targets.push(shell.QuickSummonWindow);
@@ -1725,6 +1737,32 @@ function parseControlLeaseRequestPayload(payload: RuntimeValue): ControlLeaseReq
         ...(requestedDurationMs !== undefined ? { RequestedDurationMs: requestedDurationMs } : {}),
         ...(reason ? { Reason: reason } : {}),
     };
+}
+
+function assertMainWindowOrConsentSender(
+    options: DesktopIpcRouterOptions,
+    context: ElectronIpcInvokeContext | undefined,
+    channel: string
+): void {
+    const mainWindowId = options.AppShell.MainWindow?.Id;
+    const consentWindowId = options.GetConsentWindow?.()?.Id;
+    if (context !== undefined) {
+        if (
+            context.SenderWindowId !== undefined &&
+            ((mainWindowId !== undefined && context.SenderWindowId === mainWindowId) ||
+                (consentWindowId !== undefined && context.SenderWindowId === consentWindowId))
+        ) {
+            return;
+        }
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" is restricted to the main desktop shell or active consent window.`
+        );
+    }
+    if (mainWindowId !== undefined || consentWindowId !== undefined) {
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" requires verified main-window or consent-window sender context.`
+        );
+    }
 }
 
 function assertMainWindowSender(

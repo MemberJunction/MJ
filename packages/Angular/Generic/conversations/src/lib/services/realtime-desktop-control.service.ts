@@ -1,0 +1,433 @@
+import { Injectable, OnDestroy } from '@angular/core';
+import { combineLatest, Subscription } from 'rxjs';
+import type { JSONObject } from '@memberjunction/ai';
+import { RealtimeSessionService } from './realtime-session.service';
+
+const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
+const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
+const DEFAULT_LEASE_DURATION_MS = 300_000; // Default 5-minute opt-in lease duration matching ADR-6 consent modal
+const MIN_LEASE_DURATION_MS = 60_000; // Minimum 1-minute selectable lease duration matching ADR-6 consent modal
+const MAX_LEASE_DURATION_MS = 1_800_000; // Maximum 30-minute selectable lease duration matching ADR-6 consent modal
+
+type DesktopControlLevel = 'SeeOnly' | 'CoBrowseHighlight' | 'ActWithApproval' | 'ActSupervised';
+type DesktopMouseButton = 'left' | 'right' | 'middle';
+
+/**
+ * Minimal structural subset of Electron's `window.mjDesktopBridge.Control` API.
+ * Strictly feature-detected at runtime so plain web browsers remain completely inert.
+ */
+export interface DesktopControlBridgeLike {
+  GetState(): Promise<Record<string, unknown>>;
+  RequestLease(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
+  Stop(reason?: string): Promise<Record<string, unknown>>;
+  RequestAccessibility(): Promise<boolean>;
+  ExecuteAction(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
+  SetScreenShareState(active: boolean): Promise<Record<string, unknown>>;
+}
+
+interface DesktopBridgeWindowLike {
+  mjDesktopBridge?: {
+    Control?: DesktopControlBridgeLike;
+  };
+}
+
+const VALID_LEVELS: ReadonlySet<string> = new Set<DesktopControlLevel>([
+  'SeeOnly',
+  'CoBrowseHighlight',
+  'ActWithApproval',
+  'ActSupervised',
+]);
+
+const VALID_BUTTONS: ReadonlySet<string> = new Set<DesktopMouseButton>(['left', 'right', 'middle']);
+
+const INPUT_OPERATIONS: ReadonlySet<string> = new Set([
+  'move_mouse',
+  'click',
+  'double_click',
+  'drag',
+  'scroll',
+  'type_text',
+  'key_press',
+]);
+
+const TOOL_DESCRIPTION =
+  'Inspect and, only after explicit user consent via the Desktop Control modal, operate the user’s desktop OS while running inside the MemberJunction Desktop app. ' +
+  'Always call operation "status" first to inspect screenShareActive, accessibilityGranted, and activeLease. ' +
+  'If accessibilityGranted is false, call "request_accessibility". ' +
+  'To request control, call "request_control" with level ("ActSupervised" | "ActWithApproval" | "SeeOnly"), durationMinutes (1–30, default 5), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
+  'Input operations (move_mouse, click, double_click, drag, scroll, type_text, key_press) require BOTH screenShareActive and an active approved lease, and are blocked on sensitive apps (password managers, OS auth prompts, keychains). ' +
+  'Coordinates are logical display pixels matching the primary screen.';
+
+const TOOL_SCHEMA: JSONObject = {
+  type: 'object',
+  properties: {
+    operation: {
+      type: 'string',
+      enum: [
+        'status',
+        'request_accessibility',
+        'request_control',
+        'snapshot',
+        'get_active_window',
+        'get_accessibility_tree',
+        'move_mouse',
+        'click',
+        'double_click',
+        'drag',
+        'scroll',
+        'type_text',
+        'key_press',
+        'stop',
+      ],
+      description: 'Desktop control operation to execute.',
+    },
+    level: {
+      type: 'string',
+      enum: ['SeeOnly', 'CoBrowseHighlight', 'ActWithApproval', 'ActSupervised'],
+      description: 'Requested permission tier for request_control (default ActSupervised).',
+    },
+    durationMinutes: {
+      type: 'number',
+      description: 'Requested lease duration in minutes (1–30, default 5) for request_control.',
+    },
+    reason: {
+      type: 'string',
+      description: 'Short user-facing reason shown in the desktop consent dialog.',
+    },
+    x: { type: 'number', description: 'Logical X coordinate.' },
+    y: { type: 'number', description: 'Logical Y coordinate.' },
+    fromX: { type: 'number', description: 'Starting logical X coordinate for drag.' },
+    fromY: { type: 'number', description: 'Starting logical Y coordinate for drag.' },
+    toX: { type: 'number', description: 'Ending logical X coordinate for drag.' },
+    toY: { type: 'number', description: 'Ending logical Y coordinate for drag.' },
+    button: {
+      type: 'string',
+      enum: ['left', 'right', 'middle'],
+      description: 'Mouse button (default left).',
+    },
+    deltaX: { type: 'number', description: 'Horizontal scroll delta.' },
+    deltaY: { type: 'number', description: 'Vertical scroll delta (negative scrolls down).' },
+    text: { type: 'string', description: 'Text to type for type_text.' },
+    key: { type: 'string', description: 'Key identifier for key_press (e.g. enter, tab, escape, c).' },
+    modifiers: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional modifier keys (e.g. ["cmd"], ["shift"]).',
+    },
+    maxDepth: {
+      type: 'number',
+      description: 'Optional accessibility tree depth (default 4).',
+    },
+  },
+  required: ['operation'],
+};
+
+/** Resolves `window.mjDesktopBridge.Control` when running inside Electron, or `null` in a plain browser. */
+export function ResolveDesktopControlBridge(win?: object | null): DesktopControlBridgeLike | null {
+  const candidate = (win ?? (typeof globalThis !== 'undefined' ? (globalThis as { window?: object }).window : undefined)) as
+    | DesktopBridgeWindowLike
+    | undefined;
+  const control = candidate?.mjDesktopBridge?.Control;
+  if (
+    !control ||
+    typeof control.GetState !== 'function' ||
+    typeof control.RequestLease !== 'function' ||
+    typeof control.ExecuteAction !== 'function' ||
+    typeof control.Stop !== 'function' ||
+    typeof control.RequestAccessibility !== 'function' ||
+    typeof control.SetScreenShareState !== 'function'
+  ) {
+    return null;
+  }
+  return control;
+}
+
+/**
+ * Bridges Electron's native opt-in OS desktop control (`window.mjDesktopBridge.Control`)
+ * into live realtime voice sessions via the `ControlDesktop` app client tool.
+ *
+ * Strictly inert in plain web browsers (where `window.mjDesktopBridge.Control` is absent).
+ * Inside Electron, syncs screen-share indicator state, lets the agent inspect status and
+ * request a time-boxed consent lease (which only the user can approve in the native consent
+ * dialog), gates OS input on active screen sharing + active lease, and revokes any active
+ * lease automatically when the call ends.
+ */
+@Injectable({ providedIn: 'root' })
+export class RealtimeDesktopControlService implements OnDestroy {
+  private readonly bridge: DesktopControlBridgeLike | null;
+  private readonly subscription: Subscription | null = null;
+  private registered = false;
+  private screenShareActive = false;
+  private lastSessionId: string | null = null;
+  private wasActive = false;
+
+  constructor(private readonly session: RealtimeSessionService) {
+    this.bridge = ResolveDesktopControlBridge();
+    if (!this.bridge) {
+      return;
+    }
+    this.subscription = combineLatest([this.session.Active$, this.session.Captures$]).subscribe(([active, captures]) => {
+      this.onSessionState(active, captures.Screen.Status === 'on');
+    });
+  }
+
+  /** Whether the Electron desktop control bridge is available in this host. */
+  public get IsAvailable(): boolean {
+    return this.bridge !== null;
+  }
+
+  public ngOnDestroy(): void {
+    this.subscription?.unsubscribe();
+    this.unregister();
+    if (this.bridge && this.wasActive) {
+      void this.bridge.Stop('session-ended').catch(() => {});
+    }
+  }
+
+  private onSessionState(active: boolean, screenOn: boolean): void {
+    const bridge = this.bridge;
+    if (!bridge) {
+      return;
+    }
+    const sessionId = active ? this.session.CurrentAgentSessionId : null;
+    if (this.wasActive && (!active || (this.lastSessionId && sessionId !== this.lastSessionId))) {
+      void bridge.Stop('session-ended').catch(() => {});
+    }
+    if (screenOn !== this.screenShareActive) {
+      this.screenShareActive = screenOn;
+      void bridge.SetScreenShareState(screenOn).catch(() => {});
+    }
+    if (active && !this.registered) {
+      this.register();
+    } else if (!active && this.registered) {
+      this.unregister();
+    }
+    this.wasActive = active;
+    this.lastSessionId = sessionId;
+  }
+
+  private register(): void {
+    this.registered = true;
+    this.session.RegisterAppClientTools(
+      [
+        {
+          Name: DESKTOP_CONTROL_TOOL,
+          Description: TOOL_DESCRIPTION,
+          InputSchema: TOOL_SCHEMA,
+          IncludeInSurfaceSnapshot: true,
+          Handler: (params) => this.execute(params),
+        },
+      ],
+      DESKTOP_CONTROL_OWNER
+    );
+  }
+
+  private unregister(): void {
+    if (!this.registered) {
+      return;
+    }
+    this.registered = false;
+    this.session.UnregisterAppClientTools(DESKTOP_CONTROL_OWNER);
+  }
+
+  private async execute(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const bridge = this.bridge;
+    if (!bridge) {
+      return { Success: false, ErrorMessage: 'Desktop control is only available in the MemberJunction Desktop app.' };
+    }
+    const op = typeof params['operation'] === 'string' ? params['operation'].trim() : '';
+    if (!op) {
+      return { Success: false, ErrorMessage: 'operation is required.' };
+    }
+
+    try {
+      if (op === 'status') {
+        const state = await bridge.GetState();
+        return { Success: true, ScreenShareActive: this.screenShareActive, State: state };
+      }
+
+      if (op === 'request_accessibility') {
+        const granted = await bridge.RequestAccessibility();
+        return {
+          Success: true,
+          AccessibilityGranted: granted,
+          Message: granted
+            ? 'Accessibility permission is granted.'
+            : 'Ask the user to enable Accessibility permission for the app in System Settings > Privacy & Security > Accessibility.',
+        };
+      }
+
+      if (op === 'request_control') {
+        const rawLevel = typeof params['level'] === 'string' ? params['level'] : 'ActSupervised';
+        const level: DesktopControlLevel = VALID_LEVELS.has(rawLevel) ? (rawLevel as DesktopControlLevel) : 'ActSupervised';
+        const durationMinutes =
+          typeof params['durationMinutes'] === 'number' && Number.isFinite(params['durationMinutes'])
+            ? params['durationMinutes']
+            : DEFAULT_LEASE_DURATION_MS / 60_000;
+        const durationMs = Math.min(MAX_LEASE_DURATION_MS, Math.max(MIN_LEASE_DURATION_MS, Math.round(durationMinutes * 60_000)));
+        const reason =
+          typeof params['reason'] === 'string' && params['reason'].trim().length > 0
+            ? params['reason'].trim().slice(0, 240)
+            : 'Assist with your desktop task.';
+        const sessionId = this.session.CurrentAgentSessionId ?? `realtime-${Date.now()}`;
+        const lease = await bridge.RequestLease({
+          SessionId: sessionId,
+          RequesterName: this.session.CurrentAgentName || 'Assistant',
+          RequesterKind: 'agent',
+          RequestedLevel: level,
+          RequestedDurationMs: durationMs,
+          Reason: reason,
+        });
+        return {
+          Success: true,
+          Lease: lease,
+          Message:
+            lease['Status'] === 'pending'
+              ? 'Consent dialog opened on the user’s desktop. Wait for the user to approve before running input actions.'
+              : `Control request status: ${String(lease['Status'] ?? 'unknown')}`,
+        };
+      }
+
+      if (op === 'stop') {
+        const state = await bridge.Stop('user-stop');
+        return { Success: true, State: state };
+      }
+
+      if (INPUT_OPERATIONS.has(op) && !this.screenShareActive) {
+        return {
+          Success: false,
+          ErrorCode: 'screen_share_required',
+          ErrorMessage: 'Start screen sharing before performing desktop mouse or keyboard actions.',
+        };
+      }
+
+      const payload = buildActionPayload(op, params);
+      if (!payload) {
+        return { Success: false, ErrorMessage: `Invalid parameters for desktop operation "${op}".` };
+      }
+      const outcome = await bridge.ExecuteAction(payload);
+      return sanitizeOutcome(op, outcome);
+    } catch (error) {
+      return {
+        Success: false,
+        ErrorMessage: error instanceof Error ? error.message : 'Desktop control action failed.',
+      };
+    }
+  }
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function mouseButton(value: unknown): DesktopMouseButton | undefined {
+  return typeof value === 'string' && VALID_BUTTONS.has(value) ? (value as DesktopMouseButton) : undefined;
+}
+
+function buildActionPayload(op: string, params: Record<string, unknown>): Record<string, unknown> | null {
+  switch (op) {
+    case 'snapshot':
+      return { Kind: 'snapshot' };
+    case 'get_active_window':
+      return { Kind: 'getActiveWindowInfo' };
+    case 'get_accessibility_tree': {
+      const maxDepth = finiteNumber(params['maxDepth']);
+      return maxDepth !== null && maxDepth > 0
+        ? { Kind: 'getAccessibilityTree', MaxDepth: Math.min(8, Math.floor(maxDepth)) }
+        : { Kind: 'getAccessibilityTree' };
+    }
+    case 'move_mouse': {
+      const x = finiteNumber(params['x']);
+      const y = finiteNumber(params['y']);
+      return x !== null && y !== null ? { Kind: 'moveMouse', X: x, Y: y } : null;
+    }
+    case 'click':
+    case 'double_click': {
+      const x = finiteNumber(params['x']);
+      const y = finiteNumber(params['y']);
+      if (x === null || y === null) {
+        return null;
+      }
+      const button = mouseButton(params['button']);
+      return {
+        Kind: op === 'click' ? 'click' : 'doubleClick',
+        X: x,
+        Y: y,
+        ...(button ? { Button: button } : {}),
+      };
+    }
+    case 'drag': {
+      const fromX = finiteNumber(params['fromX']);
+      const fromY = finiteNumber(params['fromY']);
+      const toX = finiteNumber(params['toX']);
+      const toY = finiteNumber(params['toY']);
+      if (fromX === null || fromY === null || toX === null || toY === null) {
+        return null;
+      }
+      const button = mouseButton(params['button']);
+      return { Kind: 'drag', FromX: fromX, FromY: fromY, ToX: toX, ToY: toY, ...(button ? { Button: button } : {}) };
+    }
+    case 'scroll': {
+      const deltaX = finiteNumber(params['deltaX']) ?? 0;
+      const deltaY = finiteNumber(params['deltaY']);
+      if (deltaY === null) {
+        return null;
+      }
+      const x = finiteNumber(params['x']);
+      const y = finiteNumber(params['y']);
+      return {
+        Kind: 'scroll',
+        DeltaX: deltaX,
+        DeltaY: deltaY,
+        ...(x !== null && y !== null ? { X: x, Y: y } : {}),
+      };
+    }
+    case 'type_text': {
+      const text = params['text'];
+      return typeof text === 'string' && text.length > 0 ? { Kind: 'typeText', Text: text } : null;
+    }
+    case 'key_press': {
+      const key = params['key'];
+      if (typeof key !== 'string' || !key.trim()) {
+        return null;
+      }
+      const rawMods = params['modifiers'];
+      const modifiers = Array.isArray(rawMods)
+        ? rawMods.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : undefined;
+      return { Kind: 'keyPress', Key: key.trim(), ...(modifiers && modifiers.length > 0 ? { Modifiers: modifiers } : {}) };
+    }
+    default:
+      return null;
+  }
+}
+
+function sanitizeOutcome(op: string, outcome: Record<string, unknown>): Record<string, unknown> {
+  const allowed = outcome['Allowed'] === true;
+  const executed = outcome['Executed'] === true;
+  const base: Record<string, unknown> = {
+    Success: allowed && executed,
+    Allowed: allowed,
+    Executed: executed,
+    AuditId: outcome['AuditId'],
+  };
+  if (outcome['ErrorCode']) {
+    base['ErrorCode'] = outcome['ErrorCode'];
+  }
+  if (outcome['Reason']) {
+    base['ErrorMessage'] = outcome['Reason'];
+  }
+  if (outcome['ActiveWindow']) {
+    base['ActiveWindow'] = outcome['ActiveWindow'];
+  }
+  if (op === 'get_accessibility_tree' && 'AccessibilityTree' in outcome) {
+    base['AccessibilityTree'] = outcome['AccessibilityTree'];
+  }
+  // Never stuff raw full-resolution base64 screenshots into a realtime WebRTC tool reply;
+  // the agent already receives live video frames via the screen-share track.
+  if (op === 'snapshot' && typeof outcome['ScreenshotBase64'] === 'string') {
+    base['HasScreenshot'] = true;
+    base['ScreenshotBytes'] = outcome['ScreenshotBase64'].length;
+  }
+  return base;
+}
