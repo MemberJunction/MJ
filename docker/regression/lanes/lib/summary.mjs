@@ -18,6 +18,58 @@ const UNKNOWN_EXIT = 'not known: no exit code and no run record';
 const REASON_LENGTH = 160;
 const NO_LANE = '—';
 
+const FAILURE_CLUSTERS = [
+    {
+        id: 'auth',
+        label: 'Unauthorized Navigation',
+        tone: 'warn',
+        match: (hay) => /not authorized to open nav item|access denied|unauthorized|unable to access the admin|redirects back to \/app\/home/i.test(hay),
+    },
+    {
+        id: 'livekit',
+        label: 'LiveKit Unconfigured',
+        tone: 'warn',
+        match: (hay) => /livekittokenservice|livekit_url|livekit_api_key|livekit is not configured/i.test(hay),
+    },
+    {
+        id: 'moved-app',
+        label: 'Moved / Deprecated App',
+        tone: 'warn',
+        match: (hay) =>
+            /does not exist in (this environment|(the )?app(lication)? switcher)|not present (anywhere )?in (this environment|(the )?app(lication)? switcher)|no apps match|no (standalone )?(lists|file browser|permissions|credentials) app|app.*deprecated|cannot find (the )?(lists|file browser|permissions|credentials) app/i.test(hay),
+    },
+    {
+        id: 'timeout',
+        label: 'Timeout / Budget Exceeded',
+        tone: 'warn',
+        match: (hay) => /timebudgetexceeded|timed out|timeout/i.test(hay),
+    },
+    {
+        id: 'browser-error',
+        label: 'Browser / App Error',
+        tone: 'err',
+        match: (hay, cleanMessages) =>
+            /ng\d{4}|pageerror:|typeerror:|referenceerror:|graphql.*error|cannot query field|500 internal server/i.test(hay)
+            || cleanMessages.some((m) => m.trim() === '…'),
+    },
+];
+
+const DEFAULT_CLUSTER = { id: 'goal-failure', label: 'Goal / Criteria Failure', tone: 'err' };
+
+/** Classifies one failing test into a root-cause cluster from its verdict, browser errors, and step reasoning. */
+export function ClassifyFailure({ name = '', reason = '', browserErrors = [], stepReasonings = [] }) {
+    const cleanMessages = (browserErrors ?? [])
+        .flatMap((entry) => entry?.messages ?? [])
+        .filter((msg) => !/\[Auth\] Could not load the (provider catalog|login screen design)/i.test(msg));
+    const haystack = `${cleanMessages.join('\n')}\n${(stepReasonings ?? []).join('\n')}\n${reason ?? ''}\n${name ?? ''}`;
+    for (const rule of FAILURE_CLUSTERS) {
+        if (rule.match(haystack, cleanMessages)) {
+            return { id: rule.id, label: rule.label, tone: rule.tone };
+        }
+    }
+    return { ...DEFAULT_CLUSTER };
+}
+
 /**
  * The exit code of a target run: the code that run-target.sh gave (`manifest.Exit`), else the
  * code its run record implies (as run-target.sh computes it), else null.
@@ -78,11 +130,58 @@ function countsTable(script, llm) {
     ];
 }
 
-/** The tests that failed two times for the target: those of the LLM lane when it ran, else those of the script lane. */
-function failedLines(entry) {
+/** The tests that failed two times for the target, grouped by root-cause cluster in collapsible details blocks. */
+function failedLines(entry, errorsByTest) {
     const [label, failed] = entry.LlmLane ? ['LLM lane', entry.LlmLane.failedTwice ?? []] : ['script lane', entry.ScriptLane?.failedTwice ?? []];
     if (failed.length === 0) return [];
-    return [`Failed two times (${label}):`, ...failed.map(({ name, reason }) => `- ${name} — ${cut(reason ?? '')}`), ''];
+
+    const groups = new Map();
+    for (const item of failed) {
+        const extra = errorsByTest?.get(item.name);
+        const browserErrors = Array.isArray(extra) ? extra : (extra?.browserErrors ?? []);
+        const stepReasonings = Array.isArray(extra) ? [] : (extra?.stepReasonings ?? []);
+        const cluster = ClassifyFailure({ name: item.name, reason: item.reason, browserErrors, stepReasonings });
+        const bucket = groups.get(cluster.id) ?? { cluster, items: [] };
+        bucket.items.push(item);
+        groups.set(cluster.id, bucket);
+    }
+
+    const sorted = [...groups.values()].sort((a, b) => b.items.length - a.items.length);
+    const out = [`Failed two times (${label}):`, ''];
+    sorted.forEach(({ cluster, items }, index) => {
+        const openAttr = index === 0 ? ' open' : '';
+        out.push(`<details${openAttr}>`);
+        out.push(`<summary><strong>${cluster.label}</strong> (${items.length} ${items.length === 1 ? 'test' : 'tests'})</summary>`);
+        out.push('');
+        for (const { name, reason } of items) {
+            out.push(`- ${name} — ${cut(reason ?? '')}`);
+        }
+        out.push('');
+        out.push('</details>', '');
+    });
+    return out;
+}
+
+function mermaidOutcomeBlock(script, llm, notRunCount) {
+    if (!script && !llm) return [];
+    const scriptPassed = (script?.Passed ?? 0) + (script?.PassedOnRetry ?? 0);
+    const llmRecovered = (llm?.Passed ?? 0) + (llm?.PassedOnRetry ?? 0);
+    const failedTwice = llm ? llm.FailedTwice : (script?.FailedTwice ?? 0);
+    const slices = [
+        ['Script Passed', scriptPassed],
+        ['LLM Recovered', llmRecovered],
+        ['Failed Twice', failedTwice],
+        ['Not Run', notRunCount],
+    ].filter(([, value]) => value > 0);
+    if (slices.length === 0) return [];
+    return [
+        '```mermaid',
+        'pie showData',
+        '    title Run Outcome Breakdown',
+        ...slices.map(([label, value]) => `    "${label}" : ${value}`),
+        '```',
+        '',
+    ];
 }
 
 function notRunLines(entry) {
@@ -118,7 +217,7 @@ function sourceLine(entry) {
 }
 
 /** The Markdown section of one collected target (an entry of `ReadCollected`). */
-function targetSection(entry) {
+function targetSection(entry, options) {
     const code = TargetExit(entry.Manifest, entry.Record);
     const lines = [`## ${entry.Target}`, ''];
     if (entry.Record) lines.push(sourceLine(entry));
@@ -129,11 +228,18 @@ function targetSection(entry) {
         return [...lines, ''];
     }
     if (code === 2 && entry.ErrorLine) lines.push(`- Reason: ${entry.ErrorLine}`);
+    const script = LaneCounts(entry.ScriptLane, 'script');
+    const llm = LaneCounts(entry.LlmLane, 'llm');
+    const notRunSeen = new Set();
+    const notRunAll = [...(entry.ScriptLane?.notRun ?? []), ...(entry.LlmLane?.notRun ?? [])]
+        .filter((row) => !notRunSeen.has(row.Test) && notRunSeen.add(row.Test));
+    const errorsByTest = options?.FailureErrorsByTarget?.get(entry.Target);
     lines.push('');
     return [
         ...lines,
-        ...countsTable(LaneCounts(entry.ScriptLane, 'script'), LaneCounts(entry.LlmLane, 'llm')),
-        ...failedLines(entry),
+        ...countsTable(script, llm),
+        ...mermaidOutcomeBlock(script, llm, notRunAll.length),
+        ...failedLines(entry, errorsByTest),
         ...notRunLines(entry),
         appsLine(entry.AppsStatus),
         gapsLine(entry.Gaps),
@@ -141,15 +247,32 @@ function targetSection(entry) {
     ];
 }
 
+function alertKind(overall) {
+    if (overall === 0) return 'TIP';
+    if (overall === 1) return 'CAUTION';
+    return 'WARNING';
+}
+
 /**
  * The Markdown summary of the collected targets of one run (the entries of `ReadCollected`):
- * the result of the run, then for each target the counts of each lane, the tests that failed two
- * times, the tests not run by app, the Open Apps that did not install and the app gaps.
+ * GitHub alert banner, optional interactive report/artifact links, Mermaid breakdown, lane counts,
+ * root-cause-clustered failures, tests not run by app, Open Apps status and app gaps.
  */
-export function SummaryMarkdown(title, entries) {
+export function SummaryMarkdown(title, entries, options = {}) {
     const lines = [`# ${title}`, ''];
     if (entries.length === 0) return [...lines, 'No target results in this folder.', ''].join('\n');
     const overall = OverallExit(entries.map((entry) => TargetExit(entry.Manifest, entry.Record)));
-    lines.push(`Result: exit ${overall}, ${OVERALL_MEANINGS[overall]}.`, '');
-    return [...lines, ...entries.flatMap(targetSection)].join('\n');
+    lines.push(`> [!${alertKind(overall)}]`);
+    lines.push(`> Result: exit ${overall}, ${OVERALL_MEANINGS[overall]}.`);
+    if (options.ReportUrl) {
+        lines.push(`> Interactive report: [Open Interactive Report](${options.ReportUrl})`);
+    } else if (options.ArtifactName) {
+        lines.push(`> Download artifact \`${options.ArtifactName}\` and open \`index.html\` for interactive screenshots, failure clusters, and diagnostics.`);
+    }
+    if (options.RunId && options.ArtifactName) {
+        const repo = options.Repo ?? 'MemberJunction/MJ';
+        lines.push(`> Agent download: \`gh run download ${options.RunId} --repo ${repo} --name ${options.ArtifactName} -D /tmp/run-${options.RunId}\` (machine-readable summary at \`report.json\`).`);
+    }
+    lines.push('');
+    return [...lines, ...entries.flatMap((entry) => targetSection(entry, options))].join('\n');
 }

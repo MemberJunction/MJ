@@ -188,12 +188,24 @@ jobs:
           bash /data/repo/docker/regression/azure/run-suite.sh "$RESULTS" "$TARGETS" "$LANES" false
 
       - if: always()
-        name: Write job summary
+        name: Generate interactive HTML report and job summary
         run: |
+          if [ -d "$RESULTS" ] && [ ! -s "$RESULTS/index.html" ]; then
+            node /data/repo/docker/regression/lanes/run-target.mjs report \
+              --dir "$RESULTS" \
+              --run-id "${{ github.run_id }}" \
+              --repo "${{ github.repository }}" \
+              --artifact-name "regression-${{ github.run_id }}" \
+              || echo "WARNING: HTML report generation failed"
+          fi
           if [ -s "$RESULTS/summary.md" ]; then
             cat "$RESULTS/summary.md" >> "$GITHUB_STEP_SUMMARY"
           elif [ -d "$RESULTS" ]; then
-            node /data/repo/docker/regression/lanes/run-target.mjs summary --dir "$RESULTS" >> "$GITHUB_STEP_SUMMARY"
+            node /data/repo/docker/regression/lanes/run-target.mjs summary \
+              --dir "$RESULTS" \
+              --run-id "${{ github.run_id }}" \
+              --repo "${{ github.repository }}" \
+              --artifact-name "regression-${{ github.run_id }}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - if: always()
@@ -274,6 +286,67 @@ jobs:
         name: Report infrastructure failure
         run: |
           echo "**Infrastructure failure.** The Run job did not finish: the runner did not start or the VM was lost. This is not a test failure." >> "$GITHUB_STEP_SUMMARY"
+
+  publish-report:
+    needs: [prepare, run]
+    if: always() && needs.run.outputs.finished == 'true' && vars.REGRESSION_REPORT_STORAGE_ACCOUNT != ''
+    runs-on: ubuntu-latest
+    environment: regression
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download regression results artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: regression-${{ github.run_id }}
+          path: ${{ runner.temp }}/results
+
+      - name: Stage static report bundle
+        run: |
+          set -euo pipefail
+          SRC="${{ runner.temp }}/results/${{ github.run_id }}"
+          [ -d "$SRC" ] || SRC="${{ runner.temp }}/results"
+          STAGE="${{ runner.temp }}/publish"
+          mkdir -p "$STAGE"
+          for f in index.html report.json summary.md times.tsv memory.tsv peak-memory.txt; do
+            [ -f "$SRC/$f" ] && cp "$SRC/$f" "$STAGE/$f"
+          done
+          (cd "$SRC" && find . -path '*/lanes/*/failures/*' -type f -print0 | xargs -0 -r cp --parents -t "$STAGE")
+          ls -la "$STAGE"
+
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Upload interactive report to Azure Storage static website
+        env:
+          STORAGE_ACCOUNT: ${{ vars.REGRESSION_REPORT_STORAGE_ACCOUNT }}
+          REPORT_BASE_URL: ${{ vars.REGRESSION_REPORT_BASE_URL }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          az storage blob upload-batch \
+            --auth-mode login \
+            --account-name "$STORAGE_ACCOUNT" \
+            --destination '$web' \
+            --destination-path "runs/${RUN_ID}" \
+            --source "${{ runner.temp }}/publish" \
+            --overwrite
+
+          BASE="${REPORT_BASE_URL%/}"
+          if [ -z "$BASE" ]; then
+            BASE="$(az storage account show --name "$STORAGE_ACCOUNT" --query 'primaryEndpoints.web' -o tsv | sed 's|/$||')"
+          fi
+          {
+            echo "### Hosted Interactive Regression Report"
+            echo ""
+            echo "- **Interactive Dashboard:** ${BASE}/runs/${RUN_ID}/index.html"
+            echo "- **Machine-Readable JSON (for agents):** ${BASE}/runs/${RUN_ID}/report.json"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   propose-scripts:
     needs: [prepare, run]

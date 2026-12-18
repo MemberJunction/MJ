@@ -10,9 +10,10 @@
  *           copies the newest run record of the target and the results it names into <dir>/<t>/.
  *           The default source is ${REGRESSION_TARGETS_DIR:-~/.cache/mj-regression-targets}/<t>.
  *           --since skips older records; --exit is the exit code that run-target.sh gave.
- *   summary --dir <dir>                           prints the Markdown summary of the collected targets.
- *           A target folder can hold run-target.log, the output of run-target.sh; the summary
- *           names its last ERROR line when the target could not run.
+ *   summary --dir <dir> [--run-id <id>] [--repo <owner/repo>] [--artifact-name <name>] [--report-url <url>]
+ *           prints the Markdown summary of the collected targets.
+ *   report  --dir <dir> [--out <index.html>] [--json-out <report.json>] [--run-id <id>] [--repo <owner/repo>] [--artifact-name <name>]
+ *           writes the self-contained HTML dashboard (default <dir>/index.html) and machine-readable report.json.
  *   apply-scripts --repo <dir> --dir <target-dir> [--out-body <file>] [--run-url <url>]
  *           applies LLM lane script updates from a collected target folder to a repository checkout.
  */
@@ -24,6 +25,7 @@ import { parseArgs } from 'node:util';
 import { ApplyCollectedScripts } from './lib/apply-scripts.mjs';
 import { PortsOverlay, TargetPlan } from './lib/target.mjs';
 import { CollectTarget, ReadCollected } from './lib/collect.mjs';
+import { ReadReportData, RenderReportHtml } from './lib/report-html.mjs';
 import { SummaryMarkdown } from './lib/summary.mjs';
 
 const { positionals, values } = parseArgs({
@@ -34,6 +36,7 @@ const { positionals, values } = parseArgs({
         'script-exit': { type: 'string' }, 'llm-exit': { type: 'string' },
         source: { type: 'string' }, since: { type: 'string' }, exit: { type: 'string' }, dir: { type: 'string' },
         'out-body': { type: 'string' }, 'run-url': { type: 'string' },
+        'json-out': { type: 'string' }, 'run-id': { type: 'string' }, 'artifact-name': { type: 'string' }, 'report-url': { type: 'string' },
     },
 });
 
@@ -67,10 +70,52 @@ function collect() {
     console.log(`Collected ${values.target}: ${record}, ${lanes} lane runs, ${manifest.RunDirs.length} run folders → ${join(resolve(values.out), values.target)}`);
 }
 
+function failureErrorsByTarget(dir) {
+    const reportData = ReadReportData(dir);
+    const byTarget = new Map();
+    for (const target of reportData.Targets) {
+        const byTest = new Map();
+        for (const f of target.Failures) {
+            const stepReasonings = [...(f.Runs?.run2 ?? []), ...(f.Runs?.run1 ?? [])]
+                .map((s) => s.Reasoning)
+                .filter((r) => typeof r === 'string' && r.trim().length > 0)
+                .slice(-4);
+            byTest.set(f.Name, { browserErrors: f.BrowserErrors ?? [], stepReasonings });
+        }
+        byTarget.set(target.Target, byTest);
+    }
+    return byTarget;
+}
+
 function summary() {
     required('dir');
     const dir = resolve(values.dir);
-    process.stdout.write(SummaryMarkdown(`Regression run ${basename(dir)}`, ReadCollected(dir)));
+    const runId = values['run-id'] ?? basename(dir);
+    process.stdout.write(SummaryMarkdown(`Regression run ${runId}`, ReadCollected(dir), {
+        RunId: values['run-id'],
+        Repo: values.repo,
+        ArtifactName: values['artifact-name'],
+        ReportUrl: values['report-url'],
+        FailureErrorsByTarget: failureErrorsByTarget(dir),
+    }));
+}
+
+function report() {
+    required('dir');
+    const dir = resolve(values.dir);
+    const runId = values['run-id'] ?? basename(dir);
+    const htmlOut = resolve(values.out ?? join(dir, 'index.html'));
+    const jsonOut = resolve(values['json-out'] ?? join(dir, 'report.json'));
+    const data = ReadReportData(dir, `Regression run ${runId}`, {
+        RunId: runId,
+        Repo: values.repo,
+        ArtifactName: values['artifact-name'],
+    });
+    mkdirSync(dirname(htmlOut), { recursive: true });
+    writeFileSync(htmlOut, RenderReportHtml(data));
+    mkdirSync(dirname(jsonOut), { recursive: true });
+    writeFileSync(jsonOut, `${JSON.stringify(data, null, 2)}\n`);
+    console.log(`Wrote HTML report → ${htmlOut} and agent JSON → ${jsonOut}`);
 }
 
 function applyScripts() {
@@ -107,10 +152,12 @@ try {
         collect();
     } else if (command === 'summary') {
         summary();
+    } else if (command === 'report') {
+        report();
     } else if (command === 'apply-scripts') {
         applyScripts();
     } else {
-        throw new Error('Usage: run-target.mjs plan|overlay|record|collect|summary|apply-scripts');
+        throw new Error('Usage: run-target.mjs plan|overlay|record|collect|summary|report|apply-scripts');
     }
 } catch (error) {
     console.error(`run-target: ${error.message}`);

@@ -100,8 +100,16 @@ kill "$SAMPLER" 2> /dev/null
 printf '%s\t%s\n' "$(now)" "$(used_memory_mib)" >> "$OUT/memory.tsv"
 sort -t "$(printf '\t')" -k2,2n "$OUT/memory.tsv" | tail -n 1 | awk -F '\t' '{ print "Peak used memory: " $2 " MiB at " $1 }' > "$OUT/peak-memory.txt"
 disk_report after
-node "$LANE_TOOLS/run-target.mjs" summary --dir "$OUT" > "$OUT/summary.md" \
+node "$LANE_TOOLS/run-target.mjs" summary --dir "$OUT" \
+    --run-id "${GITHUB_RUN_ID:-$(basename "$OUT")}" \
+    --repo "${GITHUB_REPOSITORY:-MemberJunction/MJ}" \
+    --artifact-name "regression-${GITHUB_RUN_ID:-$(basename "$OUT")}" > "$OUT/summary.md" \
     || echo "WARNING: no summary; see the messages above"
+node "$LANE_TOOLS/run-target.mjs" report --dir "$OUT" \
+    --run-id "${GITHUB_RUN_ID:-$(basename "$OUT")}" \
+    --repo "${GITHUB_REPOSITORY:-MemberJunction/MJ}" \
+    --artifact-name "regression-${GITHUB_RUN_ID:-$(basename "$OUT")}" \
+    || echo "WARNING: no HTML report; see the messages above"
 echo "$overall" > "$OUT/exit-code"
 echo "== $(now) run ended with exit code $overall"
 exit "$overall"

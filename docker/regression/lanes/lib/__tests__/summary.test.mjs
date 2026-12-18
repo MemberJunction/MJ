@@ -169,4 +169,17 @@ describe('SummaryMarkdown', () => {
     it('says when no target was collected', () => {
         expect(SummaryMarkdown('Run', [])).toContain('No target results in this folder.');
     });
+
+    it('renders GitHub alert banners, Mermaid breakdown chart, root-cause details groups, and optional report link', () => {
+        const text = SummaryMarkdown('Regression run 50245035112', [entry()], {
+            ReportUrl: 'https://reports.example.com/runs/50245035112/index.html',
+            ArtifactName: 'regression-50245035112',
+        });
+        expect(text).toContain('> [!CAUTION]');
+        expect(text).toContain('https://reports.example.com/runs/50245035112/index.html');
+        expect(text).toContain('```mermaid');
+        expect(text).toContain('pie showData');
+        expect(text).toContain('<details');
+        expect(text).toContain('<summary>');
+    });
 });
