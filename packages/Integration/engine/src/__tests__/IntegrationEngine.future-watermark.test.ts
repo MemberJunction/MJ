@@ -161,16 +161,16 @@ function createConnector(
     } as unknown as BaseIntegrationConnector;
 }
 
-function createMockCompanyIntegration(): MJCompanyIntegrationEntity {
+function createMockCompanyIntegration(configuration: string = '{}'): MJCompanyIntegrationEntity {
     return {
         Get: vi.fn((field: string) => {
             if (field === 'ID') return 'ci-1';
-            if (field === 'Configuration') return '{}';
+            if (field === 'Configuration') return configuration;
             return null;
         }),
         ID: 'ci-1',
         IntegrationID: 'int-1',
-        Configuration: '{}',
+        Configuration: configuration,
     } as unknown as MJCompanyIntegrationEntity;
 }
 
@@ -274,6 +274,56 @@ describe('ClampFutureWatermark', () => {
             });
         }
     });
+
+    it('rejects long whitespace-padded invalid values in linear time (no ReDoS)', () => {
+        const malicious = `2026-12-10T23:09:17${'\t'.repeat(50_000)}!`;
+        const start = performance.now();
+        const r = ClampFutureWatermark(malicious, ceilingMs);
+        const elapsedMs = performance.now() - start;
+        expect(r).toEqual({ Value: malicious, Clamped: false, LeadMs: 0 });
+        expect(elapsedMs).toBeLessThan(100);
+    });
+
+    it('returns unchanged when ceilingMs, toleranceMs, or referenceNowMs is non-finite', () => {
+        const future = '2026-12-11T05:09:17.000Z';
+        const past = '2026-12-10T00:00:00.000Z';
+        expect(ClampFutureWatermark(future, Number.NaN)).toEqual({ Value: future, Clamped: false, LeadMs: 0 });
+        expect(ClampFutureWatermark(past, ceilingMs, Number.NaN)).toEqual({ Value: past, Clamped: false, LeadMs: 0 });
+        expect(ClampFutureWatermark(future, ceilingMs, DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS, Number.NaN)).toEqual({
+            Value: future,
+            Clamped: false,
+            LeadMs: 0,
+        });
+    });
+
+    it('detects future lead against referenceNowMs while clamping back to ceilingMs', () => {
+        const mapStartMs = Date.parse('2026-12-11T00:05:00.000Z');
+        const thirtyMinutesLaterMs = Date.parse('2026-12-11T00:35:00.000Z');
+
+        // Legitimate record written 30 minutes into a long sync is NOT in the future
+        const liveRecord = '2026-12-11T00:35:00.000Z';
+        expect(
+            ClampFutureWatermark(liveRecord, mapStartMs, DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS, thirtyMinutesLaterMs),
+        ).toEqual({
+            Value: liveRecord,
+            Clamped: false,
+            LeadMs: 0,
+        });
+
+        // Genuinely future record (6h ahead of current wall clock) clamps back to mapStartMs
+        const genuinelyFuture = '2026-12-11T06:35:00.000Z';
+        const clamped = ClampFutureWatermark(
+            genuinelyFuture,
+            mapStartMs,
+            DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS,
+            thirtyMinutesLaterMs,
+        );
+        expect(clamped).toEqual({
+            Value: '2026-12-11T00:05:00.000Z',
+            Clamped: true,
+            LeadMs: 6 * 3600 * 1000,
+        });
+    });
 });
 
 describe('IntegrationEngine future pull-watermark clamp', () => {
@@ -309,6 +359,7 @@ describe('IntegrationEngine future pull-watermark clamp', () => {
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         vi.restoreAllMocks();
     });
 
@@ -317,6 +368,7 @@ describe('IntegrationEngine future pull-watermark clamp', () => {
         opts: {
             fullSync?: boolean;
             monotonic?: boolean;
+            configuration?: Record<string, unknown>;
             savedWatermark?: { type: WatermarkType; value: string };
         } = {},
     ) {
@@ -329,10 +381,10 @@ describe('IntegrationEngine future pull-watermark clamp', () => {
         const connector = createConnector(fetch, { monotonic: opts.monotonic });
         vi.spyOn(ConnectorFactory, 'Resolve').mockReturnValue(connector);
         wireConfigMocks(
-            createMockCompanyIntegration(),
+            createMockCompanyIntegration(opts.configuration ? JSON.stringify(opts.configuration) : '{}'),
             { ID: 'int-1', Name: 'NetForum Enterprise' } as MJIntegrationEntity,
         );
-        await engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { fullSync: opts.fullSync });
+        await engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: opts.fullSync });
     }
 
     it('clamps a future offset NewWatermarkValue on incremental sync and emits WATERMARK_FUTURE_CLAMPED once', async () => {
@@ -368,6 +420,7 @@ describe('IntegrationEngine future pull-watermark clamp', () => {
         expect(futureWarnings).toHaveLength(1);
         expect(futureWarnings[0].data?.rawWatermark).toBe(futureOffset);
         expect(futureWarnings[0].data?.clampedWatermark).toBe(saved);
+        expect(futureWarnings[0].data?.origin).toBe('source');
     }, 30000);
 
     it('does not let a future NewWatermarkValue push a full-sync watermark into the future', async () => {
@@ -402,7 +455,11 @@ describe('IntegrationEngine future pull-watermark clamp', () => {
         const saved = String(watermarkUpdate.mock.calls[0][1]);
         expect(Date.parse(saved)).toBeLessThanOrEqual(Date.now());
         expect(Date.parse(saved)).toBeGreaterThanOrEqual(nowMs - 2000);
-        expect(capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED')).toHaveLength(1);
+        const warnings = capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED');
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].data?.origin).toBe('stored');
+        expect(warnings[0].message).toContain('stored watermark');
+        expect(warnings[0].message).toContain('full sync');
     }, 30000);
 
     it('leaves a small clock-skew lead inside the 5-minute tolerance unchanged with no warning', async () => {
@@ -439,5 +496,211 @@ describe('IntegrationEngine future pull-watermark clamp', () => {
         expect(watermarkUpdate).toHaveBeenCalledTimes(1);
         expect(watermarkUpdate.mock.calls[0][1]).toBe(futureLikeToken);
         expect(capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED')).toHaveLength(0);
+    }, 30000);
+
+    it('clamps future per-batch watermark on early-exit save (maxBatchesPerMap reached)', async () => {
+        const nowMs = Date.now();
+        const futureIso = new Date(nowMs + 6 * 3600 * 1000).toISOString();
+        const prior = new Date(nowMs - 3600 * 1000).toISOString();
+
+        await runSync(
+            async () => ({
+                Records: [{ ExternalID: 'rec-1', ObjectType: 'CourseParticipant', Fields: { Name: 'R1' } }],
+                HasMore: true,
+                NextPage: 2,
+                NewWatermarkValue: futureIso,
+            }),
+            {
+                configuration: { maxBatchesPerMap: 1 },
+                savedWatermark: { type: 'Timestamp', value: prior },
+            },
+        );
+
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        const saved = String(watermarkUpdate.mock.calls[0][1]);
+        expect(saved).not.toBe(futureIso);
+        expect(Date.parse(saved)).toBeLessThanOrEqual(Date.now());
+        expect(Date.parse(saved)).toBeGreaterThanOrEqual(nowMs - 2000);
+        expect(capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED')).toHaveLength(1);
+    }, 30000);
+
+    it('clamps future per-batch watermark before persisting the 25-batch mid-run durability floor', async () => {
+        const nowMs = Date.now();
+        const futureIso = new Date(nowMs + 6 * 3600 * 1000).toISOString();
+        const prior = new Date(nowMs - 3600 * 1000).toISOString();
+
+        let page = 0;
+        await runSync(
+            async () => {
+                page++;
+                return {
+                    Records: [{ ExternalID: `rec-${page}`, ObjectType: 'CourseParticipant', Fields: { Name: `R${page}` } }],
+                    HasMore: true,
+                    NextPage: page + 1,
+                    NewWatermarkValue: futureIso,
+                };
+            },
+            {
+                configuration: { maxBatchesPerMap: 25 },
+                savedWatermark: { type: 'Timestamp', value: prior },
+            },
+        );
+
+        // Both the batch-25 durability floor and the early-exit save must carry the clamped value
+        expect(watermarkUpdate.mock.calls.length).toBeGreaterThanOrEqual(1);
+        for (const call of watermarkUpdate.mock.calls) {
+            const saved = String(call[1]);
+            expect(saved).not.toBe(futureIso);
+            expect(Date.parse(saved)).toBeLessThanOrEqual(Date.now());
+            expect(Date.parse(saved)).toBeGreaterThanOrEqual(nowMs - 2000);
+        }
+        expect(capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED')).toHaveLength(1);
+    }, 30000);
+
+    it('does not falsely clamp legitimate live timestamps during a long-running sync (>5 minutes)', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startMs = Date.parse('2026-12-11T00:05:00.000Z');
+        vi.setSystemTime(startMs);
+        const prior = '2026-12-10T00:00:00.000Z';
+
+        await runSync(
+            async () => {
+                // Simulate 30 minutes elapsing while this batch runs; a record is updated right now
+                const thirtyMinLaterMs = startMs + 30 * 60 * 1000;
+                vi.setSystemTime(thirtyMinLaterMs);
+                return {
+                    Records: [{ ExternalID: 'rec-1', ObjectType: 'CourseParticipant', Fields: { Name: 'R1' } }],
+                    HasMore: false,
+                    NewWatermarkValue: new Date(thirtyMinLaterMs).toISOString(),
+                };
+            },
+            { savedWatermark: { type: 'Timestamp', value: prior } },
+        );
+
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe('2026-12-11T00:35:00.000Z');
+        expect(capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED')).toHaveLength(0);
+    }, 30000);
+
+    it('full sync saves mapSyncStartedAtMs (not end time) and parses zoneless values as UTC', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startMs = Date.parse('2026-12-11T00:05:00.000Z');
+        vi.setSystemTime(startMs);
+
+        await runSync(
+            async () => {
+                vi.setSystemTime(startMs + 10 * 60 * 1000);
+                // Zoneless timestamp 1 minute BEFORE startMs in UTC (would appear +5h59m in UTC-6 if parsed locally)
+                return {
+                    Records: [{ ExternalID: 'rec-1', ObjectType: 'CourseParticipant', Fields: { Name: 'R1' } }],
+                    HasMore: false,
+                    NewWatermarkValue: '2026-12-11T00:04:00',
+                };
+            },
+            { fullSync: true, monotonic: false },
+        );
+
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe('2026-12-11T00:05:00.000Z');
+    }, 30000);
+
+    it('clean empty fetch with no watermark saves mapSyncStartedAtMs instead of end-of-map time', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startMs = Date.parse('2026-12-11T00:05:00.000Z');
+        vi.setSystemTime(startMs);
+
+        await runSync(
+            async () => {
+                vi.setSystemTime(startMs + 10 * 60 * 1000);
+                return { Records: [], HasMore: false };
+            },
+        );
+
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe('2026-12-11T00:05:00.000Z');
+    }, 30000);
+
+    it('does not let an unparseable non-ISO string overwrite fullSyncWatermark lexicographically', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startMs = Date.parse('2026-12-11T00:05:00.000Z');
+        vi.setSystemTime(startMs);
+
+        await runSync(
+            async () => ({
+                Records: [{ ExternalID: 'rec-1', ObjectType: 'CourseParticipant', Fields: { Name: 'R1' } }],
+                HasMore: false,
+                NewWatermarkValue: '{"cursor":1}',
+            }),
+            { fullSync: true, monotonic: false },
+        );
+
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe('2026-12-11T00:05:00.000Z');
+    }, 30000);
+
+    it('still clamps a genuinely future timestamp back to mapSyncStartedAtMs during a long-running sync', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startMs = Date.parse('2026-12-11T00:05:00.000Z');
+        vi.setSystemTime(startMs);
+        const prior = '2026-12-10T00:00:00.000Z';
+
+        await runSync(
+            async () => {
+                const thirtyMinLaterMs = startMs + 30 * 60 * 1000;
+                vi.setSystemTime(thirtyMinLaterMs);
+                // 6 hours ahead of current wall clock (not just ahead of startMs)
+                const sixHoursAhead = new Date(thirtyMinLaterMs + 6 * 3600 * 1000).toISOString();
+                return {
+                    Records: [{ ExternalID: 'rec-1', ObjectType: 'CourseParticipant', Fields: { Name: 'R1' } }],
+                    HasMore: false,
+                    NewWatermarkValue: sixHoursAhead,
+                };
+            },
+            { savedWatermark: { type: 'Timestamp', value: prior } },
+        );
+
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe('2026-12-11T00:05:00.000Z');
+        const warnings = capturedWarnings.filter(w => w.code === 'WATERMARK_FUTURE_CLAMPED');
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].data?.leadSeconds).toBe(6 * 3600);
+        expect(warnings[0].data?.origin).toBe('source');
+    }, 30000);
+
+    it('preserves small clock-skew lead (<=5m) on full sync but does not let mid-run edits pull fullSyncWatermark past mapSyncStartedAtMs', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const startMs = Date.parse('2026-12-11T00:05:00.000Z');
+        vi.setSystemTime(startMs);
+
+        // Case 1: fast sync with +2m source clock skew -> preserved (D2)
+        const slightSkew = new Date(startMs + 2 * 60 * 1000).toISOString();
+        await runSync(
+            async () => ({
+                Records: [{ ExternalID: 'rec-1', ObjectType: 'CourseParticipant', Fields: { Name: 'R1' } }],
+                HasMore: false,
+                NewWatermarkValue: slightSkew,
+            }),
+            { fullSync: true, monotonic: false },
+        );
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe(slightSkew);
+
+        // Case 2: 10-minute full sync where last batch contains a row modified at start+8m (<= now)
+        // Must stay at mapSyncStartedAtMs so rows modified on earlier pages at start+3m are not skipped.
+        watermarkUpdate.mockClear();
+        vi.setSystemTime(startMs);
+        await runSync(
+            async () => {
+                vi.setSystemTime(startMs + 10 * 60 * 1000);
+                return {
+                    Records: [{ ExternalID: 'rec-2', ObjectType: 'CourseParticipant', Fields: { Name: 'R2' } }],
+                    HasMore: false,
+                    NewWatermarkValue: new Date(startMs + 8 * 60 * 1000).toISOString(),
+                };
+            },
+            { fullSync: true, monotonic: false },
+        );
+        expect(watermarkUpdate).toHaveBeenCalledTimes(1);
+        expect(watermarkUpdate.mock.calls[0][1]).toBe('2026-12-11T00:05:00.000Z');
     }, 30000);
 });
