@@ -23,15 +23,15 @@ const IMAGE_DECODE_TIMEOUT_MS = 1500; // Prevent stalling if a host image decode
 const PLANNER_SYSTEM_PROMPT = `You are a precise desktop computer-use planner controlling one shared OS monitor.
 You receive:
 - The user's goal
-- A single screenshot of the shared monitor (logical width x height stated in the prompt)
+- A single screenshot of the shared monitor (use normalized 0..1000 coordinates)
 - The currently active window metadata
-- Recent action history
+- Recent action history (including exact normalized coordinates and mapped logical pixels)
 
 Return STRICT JSON only (no markdown fences) matching this schema:
 {
   "action": "click" | "double_click" | "move_mouse" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
-  "x": number (optional, logical pixels inside 0..Width, 0..Height of the screenshot),
-  "y": number (optional, logical pixels inside 0..Width, 0..Height of the screenshot),
+  "x": number (optional, NORMALIZED 0..1000 horizontal coordinate where 0 = left edge, 500 = center, 1000 = right edge),
+  "y": number (optional, NORMALIZED 0..1000 vertical coordinate where 0 = top edge, 500 = center, 1000 = bottom edge),
   "button": "left" | "right" | "middle" (optional),
   "text": string (optional, for type_text),
   "key": string (optional, for key_press e.g. "space", "Return", "Tab", "Escape"),
@@ -41,9 +41,12 @@ Return STRICT JSON only (no markdown fences) matching this schema:
 }
 
 Rules:
+- COORDINATES: ALWAYS return x and y in NORMALIZED 0..1000 coordinates relative to the attached screenshot (0..1000, NOT raw pixels like 1280, 1440, or 2560).
+- NEVER click empty desktop wallpaper — on macOS, clicking bare wallpaper hides all windows ("Show Desktop").
+- If active window shows Finder / desktop and windows are hidden, press Escape or command+space (Spotlight) instead of clicking empty space.
+- NEVER press command+h, command+option+h, command+m, command+w, or f11 (they hide, minimize, or close windows).
 - NEVER claim "done" until the screenshot visually confirms the goal is actually complete.
 - Prefer keyboard shortcuts (e.g. command+space for Spotlight, type_text, Return, Tab) when faster and safer than guessing small targets.
-- For coordinates, use pixel coordinates relative to the screenshot dimensions provided (0..Width, 0..Height).
 - Return "needs_user" if a password, OS auth dialog, permission prompt, ambiguity, or sensitive confirmation appears.
 - Do not repeat the exact same failing action more than twice; adapt or return "needs_user".`;
 
@@ -259,16 +262,24 @@ export async function RunDesktopControlGoal(
       continue;
     }
 
+    const blockedReason = getBlockedWindowHideShortcutReason(action);
+    if (blockedReason) {
+      console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} blocked: ${blockedReason}`);
+      history.push(`Step ${step}: blocked (${formatActionSpec(action, null)}) — ${blockedReason}`);
+      continue;
+    }
+
     const payload = buildBridgePayload(action, logicalWidth, logicalHeight);
     if (!payload) {
       history.push(`Step ${step}: skipped invalid ${action.action} — ${action.summary}`);
       continue;
     }
+    const spec = formatActionSpec(action, payload);
     const outcome = await options.Bridge.ExecuteAction(payload);
     const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
     const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
-    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${action.action} (${detail}): ${action.summary}`);
-    history.push(`Step ${step}: ${action.action} (${detail}) — ${action.summary}`);
+    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${spec} (${detail}): ${action.summary}`);
+    history.push(`Step ${step}: ${spec} (${detail}) — ${action.summary}`);
     if (!ok && (outcome['ErrorCode'] === 'lease_paused' || outcome['ErrorCode'] === 'mouse_takeover_paused')) {
       return {
         Success: false,
@@ -294,27 +305,72 @@ export async function RunDesktopControlGoal(
   };
 }
 
+const NORMALIZED_COORD_SCALE = 1000; // Vision planner coordinate space (0..1000 independent of screenshot resize or monitor DPI)
+
+function getBlockedWindowHideShortcutReason(action: DesktopPlannerAction): string | null {
+  if (action.action !== 'key_press' || typeof action.key !== 'string') {
+    return null;
+  }
+  const key = action.key.trim().toLowerCase();
+  const mods = new Set((action.modifiers ?? []).map((m) => m.trim().toLowerCase()));
+  const hasCmd = mods.has('command') || mods.has('cmd') || mods.has('meta') || mods.has('controlormeta');
+  if (key === 'f11') {
+    return 'Blocked F11 (Show Desktop hides all windows).';
+  }
+  if (hasCmd && (key === 'h' || key === 'm' || key === 'w')) {
+    return `Blocked command+${key} (hides, minimizes, or closes windows).`;
+  }
+  return null;
+}
+
+function formatActionSpec(action: DesktopPlannerAction, payload: Record<string, unknown> | null): string {
+  switch (action.action) {
+    case 'click':
+    case 'double_click':
+    case 'move_mouse': {
+      const norm = `(${Math.round(action.x ?? 0)},${Math.round(action.y ?? 0)})`;
+      const px =
+        payload && typeof payload['X'] === 'number' && typeof payload['Y'] === 'number'
+          ? `->(${payload['X']},${payload['Y']})`
+          : '';
+      return `${action.action}${norm}${px}`;
+    }
+    case 'key_press': {
+      const prefix = action.modifiers && action.modifiers.length > 0 ? `${action.modifiers.join('+')}+` : '';
+      return `key_press(${prefix}${action.key ?? ''})`;
+    }
+    case 'type_text':
+      return `type_text(${JSON.stringify((action.text ?? '').slice(0, 40))})`;
+    case 'scroll':
+      return `scroll(deltaY=${action.deltaY ?? 0})`;
+    default:
+      return action.action;
+  }
+}
+
 function buildBridgePayload(
   action: DesktopPlannerAction,
   logicalWidth: number,
   logicalHeight: number
 ): Record<string, unknown> | null {
-  // Model returns coordinates in the shared monitor's logical pixel space (0..logicalWidth, 0..logicalHeight).
-  const clampX = (raw: number): number => Math.max(0, Math.min(Math.max(0, logicalWidth - 1), Math.round(raw)));
-  const clampY = (raw: number): number => Math.max(0, Math.min(Math.max(0, logicalHeight - 1), Math.round(raw)));
+  // Scale planner's normalized 0..1000 coordinates deterministically into the shared monitor's logical pixel space.
+  const mapX = (raw: number): number =>
+    Math.max(0, Math.min(Math.max(0, logicalWidth - 1), Math.round((raw / NORMALIZED_COORD_SCALE) * logicalWidth)));
+  const mapY = (raw: number): number =>
+    Math.max(0, Math.min(Math.max(0, logicalHeight - 1), Math.round((raw / NORMALIZED_COORD_SCALE) * logicalHeight)));
 
   switch (action.action) {
     case 'move_mouse':
       return typeof action.x === 'number' && typeof action.y === 'number'
-        ? { Kind: 'moveMouse', X: clampX(action.x), Y: clampY(action.y), CoordinateSpace: 'shared-display' }
+        ? { Kind: 'moveMouse', X: mapX(action.x), Y: mapY(action.y), CoordinateSpace: 'shared-display' }
         : null;
     case 'click':
     case 'double_click':
       return typeof action.x === 'number' && typeof action.y === 'number'
         ? {
             Kind: action.action === 'click' ? 'click' : 'doubleClick',
-            X: clampX(action.x),
-            Y: clampY(action.y),
+            X: mapX(action.x),
+            Y: mapY(action.y),
             CoordinateSpace: 'shared-display',
             ...(action.button ? { Button: action.button } : {}),
           }
@@ -326,7 +382,7 @@ function buildBridgePayload(
             DeltaX: 0,
             DeltaY: action.deltaY,
             CoordinateSpace: 'shared-display',
-            ...(typeof action.x === 'number' && typeof action.y === 'number' ? { X: clampX(action.x), Y: clampY(action.y) } : {}),
+            ...(typeof action.x === 'number' && typeof action.y === 'number' ? { X: mapX(action.x), Y: mapY(action.y) } : {}),
           }
         : null;
     case 'type_text':
@@ -360,7 +416,7 @@ async function requestNextAction(params: {
   const promptText = [
     `Goal: ${params.goal}`,
     `Step: ${params.step} of ${params.maxSteps}`,
-    `Shared monitor logical coordinate space: ${params.logicalWidth} x ${params.logicalHeight} (origin 0,0 is top-left of this screenshot)`,
+    'Coordinate space: return NORMALIZED 0..1000 x/y coordinates for the attached screenshot (0,0 top-left, 500,500 center, 1000,1000 bottom-right). Do NOT return raw monitor pixels.',
     `Active window: ${params.activeWindow ? JSON.stringify(params.activeWindow) : 'unknown'}`,
     params.history.length > 0 ? `Recent steps:\n${params.history.join('\n')}` : 'Recent steps: none yet',
     'Inspect the attached screenshot and return the single next JSON action.',

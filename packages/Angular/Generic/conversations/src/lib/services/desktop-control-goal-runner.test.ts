@@ -39,8 +39,8 @@ describe('RunDesktopControlGoal', () => {
           modelName: 'Gemini 4 Hydrogen',
           resultObject: JSON.stringify({
             action: 'click',
-            x: 120,
-            y: 260,
+            x: 500,
+            y: 250,
             summary: 'Open Displays pane in System Settings.',
           }),
         },
@@ -74,11 +74,53 @@ describe('RunDesktopControlGoal', () => {
     expect(firstVars['responseFormat']).toBe('JSON');
     expect(bridge.ExecuteAction).toHaveBeenCalledWith({
       Kind: 'click',
-      X: 120,
-      Y: 260,
+      X: 720,
+      Y: 225,
       CoordinateSpace: 'shared-display',
     });
+    expect(result.Steps[0]).toContain('click(500,250)->(720,225)');
     expect(JSON.stringify(result)).not.toContain('AAAA');
+  });
+
+  it('blocks window-hiding shortcuts like command+h and records them in step history', async () => {
+    const bridge = createBridge('active');
+    const executeGql = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ExecuteSimplePrompt: {
+          success: true,
+          modelName: 'Gemini 3.5 Flash-Lite',
+          resultObject: JSON.stringify({
+            action: 'key_press',
+            key: 'h',
+            modifiers: ['command'],
+            summary: 'Hide window.',
+          }),
+        },
+      })
+      .mockResolvedValueOnce({
+        ExecuteSimplePrompt: {
+          success: true,
+          modelName: 'Gemini 3.5 Flash-Lite',
+          resultObject: JSON.stringify({
+            action: 'needs_user',
+            summary: 'Could not find Displays window.',
+          }),
+        },
+      });
+    const provider: DesktopGoalPromptProvider = { ExecuteGQL: executeGql };
+
+    const result = await RunDesktopControlGoal({
+      Goal: 'Open Displays',
+      Bridge: bridge,
+      Provider: provider,
+      MaxSteps: 4,
+    });
+
+    expect(result.Success).toBe(false);
+    expect(result.Status).toBe('needs_user');
+    expect(result.Steps[0]).toContain('blocked (key_press(command+h))');
+    expect(bridge.ExecuteAction).not.toHaveBeenCalledWith(expect.objectContaining({ Kind: 'keyPress' }));
   });
 
   it('stops cleanly without capturing or calling the LLM when the lease is paused', async () => {

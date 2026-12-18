@@ -517,13 +517,14 @@ export class RealtimeDesktopControlService implements OnDestroy {
             MaxSteps: rawMaxSteps,
             PreferredModels: rawModels,
           });
+          const trace = goalResult.Steps.length > 0 ? ` Trace: ${goalResult.Steps.join(' | ')}` : '';
           return {
             Success: goalResult.Success,
             Status: goalResult.Status,
             StepsExecuted: goalResult.StepsExecuted,
             ModelName: goalResult.ModelName,
             Summary: goalResult.Summary,
-            ...(!goalResult.Success ? { ErrorMessage: goalResult.Summary } : {}),
+            ...(!goalResult.Success ? { ErrorMessage: `${goalResult.Summary}${trace}` } : {}),
             ...(goalResult.LastActiveWindow ? { LastActiveWindow: goalResult.LastActiveWindow } : {}),
             Steps: goalResult.Steps,
           };
