@@ -645,7 +645,12 @@ const MAX_PREVIEW_SAMPLE_ROWS = 10; // UI table cap for displaying sample masked
                             @if (ActiveTestPreviewTab === 'text') {
                               <pre class="template-preview-body">{{ LastTestResult.RenderedBody || '(no plain-text body)' }}</pre>
                             } @else if (ActiveTestPreviewTab === 'html-rendered') {
-                              <div class="single-test-html" [innerHTML]="LastTestResult.RenderedHTMLBody"></div>
+                              <iframe
+                                class="single-test-html"
+                                sandbox=""
+                                title="Rendered HTML email preview"
+                                [attr.srcdoc]="LastTestResult.RenderedHTMLBody">
+                              </iframe>
                             } @else {
                               <pre class="template-preview-body">{{ LastTestResult.RenderedHTMLBody }}</pre>
                             }
@@ -656,7 +661,7 @@ const MAX_PREVIEW_SAMPLE_ROWS = 10; // UI table cap for displaying sample masked
                   } @else {
                   <label class="field-label field-label--first">Primary Audience Source</label>
                   <mj-audience-source-picker
-                    [Provider]="Provider"
+                    [Provider]="ProviderToUse"
                     [Source]="AudienceSource"
                     (SourceChange)="OnAudienceSourceChange($event)">
                   </mj-audience-source-picker>
@@ -699,7 +704,7 @@ const MAX_PREVIEW_SAMPLE_ROWS = 10; // UI table cap for displaying sample masked
                     @if (ShowAddExclusionPicker) {
                       <div class="exclusion-picker-box">
                         <mj-audience-source-picker
-                          [Provider]="Provider"
+                          [Provider]="ProviderToUse"
                           [Source]="PendingExcludeSource"
                           (SourceChange)="OnPendingExcludeSourceChange($event)">
                         </mj-audience-source-picker>

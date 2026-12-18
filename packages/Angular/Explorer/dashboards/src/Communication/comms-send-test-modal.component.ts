@@ -290,7 +290,12 @@ const TEST_MESSAGE_CLASS_OPTIONS: ReadonlyArray<NonNullable<CommsSendTestMessage
                       @if (ActivePreviewTab === 'text') {
                         <pre class="test-preview-pre">{{ LastResult.RenderedBody || '(no plain-text body)' }}</pre>
                       } @else if (ActivePreviewTab === 'html-rendered') {
-                        <div class="test-preview-html" [innerHTML]="LastResult.RenderedHTMLBody"></div>
+                        <iframe
+                          class="test-preview-html"
+                          sandbox=""
+                          title="Rendered HTML email preview"
+                          [attr.srcdoc]="LastResult.RenderedHTMLBody">
+                        </iframe>
                       } @else {
                         <pre class="test-preview-pre">{{ LastResult.RenderedHTMLBody }}</pre>
                       }

@@ -350,7 +350,11 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
   }
 
   public async AddAdminBlock(endpoint: MJCommunicationEndpointEntity): Promise<void> {
+    if (this.Busy) return;
+    this.Busy = true;
     this.ErrorMessage = '';
+    this.StatusMessage = '';
+    this.cdr.markForCheck();
     try {
       const payload = await ExecuteCommsRemoteOp<{ EndpointID: string }, CommsBlockEndpointOpOutput>(
         this.ProviderToUse,
@@ -360,15 +364,22 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       if (!payload.Success) {
         throw new Error(payload.ErrorMessage || 'Failed to add Admin Block.');
       }
+      this.Busy = false;
       await this.Search();
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to add Admin Block.';
+    } finally {
+      this.Busy = false;
       this.cdr.markForCheck();
     }
   }
 
   public async RevokeSuppression(supp: MJCommunicationSuppressionEntity): Promise<void> {
+    if (this.Busy) return;
+    this.Busy = true;
     this.ErrorMessage = '';
+    this.StatusMessage = '';
+    this.cdr.markForCheck();
     try {
       const payload = await ExecuteCommsRemoteOp<{ SuppressionID: string }, CommsAdminMutationOpOutput>(
         this.ProviderToUse,
@@ -381,9 +392,12 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       if (payload.WarningMessage) {
         this.ErrorMessage = `Revoked in MJ, but downstream provider returned warning: ${payload.WarningMessage}`;
       }
+      this.Busy = false;
       await this.Search();
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to revoke suppression.';
+    } finally {
+      this.Busy = false;
       this.cdr.markForCheck();
     }
   }
@@ -444,6 +458,8 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       this.StatusMessage = `Erased endpoint PII: scrubbed ${result.ScrubbedLogs ?? 0} log(s) and ${result.ScrubbedActivities ?? 0} activity row(s); consent audit logs preserved (${result.ScrubbedAuditLogs ?? 0} scrubbed).`;
       await this.Search();
     } catch (err) {
+      this.ShowEraseModal = false;
+      this.ErasePreview = null;
       this.ErrorMessage = err instanceof Error ? err.message : 'GDPR PII erasure failed.';
     } finally {
       this.Busy = false;

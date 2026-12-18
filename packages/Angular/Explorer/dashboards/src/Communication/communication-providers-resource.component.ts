@@ -1323,10 +1323,15 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
             this.ActiveGovernanceProvider.SupportsCalendar = this.DraftSupportsCalendar;
             this.ActiveGovernanceProvider.SupportsFreeBusy = this.DraftSupportsFreeBusy;
 
+            const savedId = this.ActiveGovernanceProvider.ID;
             const saved = await this.ActiveGovernanceProvider.Save();
             if (saved) {
                 this.GovernanceSaveMessage = 'Enterprise governance and calendar capabilities saved.';
                 await this.loadData();
+                const refreshed = this.ProviderCards.find((c) => UUIDsEqual(c.Provider.ID, savedId))?.Provider;
+                if (refreshed) {
+                    this.ActiveGovernanceProvider = refreshed;
+                }
             } else {
                 const msg = this.ActiveGovernanceProvider.LatestResult?.CompleteMessage || 'Failed to save provider settings.';
                 this.GovernanceSaveError = msg;

@@ -1483,8 +1483,6 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         'CorrelationData',
         'DeferredPayload',
         'ErrorMessage',
-        'UnsubscribeToken',
-        'TrackingToken',
     ];
     private static readonly LOG_ACTIVITY_FIELDS: string[] = [
         'ID',

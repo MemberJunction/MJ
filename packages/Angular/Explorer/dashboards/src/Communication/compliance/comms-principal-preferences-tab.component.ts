@@ -389,6 +389,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
 
     const prior = this.captureSnapshot(row);
     const previousJson = this.serializeSnapshot(row);
+    let preferenceSaved = false;
     try {
       const now = new Date();
       row.State = nextState;
@@ -401,6 +402,7 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
       if (!(await row.Save())) {
         throw new Error(row.LatestResult?.CompleteMessage || 'Failed to save principal preference.');
       }
+      preferenceSaved = true;
 
       await this.appendAuditLog(row, auditAction, previousJson, this.serializeSnapshot(row), now);
       this.StatusMessage = successText;
@@ -408,8 +410,14 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
         await this.loadAuditLogsForPreference(row.ID);
       }
     } catch (err) {
-      this.restoreSnapshot(row, prior);
-      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update principal preference.';
+      if (!preferenceSaved) {
+        this.restoreSnapshot(row, prior);
+        this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update principal preference.';
+      } else {
+        const auditErr = err instanceof Error ? err.message : 'Failed to write consent audit log.';
+        this.ErrorMessage = `Preference state was saved, but the consent audit log failed to record (${auditErr}). Refreshing from server.`;
+        await this.LoadPreferences();
+      }
     } finally {
       this.BusyPreferenceId = null;
       this.cdr.markForCheck();

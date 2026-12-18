@@ -70,21 +70,21 @@
           @case ('new-message') {
             <div class="tab-content">
               @if (HasVisited('new-message')) {
-                <mj-communications-new-message-resource></mj-communications-new-message-resource>
+                <mj-communications-new-message-resource [Provider]="ProviderToUse"></mj-communications-new-message-resource>
               }
             </div>
           }
           @case ('monitor') {
             <div class="tab-content">
               @if (HasVisited('monitor')) {
-                <mj-communication-monitor-resource></mj-communication-monitor-resource>
+                <mj-communication-monitor-resource [Provider]="ProviderToUse"></mj-communication-monitor-resource>
               }
             </div>
           }
           @case ('logs') {
             <div class="tab-content">
               @if (HasVisited('logs')) {
-                <mj-communication-logs-resource></mj-communication-logs-resource>
+                <mj-communication-logs-resource [Provider]="ProviderToUse"></mj-communication-logs-resource>
               }
             </div>
           }
@@ -92,6 +92,7 @@
             <div class="tab-content">
               @if (HasVisited('providers')) {
                 <mj-communication-providers-resource
+                  [Provider]="ProviderToUse"
                   (ViewProviderLogsRequested)="OnViewProviderLogs($event)"
                   (NavigateToComplianceTab)="OnNavigateToComplianceTab($event)">
                 </mj-communication-providers-resource>
@@ -102,6 +103,7 @@
             <div class="tab-content">
               @if (HasVisited('templates')) {
                 <mj-communication-templates-resource
+                  [Provider]="ProviderToUse"
                   (UseInNewMessageRequested)="OnUseTemplateInNewMessage($event)">
                 </mj-communication-templates-resource>
               }
@@ -111,6 +113,7 @@
             <div class="tab-content">
               @if (HasVisited('runs')) {
                 <mj-communication-runs-resource
+                  [Provider]="ProviderToUse"
                   (ViewRunLogsRequested)="OnViewRunLogs($event)">
                 </mj-communication-runs-resource>
               }
@@ -120,7 +123,7 @@
             <div class="tab-content">
               @if (HasVisited('compliance')) {
                 <mj-communications-admin-dashboard
-                  [Provider]="Provider"
+                  [Provider]="ProviderToUse"
                   [Embedded]="true"
                   [InitialTab]="PendingComplianceSubTab">
                 </mj-communications-admin-dashboard>
@@ -131,7 +134,7 @@
             <div class="tab-content">
               @if (HasVisited('settings')) {
                 <mj-communications-admin-dashboard
-                  [Provider]="Provider"
+                  [Provider]="ProviderToUse"
                   [Embedded]="true"
                   [InitialTab]="PendingComplianceSubTab">
                 </mj-communications-admin-dashboard>

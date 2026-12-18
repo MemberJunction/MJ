@@ -265,7 +265,10 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
         },
       ]);
 
-      const failed = results.filter((r) => !r.Success);
+      // Index 14 (MJ: Credentials) is optional metadata used only for Sending Domains credential labels;
+      // a lack of Credentials read permission must not lock out the rest of the compliance dashboard.
+      const requiredResults = results.slice(0, 14);
+      const failed = requiredResults.filter((r) => !r.Success);
       if (failed.length > 0) {
         this.LoadError =
           failed.map((r) => r.ErrorMessage).filter(Boolean).join('; ') ||
@@ -288,7 +291,7 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
         SuppressionPolicies: (results[11]?.Results ?? []) as MJCommunicationSuppressionPolicyEntity[],
         SendingDomains: (results[12]?.Results ?? []) as MJCommunicationSendingDomainEntity[],
         EntityCommMessageTypes: (results[13]?.Results ?? []) as MJEntityCommunicationMessageTypeEntity[],
-        Credentials: (results[14]?.Results ?? []) as CommsCredentialSummary[],
+        Credentials: results[14]?.Success ? ((results[14]?.Results ?? []) as CommsCredentialSummary[]) : [],
       };
       this.publishAgentContext();
     } catch (err) {

@@ -716,8 +716,15 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.StatusMessage = '';
     this.cdr.markForCheck();
 
+    const domain = this.SelectedDomain;
+    const prior = {
+      Domain: domain.Domain,
+      CommunicationProviderID: domain.CommunicationProviderID,
+      CredentialID: domain.CredentialID,
+      ProviderDomainID: domain.ProviderDomainID,
+      Status: domain.Status,
+    };
     try {
-      const domain = this.SelectedDomain;
       domain.Domain = domainName;
       domain.CommunicationProviderID = this.EditProviderId;
       domain.CredentialID = this.EditCredentialId.trim() || null;
@@ -729,6 +736,11 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       this.StatusMessage = `Saved settings for ${domain.Domain}.`;
       this.RefreshRequested.emit();
     } catch (err) {
+      domain.Domain = prior.Domain;
+      domain.CommunicationProviderID = prior.CommunicationProviderID;
+      domain.CredentialID = prior.CredentialID;
+      domain.ProviderDomainID = prior.ProviderDomainID;
+      domain.Status = prior.Status;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to save sending domain settings.';
     } finally {
       this.IsSavingDomain = false;
@@ -848,8 +860,8 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
 
   public async VerifyDns(domain: MJCommunicationSendingDomainEntity): Promise<void> {
     if (this.DnsRecordsDirty && this.SelectedDomain && UUIDsEqual(this.SelectedDomain.ID, domain.ID)) {
-      await this.SaveDnsRecords();
-      if (this.ErrorMessage) return;
+      const saved = await this.SaveDnsRecords();
+      if (!saved) return;
     }
 
     this.BusyDomainId = domain.ID;
@@ -874,8 +886,8 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
         domain.VerifiedAt = domain.VerifiedAt ?? domain.LastVerifiedAt;
       }
       this.SelectDomain(domain);
-      if (!payload.Success && payload.ErrorMessage) {
-        this.ErrorMessage = payload.ErrorMessage;
+      if (!payload.Success) {
+        this.ErrorMessage = payload.ErrorMessage || `DNS verification failed for ${domain.Domain}.`;
       } else {
         this.StatusMessage = payload.Verified
           ? `${domain.Domain} is Verified.`
@@ -966,20 +978,23 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.SelectedRecords = this.SelectedRecords.filter((_, i) => i !== index);
     if (this.EditingRecordIndex === index) {
       this.CancelEditRecord();
+    } else if (this.EditingRecordIndex !== null && index < this.EditingRecordIndex) {
+      this.EditingRecordIndex -= 1;
     }
     this.DnsRecordsDirty = true;
     this.cdr.markForCheck();
   }
 
-  public async SaveDnsRecords(): Promise<void> {
-    if (!this.SelectedDomain) return;
+  public async SaveDnsRecords(): Promise<boolean> {
+    if (!this.SelectedDomain) return false;
     this.IsSavingDns = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
     this.cdr.markForCheck();
 
+    const domain = this.SelectedDomain;
+    const priorDnsRecords = domain.DNSRecords;
     try {
-      const domain = this.SelectedDomain;
       domain.DNSRecords = JSON.stringify(this.SelectedRecords);
       if (!(await domain.Save())) {
         throw new Error(domain.LatestResult?.CompleteMessage || 'Failed to save DNS records.');
@@ -987,8 +1002,11 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       this.DnsRecordsDirty = false;
       this.StatusMessage = `Saved ${this.SelectedRecords.length} DNS record(s) for ${domain.Domain}.`;
       this.RefreshRequested.emit();
+      return true;
     } catch (err) {
+      domain.DNSRecords = priorDnsRecords;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to save DNS records.';
+      return false;
     } finally {
       this.IsSavingDns = false;
       this.cdr.markForCheck();
