@@ -97,7 +97,7 @@
     "dhtmlx-gantt": "^9.1.1",
     "diff": "8.0.3",
     "docx": "^9.5.1",
-    "dompurify": "^3.3.0",
+    "dompurify": "^3.5.0",
     "dotenv": "^17.2.4",
     "exceljs": "^4.4.0",
     "golden-layout": "^2.6.0",
