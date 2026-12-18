@@ -991,13 +991,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                         } else {
                             // Concurrent mode: proceed without lock
                             console.log(`    ↪ Concurrent mode, proceeding without lock`);
-                            const run = await this.executeJobWithLock(job, null, contextUser);
+                            const run = await this.executeJobWithLock(job, null, contextUser, true);
                             if (run) runs.push(run);
                         }
                     } else if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
                         console.log(`    ⊘ Last run died with its process; counted as failed, not re-run`);
                     } else {
-                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, undefined, false);
+                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, true);
                         if (run) runs.push(run);
                     }
                 } catch (error) {
@@ -1052,7 +1052,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (job.ConcurrencyMode !== 'Concurrent') {
             await this.closeRunsOfDeadHolder(job, contextUser);
         }
-        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, undefined, false);
+        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, false);
         if (!run) {
             throw new Error(`Job execution returned null for ${jobId}`);
         }
@@ -1158,7 +1158,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             // (e.g. ClassFactory.CreateInstance failing on a missing DriverClass)
             // would otherwise fire .finally before .set runs and orphan the entry.
             const execution: DispatchedExecution = { OutcomeRecorded: false };
-            const promise = this.executeJobWithLock(job, lockResult.token!, contextUser, execution);
+            const promise = this.executeJobWithLock(job, lockResult.token!, contextUser, true, execution);
             this.inflightJobPromises.set(job.ID, promise);
             this.dispatchedExecutions.set(promise, execution);
 
@@ -1272,6 +1272,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param lockToken - The token returned by tryAcquireLock, or null for
      *                    Concurrent mode where no lock was acquired.
      * @param contextUser - User context for execution.
+     * @param isScheduledRun - True for scheduled dispatches (`DispatchScheduledJobs`,
+     *                         `ExecuteScheduledJobs`); false for manual on-demand runs
+     *                         (`ExecuteScheduledJob`).
      * @param execution - Present when DispatchScheduledJobs started this run; shared
      *                    with the lease sweep so the run's outcome is recorded once.
      * @returns The created run record (Completed or Failed), or null if a
@@ -1282,8 +1285,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         lockToken: string | null,
         contextUser: UserInfo,
-        execution?: DispatchedExecution,
-        isScheduledRun: boolean = true
+        isScheduledRun: boolean,
+        execution?: DispatchedExecution
     ): Promise<MJScheduledJobRunEntity | null> {
         let run: MJScheduledJobRunEntity | null = null;
 

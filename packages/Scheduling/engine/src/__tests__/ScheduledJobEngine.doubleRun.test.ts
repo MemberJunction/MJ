@@ -535,6 +535,32 @@ describe('SchedulingEngine double-run prevention (WS1 / Option A)', () => {
             expect(sim.jobRows.get('job-1')?.NextRunAt?.toISOString()).toBe('2026-12-17T12:15:00.000Z');
             expect(job.NextRunAt?.toISOString()).toBe('2026-12-17T12:15:00.000Z');
         });
+
+        it('ExecuteScheduledJobs started within DUE_TOLERANCE_MS of the slot advances past it', async () => {
+            const scheduledSlot = new Date('2026-12-17T12:15:00.000Z');
+            const dispatchTime = new Date('2026-12-17T12:14:59.500Z');
+            const finishTime = new Date('2026-12-17T12:14:59.700Z');
+            const expectedNext = new Date('2026-12-17T12:30:00.000Z');
+
+            vi.setSystemTime(dispatchTime);
+            const [job] = seedJobs(makeJobRow({
+                CronExpression: '0 */15 * * * *',
+                NextRunAt: scheduledSlot,
+                MissedRunPolicy: 'Skip',
+            }));
+            sim.state.executeImpl = async () => {
+                vi.setSystemTime(finishTime);
+                return { Success: true };
+            };
+
+            await engine.ExecuteScheduledJobs(user, dispatchTime);
+            expect(job.NextRunAt?.toISOString()).toBe(expectedNext.toISOString());
+            expect(sim.jobRows.get('job-1')?.NextRunAt?.toISOString()).toBe(expectedNext.toISOString());
+
+            vi.setSystemTime(scheduledSlot);
+            await engine.ExecuteScheduledJobs(user, scheduledSlot);
+            expect(sim.executions.get('job-1')).toBe(1);
+        });
     });
 
     describe('Case 2: Overlapping poll() / JobsChanged$ re-arm coalescing', () => {
