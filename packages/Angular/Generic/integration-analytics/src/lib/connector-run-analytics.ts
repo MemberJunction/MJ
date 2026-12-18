@@ -91,13 +91,33 @@ export function ParseConnectorRunAnalytics(json: string | null | undefined): MJC
     if (!isRecord(parsed) || !isRecord(parsed['Http']) || !Array.isArray(parsed['Objects'])) return null;
     const value = parsed as Partial<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics> &
         Pick<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics, 'Http' | 'Objects'>;
+    const rawHttp = value.Http as Partial<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics['Http']> & Record<string, unknown>;
+    const p50 = typeof rawHttp.ResponseTimeP50Ms === 'number'
+        ? rawHttp.ResponseTimeP50Ms
+        : typeof rawHttp['P50Ms'] === 'number'
+            ? (rawHttp['P50Ms'] as number)
+            : null;
+    const p95 = typeof rawHttp.ResponseTimeP95Ms === 'number'
+        ? rawHttp.ResponseTimeP95Ms
+        : typeof rawHttp['P95Ms'] === 'number'
+            ? (rawHttp['P95Ms'] as number)
+            : null;
     return {
-        Http: value.Http,
+        Http: {
+            Calls: typeof rawHttp.Calls === 'number' ? rawHttp.Calls : 0,
+            StatusCodes: isRecord(rawHttp.StatusCodes) ? (rawHttp.StatusCodes as Record<string, number>) : {},
+            Retries: typeof rawHttp.Retries === 'number' ? rawHttp.Retries : 0,
+            RateLimitHits: typeof rawHttp.RateLimitHits === 'number' ? rawHttp.RateLimitHits : 0,
+            RetryAfterSeen: typeof rawHttp.RetryAfterSeen === 'number' ? rawHttp.RetryAfterSeen : 0,
+            AuthFailures: typeof rawHttp.AuthFailures === 'number' ? rawHttp.AuthFailures : 0,
+            ResponseTimeP50Ms: p50,
+            ResponseTimeP95Ms: p95,
+        },
         Objects: value.Objects,
         FailureCause: value.FailureCause ?? null,
-        Drift: value.Drift ?? [],
-        UndeclaredObjectNames: value.UndeclaredObjectNames ?? [],
-        UndeclaredObjectCount: value.UndeclaredObjectCount ?? 0,
+        Drift: Array.isArray(value.Drift) ? value.Drift : [],
+        UndeclaredObjectNames: Array.isArray(value.UndeclaredObjectNames) ? value.UndeclaredObjectNames : [],
+        UndeclaredObjectCount: typeof value.UndeclaredObjectCount === 'number' ? value.UndeclaredObjectCount : 0,
         ConnectorVersion: value.ConnectorVersion ?? null,
         Trigger: value.Trigger ?? null,
     };
@@ -149,20 +169,24 @@ export function SummarizeConnectorRuns(rows: readonly ConnectorRunAnalyticsRow[]
 
 /** The status code counts of a run, in numeric order of the status code. */
 export function HTTPStatusCounts(analytics: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics): HTTPStatusCount[] {
-    return Object.entries(analytics.Http.StatusCodes)
+    const statusCodes = analytics?.Http?.StatusCodes;
+    if (!statusCodes || typeof statusCodes !== 'object') return [];
+    return Object.entries(statusCodes)
         .map(([status, count]) => ({ Status: status, Count: count }))
         .sort((a, b) => Number(a.Status) - Number(b.Status));
 }
 
 /** The drift entries of a run, each named by the object entry with the same object ID. */
 export function BuildConnectorDriftRows(analytics: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics): ConnectorDriftRow[] {
-    const objectsByID = IndexByUUID(analytics.Objects.filter(o => o.ObjectID !== null), o => o.ObjectID);
-    return analytics.Drift.map(d => ({
+    const objects = Array.isArray(analytics?.Objects) ? analytics.Objects : [];
+    const drift = Array.isArray(analytics?.Drift) ? analytics.Drift : [];
+    const objectsByID = IndexByUUID(objects.filter(o => o.ObjectID !== null), o => o.ObjectID);
+    return drift.map(d => ({
         ObjectID: d.ObjectID,
         ObjectName: objectsByID.Get(d.ObjectID)?.ObjectName ?? d.ObjectID,
-        UndeclaredFieldNames: d.UndeclaredFieldNames,
-        UndeclaredFieldCount: d.UndeclaredFieldCount,
-        MissingDeclaredFieldCount: d.MissingDeclaredFieldIDs.length,
+        UndeclaredFieldNames: Array.isArray(d.UndeclaredFieldNames) ? d.UndeclaredFieldNames : [],
+        UndeclaredFieldCount: typeof d.UndeclaredFieldCount === 'number' ? d.UndeclaredFieldCount : 0,
+        MissingDeclaredFieldCount: Array.isArray(d.MissingDeclaredFieldIDs) ? d.MissingDeclaredFieldIDs.length : 0,
     }));
 }
 

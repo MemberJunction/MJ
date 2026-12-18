@@ -81,7 +81,7 @@ describe('IntegrationDataService', () => {
 
     it('should compute error rate from recent runs', () => {
       const svc = createService();
-      const runs = [createRun(), createRun(), createRun(), createRun()];
+      const runs = [createRun({ Status: 'Failed' }), createRun(), createRun(), createRun()];
       const summaries = [
         createSummary({ RecentRuns: runs, TotalErrors: 1 }),
       ];

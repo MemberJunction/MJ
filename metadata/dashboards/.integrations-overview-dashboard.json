@@ -1,0 +1,33 @@
+{
+  "fields": {
+    "Name": "Integrations Overview",
+    "Description": "Composable Card Grid command center for Integrations combining connection health, recent sync activity, records synced volume, 24-hour schedule timeline, schema drift alerts, and connector HTTP telemetry.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "CategoryID": null,
+    "Type": "Config",
+    "Scope": "App",
+    "ApplicationID": "@lookup:MJ: Applications.Name=Integrations",
+    "DriverClass": null,
+    "UIConfigDetails": "{\"layout\":null,\"layoutMode\":\"card-grid\",\"settings\":{\"theme\":\"light\",\"showHeaders\":true,\"enablePopout\":false,\"enableMaximize\":true,\"enableDragDrop\":true,\"enableResize\":true},\"cardGrid\":{\"columns\":12,\"gapPx\":16,\"containerWidth\":\"full\",\"globalLayout\":{\"placements\":[{\"placementId\":\"integration-health-grid\",\"title\":\"Connection Health\",\"icon\":\"fa-solid fa-plug-circle-check\",\"widgetRef\":{\"compiledWidgetClassName\":\"IntegrationHealthGridWidget\"},\"colSpan\":8,\"rowSpan\":2,\"order\":1},{\"placementId\":\"integration-recent-activity\",\"title\":\"Recent Sync Activity\",\"icon\":\"fa-solid fa-clock-rotate-left\",\"widgetRef\":{\"compiledWidgetClassName\":\"IntegrationRecentActivityWidget\"},\"colSpan\":4,\"rowSpan\":2,\"order\":2},{\"placementId\":\"integration-sync-volume\",\"title\":\"Records Synced Volume\",\"icon\":\"fa-solid fa-chart-column\",\"widgetRef\":{\"compiledWidgetClassName\":\"IntegrationSyncVolumeWidget\"},\"colSpan\":7,\"rowSpan\":2,\"order\":3},{\"placementId\":\"integration-schedule-timeline\",\"title\":\"Upcoming Schedules (24h)\",\"icon\":\"fa-solid fa-calendar-day\",\"widgetRef\":{\"compiledWidgetClassName\":\"IntegrationScheduleTimelineWidget\"},\"colSpan\":5,\"rowSpan\":2,\"order\":4},{\"placementId\":\"integration-drift-alerts\",\"title\":\"Schema Drift & Failure Watchlist\",\"icon\":\"fa-solid fa-triangle-exclamation\",\"widgetRef\":{\"compiledWidgetClassName\":\"IntegrationDriftAlertsWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":5},{\"placementId\":\"integration-connector-health\",\"title\":\"Connector HTTP & Rate Limits\",\"icon\":\"fa-solid fa-wave-square\",\"widgetRef\":{\"compiledWidgetClassName\":\"IntegrationConnectorHealthWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":6}]},\"roleLayouts\":[]}}",
+    "EnvironmentID": "@lookup:MJ: Environments.Name=Default"
+  },
+  "relatedEntities": {
+    "MJ: Dashboard User Preferences": [
+      {
+        "fields": {
+          "DashboardID": "@parent:ID",
+          "UserID": null,
+          "Scope": "App",
+          "ApplicationID": "@lookup:MJ: Applications.Name=Integrations",
+          "DisplayOrder": 1
+        },
+        "primaryKey": {
+          "ID": "E7F5B3A2-6A4D-4C9B-AD23-8F9B5A2C4121"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "D6E4A291-5F3C-4B8A-9C12-7E8A4F1B3010"
+  }
+}

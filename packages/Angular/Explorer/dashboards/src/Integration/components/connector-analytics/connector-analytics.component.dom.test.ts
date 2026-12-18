@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { of, Subject } from 'rxjs';
 import { ResourceData } from '@memberjunction/core-entities';
 import { NavigationService } from '@memberjunction/ng-shared';
@@ -13,11 +14,13 @@ import {
   MJPageHeaderComponent,
   MJPageLayoutComponent,
   MJRefreshButtonComponent,
+  MJSplitPaneComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
 import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent, type ConnectorRunRecord } from '@memberjunction/ng-integration-analytics';
 import { RenderComponentFixture, CreateFakeProvider, Query, QueryAll, Click } from '@memberjunction/ng-test-utils';
 import { IntegrationDataService } from '../../services/integration-data.service';
+import { IntegrationErrorBannerComponent } from '../shared/integration-error-banner.component';
 import { HealthObservatoryService } from '../../../HealthObservatory/services/health-observatory.service';
 import { ConnectorAnalyticsComponent } from './connector-analytics.component';
 
@@ -99,18 +102,21 @@ async function renderLoaded(runs: ConnectorRunRecord[] = RUNS) {
   const fixture = RenderComponentFixture(ConnectorAnalyticsComponent, {
     imports: [
       CommonModule,
+      FormsModule,
       MJButtonDirective,
       MJPageLayoutComponent,
       MJPageHeaderComponent,
       MJPageBodyComponent,
       MJStatBadgeComponent,
       MJRefreshButtonComponent,
+      MJSplitPaneComponent,
       MJFilterPopoverComponent,
       MJFilterPanelComponent,
       MJEmptyStateComponent,
       ConnectorRunTableComponent,
       ConnectorRunDetailComponent,
       ConnectorSharePreviewComponent,
+      IntegrationErrorBannerComponent,
       LoadingStub,
     ],
     declarations: [ConnectorAnalyticsComponent],

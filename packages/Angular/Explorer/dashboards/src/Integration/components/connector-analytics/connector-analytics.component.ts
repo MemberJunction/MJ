@@ -15,6 +15,7 @@ import {
   UserCanViewConnectorAnalytics,
 } from '@memberjunction/ng-integration-analytics';
 import { IntegrationDataService, IntegrationSummary } from '../../services/integration-data.service';
+import { ExtractErrorMessage, IntegrationFeedbackService } from '../../services/integration-feedback.service';
 import { HealthObservatoryService } from '../../../HealthObservatory/services/health-observatory.service';
 import {
   BuildConnectorAnalyticsAgentContext,
@@ -107,9 +108,87 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
 
   // ── Data Loading ──────────────────────────────────────────
 
+  public LoadError: string | null = null;
+  public DetailPanelWidth = 440;
+  public InspectorOpen = true;
+  private readonly feedback = inject(IntegrationFeedbackService, { optional: true });
+
+  public get MaxP95Ms(): number | null {
+    let max: number | null = null;
+    for (const row of this.FilteredRows) {
+      const http = (row.Analytics as Record<string, unknown> | null)?.['Http'] as Record<string, unknown> | undefined;
+      const p95 = typeof http?.['ResponseTimeP95Ms'] === 'number'
+        ? http['ResponseTimeP95Ms']
+        : typeof http?.['P95Ms'] === 'number'
+          ? http['P95Ms']
+          : null;
+      if (p95 != null) {
+        max = max == null ? p95 : Math.max(max, p95);
+      }
+    }
+    return max;
+  }
+
+  public get TotalRateLimitHits(): number {
+    let total = 0;
+    for (const row of this.FilteredRows) {
+      const http = (row.Analytics as Record<string, unknown> | null)?.['Http'] as Record<string, unknown> | undefined;
+      if (typeof http?.['RateLimitHits'] === 'number') {
+        total += http['RateLimitHits'];
+      }
+    }
+    return total;
+  }
+
+  public get TotalDriftCount(): number {
+    let total = 0;
+    for (const row of this.FilteredRows) {
+      const analytics = row.Analytics as Record<string, unknown> | null;
+      if (!analytics) continue;
+      if (typeof analytics['UndeclaredObjectCount'] === 'number' && Number.isFinite(analytics['UndeclaredObjectCount'])) {
+        total += analytics['UndeclaredObjectCount'];
+      }
+      const objects = analytics['Objects'];
+      if (Array.isArray(objects)) {
+        for (const obj of objects as Array<Record<string, unknown>>) {
+          const objDrift = obj['Drift'] as Record<string, unknown> | undefined;
+          if (typeof objDrift?.['UndeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['UndeclaredFieldCount'])) {
+            total += objDrift['UndeclaredFieldCount'];
+          }
+          if (typeof objDrift?.['MissingDeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['MissingDeclaredFieldCount'])) {
+            total += objDrift['MissingDeclaredFieldCount'];
+          }
+        }
+      }
+    }
+    return total;
+  }
+
+  public get TotalErroredRecords(): number {
+    return this.FilteredRows.reduce((acc, r) => {
+      const n = Number(r.RecordsErrored);
+      return acc + (r.RecordsErrored != null && Number.isFinite(n) ? n : 0);
+    }, 0);
+  }
+
+  public ToggleInspector(): void {
+    if (this.IsSharePreviewOpen) {
+      this.CloseSharePreview();
+      this.InspectorOpen = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    this.InspectorOpen = !this.InspectorOpen;
+    if (this.InspectorOpen && !this.SelectedRunID && this.FilteredRows.length > 0) {
+      this.SelectedRunID = this.FilteredRows[0].RunID;
+    }
+    this.cdr.markForCheck();
+  }
+
   async LoadData(): Promise<void> {
     if (!this.HasAccess) return;
     this.IsLoading = true;
+    this.LoadError = null;
     this.cdr.detectChanges();
     try {
       const [summaries, runs] = await Promise.all([
@@ -119,14 +198,25 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
       this.summaries = summaries;
       this.Connections = summaries.map(s => ({ ID: s.Integration.ID, Name: `${s.Integration.Integration} (${s.Integration.Company})` }));
       this.AllRows = BuildConnectorRunAnalyticsRows(runs);
+      const runParam = this.GetQueryParams()?.['run'];
+      if (runParam && !this.SelectedRunID) {
+        this.SelectedRunID = runParam;
+      }
       this.ApplyFilters();
     } catch (err) {
-      console.error('[IntegrationConnectorAnalytics] Failed to load data:', err);
+      const msg = ExtractErrorMessage(err, 'Failed to load connector analytics.');
+      this.LoadError = msg;
+      this.feedback?.ShowError('Connector Analytics Load Failed', msg);
     } finally {
       this.IsLoading = false;
       this.cdr.detectChanges();
       this.emitAgentContext();
     }
+  }
+
+  OnDetailResizeEnd(width: number): void {
+    this.DetailPanelWidth = Math.min(680, Math.max(300, Math.round(width)));
+    this.cdr.markForCheck();
   }
 
   private async loadRuns(): Promise<ConnectorRunRecord[]> {
@@ -140,8 +230,7 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
       ResultType: 'simple',
     });
     if (!result.Success) {
-      console.error('[IntegrationConnectorAnalytics] Failed to load runs:', result.ErrorMessage);
-      return [];
+      throw new Error(result.ErrorMessage || 'Failed to load connector analytics runs.');
     }
     return result.Results;
   }
@@ -160,6 +249,9 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
     this.Summary = SummarizeConnectorRuns(this.FilteredRows);
     if (this.SelectedRunID && !this.FilteredRows.some(r => UUIDsEqual(r.RunID, this.SelectedRunID))) {
       this.SelectedRunID = null;
+    }
+    if (this.InspectorOpen && !this.IsSharePreviewOpen && !this.SelectedRunID && this.FilteredRows.length > 0) {
+      this.SelectedRunID = this.FilteredRows[0].RunID;
     }
     this.emitAgentContext();
   }
@@ -243,11 +335,13 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
 
   OnRunSelected(event: ConnectorRunSelectedEventArgs): void {
     this.CloseSharePreview();
-    this.SelectedRunID = UUIDsEqual(this.SelectedRunID, event.RunID) ? null : event.RunID;
+    this.SelectedRunID = event.RunID;
+    this.InspectorOpen = true;
     this.emitAgentContext();
   }
 
   CloseDetail(): void {
+    this.InspectorOpen = false;
     this.SelectedRunID = null;
     this.emitAgentContext();
   }

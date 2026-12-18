@@ -941,7 +941,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (164 classes)
+// @memberjunction/ng-dashboards (170 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1029,6 +1029,14 @@ import {
     HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
+    IntegrationActiveOpsWidgetComponent,
+    IntegrationConnectorHealthWidgetComponent,
+    IntegrationDriftAlertsWidgetComponent,
+    IntegrationHealthGridWidgetComponent,
+    IntegrationKpiSummaryWidgetComponent,
+    IntegrationRecentActivityWidgetComponent,
+    IntegrationScheduleTimelineWidgetComponent,
+    IntegrationSyncVolumeWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -1042,7 +1050,6 @@ import {
     LoginStudioResourceComponent,
     MCPDashboardComponent,
     MCPResourceComponent,
-    MappingWorkspaceComponent,
     ModelManagementComponent,
     NotetakerStudioResourceComponent,
     OverviewComponent,
@@ -1058,7 +1065,6 @@ import {
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
-    PipelinesComponent,
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
@@ -2074,6 +2080,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
+    IntegrationActiveOpsWidgetComponent,
+    IntegrationConnectorHealthWidgetComponent,
+    IntegrationDriftAlertsWidgetComponent,
+    IntegrationHealthGridWidgetComponent,
+    IntegrationKpiSummaryWidgetComponent,
+    IntegrationRecentActivityWidgetComponent,
+    IntegrationScheduleTimelineWidgetComponent,
+    IntegrationSyncVolumeWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -2087,7 +2101,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LoginStudioResourceComponent,
     MCPDashboardComponent,
     MCPResourceComponent,
-    MappingWorkspaceComponent,
     ModelManagementComponent,
     NotetakerStudioResourceComponent,
     OverviewComponent,
@@ -2103,7 +2116,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
-    PipelinesComponent,
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
@@ -2144,16 +2156,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VideoStudioProductionsResourceComponent,
     VisitorsResourceComponent,
     VisualizeResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     WebStudioBrandKitsWidgetComponent,
     WebStudioPagesWidgetComponent,
     WebStudioSplitTestsWidgetComponent,
     WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
     ConnectedAccountOAuthConsentCommandHandler,
@@ -2184,7 +2196,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1014;
+export const CLASS_REGISTRATIONS_COUNT = 1020;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
