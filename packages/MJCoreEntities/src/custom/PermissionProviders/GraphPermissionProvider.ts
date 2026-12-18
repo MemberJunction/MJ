@@ -55,6 +55,25 @@ export const GRAPH_PERMISSION_PROVIDER_KEY = 'MJGraphPermissionProvider';
 let defaultGraphPermissionProvider: GraphPermissionProvider | null = null;
 
 /**
+ * Returns `true` when a downstream subclass/override of {@link GraphPermissionProvider} is
+ * registered in `MJGlobal.Instance.ClassFactory` under {@link GRAPH_PERMISSION_PROVIDER_KEY}
+ * (i.e., the highest-priority registration resolves to a constructor other than stock
+ * {@link GraphPermissionProvider}).
+ *
+ * Used by RLS-equivalence fast-paths (`GraphEngine` stored-edge preload and `CanonGraphEngine`
+ * graph listing) to fall back to `RunView` / `FilterNodesForUser` whenever a custom provider is
+ * active, guaranteeing host `PreRunView` security hooks run rather than being bypassed by the
+ * stock `[__mj].[GraphPermission]`-equivalence assumption.
+ */
+export function HasCustomGraphPermissionProvider(): boolean {
+    const registration = MJGlobal.Instance.ClassFactory.GetRegistration(
+        PermissionProviderBase,
+        GRAPH_PERMISSION_PROVIDER_KEY,
+    );
+    return registration != null && registration.SubClass !== GraphPermissionProvider;
+}
+
+/**
  * Resolves the active {@link GraphPermissionProvider} via `MJGlobal.Instance.ClassFactory`,
  * allowing downstream multi-tenant layers to subclass and re-register under
  * {@link GRAPH_PERMISSION_PROVIDER_KEY} without modifying MJ core. Falls back to the stock
@@ -66,10 +85,14 @@ let defaultGraphPermissionProvider: GraphPermissionProvider | null = null;
  * stateless with respect to request/tenant context (all methods accept `contextUser`).
  *
  * Runtime contracts for downstream subclasses:
- * - **Narrowing vs. widening `RunView` reads:** `UI: Accessible Graphs` SQL RLS queries
- *   `[__mj].[GraphPermission]` directly in SQL, so a TS `GraphPermissionProvider` subclass can
- *   *narrow* access on its own, while *widening* `RunView` reads for non-Owner/non-Admin callers
- *   also requires matching `GraphPermission` rows or a host-level RLS filter.
+ * - **Narrowing vs. widening `RunView` reads:** Stock Graph Read-RLS filters
+ *   (`GRAPH_SUBSUMED_READ_RLS_FILTER_IDS`) query `[__mj].[GraphPermission]` directly in SQL, so a
+ *   TS `GraphPermissionProvider` subclass can *narrow* access on its own, while *widening*
+ *   `RunView` reads for non-Owner/non-Admin callers also requires matching `GraphPermission` rows
+ *   or a host `PreRunView` security predicate that subsumes `GRAPH_SUBSUMED_READ_RLS_FILTER_IDS`.
+ * - **RLS-equivalence fast-paths:** When {@link HasCustomGraphPermissionProvider} returns `true`,
+ *   `GraphEngine` stored-edge preload and `CanonGraphEngine` graph-listing fast-paths are bypassed
+ *   so `RunView` / `FilterNodesForUser` (and host `PreRunView` hooks) always execute.
  * - **Owner & Admin semantics:** `Type === 'Owner'` bypasses `GetGraphPermissionProvider()`
  *   entirely, and `IsGraphAdminUser(user)` returns `true` unless the custom provider returns
  *   `MatchedPermission: { Effect: 'Deny' }`.

@@ -25,6 +25,7 @@ export {
     GRAPH_PERMISSION_PROVIDER_KEY,
     GRAPH_PERMISSION_LEVEL_ACTIONS,
     GetGraphPermissionProvider,
+    HasCustomGraphPermissionProvider,
 } from './GraphPermissionProvider';
 
 /**
