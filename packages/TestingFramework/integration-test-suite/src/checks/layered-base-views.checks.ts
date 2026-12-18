@@ -362,10 +362,6 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
             try {
                 await access!.run(`
                     CREATE SCHEMA ${qSchema};
-                    ${qRevokedRole ? `
-                    ALTER DEFAULT PRIVILEGES IN SCHEMA ${qSchema} GRANT SELECT ON TABLES TO ${qRevokedRole};
-                    ALTER DEFAULT PRIVILEGES IN SCHEMA ${qSchema} GRANT EXECUTE ON FUNCTIONS TO ${qRevokedRole};
-                    ` : ''}
                     CREATE TABLE ${qSchema}."LbvItem" ("ID" uuid PRIMARY KEY, "Name" text NOT NULL);
                     INSERT INTO ${qSchema}."LbvItem" VALUES ('11111111-1111-1111-1111-111111111111', 'Alice');
 
@@ -377,6 +373,20 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                         SELECT f.*, upper(f."Name") AS "UpperName"
                         FROM ${qSchema}."vwLbvItemGenerated" AS f
                         WHERE f."Name" IS NOT NULL;
+
+                    -- Default-ACL (proacl IS NULL) routine created BEFORE default privileges are enabled,
+                    -- so it starts with implicit PUBLIC EXECUTE and no revokedRole grant.
+                    CREATE FUNCTION ${qSchema}."fnLbvDefaultAcl"(p_id uuid)
+                    RETURNS SETOF ${qSchema}."vwLbvItem"
+                    LANGUAGE sql AS $fn_def$
+                        SELECT * FROM ${qSchema}."vwLbvItem" WHERE "ID" = p_id;
+                    $fn_def$;
+
+                    ${qRevokedRole ? `
+                    -- Lowercase tables/functions so PostgreSQLDataProvider auto-quoting keeps them as keywords.
+                    ALTER DEFAULT PRIVILEGES IN SCHEMA ${qSchema} GRANT SELECT ON tables TO ${qRevokedRole};
+                    ALTER DEFAULT PRIVILEGES IN SCHEMA ${qSchema} GRANT EXECUTE ON functions TO ${qRevokedRole};
+                    ` : ''}
                     ${qRevokedRole ? `REVOKE ALL ON TABLE ${qSchema}."vwLbvItem" FROM ${qRevokedRole};` : ''}
                     GRANT SELECT ON ${qSchema}."vwLbvItem" TO ${qRole};
 
@@ -461,6 +471,7 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                     fn_public: boolean;
                     row_fn_role: boolean;
                     row_fn_public: boolean;
+                    def_fn_public: boolean;
                     revoked_widened: boolean;
                 }>(`
                     SELECT
@@ -479,12 +490,22 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                         has_function_privilege('public', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE') AS fn_public,
                         has_function_privilege('${sqlLiteral(grantRole)}', '${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem")', 'EXECUTE') AS row_fn_role,
                         has_function_privilege('public', '${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem")', 'EXECUTE') AS row_fn_public,
+                        has_function_privilege('public', '${qSchema}."fnLbvDefaultAcl"(uuid)', 'EXECUTE') AS def_fn_public,
                         ${revokedRole ? `(
                             has_table_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."vwLbvItem"', 'SELECT')
                             OR has_table_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."vwLbvDepth1"', 'SELECT')
                             OR has_table_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."mvLbvUnpop"', 'SELECT')
                             OR has_function_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."fnLbvDepth2"(uuid)', 'EXECUTE')
                             OR has_function_privilege('${sqlLiteral(revokedRole)}', '${qSchema}."fnLbvRowParam"(${qSchema}."vwLbvItem")', 'EXECUTE')
+                            OR EXISTS (
+                                SELECT 1
+                                FROM pg_catalog.pg_proc p
+                                JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                                CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) g
+                                WHERE n.nspname = '${testSchema}'
+                                  AND p.proname = 'fnLbvDefaultAcl'
+                                  AND g.grantee = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = '${sqlLiteral(revokedRole)}')
+                            )
                         )` : 'false'} AS revoked_widened
                 `);
                 const r = checks[0];
@@ -497,31 +518,60 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                 Assert(r.outer_role && r.d1_role && r.d2_role && r.mv_role, `SELECT grant to ${grantRole} was not preserved on all views/matviews`);
                 Assert(r.fn_role && r.row_fn_role, `EXECUTE grant to ${grantRole} was not preserved on dependent functions`);
                 Assert(!r.fn_public && !r.row_fn_public, 'dependent function leaked EXECUTE privilege to PUBLIC after restore');
+                Assert(r.def_fn_public, 'default-ACL (proacl IS NULL) routine fnLbvDefaultAcl lost PUBLIC EXECUTE after restore');
                 Assert(!r.revoked_widened, `ALTER DEFAULT PRIVILEGES re-widened revoked grants to ${revokedRole} during 42P16 replay`);
 
-                // 3. Fail-loud pre-flight guard: a view reading a captured function must raise and roll back cleanly
+                // Prepare another 42P16 shift to test pre-flight and post-replay fail-loud guards
                 await access!.run(`
-                    CREATE VIEW ${qSchema}."vwLbvReadsFn" AS
-                        SELECT "ID", "UpperName" FROM ${qSchema}."fnLbvDepth2"('11111111-1111-1111-1111-111111111111');
                     ALTER TABLE ${qSchema}."LbvItem" ADD COLUMN "Extra2" text;
                     CREATE OR REPLACE VIEW ${qSchema}."vwLbvItemGenerated" AS
                         SELECT i."ID", i."Name", i."Extra", i."Extra2" FROM ${qSchema}."LbvItem" i;
                 `);
-                let raisedOnUnsupported = false;
+
+                // 3a. Pre-flight pg_depend guard: an index on a captured matview must raise before DROP
+                await access!.run(`CREATE INDEX "idxLbvMvUnpop" ON ${qSchema}."mvLbvUnpop" ("ID");`);
+                let idxErr = '';
+                try {
+                    await access!.run(`SELECT ${qCore}."spRebindLayeredOuterView"('${testSchema}', 'vwLbvItem', 'vwLbvItemGenerated')`);
+                } catch (err) {
+                    idxErr = err instanceof Error ? err.message : String(err);
+                }
+                Assert(/unsupported dependent object/i.test(idxErr), `expected pre-flight unsupported-dependent error for matview index, got: '${idxErr}'`);
+                const idxSurvived = await access!.run<{ ok: boolean }>(`SELECT to_regclass('${qSchema}."idxLbvMvUnpop"') IS NOT NULL AS ok`);
+                Assert(!!idxSurvived[0]?.ok, 'matview index idxLbvMvUnpop was dropped instead of rolled back');
+                await access!.run(`DROP INDEX ${qSchema}."idxLbvMvUnpop";`);
+
+                // 3b. Pre-flight column-ACL guard: a column-level grant on a dependent view must raise before DROP
+                await access!.run(`GRANT SELECT ("ID") ON ${qSchema}."vwLbvDepth1" TO ${qRole};`);
+                let colAclErr = '';
+                try {
+                    await access!.run(`SELECT ${qCore}."spRebindLayeredOuterView"('${testSchema}', 'vwLbvItem', 'vwLbvItemGenerated')`);
+                } catch (err) {
+                    colAclErr = err instanceof Error ? err.message : String(err);
+                }
+                Assert(/unsupported dependent object/i.test(colAclErr), `expected pre-flight unsupported-dependent error for column privilege, got: '${colAclErr}'`);
+                await access!.run(`REVOKE ALL ("ID") ON ${qSchema}."vwLbvDepth1" FROM ${qRole};`);
+
+                // 3c. Post-replay fail-loud guard: a captured view reading a captured function must raise and roll back cleanly
+                await access!.run(`
+                    CREATE VIEW ${qSchema}."vwLbvReadsFn" AS
+                        SELECT "ID", "UpperName" FROM ${qSchema}."fnLbvDepth2"('11111111-1111-1111-1111-111111111111');
+                `);
+                let postReplayErr = '';
                 try {
                     await access!.run(
                         `SELECT ${qCore}."spRebindLayeredOuterView"('${testSchema}', 'vwLbvItem', 'vwLbvItemGenerated')`
                     );
-                } catch {
-                    raisedOnUnsupported = true;
+                } catch (err) {
+                    postReplayErr = err instanceof Error ? err.message : String(err);
                 }
-                Assert(raisedOnUnsupported, 'spRebindLayeredOuterView did not raise on an unsupported dependent view reading a captured function');
+                Assert(/failed to restore dependent object/i.test(postReplayErr), `expected post-replay failure error for vwLbvReadsFn, got: '${postReplayErr}'`);
                 const survived = await access!.run<{ exists_fn_view: boolean }>(
                     `SELECT to_regclass('${qSchema}."vwLbvReadsFn"') IS NOT NULL AS exists_fn_view`
                 );
-                Assert(!!survived[0]?.exists_fn_view, 'unsupported dependent view vwLbvReadsFn was dropped instead of rolled back');
+                Assert(!!survived[0]?.exists_fn_view, 'dependent view vwLbvReadsFn was dropped instead of rolled back');
 
-                console.log(`      → spRebindLayeredOuterView preserved quoted non-g alias, reloptions, 2-level views, unpopulated matview, rowtype-param fn, exact ACLs under default privs, and fail-loud rollback`);
+                console.log(`      → spRebindLayeredOuterView preserved quoted non-g alias, reloptions, 2-level views, unpopulated matview, rowtype-param & default-ACL fns, exact ACLs under default privs, and pre-flight/post-replay fail-loud rollback`);
             } finally {
                 await access!.run(`DROP SCHEMA IF EXISTS ${qSchema} CASCADE`);
             }

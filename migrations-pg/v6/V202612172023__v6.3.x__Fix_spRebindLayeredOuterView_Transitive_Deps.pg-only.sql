@@ -47,9 +47,12 @@
 --   5. Ownership preservation & fail-closed pre-flight guard: snapshots
 --      `relowner` / `proowner` for the outer view, every dependent view/matview,
 --      and every dependent routine. Before `DROP ... CASCADE`, verifies
---      `current_user` is a member of every captured owner; if not, raises an
---      exception before dropping anything so the transaction rolls back cleanly.
---      After recreate, restores original ownership via `ALTER ... OWNER TO`.
+--      `current_user` holds `USAGE` (inherits privileges) of every captured
+--      owner; if not, raises an exception before dropping anything so the
+--      transaction rolls back cleanly. After recreate, restores original
+--      ownership via `ALTER ... OWNER TO` (creating populated matviews owned by
+--      another role `WITH NO DATA`, handing ownership back, and then running
+--      `REFRESH MATERIALIZED VIEW` under the restored owner).
 --   6. Pre-flight `pg_depend` + column-ACL guard: before `DROP ... CASCADE`,
 --      walks `pg_depend` from the outer view, captured dependent views/matviews,
 --      their row/array types, and captured routines, and checks `pg_attribute`
@@ -66,16 +69,18 @@
 --      `pg_temp._rebind_*` so cleanup can never resolve to a permanent table
 --      through `search_path`.
 --
--- Out of scope (guarded by pre-flight `pg_depend` / post-replay checks so they
--- roll back loudly instead of silently dropping):
+-- Out of scope — guarded by pre-flight `pg_depend` / `attacl` or post-replay
+-- checks so they roll back loudly instead of silently dropping:
 --   - Views whose definition selects from a captured function (functions are
---     replayed after all views)
+--     replayed after all views; caught by post-replay verification)
 --   - Materialized view indexes, `INSTEAD OF` triggers, non-`_RETURN` rules,
 --     column defaults/grants, RLS policies referencing the view, table columns
 --     typed as the view's rowtype, and `vwX[]` array-rowtype routines
---   - Object comments (`pg_description`) and materialized view `reloptions`
 --   - Inter-function dependency ordering (functions are replayed in deterministic
 --     `(schema_name, fn_name, identity_args)` order)
+--
+-- Out of scope — not tracked in `pg_depend` (not preserved across 42P16 CASCADE):
+--   - Object comments (`pg_description`) and materialized view `reloptions`
 --
 -- Shipped as a NEW `.pg-only.sql` migration (matching V202608252300 and
 -- V202612142200) because Skyway skips already-applied versions.
@@ -315,7 +320,6 @@ BEGIN
                 )
                 FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
                 WHERE g.grantee <> c.relowner
-                  AND g.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
             ), ARRAY[]::text[])
           INTO v_outer_owner_oid, v_outer_owner_name, v_outer_grants
         FROM pg_catalog.pg_class c
@@ -385,7 +389,6 @@ BEGIN
                 )
                 FROM pg_catalog.aclexplode(coalesce(dc.relacl, pg_catalog.acldefault('r', dc.relowner))) g
                 WHERE g.grantee <> dc.relowner
-                  AND g.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
             ), ARRAY[]::text[]),
             o.depth
         FROM _rebind_dep_oids o
@@ -453,24 +456,25 @@ BEGIN
                 )
           );
 
-        -- Pre-flight 1: verify current_user can restore ownership of every captured object.
-        -- Raising before DROP ... CASCADE rolls back cleanly instead of changing object owners.
+        -- Pre-flight 1: verify current_user holds USAGE (inherits privileges) of every
+        -- captured owner so OWNER TO and subsequent reloptions/REVOKE/GRANT statements
+        -- succeed cleanly. Raising before DROP ... CASCADE rolls back cleanly.
         SELECT string_agg(label, ', ' ORDER BY label)
           INTO v_unrestorable_owners
         FROM (
             SELECT format('view %I.%I (owner %I)', p_Schema, p_OuterView, v_outer_owner_name) AS label
             WHERE v_outer_owner_oid <> v_current_user_oid
-              AND NOT pg_catalog.pg_has_role(current_user, v_outer_owner_oid, 'MEMBER')
+              AND NOT pg_catalog.pg_has_role(current_user, v_outer_owner_oid, 'USAGE')
             UNION ALL
             SELECT format('view %I.%I (owner %I)', v.schema_name, v.view_name, v.owner_name) AS label
             FROM _rebind_view_deps v
             WHERE v.owner_oid <> v_current_user_oid
-              AND NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'MEMBER')
+              AND NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'USAGE')
             UNION ALL
             SELECT format('%s %I.%I(%s) (owner %I)', CASE WHEN f.prokind = 'p' THEN 'procedure' ELSE 'function' END, f.schema_name, f.fn_name, f.identity_args, f.owner_name) AS label
             FROM _rebind_fn_deps f
             WHERE f.owner_oid <> v_current_user_oid
-              AND NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'MEMBER')
+              AND NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'USAGE')
         ) u;
 
         IF v_unrestorable_owners IS NOT NULL THEN
@@ -624,12 +628,15 @@ BEGIN
         LOOP
             BEGIN
                 IF rec.relkind = 'm' THEN
+                    -- When the matview belongs to another role, create it WITH NO DATA first,
+                    -- restore ownership, then REFRESH MATERIALIZED VIEW so PostgreSQL executes
+                    -- the matview query under the restored owner rather than current_user.
                     EXECUTE format(
                         'CREATE MATERIALIZED VIEW %I.%I AS %s%s',
                         rec.schema_name,
                         rec.view_name,
                         rec.definition,
-                        CASE WHEN rec.relispop THEN '' ELSE ' WITH NO DATA' END
+                        CASE WHEN rec.relispop AND rec.owner_oid = v_current_user_oid THEN '' ELSE ' WITH NO DATA' END
                     );
                 ELSE
                     EXECUTE format('CREATE VIEW %I.%I AS %s', rec.schema_name, rec.view_name, rec.definition);
@@ -646,6 +653,9 @@ BEGIN
                     rec.view_name,
                     rec.owner_name
                 );
+                IF rec.relkind = 'm' AND rec.relispop THEN
+                    EXECUTE format('REFRESH MATERIALIZED VIEW %I.%I', rec.schema_name, rec.view_name);
+                END IF;
             END IF;
 
             IF rec.relkind = 'v' AND rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
