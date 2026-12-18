@@ -23,9 +23,11 @@ import { CreateJsonSnapshot } from '../../snapshot-helpers';
 import {
   MJArtifactEntity,
   MJArtifactVersionEntity,
+  MJBrandKitEntity,
   MJConversationEntity,
   MJConversationDetailEntity,
   ArtifactMetadataEngine,
+  BrandKitEngine,
   BuildArtifactVersionConfigurationWithPreview,
   UserInfoEngine,
   DocumentLiveBlockEngine,
@@ -96,7 +98,10 @@ import {
   type DocumentDiffResult,
   type VerifiedArtifactPermissions,
 } from '../../services/document-collaboration.service';
-import { SlideDeckExportService } from '../../services/slide-deck-export.service';
+import {
+  SlideDeckExportService,
+  type StandaloneHtmlExportPackage,
+} from '../../services/slide-deck-export.service';
 import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
 import { EscapeHtml } from '../previews/office-preview.logic';
 import type { ContextMenuItem } from '../context-menu/context-menu.types';
@@ -210,6 +215,7 @@ export type SlidesToolbarItemKey =
   | 'theme'
   | 'md-to-deck'
   | 'export-pptx'
+  | 'export-html'
   | 'export-pdf'
   | 'ask-ai'
   | 'lock-slide';
@@ -1028,7 +1034,11 @@ export interface ResolvedSlidesToolbarItem {
                     </span>
                     <span class="mj-slide-master-org">
                       {{ ActiveDeckForDisplay.Master.OrganizationName || 'MemberJunction' }}
-                      @if (ActiveDeckForDisplay.Theme.BrandSeedSource) {
+                      @if (ActiveBrandKitName) {
+                        <span class="mj-slide-brand-seed-pill" data-testid="active-brand-kit-badge">
+                          Brand Kit: {{ ActiveBrandKitName }}
+                        </span>
+                      } @else if (ActiveDeckForDisplay.Theme.BrandSeedSource) {
                         <span class="mj-slide-brand-seed-pill" data-testid="active-brand-seed-badge">
                           Brand: {{ ActiveDeckForDisplay.Theme.BrandSeedSource }}
                         </span>
@@ -1621,6 +1631,31 @@ export interface ResolvedSlidesToolbarItem {
                             </button>
                           }
                         </div>
+                        @if (AvailableBrandKits.length > 0 || ActiveBrandKitName) {
+                          <div class="mj-slides-design-section-label">
+                            Brand Kits
+                            @if (ActiveBrandKitName) {
+                              <span class="mj-slides-badge" data-testid="popover-active-brand-kit-badge">{{ ActiveBrandKitName }}</span>
+                            }
+                          </div>
+                          @if (AvailableBrandKits.length > 0) {
+                            <div class="mj-slides-design-swatches">
+                              @for (kit of AvailableBrandKits; track kit.ID) {
+                                <button
+                                  type="button"
+                                  class="mj-slides-design-swatch"
+                                  [class.active]="IsBrandKitActive(kit.ID)"
+                                  [title]="kit.Name"
+                                  [attr.data-testid]="'slide-brand-kit-chip-' + kit.ID"
+                                  (click)="OnApplyBrandKit(kit.ID)"
+                                >
+                                  <i class="fa-solid fa-swatchbook"></i>
+                                  <span>{{ kit.Name }}</span>
+                                </button>
+                              }
+                            </div>
+                          }
+                        }
                       </div>
                     }
 
@@ -1630,7 +1665,7 @@ export interface ResolvedSlidesToolbarItem {
                         class="mj-slides-pill-btn"
                         [class.active]="ShowDesignPopover"
                         [disabled]="!CanEditSlideElements"
-                        (click)="ShowDesignPopover = !ShowDesignPopover"
+                        (click)="ToggleDesignPopover()"
                         title="Choose slide layout or theme preset"
                         data-testid="slides-floating-layout-btn"
                       >
@@ -1755,6 +1790,63 @@ export interface ResolvedSlidesToolbarItem {
                   </button>
                 </div>
 
+                <div class="mj-slides-drawer-subtitle">Brand Kits</div>
+                <div class="mj-slides-brand-kit-panel" data-testid="brand-kit-selector">
+                  @if (ActiveBrandKitName) {
+                    <div class="mj-slides-brand-kit-active" data-testid="theme-active-brand-kit-badge">
+                      <i class="fa-solid fa-swatchbook"></i>
+                      <span>Active: <strong>{{ ActiveBrandKitName }}</strong></span>
+                    </div>
+                  }
+                  @if (IsLoadingBrandKits) {
+                    <div class="mj-slides-brand-kit-status">
+                      <i class="fa-solid fa-spinner fa-spin"></i> Loading brand kits…
+                    </div>
+                  } @else if (AvailableBrandKits.length > 0) {
+                    <div class="mj-slides-brand-kit-row">
+                      <select
+                        class="mj-slides-select mj-slides-brand-kit-select"
+                        [(ngModel)]="SelectedBrandKitID"
+                        [disabled]="!IsEditable"
+                        aria-label="Select a Brand Kit"
+                        data-testid="brand-kit-select"
+                      >
+                        <option value="">Choose a Brand Kit…</option>
+                        @for (kit of AvailableBrandKits; track kit.ID) {
+                          <option [value]="kit.ID">{{ kit.Name }}</option>
+                        }
+                      </select>
+                      <button
+                        type="button"
+                        class="mj-slides-tool-btn primary"
+                        [disabled]="!IsEditable || !SelectedBrandKitID"
+                        (click)="OnApplyBrandKit(SelectedBrandKitID)"
+                        data-testid="apply-brand-kit-btn"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  } @else {
+                    <div class="mj-slides-brand-kit-status">
+                      <span>No Brand Kits available.</span>
+                      <button
+                        type="button"
+                        class="mj-slides-icon-btn"
+                        (click)="LoadAvailableBrandKits(true)"
+                        title="Refresh Brand Kits"
+                        data-testid="refresh-brand-kits-btn"
+                      >
+                        <i class="fa-solid fa-rotate"></i>
+                      </button>
+                    </div>
+                  }
+                  @if (BrandKitApplyError) {
+                    <div class="mj-slides-brand-kit-error" data-testid="brand-kit-error">
+                      {{ BrandKitApplyError }}
+                    </div>
+                  }
+                </div>
+
                 <div class="mj-slides-drawer-subtitle">Preset Themes</div>
                 <div class="mj-slides-theme-preset-list">
                   @for (preset of ThemePresets; track preset.ThemeID) {
@@ -1833,6 +1925,15 @@ export interface ResolvedSlidesToolbarItem {
                     <div>Slides: {{ LastExportedPptxSummary.SlideCount }}</div>
                     <div>Frozen Live Blocks: {{ LastExportedPptxSummary.FrozenBlockCount }}</div>
                     <div>Archive Size: {{ LastExportedPptxSummary.ByteLength }} bytes</div>
+                  </div>
+                }
+                @if (LastExportedOfflineHtmlSummary) {
+                  <div class="mj-slides-export-audit" data-testid="html-export-audit-summary">
+                    <strong>Last Offline HTML Export:</strong>
+                    <div>Slides: {{ LastExportedOfflineHtmlSummary.SlideCount }}</div>
+                    <div>Frozen Live Blocks: {{ LastExportedOfflineHtmlSummary.FrozenBlockCount }}</div>
+                    <div>Embedded Images: {{ LastExportedOfflineHtmlSummary.EmbeddedImageCount }}</div>
+                    <div>Size: {{ LastExportedOfflineHtmlSummary.ByteLength }} bytes</div>
                   </div>
                 }
               </div>
@@ -3899,6 +4000,47 @@ export interface ResolvedSlidesToolbarItem {
         border: 1px solid var(--mj-border-default);
         font-size: 11px;
       }
+      .mj-slides-brand-kit-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .mj-slides-brand-kit-active {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+        color: var(--mj-text-primary);
+      }
+      .mj-slides-brand-kit-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-slides-brand-kit-select {
+        flex: 1;
+        min-width: 0;
+      }
+      .mj-slides-brand-kit-status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--mj-text-muted);
+      }
+      .mj-slides-brand-kit-error {
+        font-size: 11px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--mj-status-error-bg);
+        border: 1px solid var(--mj-status-error-border);
+        color: var(--mj-status-error-text);
+      }
     `,
   ],
 })
@@ -4204,6 +4346,13 @@ export class SlideDeckArtifactViewerComponent
   public BrandSeedAccentColor = '#F59E0B';
   public BrandSeedBackgroundColor = '#0F172A';
 
+  // MJ: Brand Kits Selector State
+  public AvailableBrandKits: MJBrandKitEntity[] = [];
+  public IsLoadingBrandKits = false;
+  public SelectedBrandKitID = '';
+  public BrandKitApplyError = '';
+  private hasLoadedBrandKits = false;
+
   // Live MJ Block & Inline OLE Whiteboard State
   private readonly blockResultsByBlockId = new Map<string, DocumentBlockExecutionResult>();
   private readonly embeddedArtifactVersions = new Map<string, MJArtifactVersionEntity>();
@@ -4272,11 +4421,18 @@ export class SlideDeckArtifactViewerComponent
   private audienceChannel: BroadcastChannel | null = null;
   private popoutAudienceWindow: Window | null = null;
 
-  // Last Exported .pptx Package Audit Summary (for deterministic E2E & unit verification)
+  // Last Exported .pptx & Offline HTML Package Audit Summaries (for deterministic E2E & unit verification)
   public LastExportedPptxPackage: SlideDeckPptxPackage | null = null;
   public LastExportedPptxSummary: {
     SlideCount: number;
     FrozenBlockCount: number;
+    ByteLength: number;
+  } | null = null;
+  public LastExportedOfflineHtmlSummary: {
+    SlideCount: number;
+    FrozenBlockCount: number;
+    EmbeddedImageCount: number;
+    BrandKitApplied: boolean;
     ByteLength: number;
   } | null = null;
 
@@ -4363,6 +4519,7 @@ export class SlideDeckArtifactViewerComponent
   public override GetExportOptions(): ArtifactExportOption[] {
     return [
       { Key: 'pptx', Label: 'PowerPoint (.pptx)', Icon: 'fa-solid fa-file-powerpoint', Description: 'Every slide, with data snapshots' },
+      { Key: 'html-offline', Label: 'Offline HTML (.html)', Icon: 'fa-solid fa-file-code', Description: 'Self-contained single-file presentation for offline presenting' },
       { Key: 'pdf-print', Label: 'PDF (print)', Icon: 'fa-solid fa-file-pdf', Description: 'Opens the print dialog. Choose Save as PDF.' },
     ];
   }
@@ -4372,11 +4529,38 @@ export class SlideDeckArtifactViewerComponent
       this.OnExportPptx();
       return;
     }
+    if (key === 'html-offline') {
+      this.OnExportOfflineHtml();
+      return;
+    }
     if (key === 'pdf-print') {
       this.OnExportPdf();
       return;
     }
     return super.RunExport(key);
+  }
+
+  public get ActiveBrandKitName(): string {
+    const theme = this.ActiveDeckForDisplay?.Theme;
+    if (!theme) {
+      return '';
+    }
+    if (theme.BrandName?.trim()) {
+      return theme.BrandName.trim();
+    }
+    const brandKitId = theme.BrandKitID || this.ActiveDeckForDisplay?.Master?.BrandKitID;
+    if (brandKitId) {
+      const matched = this.AvailableBrandKits.find((k) => UUIDsEqual(k.ID, brandKitId));
+      if (matched?.Name?.trim()) {
+        return matched.Name.trim();
+      }
+    }
+    return '';
+  }
+
+  public IsBrandKitActive(brandKitId: string): boolean {
+    const activeId = this.ActiveDeckForDisplay?.Theme?.BrandKitID ?? this.ActiveDeckForDisplay?.Master?.BrandKitID;
+    return Boolean(activeId && brandKitId && UUIDsEqual(activeId, brandKitId));
   }
 
   public get ActiveDeckForDisplay(): SlideDeckSpec {
@@ -5287,7 +5471,18 @@ export class SlideDeckArtifactViewerComponent
 
   public ToggleRightDrawer(tab: 'theme' | 'comments'): void {
     this.RightDrawerTab = this.RightDrawerTab === tab ? 'none' : tab;
+    if (this.RightDrawerTab === 'theme' && !this.hasLoadedBrandKits && !this.IsLoadingBrandKits) {
+      void this.LoadAvailableBrandKits();
+    }
     this.persistWorkspacePreferences();
+    this.cdr.markForCheck();
+  }
+
+  public ToggleDesignPopover(): void {
+    this.ShowDesignPopover = !this.ShowDesignPopover;
+    if (this.ShowDesignPopover && !this.hasLoadedBrandKits && !this.IsLoadingBrandKits) {
+      void this.LoadAvailableBrandKits();
+    }
     this.cdr.markForCheck();
   }
 
@@ -5579,6 +5774,9 @@ export class SlideDeckArtifactViewerComponent
         break;
       case 'open-theme-drawer':
         this.RightDrawerTab = 'theme';
+        if (!this.hasLoadedBrandKits && !this.IsLoadingBrandKits) {
+          void this.LoadAvailableBrandKits();
+        }
         this.persistWorkspacePreferences();
         this.cdr.markForCheck();
         break;
@@ -6820,6 +7018,18 @@ export class SlideDeckArtifactViewerComponent
         Visible: true,
       },
       {
+        Key: 'export-html',
+        Label: 'Offline HTML (.html)',
+        ShortLabel: '.html',
+        Description: 'Self-contained single-file presentation for offline presenting',
+        Icon: 'fa-file-code',
+        Category: 'View & Export',
+        Placement: 'right',
+        TestId: 'export-html-btn',
+        Active: false,
+        Visible: true,
+      },
+      {
         Key: 'export-pdf',
         Label: 'Export .pdf',
         ShortLabel: '.pdf',
@@ -6927,6 +7137,9 @@ export class SlideDeckArtifactViewerComponent
         break;
       case 'export-pptx':
         this.OnExportPptx();
+        break;
+      case 'export-html':
+        this.OnExportOfflineHtml();
         break;
       case 'export-pdf':
         this.OnExportPdf();
@@ -8349,9 +8562,93 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     this.Deck = SlideDeckEngine.Instance.ApplyTheme(this.Deck, themeId);
+    this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? '';
+    this.BrandKitApplyError = '';
     this.session?.UpdateDeckMeta(this.Deck);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Lazily loads available `MJ: Brand Kits` via `BrandKitEngine.Instance`, falling back safely
+   * to cached kits if `Config()` is unavailable in offline or test environments.
+   */
+  public async LoadAvailableBrandKits(forceRefresh = false): Promise<void> {
+    if (this.IsLoadingBrandKits) {
+      return;
+    }
+    this.IsLoadingBrandKits = true;
+    this.BrandKitApplyError = '';
+    this.cdr.markForCheck();
+    try {
+      const provider = this.getSafeProvider();
+      const user = this.getSafeCurrentUser();
+      if ((provider || forceRefresh) && (!BrandKitEngine.Instance.Loaded || forceRefresh)) {
+        try {
+          await BrandKitEngine.Instance.Config(forceRefresh, user ?? undefined, provider ?? undefined);
+        } catch {
+          // Offline or mock provider without Brand Kit metadata — fall back to cached BrandKits
+        }
+      }
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      const kits = BrandKitEngine.Instance.BrandKits;
+      this.AvailableBrandKits = Array.isArray(kits) ? [...kits] : [];
+      this.hasLoadedBrandKits = true;
+      const currentId = this.Deck.Theme?.BrandKitID ?? this.Deck.Master?.BrandKitID ?? '';
+      if (currentId && !this.SelectedBrandKitID) {
+        this.SelectedBrandKitID = currentId;
+      }
+    } catch {
+      if (!this.isComponentDestroyed) {
+        this.AvailableBrandKits = [];
+      }
+    } finally {
+      this.IsLoadingBrandKits = false;
+      if (!this.isComponentDestroyed) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  /**
+   * Resolves a selected `MJ: Brand Kits` snapshot via `BrandKitEngine.Instance` and applies its
+   * palette, typography, corner radius, logo, and master chrome to the deck.
+   */
+  public async OnApplyBrandKit(brandKitId: string): Promise<void> {
+    if (!this.IsEditable) {
+      return;
+    }
+    const trimmedId = (brandKitId ?? '').trim();
+    if (!trimmedId) {
+      return;
+    }
+    this.BrandKitApplyError = '';
+    this.SelectedBrandKitID = trimmedId;
+    this.cdr.markForCheck();
+    try {
+      const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: trimmedId });
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      if (!resolved) {
+        this.BrandKitApplyError = 'Unable to resolve the selected Brand Kit.';
+        this.cdr.markForCheck();
+        return;
+      }
+      this.Deck = SlideDeckEngine.Instance.ApplyBrandKitToDeck(this.Deck, resolved);
+      this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? trimmedId;
+      this.session?.UpdateDeckMeta(this.Deck);
+      this.syncRawDeckJson();
+      this.cdr.markForCheck();
+    } catch (err) {
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      this.BrandKitApplyError = err instanceof Error ? err.message : 'Failed to apply Brand Kit.';
+      this.cdr.markForCheck();
+    }
   }
 
   /**
@@ -8377,6 +8674,8 @@ export class SlideDeckArtifactViewerComponent
         },
       };
     }
+    this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? '';
+    this.BrandKitApplyError = '';
     this.session?.UpdateDeckMeta(this.Deck);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
@@ -8412,12 +8711,11 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  /**
-   * Exports the presentation as an OpenXML `.pptx` file, freezing live MJ blocks (`Accept #2`)
-   * and emitting editable `<p:sp>` text shapes, `<a:tbl>` tables, and speaker notes (`Accept #5`).
-   */
-  public OnExportPptx(): SlideDeckPptxPackage {
-    const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+  private collectExportVerificationContext(deckToExport: SlideDeckSpec): {
+    HostArtifactId: string | undefined;
+    VerifiedBlockIds: Set<string>;
+    VerifiedSnapshotKeys: Set<string>;
+  } {
     const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
     const verifiedBlockIds = new Set<string>();
     const verifiedSnapshotKeys = new Set<string>();
@@ -8473,6 +8771,20 @@ export class SlideDeckArtifactViewerComponent
         }
       }
     }
+    return {
+      HostArtifactId: hostArtifactId,
+      VerifiedBlockIds: verifiedBlockIds,
+      VerifiedSnapshotKeys: verifiedSnapshotKeys,
+    };
+  }
+
+  /**
+   * Exports the presentation as an OpenXML `.pptx` file, freezing live MJ blocks (`Accept #2`)
+   * and emitting editable `<p:sp>` text shapes, `<a:tbl>` tables, and speaker notes (`Accept #5`).
+   */
+  public OnExportPptx(): SlideDeckPptxPackage {
+    const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+    const verification = this.collectExportVerificationContext(deckToExport);
     const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pptx`;
     const exportViewer = this.getSafeCurrentUser();
     const exportProvider = this.getSafeProvider();
@@ -8482,9 +8794,9 @@ export class SlideDeckArtifactViewerComponent
       fileName,
       this.getCurrentUserSummary(),
       {
-        VerifiedBlockIds: verifiedBlockIds,
-        VerifiedSnapshotKeys: verifiedSnapshotKeys,
-        HostArtifactID: hostArtifactId ?? null,
+        VerifiedBlockIds: verification.VerifiedBlockIds,
+        VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+        HostArtifactID: verification.HostArtifactId ?? null,
         CollaborationService: this.collabService,
         ContextUser: exportViewer,
         Provider: exportProvider,
@@ -8495,6 +8807,43 @@ export class SlideDeckArtifactViewerComponent
       SlideCount: pkg.SlideCount,
       FrozenBlockCount: pkg.FrozenBlockCount,
       ByteLength: pkg.Bytes.byteLength,
+    };
+    this.cdr.markForCheck();
+    return pkg;
+  }
+
+  /**
+   * Exports the presentation as a self-contained single-file offline HTML5 presentation (`.html`)
+   * with zero external dependencies, frozen viewer-scoped data snapshots, and Brand Kit styling.
+   */
+  public OnExportOfflineHtml(): StandaloneHtmlExportPackage {
+    const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+    const verification = this.collectExportVerificationContext(deckToExport);
+    const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
+    const exportViewer = this.getSafeCurrentUser();
+    const exportProvider = this.getSafeProvider();
+    const pkg = this.exportService.DownloadStandaloneHtml(
+      deckToExport,
+      this.blockResultsByBlockId,
+      fileName,
+      this.getCurrentUserSummary(),
+      {
+        IncludeSpeakerNotes: true,
+        StrictOffline: true,
+        VerifiedBlockIds: verification.VerifiedBlockIds,
+        VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+        HostArtifactID: verification.HostArtifactId ?? null,
+        CollaborationService: this.collabService,
+        ContextUser: exportViewer,
+        Provider: exportProvider,
+      },
+    );
+    this.LastExportedOfflineHtmlSummary = {
+      SlideCount: pkg.SlideCount,
+      FrozenBlockCount: pkg.FrozenBlockCount,
+      EmbeddedImageCount: pkg.EmbeddedImageCount,
+      BrandKitApplied: pkg.BrandKitApplied,
+      ByteLength: new TextEncoder().encode(pkg.Html).byteLength,
     };
     this.cdr.markForCheck();
     return pkg;
@@ -10078,6 +10427,8 @@ export class SlideDeckArtifactViewerComponent
     this.CurrentVersionNumber = this.artifactVersion?.VersionNumber || 1;
 
     this.Deck = SlideDeckEngine.Instance.ParseDeckSpec(rawContent, fallbackTitle, artifactId);
+    this.SelectedBrandKitID = this.Deck.Theme?.BrandKitID ?? this.Deck.Master?.BrandKitID ?? '';
+    this.BrandKitApplyError = '';
     this.ActiveSlideID = this.Deck.Slides[0]?.SlideID ?? 'slide-1';
     this.FocusedRegionID = this.Deck.Slides[0]?.Regions[0]?.RegionID ?? 'main';
     this.PendingAnchorKey = `${this.ActiveSlideID}:${this.FocusedRegionID}`;
