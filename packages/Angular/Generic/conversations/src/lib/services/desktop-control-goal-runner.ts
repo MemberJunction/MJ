@@ -10,10 +10,13 @@
  * needs_user, stopped/paused, or step cap — returning one truthful outcome to narrate.
  */
 
-const DEFAULT_PLANNER_MODELS: readonly string[] = ['Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen'];
+const DEFAULT_PLANNER_MODELS: readonly string[] = ['Gemini Helium', 'Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen'];
+const DEFAULT_EFFORT_LEVEL = 'low'; // Fast thinking level for responsive step-by-step computer use
 const DEFAULT_MAX_STEPS = 8; // Bounded autonomous step budget per voice-delegated goal for responsive voice turn-around
 const HARD_MAX_STEPS = 25; // Upper safety cap on steps per single run_goal call
 const MAX_HISTORY_ITEMS = 8; // Keep prompt compact with most recent executed steps
+const MAX_CONSECUTIVE_IDENTICAL_ACTIONS = 2; // Stop looping if the planner repeats the exact same target consecutively
+const MAX_TOTAL_IDENTICAL_ACTIONS = 3; // Stop looping if the planner repeats the exact same target across a goal
 const MAX_SCREENSHOT_DIMENSION = 1280; // Logical width/height cap for fast, cheap vision inference
 const DEFAULT_FALLBACK_HEIGHT = 720; // Fallback logical height when Image dimensions cannot be decoded
 const JPEG_QUALITY = 0.72; // Balanced compression for crisp UI text in planner screenshots
@@ -46,6 +49,7 @@ Rules:
 - If active window shows Finder / desktop and windows are hidden, press Escape or command+space (Spotlight) instead of clicking empty space.
 - NEVER press command+h, command+option+h, command+m, command+w, or f11 (they hide, minimize, or close windows).
 - NEVER claim "done" until the screenshot visually confirms the goal is actually complete.
+- If the screenshot ALREADY shows the requested option selected or the goal already achieved, return "action": "done" immediately (do NOT return "click" just to verify or re-select it).
 - Prefer keyboard shortcuts (e.g. command+space for Spotlight, type_text, Return, Tab) when faster and safer than guessing small targets.
 - Return "needs_user" if a password, OS auth dialog, permission prompt, ambiguity, or sensitive confirmation appears.
 - Do not repeat the exact same failing action more than twice; adapt or return "needs_user".`;
@@ -56,14 +60,16 @@ const EXECUTE_SIMPLE_PROMPT_MUTATION = `
     $messages: String,
     $preferredModels: [String!],
     $modelPower: String,
-    $responseFormat: String
+    $responseFormat: String,
+    $effortLevel: String
   ) {
     ExecuteSimplePrompt(
       systemPrompt: $systemPrompt,
       messages: $messages,
       preferredModels: $preferredModels,
       modelPower: $modelPower,
-      responseFormat: $responseFormat
+      responseFormat: $responseFormat,
+      effortLevel: $effortLevel
     ) {
       success
       result
@@ -114,7 +120,9 @@ export interface RunDesktopControlGoalOptions {
   readonly Bridge: DesktopGoalBridge;
   readonly Provider: DesktopGoalPromptProvider;
   readonly PreferredModels?: readonly string[];
+  readonly EffortLevel?: string;
   readonly MaxSteps?: number;
+  readonly Signal?: AbortSignal;
 }
 
 /** Final summary returned to the realtime voice model after `run_goal` finishes. */
@@ -151,12 +159,27 @@ export async function RunDesktopControlGoal(
   const maxSteps = Math.max(1, Math.min(HARD_MAX_STEPS, requestedSteps));
   const preferredModels =
     options.PreferredModels && options.PreferredModels.length > 0 ? [...options.PreferredModels] : [...DEFAULT_PLANNER_MODELS];
+  const effortLevel = options.EffortLevel?.trim() || DEFAULT_EFFORT_LEVEL;
 
   const history: string[] = [];
+  const actionCounts = new Map<string, number>();
+  let lastActionKey: string | null = null;
+  let consecutiveSameAction = 0;
   let lastModelName: string | null = null;
   let lastActiveWindow: Record<string, unknown> | undefined;
 
   for (let step = 1; step <= maxSteps; step += 1) {
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     const state = await options.Bridge.GetState();
     const activeLease = state['ActiveLease'] as Record<string, unknown> | null | undefined;
     const leaseStatus = typeof activeLease?.['Status'] === 'string' ? activeLease['Status'] : null;
@@ -205,6 +228,7 @@ export async function RunDesktopControlGoal(
     const planned = await requestNextAction({
       provider: options.Provider,
       preferredModels,
+      effortLevel,
       goal,
       step,
       maxSteps,
@@ -215,6 +239,17 @@ export async function RunDesktopControlGoal(
       imageBase64: resized.Base64,
       mimeType: resized.MimeType,
     });
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: planned.ModelName ?? lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     if (planned.ModelName) {
       lastModelName = planned.ModelName;
     }
@@ -275,6 +310,37 @@ export async function RunDesktopControlGoal(
       continue;
     }
     const spec = formatActionSpec(action, payload);
+    const repeatKey = formatActionSpec(action, null);
+    consecutiveSameAction = repeatKey === lastActionKey ? consecutiveSameAction + 1 : 1;
+    lastActionKey = repeatKey;
+    const totalRepeats = (actionCounts.get(repeatKey) ?? 0) + 1;
+    actionCounts.set(repeatKey, totalRepeats);
+
+    if (summaryIndicatesCompletion(action.summary)) {
+      history.push(`Step ${step}: DONE (inferred from summary) — ${action.summary}`);
+      return {
+        Success: true,
+        Status: 'done',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: action.summary,
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
+    if (consecutiveSameAction > MAX_CONSECUTIVE_IDENTICAL_ACTIONS || totalRepeats > MAX_TOTAL_IDENTICAL_ACTIONS) {
+      history.push(`Step ${step}: stopped repeating ${spec} — ${action.summary}`);
+      return {
+        Success: false,
+        Status: 'needs_user',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: `Stopped after repeating ${repeatKey} without visible progress: ${action.summary}`,
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
+
     const outcome = await options.Bridge.ExecuteAction(payload);
     const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
     const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
@@ -303,6 +369,12 @@ export async function RunDesktopControlGoal(
     ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
     Steps: history,
   };
+}
+
+const COMPLETION_SUMMARY_PATTERN = /\b(already\s+(selected|set|enabled|active|open|done|complete)|task\s+is\s+complete|goal\s+is\s+(complete|achieved))\b/i;
+
+function summaryIndicatesCompletion(summary: string): boolean {
+  return COMPLETION_SUMMARY_PATTERN.test(summary);
 }
 
 const NORMALIZED_COORD_SCALE = 1000; // Vision planner coordinate space (0..1000 independent of screenshot resize or monitor DPI)
@@ -403,6 +475,7 @@ function buildBridgePayload(
 async function requestNextAction(params: {
   provider: DesktopGoalPromptProvider;
   preferredModels: string[];
+  effortLevel: string;
   goal: string;
   step: number;
   maxSteps: number;
@@ -438,6 +511,7 @@ async function requestNextAction(params: {
     preferredModels: params.preferredModels,
     modelPower: 'medium',
     responseFormat: 'JSON',
+    effortLevel: params.effortLevel,
   });
   const payload = response?.ExecuteSimplePrompt;
   const modelName = payload?.modelName ?? null;

@@ -70,7 +70,8 @@ describe('RunDesktopControlGoal', () => {
     expect(result.ModelName).toBe('Gemini 4 Hydrogen');
     expect(executeGql).toHaveBeenCalledTimes(2);
     const firstVars = executeGql.mock.calls[0][1] as Record<string, unknown>;
-    expect(firstVars['preferredModels']).toEqual(['Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen']);
+    expect(firstVars['preferredModels']).toEqual(['Gemini Helium', 'Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen']);
+    expect(firstVars['effortLevel']).toBe('low');
     expect(firstVars['responseFormat']).toBe('JSON');
     expect(bridge.ExecuteAction).toHaveBeenCalledWith({
       Kind: 'click',
@@ -121,6 +122,76 @@ describe('RunDesktopControlGoal', () => {
     expect(result.Status).toBe('needs_user');
     expect(result.Steps[0]).toContain('blocked (key_press(command+h))');
     expect(bridge.ExecuteAction).not.toHaveBeenCalledWith(expect.objectContaining({ Kind: 'keyPress' }));
+  });
+
+  it('stops looping on repeated identical clicks and treats completion summaries as done', async () => {
+    const bridge = createBridge('active');
+    const executeGql = vi
+      .fn()
+      .mockResolvedValue({
+        ExecuteSimplePrompt: {
+          success: true,
+          modelName: 'Gemini Helium',
+          resultObject: JSON.stringify({
+            action: 'click',
+            x: 353,
+            y: 420,
+            summary: 'Click the leftmost option under Resolution.',
+          }),
+        },
+      });
+    const provider: DesktopGoalPromptProvider = { ExecuteGQL: executeGql };
+
+    const repeated = await RunDesktopControlGoal({
+      Goal: 'Select Larger Text',
+      Bridge: bridge,
+      Provider: provider,
+      MaxSteps: 8,
+    });
+
+    expect(repeated.Success).toBe(false);
+    expect(repeated.Status).toBe('needs_user');
+    expect(repeated.StepsExecuted).toBe(2);
+    expect(repeated.Summary).toContain('Stopped after repeating click(353,420)');
+
+    executeGql.mockResolvedValueOnce({
+      ExecuteSimplePrompt: {
+        success: true,
+        modelName: 'Gemini Helium',
+        resultObject: JSON.stringify({
+          action: 'click',
+          x: 353,
+          y: 420,
+          summary: 'The leftmost resolution option is already selected. The task is complete.',
+        }),
+      },
+    });
+    const doneInferred = await RunDesktopControlGoal({
+      Goal: 'Select Larger Text',
+      Bridge: bridge,
+      Provider: provider,
+      MaxSteps: 4,
+    });
+    expect(doneInferred.Success).toBe(true);
+    expect(doneInferred.Status).toBe('done');
+  });
+
+  it('aborts cleanly before executing when Signal is aborted', async () => {
+    const bridge = createBridge('active');
+    const controller = new AbortController();
+    controller.abort();
+    const executeGql = vi.fn();
+
+    const result = await RunDesktopControlGoal({
+      Goal: 'Open Displays',
+      Bridge: bridge,
+      Provider: { ExecuteGQL: executeGql },
+      Signal: controller.signal,
+    });
+
+    expect(result.Success).toBe(false);
+    expect(result.Status).toBe('stopped');
+    expect(executeGql).not.toHaveBeenCalled();
   });
 
   it('stops cleanly without capturing or calling the LLM when the lease is paused', async () => {

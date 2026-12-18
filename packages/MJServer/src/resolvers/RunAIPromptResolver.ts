@@ -697,7 +697,8 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('preferredModels', () => [String], { nullable: true }) preferredModels?: string[],
         @Arg('modelPower', { nullable: true }) modelPower?: string,
-        @Arg('responseFormat', { nullable: true }) responseFormat?: string
+        @Arg('responseFormat', { nullable: true }) responseFormat?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<SimplePromptResult> {
         AssertNotImpersonationSession(userPayload, 'ExecuteSimplePrompt');
         // Check API key scope authorization for simple prompt execution
@@ -778,6 +779,10 @@ export class RunAIPromptResolver extends ResolverBase {
                 // Cast to valid response format type
                 chatParams.responseFormat = responseFormat as 'Any' | 'Text' | 'Markdown' | 'JSON' | 'ModelSpecific';
             }
+
+            if (effortLevel?.trim()) {
+                chatParams.effortLevel = effortLevel.trim();
+            }
             
             // Execute the chat completion
             const result = await llm.ChatCompletion(chatParams);
@@ -811,10 +816,11 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('preferredModels', () => [String], { nullable: true }) preferredModels?: string[],
         @Arg('modelPower', { nullable: true }) modelPower?: string,
-        @Arg('responseFormat', { nullable: true }) responseFormat?: string
+        @Arg('responseFormat', { nullable: true }) responseFormat?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<SimplePromptResult> {
         // Reuse the same logic as the regular mutation
-        return this.ExecuteSimplePrompt(systemPrompt, { userPayload }, messages, preferredModels, modelPower, responseFormat);
+        return this.ExecuteSimplePrompt(systemPrompt, { userPayload }, messages, preferredModels, modelPower, responseFormat, effortLevel);
     }
     
     /**

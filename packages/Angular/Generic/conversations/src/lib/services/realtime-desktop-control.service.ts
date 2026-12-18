@@ -96,6 +96,7 @@ const TOOL_SCHEMA: JSONObject = {
         'request_accessibility',
         'request_control',
         'run_goal',
+        'cancel_goal',
         'snapshot',
         'get_active_window',
         'get_accessibility_tree',
@@ -134,7 +135,11 @@ const TOOL_SCHEMA: JSONObject = {
     preferredModels: {
       type: 'array',
       items: { type: 'string' },
-      description: 'Optional preferred vision planner model names for "run_goal" (default ["Gemini 3.5 Flash-Lite", "Gemini 4 Hydrogen"]).',
+      description: 'Optional preferred vision planner model names for "run_goal" (default ["Gemini Helium", "Gemini 3.5 Flash-Lite", "Gemini 4 Hydrogen"]).',
+    },
+    effortLevel: {
+      type: 'string',
+      description: 'Optional reasoning effort level for "run_goal" planner (default "low").',
     },
     x: { type: 'number', description: 'Logical X coordinate.' },
     y: { type: 'number', description: 'Logical Y coordinate.' },
@@ -214,6 +219,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private announcedSessionId: string | null = null;
   private wasActive = false;
   private goalRunning = false;
+  private activeGoalAbort: AbortController | null = null;
   private requestSeq = 0;
 
   /** Reactive UI state for rendering user-initiated desktop control affordances inside Electron. */
@@ -278,6 +284,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
 
   /** Immediately revokes any active desktop control lease on user request. */
   public async StopControl(): Promise<void> {
+    this.cancelActiveGoal();
     const bridge = this.bridge;
     if (!bridge) {
       return;
@@ -291,13 +298,24 @@ export class RealtimeDesktopControlService implements OnDestroy {
   }
 
   public ngOnDestroy(): void {
+    this.cancelActiveGoal();
     this.subscription?.unsubscribe();
     this.stateSubscription?.unsubscribe();
     this.bridgeUnsub?.();
     this.unregister();
     if (this.bridge && this.wasActive) {
+      void this.bridge.SetScreenShareState(false).catch(() => {});
       void this.bridge.Stop('session-ended').catch(() => {});
     }
+  }
+
+  private cancelActiveGoal(): boolean {
+    if (!this.activeGoalAbort) {
+      return false;
+    }
+    this.activeGoalAbort.abort();
+    this.activeGoalAbort = null;
+    return true;
   }
 
   private nextRequestId(): string {
@@ -357,21 +375,23 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     const sessionId = active ? this.session.CurrentAgentSessionId : null;
     if (this.wasActive && (!active || (this.lastSessionId && sessionId !== this.lastSessionId))) {
+      this.cancelActiveGoal();
       this.screenShareActive = false;
       void bridge.SetScreenShareState(false).catch(() => {});
       void bridge.Stop('session-ended').catch(() => {});
     }
-    if (screenOn !== this.screenShareActive) {
-      this.screenShareActive = screenOn;
-      void bridge.SetScreenShareState(screenOn).catch(() => {});
-      if (screenOn) {
+    const effectiveScreenOn = active && screenOn;
+    if (effectiveScreenOn !== this.screenShareActive) {
+      this.screenShareActive = effectiveScreenOn;
+      void bridge.SetScreenShareState(effectiveScreenOn).catch(() => {});
+      if (effectiveScreenOn) {
         void this.refreshBridgeState();
-      }
-      if (screenOn && active && this.registered) {
-        this.session.SendContextNote(
-          'Screen sharing is now active. You may use ContextTool action "ControlDesktop" to check status, request control consent, and perform approved desktop actions.',
-          { StateKey: 'desktop-control-share' }
-        );
+        if (this.registered) {
+          this.session.SendContextNote(
+            'Screen sharing is now active. You may use ContextTool action "ControlDesktop" to check status, request control consent, and perform approved desktop actions.',
+            { StateKey: 'desktop-control-share' }
+          );
+        }
       }
     }
     if (active && !this.registered) {
@@ -481,12 +501,21 @@ export class RealtimeDesktopControlService implements OnDestroy {
         };
       }
 
+      if (op === 'cancel_goal') {
+        const cancelled = this.cancelActiveGoal();
+        return {
+          Success: true,
+          Cancelled: cancelled,
+          Message: cancelled ? 'Cancelled the running desktop control goal.' : 'No desktop control goal was running.',
+        };
+      }
+
       if (op === 'run_goal') {
         if (this.goalRunning) {
           return {
             Success: false,
             AlreadyRunning: true,
-            ErrorMessage: 'A desktop control goal is already running. Wait for it to finish before starting another.',
+            ErrorMessage: 'A desktop control goal is already running. Call cancel_goal first if the user changed their request.',
           };
         }
         if (!this.screenShareActive) {
@@ -505,9 +534,12 @@ export class RealtimeDesktopControlService implements OnDestroy {
           return { Success: false, ErrorMessage: 'GraphQL AI provider is unavailable for desktop control planning.' };
         }
         const rawMaxSteps = typeof params['maxSteps'] === 'number' && Number.isFinite(params['maxSteps']) ? params['maxSteps'] : undefined;
+        const rawEffort = typeof params['effortLevel'] === 'string' ? params['effortLevel'] : undefined;
         const rawModels = Array.isArray(params['preferredModels'])
           ? params['preferredModels'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
           : undefined;
+        const controller = new AbortController();
+        this.activeGoalAbort = controller;
         this.goalRunning = true;
         try {
           const goalResult = await RunDesktopControlGoal({
@@ -515,7 +547,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
             Bridge: bridge,
             Provider: rawProvider,
             MaxSteps: rawMaxSteps,
+            EffortLevel: rawEffort,
             PreferredModels: rawModels,
+            Signal: controller.signal,
           });
           const trace = goalResult.Steps.length > 0 ? ` Trace: ${goalResult.Steps.join(' | ')}` : '';
           return {
@@ -529,11 +563,15 @@ export class RealtimeDesktopControlService implements OnDestroy {
             Steps: goalResult.Steps,
           };
         } finally {
+          if (this.activeGoalAbort === controller) {
+            this.activeGoalAbort = null;
+          }
           this.goalRunning = false;
         }
       }
 
       if (op === 'stop') {
+        this.cancelActiveGoal();
         const state = await bridge.Stop('user-stop');
         return { Success: true, State: state };
       }
