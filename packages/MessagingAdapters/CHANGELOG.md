@@ -1,5 +1,96 @@
 # @memberjunction/messaging-adapters
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 976e255: Add normalized external messaging app hosting (`MJ: Messaging Apps`, `MJ: Messaging App Agents`) and scoped channel notification routing (`MJ: Scoped Notification Targets`), plus the `Messaging` direct-message channel across user notification types, preferences, and scoped notification configs.
+  - **Normalized schema:** `MessagingApp` links to `CommunicationProvider` (seeded with `Microsoft Teams` and `Slack` under the `Messaging` base message type) and stores encrypted secrets in `Credential`. `MessagingAppAgent` maps N:M agent assignments for `Assigned Agents` apps. `ScopedNotificationTarget` routes notification types and scoped entity records (such as failed scheduled job runs) to external chat channels without adding platform-specific columns to `ScheduledJob`.
+  - **Unified runtime & notifications:** `NotificationEngine` loads `MJ: Scoped Notification Targets` and dispatches both personal DMs and scoped channel alerts through a unified `MessagingNotificationSender` for Teams and Slack. `ScheduledJobEngine` and `NotificationManager` pass job scope and run status to `NotificationEngine`.
+  - **4 Remote Operations:** `MessagingApps.GetStatus`, `MessagingApps.VerifyCredentials`, `MessagingApps.Save`, and `MessagingApps.BuildManifest`. Deleting an app uses standard entity `Delete()` with cascade cleanup of child assignments, targets, and unreferenced credentials.
+  - **Explorer UI & CLI:** `@memberjunction/ng-messaging-apps` powers the Agent Relay Microsoft Teams and Slack pages and the AI Agent publish buttons. `mj teams manifest` builds Teams app packages from `MJ: Messaging Apps` records.
+
+- 3f9dda5: Notifications have a new Messaging channel: a direct message from a connected chat app, such as Microsoft Teams or Slack. It works like the in-app, email and SMS channels. New columns: `DefaultMessaging` on `MJ: User Notification Types` (default off), `MessagingEnabled` on `MJ: User Notification Preferences`, and `Messaging` (Allow or Deny) on `MJ: Scoped Notification Configs`. A chat app registers with `NotificationEngine.Instance.RegisterMessagingSender`; the engine sends to each registered chat app without waiting, and `NotificationResult.messagingSent` tells whether one got the notification. A scheduled job sends a chat app direct message only when it sends in-app notifications. The notification settings in MJ Explorer have a Chat Apps checkbox for each type, shown when `MessagingAppEngine` has at least one active messaging app. The seeded scoped config that silences grants written by the system user now also denies the Messaging channel. The PostgreSQL migration is made at release time.
+
+### Patch Changes
+
+- 12f6997: Messaging adapters: a mention that matches only agents the sender cannot view is now handled as if it matched nothing. Before, an `@mention` of a hidden agent got a "couldn't find an agent named …" note that printed the agent's full name, even when the sender typed only its first word, and the "Other mentioned agents (…) were not invoked" note could list hidden agents. A name that does not exist gets no note, so the note showed that the hidden agent exists. Now the sender gets the same reply as for a name that does not exist.
+- a85e693: Messaging adapters: when a reply has a report (an artifact that MJ Explorer runs as a live component, such as the Report and Component types), the reply now shows the report title and description, and the Explorer button is "Open report". The new `ReportPreviewImages` setting (`'Off'` by default, `'DirectMessages'` or `'AllChats'`) posts a picture of the report after the reply. MJAPI makes the picture in a headless Chromium browser with the sender's data permissions. Teams shows it as an inline image, and Slack uploads it as a file. A report with no code yet (Skip writes requirements first) gets a picture of the HTML mockup from its requirements, marked "(mockup)". The mockup page runs no scripts and makes no network requests. A report saved as a reference to a component registry (a finished Skip report) is fetched from that registry before the render, with the same address and API key rules as MJ Explorer.
+- 7271698: Messaging adapters: delegation from an agent's reply now checks the live agent list, so an agent that was deactivated after the server started is not run. The `ALL_AVAILABLE_AGENTS` list given to an agent run now holds only the agents the sender may run. A rolling conversation now stays open for its full `ConversationIdleTimeoutMs`, also when that is longer than 24 hours. Slack slash command replies no longer name an agent or list the configured commands before the sender is checked, and the thread root shows the command as the user typed it.
+- a51b5a0: Teams: the bot can now start a new thread in a channel. `TeamsAdapter.StartChannelThread(channelId, markdown)` posts an Adaptive Card as the first message of a new thread and returns the thread ID and message ID. Replies in that thread carry the same thread ID. The app must be installed in the channel's team. The new `TeamsServiceUrl` setting sets the Teams service URL for a government cloud; the default is the public-cloud global URL.
+- 4db71e8: Teams: the saved DM conversation of a user in `MJ: Messaging App User Conversations` is deleted when the user removes the app, and when Teams answers a DM with 403 `MessageWritesBlocked` because the user blocked or removed the app. `TeamsConversationReferenceStore` has a new `Delete` method.
+- 1684a4b: Teams: a form answer (an Adaptive Card Submit button) no longer shows "Something went wrong. Please try again." when the agent run takes more than a few seconds. The webhook now answers Teams at once, and the agent runs in a new turn on the same conversation. The sender email is found before that, from the original Teams activity.
+- 0b1c871: Teams: the bot can now send a DM to an MJ user first. When a user sends the bot a DM or installs the app, the Teams extension saves the DM conversation reference in `MJ: Messaging App User Conversations` for that user, but only when the user's Teams email matches an active MJ user. `TeamsAdapter.SendDirectMessage(user, markdown)` sends an Adaptive Card to that DM. It works after a server restart and from any server, and returns `false` when the user has no saved DM.
+- bc896a4: Teams: the bot now accepts Teams activities only from its own Microsoft Entra tenant (`MicrosoftAppTenantId`) and the tenants in the new `AllowedTenantIDs` setting. Activities from any other tenant, or with no tenant, are refused before they are handled, and with no tenant configured all Teams activities are refused. The sender email is used to find the MJ user only for a Teams activity from an allowed tenant, so other channels, such as Web Chat and Direct Line, no longer supply a sender email.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [9455f9c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [0563a5e]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [2e247ea]
+- Updated dependencies [cc927fc]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/communication-engine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.6
+  - @memberjunction/document-parsing@6.3.0-edge.6
+  - @memberjunction/credentials@6.3.0-edge.6
+  - @memberjunction/export-engine@6.3.0-edge.6
+  - @memberjunction/notifications@6.3.0-edge.6
+  - @memberjunction/teams-app-manifest@6.3.0-edge.6
+  - @memberjunction/react-test-harness@6.3.0-edge.6
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/server-extensions-core@6.3.0-edge.6
+  - @memberjunction/task-graph@6.3.0-edge.6
+  - @memberjunction/actions@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes
