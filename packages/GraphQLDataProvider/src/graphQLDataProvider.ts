@@ -6897,7 +6897,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Calls the server-side FindISAChildEntities resolver via GraphQL.
      *
      * @param entityInfo The parent entity to check children for
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user (unused on client, present for interface parity)
      * @returns Array of child entity names found (empty if none)
      */

@@ -39,6 +39,11 @@ export class DeleteOptionsInput {
      * When true, this entity is being deleted as part of an IS-A parent chain
      * initiated by a child entity. The child deletes itself first (FK constraint),
      * then cascades deletion to its parent.
+     *
+     * **NOT honoured over the wire.** {@link DeleteOptionsInput.SanitizeFromWire} forces it
+     * back to false on every GraphQL request so a wire caller cannot skip IS-A downward
+     * cascade checks on a parent delete. `GraphQLDataProvider.Delete` already short-circuits
+     * without a wire call when `IsParentEntityDelete` is set (MJ#4864).
      */
     @Field(() => Boolean)
     IsParentEntityDelete: boolean;
@@ -66,6 +71,17 @@ export class DeleteOptionsInput {
     SkipRecordChanges?: boolean;
 
     /**
+     * When true, this entity is being deleted as part of a downward IS-A cascade
+     * initiated by its parent entity.
+     *
+     * **NOT honoured over the wire.** {@link DeleteOptionsInput.SanitizeFromWire} forces it
+     * back to false on every GraphQL request so a wire caller cannot bypass required-subtype
+     * parent cascade rules. Optional on the wire for backward compatibility with older clients.
+     */
+    @Field(() => Boolean, { nullable: true, defaultValue: false })
+    IsChildCascadeDelete?: boolean;
+
+    /**
      * Strips wire-unreachable capabilities from client-supplied delete options.
      *
      * - `SkipRecordChanges` suppresses an audit row, which is a strictly higher privilege than
@@ -77,8 +93,14 @@ export class DeleteOptionsInput {
      *   cached rows from in-process engines such as `ApplicationSettingEngine`). Matching REST's
      *   `EntityCRUDHandler.deleteEntity`, `ReplayOnly` is an in-process capability only and is
      *   never honoured over the wire.
+     * - `IsParentEntityDelete` is an internal in-process flag set only by child-initiated IS-A
+     *   upward parent deletes (`GraphQLDataProvider.Delete` returns early without a wire call when
+     *   it is set, MJ#4864); honouring it from the wire would let a caller delete a parent while
+     *   skipping downward IS-A cascade checks.
+     * - `IsChildCascadeDelete` is an internal in-process flag set only by parent-initiated IS-A
+     *   downward cascades; it is never honoured over the wire.
      *
-     * Both fields remain on this InputType because the schema-sync gate mirrors every
+     * These fields remain on this InputType because the schema-sync gate mirrors every
      * `EntityDeleteOptions` field onto it, not because a client was ever meant to set them.
      * This also restores parity with the save path, which has no `SaveOptionsInput` at all.
      *
@@ -92,7 +114,9 @@ export class DeleteOptionsInput {
     public static SanitizeFromWire(options: DeleteOptionsInput, entityName: string, userEmail?: string): DeleteOptionsInput {
         const stripSkipRecordChanges = Boolean(options?.SkipRecordChanges);
         const stripReplayOnly = Boolean(options?.ReplayOnly);
-        if (!stripSkipRecordChanges && !stripReplayOnly) {
+        const stripIsParentEntityDelete = Boolean(options?.IsParentEntityDelete);
+        const stripIsChildCascadeDelete = Boolean(options?.IsChildCascadeDelete);
+        if (!stripSkipRecordChanges && !stripReplayOnly && !stripIsParentEntityDelete && !stripIsChildCascadeDelete) {
             return options;
         }
         const caller = userEmail ?? 'an unidentified caller';
@@ -108,10 +132,24 @@ export class DeleteOptionsInput {
                 `ReplayOnly cannot bypass delete permission/RLS checks or trigger post-delete hooks over the wire.`
             );
         }
+        if (stripIsParentEntityDelete) {
+            LogError(
+                `Ignoring IsParentEntityDelete on a ${entityName} delete requested by ${caller}: ` +
+                `IS-A upward parent-delete flags are server-internal and cannot be set over the wire.`
+            );
+        }
+        if (stripIsChildCascadeDelete) {
+            LogError(
+                `Ignoring IsChildCascadeDelete on a ${entityName} delete requested by ${caller}: ` +
+                `IS-A downward cascade flags are server-internal and cannot be set over the wire.`
+            );
+        }
         return {
             ...options,
             ...(stripSkipRecordChanges ? { SkipRecordChanges: false } : {}),
             ...(stripReplayOnly ? { ReplayOnly: false } : {}),
+            ...(stripIsParentEntityDelete ? { IsParentEntityDelete: false } : {}),
+            ...(stripIsChildCascadeDelete ? { IsChildCascadeDelete: false } : {}),
         };
     }
 }

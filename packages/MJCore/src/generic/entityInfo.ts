@@ -3490,6 +3490,16 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * True when this entity's base view has a soft-delete `WHERE` filter — either because
+     * the entity itself uses `DeleteType === 'Soft'`, or because it is an IS-A child with
+     * at least one soft-delete ancestor in its `ParentChain`.
+     */
+    get HasSoftDeleteInHierarchy(): boolean {
+        if (this.DeleteType === 'Soft') return true;
+        return this.IsChildType && this.ParentChain.some(p => p.DeleteType === 'Soft');
+    }
+
+    /**
      * True when this entity has a generated inner view with an application-owned `BaseView` on top.
      *
      * In that arrangement CodeGen still generates everything — related-entity display fields, geo
@@ -3565,6 +3575,9 @@ export class EntityInfo extends BaseInfo {
                         };
                         if (parsed['AutoEnsureOnSave'] !== undefined && parsed['AutoEnsureOnSave'] !== null) {
                             config.AutoEnsureOnSave = this.parseSubtypeSelectorBooleanFlag(parsed, 'AutoEnsureOnSave');
+                        }
+                        if (parsed['RequireResolvedSubtype'] !== undefined && parsed['RequireResolvedSubtype'] !== null) {
+                            config.RequireResolvedSubtype = this.parseSubtypeSelectorBooleanFlag(parsed, 'RequireResolvedSubtype');
                         }
                         if (parsed['OnSubtypeChange'] !== undefined && parsed['OnSubtypeChange'] !== null) {
                             config.OnSubtypeChange = this.parseSubtypeSelectorChangeBehavior(parsed);

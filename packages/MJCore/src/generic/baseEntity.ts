@@ -6808,12 +6808,27 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
+     * Extension hook invoked during `Save()` when `EntityInfo.SubtypeSelectorConfig.RequireResolvedSubtype`
+     * is `true`. Subclasses may override this method to enforce custom subtype-requirement rules
+     * (for example, allowing a specific status or type to proceed without a child row, or requiring
+     * additional checks beyond path resolution).
+     *
+     * Default behavior requires `resolvedSubtype` to be a non-empty entity name (or an already
+     * attached child entity).
+     */
+    protected ValidateRequiredSubtype(resolvedSubtype: string | null): Promise<boolean> | boolean {
+        return Boolean(resolvedSubtype && resolvedSubtype.trim().length > 0);
+    }
+
+    /**
      * Walks the IS-A chain from `RootEntity` downward before an initiating `Save()`, applying:
      * 1. `AutoEnsureOnSave` — creates missing child entities in the same transaction.
      * 2. Unsaved subtype switching — swaps an unsaved prospective child when the record's type changed before first save.
      * 3. `OnSubtypeChange` (`'Refuse'` | `'Replace'`) — enforces subtype-change policy when a saved record's
      *    selector resolves to a different child entity (or to no child entity after its selector FK changed).
      *    Moving from a type with no extension entity to one with an extension entity is always allowed.
+     * 4. `RequireResolvedSubtype` — refuses saving a disjoint parent unless a subtype resolves and is attached
+     *    (customizable via {@link ValidateRequiredSubtype} or a registered `EntitySubtypeResolver`).
      */
     private async reconcileISAChainBeforeSave(options: EntitySaveOptions): Promise<SubtypeChainReconcileOutcome> {
         let level: BaseEntity | null = this.RootEntity;
@@ -6828,6 +6843,8 @@ export abstract class BaseEntity<T = unknown> {
                 continue;
             }
 
+            let resolvedSubtypeForLevel: string | null = null;
+
             if (level.IsSaved) {
                 // Ensure any existing persisted child row is discovered before deciding subtype-change policy
                 if (!level._childEntity && !level._childEntityDiscoveryDone) {
@@ -6839,6 +6856,7 @@ export abstract class BaseEntity<T = unknown> {
                 }
 
                 const resolvedSubtype = await level.ResolveSubtypeEntityName();
+                resolvedSubtypeForLevel = resolvedSubtype;
                 const currentChild = level._childEntity;
 
                 if (currentChild && currentChild.IsSaved) {
@@ -6859,6 +6877,19 @@ export abstract class BaseEntity<T = unknown> {
                                 this.recordSaveFailure(msg);
                             }
                             return { kind: 'handled', result: false };
+                        }
+                        if (selector.RequireResolvedSubtype && resolvedSubtype === null) {
+                            const allowedWithoutSubtype = await level.ValidateRequiredSubtype(null);
+                            if (!allowedWithoutSubtype) {
+                                const msg =
+                                    `Cannot replace subtype of saved '${level.EntityInfo.Name}' record with no subtype ` +
+                                    `(SubtypeSelector.RequireResolvedSubtype is true).`;
+                                level.recordSaveFailure(msg);
+                                if (this !== level) {
+                                    this.recordSaveFailure(msg);
+                                }
+                                return { kind: 'handled', result: false };
+                            }
                         }
                         const replaced = await this.executeSubtypeReplacementSave(
                             level,
@@ -6888,6 +6919,7 @@ export abstract class BaseEntity<T = unknown> {
             } else {
                 // Unsaved parent record
                 const resolvedSubtype = await level.ResolveSubtypeEntityName();
+                resolvedSubtypeForLevel = resolvedSubtype;
                 if (level._childEntity && !level._childEntity.IsSaved) {
                     if (!resolvedSubtype || !sameEntityName(level._childEntity.EntityInfo.Name, resolvedSubtype)) {
                         const firstHopVal = level.getSubtypeSelectorFirstHopValue(selector.Path);
@@ -6900,6 +6932,31 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 if (!level._childEntity && resolvedSubtype && selector.AutoEnsureOnSave) {
                     await level.EnsureISAChild(resolvedSubtype);
+                }
+            }
+
+            if (selector.RequireResolvedSubtype) {
+                const effectiveSubtype = resolvedSubtypeForLevel ?? level._childEntity?.EntityInfo?.Name ?? null;
+                const subtypeValid = await level.ValidateRequiredSubtype(effectiveSubtype);
+                if (!subtypeValid) {
+                    const msg =
+                        `Entity '${level.EntityInfo.Name}' requires a resolved IS-A subtype ` +
+                        `(SubtypeSelector.RequireResolvedSubtype is true), but none resolved from '${selector.Path}'.`;
+                    level.recordSaveFailure(msg);
+                    if (this !== level) {
+                        this.recordSaveFailure(msg);
+                    }
+                    return { kind: 'handled', result: false };
+                }
+                if (effectiveSubtype && !level._childEntity) {
+                    const msg =
+                        `Entity '${level.EntityInfo.Name}' requires subtype '${effectiveSubtype}' to be attached before saving ` +
+                        `(call EnsureISAChild('${effectiveSubtype}') or enable AutoEnsureOnSave).`;
+                    level.recordSaveFailure(msg);
+                    if (this !== level) {
+                        this.recordSaveFailure(msg);
+                    }
+                    return { kind: 'handled', result: false };
                 }
             }
 
@@ -7192,34 +7249,17 @@ export abstract class BaseEntity<T = unknown> {
 
     /**
      * Determines whether the parent entity should be deleted after this child entity
-     * has been deleted. For overlapping subtype parents (AllowMultipleSubtypes = true),
-     * the parent is preserved if other child records still exist. For disjoint parents
-     * (default), always returns true to continue the cascade.
+     * has been deleted directly.
+     *
+     * Subtype-as-a-role is the default: deleting a child deletes only that child (and
+     * its own descendants) and leaves the parent intact. Only required-subtype
+     * ("Product-style") disjoint families (`SubtypeSelector.RequireResolvedSubtype === true`
+     * with `AllowMultipleSubtypes === false`) cascade a direct child delete upward to the parent.
      */
-    private async shouldDeleteParentAfterChildDelete(): Promise<boolean> {
+    private shouldDeleteParentAfterChildDelete(): boolean {
         if (!this._parentEntity) return false;
-
         const parentInfo = this._parentEntity.EntityInfo;
-        if (!parentInfo.AllowMultipleSubtypes) {
-            // Disjoint: always cascade delete to parent (existing behavior)
-            return true;
-        }
-
-        // Overlapping: check if other children still reference this parent
-        const provider = this.ProviderToUse;
-        if (!provider?.FindISAChildEntities) {
-            // Provider doesn't support child discovery — err on the side of caution
-            return true;
-        }
-
-        const remainingChildren = await provider.FindISAChildEntities(
-            parentInfo,
-            this.PrimaryKey.Values(),
-            this._contextCurrentUser
-        );
-
-        // If no remaining children, safe to delete parent
-        return remainingChildren.length === 0;
+        return !parentInfo.AllowMultipleSubtypes && parentInfo.SubtypeSelectorConfig?.RequireResolvedSubtype === true;
     }
 
 
@@ -9638,68 +9678,24 @@ export abstract class BaseEntity<T = unknown> {
         try {
             const _options: EntityDeleteOptions = options ? options : new EntityDeleteOptions();
 
-            // IS-A leaf delegation: if this entity has a child entity and we are NOT
-            // already being called as part of a parent chain delete, delegate to the leaf.
-            // The leaf's Delete() handles the correct order: leaf first → parent chain.
-            // This check runs BEFORE provider validation so delegation works even when
-            // this entity's provider is not directly set (the leaf has its own provider).
-            if (this._childEntity && !_options.IsParentEntityDelete) {
-                return this.LeafEntity.Delete(_options);
-            }
-
             if (!this.ProviderToUse) {
                 throw new Error('No provider set');
             }
             else{
+                const isNetworkTransport =
+                    (this.ProviderToUse as Partial<Pick<IMetadataProvider, 'ProviderType'>>).ProviderType === ProviderType.Network;
 
-                // IS-A orchestration: determine if this is the initiating delete
+                // IS-A orchestration: determine if this delete cascades downward to children
+                // or upward to a required-subtype parent, BEFORE opening a transaction scope
+                // so bare records with no IS-A cascade do not open a needless transaction.
                 const hasParentChain = this._parentEntity != null;
-                const isISAInitiator = hasParentChain && !_options.IsParentEntityDelete;
+                const willCheckChildren =
+                    this.EntityInfo.IsParentType &&
+                    !_options.IsParentEntityDelete &&
+                    !isNetworkTransport &&
+                    (this._childEntity != null || this.EntityInfo.ChildEntities.length > 0);
 
-                // IS-A parent delete protection: prevent deleting a parent record
-                // that has child records — FK constraints require child deletion first.
-                // This is a fallback for cases where _childEntity was not populated
-                // (e.g., entity created without Load, or child discovery is not available).
-                // If CascadeDeletes is enabled, auto-delete child records through the chain.
-                if (this.EntityInfo.IsParentType && !_options.IsParentEntityDelete && !this._childEntity) {
-                    const childCheck = await this.CheckForChildRecords();
-                    if (childCheck.HasChildren) {
-                        if (this.EntityInfo.CascadeDeletes) {
-                            // CascadeDeletes enabled: auto-delete the child record
-                            // This will recursively cascade through the IS-A chain
-                            const cascadeResult = await this.CascadeDeleteChildRecord(childCheck, _options);
-                            if (!cascadeResult) {
-                                throw new Error(
-                                    `Cascade delete failed for ${childCheck.ChildEntityName} child record ` +
-                                    `of ${this.EntityInfo.Name} '${this.PrimaryKey.Values()}'.`
-                                );
-                            }
-                            // After cascade, proceed with our own delete (parent chain will be handled)
-                        } else {
-                            throw new Error(
-                                `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
-                                `it is referenced as a ${childCheck.ChildEntityName} record. ` +
-                                `Delete the ${childCheck.ChildEntityName} record first, ` +
-                                `or enable CascadeDeletes on the ${this.EntityInfo.Name} entity.`
-                            );
-                        }
-                    }
-                }
-
-                // Open (or join) a transaction scope for the parent chain — see the matching
-                // comment in _InnerSave and EntityTransactionScope for why this is provider-
-                // arbitrated rather than IS-A-specific.
-                const scopeOpened = await this.beginEntityTransactionScope(isISAInitiator);
-
-                // A chain delete that holds a scope is a unit of work. Each parent is deleted inside
-                // it and isn't reset when its delete returns: the unit resets the chain once it
-                // commits, so a failure that rolls it back leaves every level as it was. Without a
-                // scope each delete stands as it runs and resets its record at once, as before.
-                if (scopeOpened) {
-                    part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([this]));
-                }
-                const unit = part?.unit ?? enclosing;
-
+                // Check own Delete permission & lifecycle gate BEFORE discovering/cascading children
                 this.CheckPermissions(EntityPermissionType.Delete, true); // this will throw an error and exit out if we don't have permission
 
                 if (!_options.ReplayOnly) {
@@ -9712,6 +9708,58 @@ export abstract class BaseEntity<T = unknown> {
                     if (gateError) {
                         throw new Error(gateError);
                     }
+                }
+
+                const childTargets = willCheckChildren
+                    ? await this.resolveLiveISAChildTargets()
+                    : [];
+                const willCascadeToChildren = childTargets.length > 0;
+                const willCascadeToParent =
+                    hasParentChain &&
+                    !_options.IsChildCascadeDelete &&
+                    this.shouldDeleteParentAfterChildDelete();
+                const isISAInitiator =
+                    (willCascadeToChildren || willCascadeToParent) &&
+                    !_options.IsParentEntityDelete &&
+                    !_options.IsChildCascadeDelete;
+
+                // Open (or join) a transaction scope for the IS-A chain — see the matching
+                // comment in _InnerSave and EntityTransactionScope for why this is provider-
+                // arbitrated rather than IS-A-specific.
+                const scopeOpened = await this.beginEntityTransactionScope(isISAInitiator);
+
+                // A chain delete that holds a scope is a unit of work. Each level is deleted inside
+                // it and isn't reset when its delete returns: the unit resets the chain once it
+                // commits, so a failure that rolls it back leaves every level as it was. Without a
+                // scope each delete stands as it runs and resets its record at once, as before.
+                if (scopeOpened) {
+                    part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([this]));
+                }
+                const unit = part?.unit ?? enclosing;
+
+                // IS-A downward cascade: when deleting a parent directly (not via an upward
+                // required-subtype delete), cascade to every live child record first inside the
+                // same transaction so FK constraints are satisfied and every child runs its own
+                // Delete permissions, subclass hooks, events, and Record Changes (#6805).
+                if (willCascadeToChildren) {
+                    const childCascade = await this.cascadeDeleteISAChildren(childTargets, _options, unit);
+                    if (!childCascade.Success) {
+                        await this.rollbackEntityTransactionScope();
+                        BaseEntity.settleRollback(part);
+
+                        newResult.Success = false;
+                        newResult.Type = 'delete';
+                        newResult.Message = childCascade.Message;
+                        newResult.Errors = childCascade.Errors;
+                        newResult.MessageIncludesErrors = childCascade.MessageIncludesErrors;
+                        newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
+                        newResult.EndedAt = new Date();
+                        this.RegisterResultHistoryEntry(newResult);
+                        return false;
+                    }
+                }
+
+                if (!_options.ReplayOnly) {
                     await this.runPreDeleteHooks();
                 }
 
@@ -9728,7 +9776,7 @@ export abstract class BaseEntity<T = unknown> {
                     relatedEntityList: null
                 });
 
-                // Delete OWN row first (FK constraint: child must be deleted before parent)
+                // Delete OWN row (after downward child cascade, before any upward required-subtype parent delete)
                 const deleteTelemetryId = TelemetryManager.Instance.StartEvent(
                     'Custom',
                     'BaseEntity.Delete',
@@ -9751,17 +9799,25 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 if (deletedOwnRow) {
                     ownRowDeleted = true;
-                    // IS-A: after own delete succeeds, cascade to parent chain
-                    if (hasParentChain) {
-                        // For overlapping subtypes, check if other children still reference
-                        // the parent before deleting it. If siblings exist, preserve the parent.
-                        const shouldDeleteParent = await this.shouldDeleteParentAfterChildDelete();
+
+                    // Over Network/GraphQL transport, the server executed the downward cascade
+                    // atomically for any attached child chain; reset linked children in memory.
+                    if (isNetworkTransport && this._childEntity && !_options.IsParentEntityDelete) {
+                        this.resetChildChainInMemory();
+                    }
+
+                    // IS-A upward cascade: when a child is deleted directly (not as part of a
+                    // parent's downward cascade), only required-subtype ("Product-style") disjoint
+                    // parents are deleted alongside the child. Role-model parents stay intact.
+                    if (hasParentChain && !_options.IsChildCascadeDelete) {
+                        const shouldDeleteParent = this.shouldDeleteParentAfterChildDelete();
 
                         if (shouldDeleteParent) {
                             const parentDeleteOptions = new EntityDeleteOptions();
                             parentDeleteOptions.SkipEntityAIActions = _options.SkipEntityAIActions;
                             parentDeleteOptions.SkipEntityActions = _options.SkipEntityActions;
                             parentDeleteOptions.ReplayOnly = _options.ReplayOnly;
+                            parentDeleteOptions.SkipRecordChanges = _options.SkipRecordChanges;
                             parentDeleteOptions.IsParentEntityDelete = true;
 
                             // The parent's delete belongs to this chain's unit of work, so it doesn't
@@ -9804,6 +9860,13 @@ export abstract class BaseEntity<T = unknown> {
 
                                 return false;
                             }
+                        } else {
+                            // Role-model child deleted while parent remains live: detach both sides
+                            // so resetting this deleted child via NewRecord() does not wipe out the live parent.
+                            if (this._parentEntity._childEntity === this) {
+                                this._parentEntity._childEntity = null;
+                            }
+                            this._parentEntity = null;
                         }
                     }
 
@@ -9896,10 +9959,8 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Checks if this entity has any child records in IS-A child entity tables.
-     * Used for parent delete protection — a parent record cannot be deleted
-     * while child type records referencing it still exist.
-     * @returns Object with HasChildren flag and the name of the child entity found
+     * Checks if this entity has any live child records in IS-A child entity views.
+     * @returns Object with HasChildren flag and the name of the first child entity found
      */
     protected async CheckForChildRecords(): Promise<{ HasChildren: boolean; ChildEntityName: string }> {
         const childEntities = this.EntityInfo.ChildEntities;
@@ -9909,8 +9970,7 @@ export abstract class BaseEntity<T = unknown> {
 
         const pkValue = this.PrimaryKey.Values();
 
-        // Tier 1: Single UNION ALL SQL query on this entity's bound DatabaseProviderBase
-        // (executes inside any active transaction on this.ProviderToUse in 1 round-trip instead of K).
+        // Tier 1: Single UNION ALL SQL query on DatabaseProviderBase (or GraphQL ISAEntityResolver)
         const entityProvider = this.ProviderToUse;
         if (typeof entityProvider?.FindISAChildEntity === 'function') {
             const found = await entityProvider.FindISAChildEntity(
@@ -9924,7 +9984,7 @@ export abstract class BaseEntity<T = unknown> {
             return { HasChildren: false, ChildEntityName: '' };
         }
 
-        // Tier 2: Batched RunViews on this instance's RunView provider (GraphQLDataProvider or test mocks)
+        // Tier 2: Batched RunViews fallback (test mocks / providers without FindISAChildEntity).
         const rvProvider = this.RunViewProviderToUse;
         const rv = new RunView(rvProvider);
         const validChildren = childEntities.filter(c => c.FirstPrimaryKey != null); // first-pk-ok: IS-A children share the parent's single key
@@ -9973,9 +10033,200 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Cascade-deletes an IS-A child record when the parent entity has CascadeDeletes enabled.
-     * Loads the child entity, then deletes it through the normal IS-A chain. The child's
-     * delete will cascade further down if it also has children and CascadeDeletes.
+     * Discovers all live IS-A child entity names for this parent's primary key.
+     * Supports both disjoint (0-1 child) and overlapping (0..N children) parents.
+     */
+    private async findAllLiveISAChildNames(): Promise<string[]> {
+        const childEntities = this.EntityInfo.ChildEntities;
+        if (childEntities.length === 0) return [];
+
+        const pkValue = this.PrimaryKey.Values();
+        if (!pkValue) return [];
+
+        const entityProvider = this.ProviderToUse;
+        if (typeof entityProvider?.FindISAChildEntities === 'function') {
+            const matches = await entityProvider.FindISAChildEntities(
+                this.EntityInfo,
+                String(pkValue),
+                this._contextCurrentUser
+            );
+            return matches.map(m => m.ChildEntityName).filter(Boolean);
+        }
+
+        if (typeof entityProvider?.FindISAChildEntity === 'function') {
+            const found = await entityProvider.FindISAChildEntity(
+                this.EntityInfo,
+                String(pkValue),
+                this._contextCurrentUser
+            );
+            return found?.ChildEntityName ? [found.ChildEntityName] : [];
+        }
+
+        const rvProvider = this.RunViewProviderToUse;
+        if (!rvProvider) return [];
+        const rv = new RunView(rvProvider);
+        const validChildren = childEntities.filter(c => c.FirstPrimaryKey != null); // first-pk-ok: IS-A shared key
+        if (validChildren.length === 0) return [];
+
+        const foundNames: string[] = [];
+        if (typeof rvProvider.RunViews === 'function') {
+            const viewParams: RunViewParams[] = validChildren.map(childEntity => {
+                const pkField = childEntity.FirstPrimaryKey; // first-pk-ok: IS-A shared key
+                return {
+                    EntityName: childEntity.Name,
+                    ExtraFilter: `${pkField.Name} = '${EscapeSQLString(String(pkValue))}'`,
+                    ResultType: 'simple',
+                    Fields: [pkField.Name],
+                    MaxRows: 1,
+                };
+            });
+            const results = await rv.RunViews(viewParams, this._contextCurrentUser);
+            for (let i = 0; i < validChildren.length; i++) {
+                if (results[i]?.Success && results[i].Results && results[i].Results.length > 0) {
+                    foundNames.push(validChildren[i].Name);
+                }
+            }
+            return foundNames;
+        }
+
+        for (const childEntity of validChildren) {
+            const pkField = childEntity.FirstPrimaryKey; // first-pk-ok: IS-A shared key
+            const result = await rv.RunView({
+                EntityName: childEntity.Name,
+                ExtraFilter: `${pkField.Name} = '${EscapeSQLString(String(pkValue))}'`,
+                ResultType: 'simple',
+                Fields: [pkField.Name],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+            }, this._contextCurrentUser);
+            if (result?.Success && result.Results && result.Results.length > 0) {
+                foundNames.push(childEntity.Name);
+            }
+        }
+        return foundNames;
+    }
+
+    /**
+     * Resolves all live IS-A child targets to cascade-delete for this parent record.
+     */
+    private async resolveLiveISAChildTargets(): Promise<Array<{ name: string; instance: BaseEntity | null }>> {
+        const targets: Array<{ name: string; instance: BaseEntity | null }> = [];
+        const seenNames = new Set<string>();
+
+        if (this._childEntity) {
+            const name = this._childEntity.EntityInfo.Name;
+            seenNames.add(name.toLowerCase());
+            targets.push({ name, instance: this._childEntity });
+        }
+
+        // For overlapping parents (multiple concurrent subtypes) or when no child is linked
+        // in memory yet, discover live children from the provider.
+        if (this.EntityInfo.AllowMultipleSubtypes || !this._childEntity) {
+            const discovered = await this.findAllLiveISAChildNames();
+            for (const name of discovered) {
+                const key = name.toLowerCase();
+                if (!seenNames.has(key)) {
+                    seenNames.add(key);
+                    targets.push({ name, instance: null });
+                }
+            }
+        }
+
+        return targets;
+    }
+
+    /**
+     * Cascades a parent delete downward to every live IS-A child record in the same
+     * transaction and unit of work. Each child executes its own `Delete()` with full
+     * entity permission checks, subclass overrides, lifecycle hooks, events, and Record Changes.
+     */
+    private async cascadeDeleteISAChildren(
+        targets: Array<{ name: string; instance: BaseEntity | null }>,
+        parentOptions: EntityDeleteOptions,
+        unit: UnitOfWork | null
+    ): Promise<{ Success: boolean; Message: string; Errors: ValidationErrorInfo[]; MessageIncludesErrors: boolean }> {
+        if (targets.length === 0) {
+            return { Success: true, Message: '', Errors: [], MessageIncludesErrors: false };
+        }
+
+        const cascadeProvider = this.ProviderToUse as unknown as IMetadataProvider;
+        for (const target of targets) {
+            let child = target.instance;
+            if (!child) {
+                if (typeof cascadeProvider?.GetEntityObject !== 'function') {
+                    return {
+                        Success: false,
+                        Message: `Cannot cascade delete ${target.name} child of ${this.EntityInfo.Name}: provider does not support GetEntityObject.`,
+                        Errors: [],
+                        MessageIncludesErrors: false,
+                    };
+                }
+                child = await cascadeProvider.GetEntityObject<BaseEntity>(
+                    target.name,
+                    this._contextCurrentUser
+                );
+                if (!child) {
+                    return {
+                        Success: false,
+                        Message: `Cannot cascade delete ${target.name} child of ${this.EntityInfo.Name}: failed to instantiate child entity.`,
+                        Errors: [],
+                        MessageIncludesErrors: false,
+                    };
+                }
+                const loaded = await child.InnerLoad(this.PrimaryKey);
+                if (!loaded) {
+                    // Already gone (or filtered out); skip
+                    continue;
+                }
+            }
+
+            const childDeleteOptions = new EntityDeleteOptions();
+            childDeleteOptions.SkipEntityAIActions = parentOptions.SkipEntityAIActions;
+            childDeleteOptions.SkipEntityActions = parentOptions.SkipEntityActions;
+            childDeleteOptions.ReplayOnly = parentOptions.ReplayOnly;
+            childDeleteOptions.SkipRecordChanges = parentOptions.SkipRecordChanges;
+            childDeleteOptions.IsChildCascadeDelete = true;
+
+            const deleted = await BaseEntity.inUnitOfWork(child, unit, c => c.Delete(childDeleteOptions));
+            if (!deleted) {
+                const childLatest = child.LatestResult;
+                const childErrors = childLatest?.Errors ?? [];
+                const detail =
+                    childLatest?.Message ||
+                    childErrors.map(e => e?.Message ?? String(e)).filter(Boolean).join('; ') ||
+                    'no error detail was reported by the child';
+                return {
+                    Success: false,
+                    Message: `Failed to cascade delete child entity '${child.EntityInfo?.Name ?? target.name}': ${detail}`,
+                    Errors: childErrors,
+                    MessageIncludesErrors: !childLatest?.Message && childErrors.length > 0,
+                };
+            }
+        }
+
+        return { Success: true, Message: '', Errors: [], MessageIncludesErrors: false };
+    }
+
+    /**
+     * Resets an attached child chain in memory after a Network/GraphQL parent delete
+     * completes the downward cascade atomically on the server.
+     */
+    private resetChildChainInMemory(): void {
+        const children: BaseEntity[] = [];
+        let cursor = this._childEntity;
+        while (cursor) {
+            children.push(cursor);
+            cursor = cursor._childEntity;
+        }
+        for (let i = children.length - 1; i >= 0; i--) {
+            children[i].NewRecord();
+        }
+        this._childEntity = null;
+    }
+
+    /**
+     * Cascade-deletes an IS-A child record when called directly by subclasses.
+     * Loads the child entity and deletes it downward with `IsChildCascadeDelete = true`.
      */
     protected async CascadeDeleteChildRecord(
         childCheck: { HasChildren: boolean; ChildEntityName: string },
@@ -9988,17 +10239,15 @@ export abstract class BaseEntity<T = unknown> {
         );
         if (!childEntity) return false;
 
-        // Load the child record using the same PK as this parent
         const loaded = await childEntity.InnerLoad(this.PrimaryKey);
         if (!loaded) return false;
 
-        // If the child entity itself is a parent with cascade, its delete will
-        // handle its own children recursively through _InnerDelete
         const deleteOptions = new EntityDeleteOptions();
         deleteOptions.SkipEntityAIActions = parentOptions.SkipEntityAIActions;
         deleteOptions.SkipEntityActions = parentOptions.SkipEntityActions;
         deleteOptions.ReplayOnly = parentOptions.ReplayOnly;
-        // Note: do NOT set IsParentEntityDelete — the child is the chain initiator
+        deleteOptions.SkipRecordChanges = parentOptions.SkipRecordChanges;
+        deleteOptions.IsChildCascadeDelete = true;
         return childEntity.Delete(deleteOptions);
     }
 
@@ -10134,7 +10383,26 @@ export abstract class BaseEntity<T = unknown> {
         const pkValue = this.PrimaryKey.Values();
         if (!pkValue) return;
 
-        // Build all sibling queries and execute them in a single batch on
+        // Tier 1: Probe live child base views via FindISAChildEntities.
+        // One subtype means one *live* subtype; restore-time conflict checks run in PR 2 (#6805).
+        const entityProvider = this.ProviderToUse;
+        if (typeof entityProvider?.FindISAChildEntities === 'function') {
+            const matches = await entityProvider.FindISAChildEntities(
+                parentEntityInfo,
+                String(pkValue),
+                this._contextCurrentUser
+            );
+            const conflicting = matches.find(m => !sameEntityName(m.ChildEntityName, this.EntityInfo.Name));
+            if (conflicting) {
+                throw new Error(
+                    `Cannot create ${this.EntityInfo.Name} record: ID '${pkValue}' already exists as ${conflicting.ChildEntityName}. ` +
+                    `A ${parentEntityInfo.Name} record can only be one child type at a time.`
+                );
+            }
+            return;
+        }
+
+        // Tier 2 fallback: Build all sibling queries and execute them in a single batch on
         // this instance's provider so an uncommitted sibling on the same
         // graph connection is visible (host RunView would miss it).
         const rv = new RunView(this.RunViewProviderToUse);

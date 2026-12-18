@@ -476,6 +476,61 @@ export interface MaterializedColumnSpec {
     IsPrimaryKey: boolean;
 }
 
+/**
+ * Canonical join alias for the Nth ancestor table/view (0-based) in an IS-A child's base view
+ * (`__mj_isa_p1` is the direct parent, `__mj_isa_p2` is the grandparent, etc.).
+ * Single source of truth shared by `sql_codegen.ts` and `CodeGenDatabaseProvider`.
+ */
+export function ISAParentJoinAlias(zeroBasedParentIndex: number): string {
+    return `__mj_isa_p${zeroBasedParentIndex + 1}`;
+}
+
+/**
+ * One INNER JOIN step in an IS-A child's generated base view.
+ *
+ * - `TargetKind === 'view'`: the parent has a CodeGen-generated base view (`BaseViewGenerated === true`),
+ *   so the child joins `parent.GeneratedViewName` and stops walking further up `ParentChain` (that view
+ *   already joins all higher ancestors and applies their soft-delete filters and RLS).
+ * - `TargetKind === 'table'`: the parent has a hand-written view (`BaseViewGenerated !== true`), so
+ *   the child falls back to joining `parent.BaseTable`, emits a warning, adds an explicit soft-delete
+ *   predicate when `parent.DeleteType === 'Soft'`, and continues walking up `ParentChain`.
+ */
+export interface ISAParentJoinStep {
+    readonly Parent: EntityInfo;
+    readonly Alias: string;
+    readonly TargetKind: 'view' | 'table';
+    readonly TargetObject: string;
+    readonly ChainIndex: number;
+}
+
+/**
+ * Computes the ordered IS-A parent `INNER JOIN` plan for `entity`'s generated base view.
+ * Shared by `generateParentEntityJoins`, `InheritedParentColumns`, and `buildSoftDeleteWhereClause`
+ * so view joins, column projection, and soft-delete predicates never disagree.
+ */
+export function BuildISAParentJoinPlan(
+    entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>
+): ISAParentJoinStep[] {
+    if (!entity.IsChildType) return [];
+    const chain = entity.ParentChain ?? [];
+    const steps: ISAParentJoinStep[] = [];
+    for (let i = 0; i < chain.length; i++) {
+        const parent = chain[i];
+        const usesView = parent.BaseViewGenerated === true;
+        steps.push({
+            Parent: parent,
+            Alias: ISAParentJoinAlias(i),
+            TargetKind: usesView ? 'view' : 'table',
+            TargetObject: usesView ? parent.GeneratedViewName : parent.BaseTable,
+            ChainIndex: i,
+        });
+        if (usesView) {
+            break;
+        }
+    }
+    return steps;
+}
+
 export abstract class CodeGenDatabaseProvider {
     /**
      * Field-security run context (catalog snapshot + protected-role set), set once per run by
@@ -736,6 +791,63 @@ export abstract class CodeGenDatabaseProvider {
             return `${alias}.*`;
         }
         return columns.map((f) => `${alias}.${this.Dialect.QuoteIdentifier(f.Name)}`).join(',\n    ');
+    }
+
+    /**
+     * Generates the SQL `WHERE` clause filtering out soft-deleted rows for an entity's base view:
+     * - Emits `<alias>.__mj_DeletedAt IS NULL` when `entity.DeleteType === 'Soft'`.
+     * - For IS-A children, emits ancestor `<parentAlias>.__mj_DeletedAt IS NULL` ONLY for
+     *   ancestors joined via their base table (`BaseViewGenerated !== true`, hand-written view
+     *   fallback). Ancestors joined via their CodeGen-generated view already filter soft-deleted
+     *   rows inside their own view definition (#6805 PR 1).
+     */
+    protected buildSoftDeleteWhereClause(entity: EntityInfo, alias: string, hasParentJoins: boolean): string {
+        const deletedAtCol = this.Dialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const predicates: string[] = [];
+        if (entity.DeleteType === 'Soft') {
+            predicates.push(`${alias}.${deletedAtCol} IS NULL`);
+        }
+        if (entity.IsChildType && hasParentJoins) {
+            const joinPlan = BuildISAParentJoinPlan(entity);
+            for (const step of joinPlan) {
+                if (step.TargetKind === 'table' && step.Parent.DeleteType === 'Soft') {
+                    predicates.push(`${step.Alias}.${deletedAtCol} IS NULL`);
+                }
+            }
+        }
+        if (predicates.length === 0) {
+            return '';
+        }
+        return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
+    }
+
+    /**
+     * For a Hard IS-A parent in a mixed-delete-type family (deprecated warning in 6.x),
+     * returns all Soft-delete IS-A descendants ordered deepest-first (leaves before intermediate
+     * parents) so the Hard parent's delete routine can physically remove soft-deleted descendant
+     * rows before deleting the Hard parent row without triggering an FK violation (#6805 PR 1).
+     */
+    protected getSoftISADescendantsBottomUp(entity: EntityInfo): EntityInfo[] {
+        if (entity.DeleteType !== 'Hard' || !entity.IsParentType) {
+            return [];
+        }
+        const byDepth: Array<{ entity: EntityInfo; depth: number }> = [];
+        const visited = new Set<string>([entity.ID]);
+        const queue: Array<{ entity: EntityInfo; depth: number }> = (entity.ChildEntities ?? []).map(c => ({ entity: c, depth: 1 }));
+        while (queue.length > 0) {
+            const current = queue.shift()!;
+            if (visited.has(current.entity.ID)) continue;
+            visited.add(current.entity.ID);
+            if (current.entity.DeleteType === 'Soft') {
+                byDepth.push(current);
+            }
+            for (const child of current.entity.ChildEntities ?? []) {
+                queue.push({ entity: child, depth: current.depth + 1 });
+            }
+        }
+        return byDepth
+            .sort((a, b) => b.depth - a.depth || (a.entity.Name < b.entity.Name ? -1 : a.entity.Name > b.entity.Name ? 1 : 0))
+            .map(entry => entry.entity);
     }
 
     /**

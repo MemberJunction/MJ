@@ -1,4 +1,15 @@
-import { IEntityDataProvider } from '@memberjunction/core';
+import {
+    DatabaseProviderBase,
+    EntityInfo,
+    EntityPermissionType,
+    IEntityDataProvider,
+    IsPostRunViewProtectedEntity,
+    LogError,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import { Arg, Ctx, Field, ObjectType, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { GetReadOnlyProvider } from '../util.js';
@@ -47,12 +58,86 @@ export class ISAChildEntitiesResult {
 @Resolver(ISAChildEntityResult)
 export class ISAEntityResolver {
     /**
+     * Checks that the caller is authenticated and holds `CanRead` on `entityInfo`.
+     * Returns an error message when unauthorized, or `null` when permitted.
+     */
+    private checkParentReadPermission(entityInfo: EntityInfo, user: UserInfo): string | null {
+        const perms = entityInfo.GetUserPermisions(user);
+        if (!perms?.CanRead) {
+            return `User does not have read permission on entity '${entityInfo.Name}'`;
+        }
+        return null;
+    }
+
+    /**
+     * True when `user` holds `CanRead` on the child entity named `childEntityName`.
+     */
+    private findReadableChildEntity(
+        entities: readonly EntityInfo[],
+        childEntityName: string,
+        user: UserInfo
+    ): EntityInfo | null {
+        const childInfo = entities.find(e => e.Name === childEntityName);
+        if (!childInfo) {
+            return null;
+        }
+        return childInfo.GetUserPermisions(user)?.CanRead === true ? childInfo : null;
+    }
+
+    /**
+     * Enforces row-level read visibility when `entityInfo` carries a read row-level filter
+     * or post-RunView protection. Returns `true` immediately when no row filter applies so
+     * unfiltered entities incur no extra round-trip.
+     */
+    private async canUserSeeRecord(
+        provider: DatabaseProviderBase,
+        entityInfo: EntityInfo,
+        recordId: string,
+        user: UserInfo
+    ): Promise<boolean> {
+        if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return true;
+        }
+        const rowFilter =
+            typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
+                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').trim()
+                : '';
+        const isProtected =
+            IsPostRunViewProtectedEntity(entityInfo.Name) ||
+            entityInfo.Name === 'MJ: Conversations' ||
+            entityInfo.Name === 'MJ: Conversation Details';
+        if (!rowFilter && !isProtected) {
+            return true;
+        }
+
+        const pkField = entityInfo.FirstPrimaryKey; // first-pk-ok: IS-A entities share a single-column primary key
+        if (!pkField || typeof provider.RunView !== 'function') {
+            return false;
+        }
+
+        const col = typeof provider.QuoteIdentifier === 'function' ? provider.QuoteIdentifier(pkField.Name) : pkField.Name;
+        const rv = RunView.FromMetadataProvider(provider);
+        const visRes = await rv.RunView<Record<string, unknown>>(
+            {
+                EntityName: entityInfo.Name,
+                ExtraFilter: `${col} = '${EscapeSQLString(recordId)}'`,
+                Fields: [pkField.Name],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            user
+        );
+        return Boolean(visRes.Success && visRes.Results && visRes.Results.length > 0);
+    }
+
+    /**
      * Discovers which IS-A child entity, if any, has a record with the given
      * primary key value. The server executes a single UNION ALL query across
-     * all child entity tables for maximum efficiency.
+     * all child entity base views for maximum efficiency.
      *
      * @param EntityName The parent entity name to check children for
-     * @param RecordID The primary key value to search for in child tables
+     * @param RecordID The primary key value to search for in child views
      * @returns The child entity name if found, or null with Success=true if no child exists
      */
     @Query(() => ISAChildEntityResult)
@@ -62,6 +147,14 @@ export class ISAEntityResolver {
         @Ctx() { providers, userPayload }: AppContext
     ): Promise<ISAChildEntityResult> {
         try {
+            const user = userPayload?.userRecord;
+            if (!user) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Authentication required'
+                };
+            }
+
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
             const entityInfo = provider.Entities.find(e => e.Name === EntityName);
 
@@ -72,7 +165,19 @@ export class ISAEntityResolver {
                 };
             }
 
+            const permError = this.checkParentReadPermission(entityInfo, user);
+            if (permError) {
+                return {
+                    Success: false,
+                    ErrorMessage: permError
+                };
+            }
+
             if (!entityInfo.IsParentType) {
+                return { Success: true };
+            }
+
+            if (!(await this.canUserSeeRecord(provider, entityInfo, RecordID, user))) {
                 return { Success: true };
             }
 
@@ -88,22 +193,26 @@ export class ISAEntityResolver {
             const result = await entityProvider.FindISAChildEntity(
                 entityInfo,
                 RecordID,
-                userPayload?.userRecord
+                user
             );
 
             if (result) {
-                return {
-                    Success: true,
-                    ChildEntityName: result.ChildEntityName
-                };
+                const childInfo = this.findReadableChildEntity(provider.Entities, result.ChildEntityName, user);
+                if (childInfo && (await this.canUserSeeRecord(provider, childInfo, RecordID, user))) {
+                    return {
+                        Success: true,
+                        ChildEntityName: result.ChildEntityName
+                    };
+                }
             }
 
             return { Success: true };
         }
         catch (e) {
+            LogError(`ISAEntityResolver.FindISAChildEntity failed for '${EntityName}': ${e instanceof Error ? e.message : String(e)}`);
             return {
                 Success: false,
-                ErrorMessage: e instanceof Error ? e.message : String(e)
+                ErrorMessage: `Failed to resolve IS-A child entity for '${EntityName}'`
             };
         }
     }
@@ -112,10 +221,10 @@ export class ISAEntityResolver {
      * Discovers ALL IS-A child entities that have records with the given primary
      * key value. Used for overlapping subtype parents (AllowMultipleSubtypes = true)
      * where multiple children can coexist. The server executes a single UNION ALL
-     * query across all child entity tables for maximum efficiency.
+     * query across all child entity base views for maximum efficiency.
      *
      * @param EntityName The parent entity name to check children for
-     * @param RecordID The primary key value to search for in child tables
+     * @param RecordID The primary key value to search for in child views
      * @returns Array of child entity names found (empty if none)
      */
     @Query(() => ISAChildEntitiesResult)
@@ -125,6 +234,14 @@ export class ISAEntityResolver {
         @Ctx() { providers, userPayload }: AppContext
     ): Promise<ISAChildEntitiesResult> {
         try {
+            const user = userPayload?.userRecord;
+            if (!user) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Authentication required'
+                };
+            }
+
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
             const entityInfo = provider.Entities.find(e => e.Name === EntityName);
 
@@ -135,7 +252,19 @@ export class ISAEntityResolver {
                 };
             }
 
+            const permError = this.checkParentReadPermission(entityInfo, user);
+            if (permError) {
+                return {
+                    Success: false,
+                    ErrorMessage: permError
+                };
+            }
+
             if (!entityInfo.IsParentType) {
+                return { Success: true, ChildEntityNames: [] };
+            }
+
+            if (!(await this.canUserSeeRecord(provider, entityInfo, RecordID, user))) {
                 return { Success: true, ChildEntityNames: [] };
             }
 
@@ -150,18 +279,27 @@ export class ISAEntityResolver {
             const results = await entityProvider.FindISAChildEntities(
                 entityInfo,
                 RecordID,
-                userPayload?.userRecord
+                user
             );
+
+            const visibleNames: string[] = [];
+            for (const r of results) {
+                const childInfo = this.findReadableChildEntity(provider.Entities, r.ChildEntityName, user);
+                if (childInfo && (await this.canUserSeeRecord(provider, childInfo, RecordID, user))) {
+                    visibleNames.push(r.ChildEntityName);
+                }
+            }
 
             return {
                 Success: true,
-                ChildEntityNames: results.map(r => r.ChildEntityName)
+                ChildEntityNames: visibleNames
             };
         }
         catch (e) {
+            LogError(`ISAEntityResolver.FindISAChildEntities failed for '${EntityName}': ${e instanceof Error ? e.message : String(e)}`);
             return {
                 Success: false,
-                ErrorMessage: e instanceof Error ? e.message : String(e)
+                ErrorMessage: `Failed to resolve IS-A child entities for '${EntityName}'`
             };
         }
     }

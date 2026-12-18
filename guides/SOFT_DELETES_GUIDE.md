@@ -100,6 +100,11 @@ The Entity metadata enforces this rule via [`ValidateAllowRecordMergeForSoftDele
 
 This is because merging needs to preserve the "merged-away" record for audit / reference purposes, which soft delete provides naturally.
 
+### IS-A (Table-Per-Type) inheritance and soft deletes
+- **Parent-view joins in child base views**: CodeGen joins each IS-A child's base view to its immediate parent's generated `BaseView` (`vwParent` as `__mj_isa_p1`) rather than raw ancestor tables. Soft-deleting any ancestor therefore hides all of its descendants automatically through view composition (and child views also inherit the parent view's virtual/lookup columns without duplicating joins). When a parent uses a custom (`BaseViewGenerated = false`) view, CodeGen falls back to joining the parent's `BaseTable` with an explicit `__mj_isa_p<N>.__mj_DeletedAt IS NULL` predicate and logs a warning.
+- **Uniform delete type per IS-A family**: Every entity in an IS-A family should share the same `DeleteType` (`Soft` or `Hard`); CodeGen warns (`mixed-delete-type`) when a family mixes them. In MJ Core, `MJ: Conversations` and all three of its IS-A descendants (`MJ: Comments`, `MJ: Field Suggestions`, `MJ: Agent Channels`) use `DeleteType = 'Soft'`. If a legacy hierarchy pairs a `Hard` parent with a `Soft` child, the Hard parent's generated `spDelete` physically purges already soft-deleted Soft descendants bottom-up before deleting the parent row so the FK does not fail.
+- **Role-model delete semantics & `RequireResolvedSubtype`**: Deleting a parent cascades downward through live IS-A descendants bottom-up inside one transaction (respecting each child's permissions, RLS, and actions). Deleting a child removes only that child by default so the parent remains intact, unless the disjoint parent sets `SubtypeSelector.RequireResolvedSubtype: true` (requiring every parent row to have a subtype — in which case deleting the child also deletes the parent). Child discovery always queries child `BaseView`s directly (view-only safe, no `_IncludeDeleted` views).
+
 ---
 
 ## When to choose soft delete

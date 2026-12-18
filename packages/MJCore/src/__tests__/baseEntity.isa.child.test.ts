@@ -292,32 +292,57 @@ describe('BaseEntity Save delegation to leaf', () => {
 
 // ─── Delete Delegation to Leaf ───────────────────────────────────────────
 
-describe('BaseEntity Delete delegation to leaf', () => {
-    it('Delete on parent with child delegates to leaf entity', async () => {
-        const { product, webinar } = createFullChain();
+describe('BaseEntity Delete downward cascade', () => {
+    function wireMockDeleteProvider(entitiesToWire: BaseEntity[]) {
+        const provider = {
+            Delete: vi.fn().mockResolvedValue(true),
+            FindISAChildEntities: vi.fn().mockResolvedValue([]),
+            ProviderType: 'Database',
+        };
+        for (const e of entitiesToWire) {
+            (e as unknown as { _provider: unknown })._provider = provider;
+            (e as unknown as { _everSaved: boolean })._everSaved = true;
+        }
+        return provider;
+    }
 
-        const leafDeleteSpy = vi.spyOn(webinar, 'Delete').mockResolvedValue(true);
+    it('Delete on parent cascades downward to child and leaf entity', async () => {
+        const { product, meeting, webinar } = createFullChain();
+        wireMockDeleteProvider([product, meeting, webinar]);
 
-        await product.Delete();
+        const meetingDeleteSpy = vi.spyOn(meeting, 'Delete');
+        const webinarDeleteSpy = vi.spyOn(webinar, 'Delete');
 
-        expect(leafDeleteSpy).toHaveBeenCalled();
-        leafDeleteSpy.mockRestore();
+        const ok = await product.Delete();
+
+        expect(ok).toBe(true);
+        expect(meetingDeleteSpy).toHaveBeenCalledWith(expect.objectContaining({ IsChildCascadeDelete: true }));
+        expect(webinarDeleteSpy).toHaveBeenCalledWith(expect.objectContaining({ IsChildCascadeDelete: true }));
+        meetingDeleteSpy.mockRestore();
+        webinarDeleteSpy.mockRestore();
     });
 
-    it('Delete on branch with child delegates to leaf entity', async () => {
-        const { meeting, webinar } = createFullChain();
+    it('Delete on branch cascades downward to leaf entity without deleting role-model parent', async () => {
+        const { product, meeting, webinar } = createFullChain();
+        const provider = wireMockDeleteProvider([product, meeting, webinar]);
 
-        const leafDeleteSpy = vi.spyOn(webinar, 'Delete').mockResolvedValue(true);
+        const webinarDeleteSpy = vi.spyOn(webinar, 'Delete');
+        const productDeleteSpy = vi.spyOn(product, 'Delete');
 
-        await meeting.Delete();
+        const ok = await meeting.Delete();
 
-        expect(leafDeleteSpy).toHaveBeenCalled();
-        leafDeleteSpy.mockRestore();
+        expect(ok).toBe(true);
+        expect(webinarDeleteSpy).toHaveBeenCalledWith(expect.objectContaining({ IsChildCascadeDelete: true }));
+        expect(productDeleteSpy).not.toHaveBeenCalled();
+        expect(provider.Delete).toHaveBeenCalledTimes(2);
+        webinarDeleteSpy.mockRestore();
+        productDeleteSpy.mockRestore();
     });
 
-    it('Delete on a parent whose leaf calls back up the chain settles instead of waiting on itself (MJ#4850)', async () => {
-        const { product, webinar } = createFullChain();
-        const leafDeleteSpy = vi.spyOn(webinar, 'Delete').mockImplementation(() => product.Delete({ IsParentEntityDelete: true }));
+    it('Delete on a parent whose child calls back up the chain settles instead of waiting on itself (MJ#4850)', async () => {
+        const { product, meeting, webinar } = createFullChain();
+        wireMockDeleteProvider([product, meeting, webinar]);
+        const meetingDeleteSpy = vi.spyOn(meeting, 'Delete').mockImplementation(() => product.Delete({ IsParentEntityDelete: true }));
 
         const outcome = await Promise.race([
             product.Delete().then(
@@ -327,28 +352,23 @@ describe('BaseEntity Delete delegation to leaf', () => {
             new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 300)),
         ]);
 
-        leafDeleteSpy.mockRestore();
+        meetingDeleteSpy.mockRestore();
         expect(outcome.settled).toBe(true);
-        // _innerDelete records a missing provider as a failed result and returns false.
-        // Either shape is the failure the unfixed hang never reaches.
-        if ('value' in outcome) {
-            expect(outcome.value).toBe(false);
-        }
     });
 
-    it('Delete with IsParentEntityDelete flag does NOT delegate to child', async () => {
-        const { product, webinar } = createFullChain();
+    it('Delete with IsParentEntityDelete flag does NOT cascade downward to child', async () => {
+        const { product, meeting, webinar } = createFullChain();
+        wireMockDeleteProvider([product, meeting, webinar]);
 
-        const leafDeleteSpy = vi.spyOn(webinar, 'Delete');
+        const meetingDeleteSpy = vi.spyOn(meeting, 'Delete');
+        const webinarDeleteSpy = vi.spyOn(webinar, 'Delete');
 
-        try {
-            await product.Delete({ IsParentEntityDelete: true });
-        } catch {
-            // Expected to fail without real provider
-        }
+        await product.Delete({ IsParentEntityDelete: true });
 
-        expect(leafDeleteSpy).not.toHaveBeenCalled();
-        leafDeleteSpy.mockRestore();
+        expect(meetingDeleteSpy).not.toHaveBeenCalled();
+        expect(webinarDeleteSpy).not.toHaveBeenCalled();
+        meetingDeleteSpy.mockRestore();
+        webinarDeleteSpy.mockRestore();
     });
 });
 
