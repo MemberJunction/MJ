@@ -1,14 +1,19 @@
--- =============================================================================
--- Scheduling engine: atomic due-time guard on spAcquireScheduledJobLock
--- =============================================================================
+-- ============================================================================
+-- MemberJunction PostgreSQL Migration — V202612172030__v6.3.x__Scheduling_AcquireLock_DueBefore_Guard.sql
+-- Hand-authored PostgreSQL counterpart for CREATE OR ALTER PROCEDURE spAcquireScheduledJobLock.
 -- Drops the previous 4-argument overload to avoid PostgreSQL overload ambiguity
 -- and recreates spAcquireScheduledJobLock with an optional p_DueBefore parameter
 -- so scheduled dispatches only acquire a lock when the database row's NextRunAt
 -- is still due. Manual runs and stale-lock cleanup pass NULL.
+-- ============================================================================
 
-DROP FUNCTION IF EXISTS ${flyway:defaultSchema}."spAcquireScheduledJobLock"(UUID, UUID, VARCHAR, TIMESTAMPTZ);
+CREATE SCHEMA IF NOT EXISTS __mj;
+SET search_path TO __mj, public;
+SET standard_conforming_strings = on;
 
-CREATE OR REPLACE FUNCTION ${flyway:defaultSchema}."spAcquireScheduledJobLock"(
+DROP FUNCTION IF EXISTS __mj."spAcquireScheduledJobLock"(UUID, UUID, VARCHAR, TIMESTAMPTZ);
+
+CREATE OR REPLACE FUNCTION __mj."spAcquireScheduledJobLock"(
     p_JobID                UUID,
     p_Token                UUID,
     p_Instance             VARCHAR(255),
@@ -21,7 +26,7 @@ DECLARE
     _v_now        TIMESTAMPTZ := NOW();
     _v_row_count  INTEGER;
 BEGIN
-    UPDATE ${flyway:defaultSchema}."ScheduledJob"
+    UPDATE __mj."ScheduledJob"
        SET "LockToken"            = p_Token,
            "LockedAt"             = _v_now,
            "LockedByInstance"     = p_Instance,
@@ -39,7 +44,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 DO $$ BEGIN
-    GRANT EXECUTE ON FUNCTION ${flyway:defaultSchema}."spAcquireScheduledJobLock"(UUID, UUID, VARCHAR, TIMESTAMPTZ, TIMESTAMPTZ)
+    GRANT EXECUTE ON FUNCTION __mj."spAcquireScheduledJobLock"(UUID, UUID, VARCHAR, TIMESTAMPTZ, TIMESTAMPTZ)
         TO "cdp_Developer", "cdp_Integration";
 EXCEPTION WHEN undefined_object THEN NULL;
 END $$;

@@ -532,10 +532,27 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
         this._lastReconcileAt = now;
 
-        const snapshot = await this.queryJobTableSnapshot(contextUser);
-        if (!snapshot) {
+        const rv = new RunView(this.Base.RunViewProviderToUse);
+        const result = await rv.RunView<{ ID: string; __mj_UpdatedAt: Date | string | null }>({
+            EntityName: 'MJ: Scheduled Jobs',
+            Fields: ['ID', '__mj_UpdatedAt'],
+            OrderBy: '__mj_UpdatedAt DESC',
+            MaxRows: 1,
+            ResultType: 'simple',
+            // The question is whether the database changed without telling the cache, so the cache cannot answer it.
+            BypassCache: true,
+            Telemetry: { Exempt: true, Reason: 'Reconcile probe for job rows written without a cache event' },
+        }, contextUser);
+        if (!result.Success) {
+            this.logError('Scheduled job reconcile probe failed', result.ErrorMessage);
             return false;
         }
+
+        const newest = result.Results[0]?.__mj_UpdatedAt ?? null;
+        const snapshot = {
+            Count: result.TotalRowCount ?? result.Results.length,
+            MaxUpdatedAt: newest === null ? null : new Date(newest).toISOString(),
+        };
         const previous = this._jobTableSnapshot;
         this._jobTableSnapshot = snapshot;
         if (!previous || (previous.Count === snapshot.Count && previous.MaxUpdatedAt === snapshot.MaxUpdatedAt)) {
@@ -546,53 +563,6 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         await this.Config(true, contextUser);
         await this.onBaseJobsChanged();
         return true;
-    }
-
-    /**
-     * Queries the ScheduledJob table's row count and newest __mj_UpdatedAt timestamp.
-     * @private
-     */
-    private async queryJobTableSnapshot(contextUser: UserInfo): Promise<{ Count: number; MaxUpdatedAt: string | null } | null> {
-        const rv = new RunView(this.Base.RunViewProviderToUse);
-        const result = await rv.RunView<{ ID: string; __mj_UpdatedAt: Date | string | null }>({
-            EntityName: 'MJ: Scheduled Jobs',
-            Fields: ['ID', '__mj_UpdatedAt'],
-            OrderBy: '__mj_UpdatedAt DESC',
-            MaxRows: 1,
-            ResultType: 'simple',
-            BypassCache: true,
-            Telemetry: { Exempt: true, Reason: 'Reconcile probe for job rows written without a cache event' },
-        }, contextUser);
-        if (!result.Success) {
-            this.logError('Scheduled job reconcile probe failed', result.ErrorMessage);
-            return null;
-        }
-
-        const newest = result.Results[0]?.__mj_UpdatedAt ?? null;
-        return {
-            Count: result.TotalRowCount ?? result.Results.length,
-            MaxUpdatedAt: newest === null ? null : new Date(newest).toISOString(),
-        };
-    }
-
-    /**
-     * Refreshes the cached reconcile baseline after this engine writes statistics or lock state
-     * so the next reconcile tick does not treat our own writes as external changes. Leaves the
-     * baseline untouched if the row count changed so external inserts or deletes still reload.
-     * @private
-     */
-    private async refreshJobTableSnapshot(contextUser: UserInfo): Promise<void> {
-        if (!this._jobTableSnapshot || this.JobReconcileIntervalMs <= 0) {
-            return;
-        }
-        try {
-            const snapshot = await this.queryJobTableSnapshot(contextUser);
-            if (snapshot && snapshot.Count === this._jobTableSnapshot.Count) {
-                this._jobTableSnapshot = snapshot;
-            }
-        } catch (error) {
-            this.logError('Error refreshing scheduled job reconcile snapshot', error);
-        }
     }
 
     /**
@@ -1027,7 +997,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     } else if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
                         console.log(`    ⊘ Last run died with its process; counted as failed, not re-run`);
                     } else {
-                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
+                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, undefined, false);
                         if (run) runs.push(run);
                     }
                 } catch (error) {
@@ -1082,7 +1052,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (job.ConcurrencyMode !== 'Concurrent') {
             await this.closeRunsOfDeadHolder(job, contextUser);
         }
-        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
+        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, undefined, false);
         if (!run) {
             throw new Error(`Job execution returned null for ${jobId}`);
         }
@@ -1312,7 +1282,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         lockToken: string | null,
         contextUser: UserInfo,
-        execution?: DispatchedExecution
+        execution?: DispatchedExecution,
+        isScheduledRun: boolean = true
     ): Promise<MJScheduledJobRunEntity | null> {
         let run: MJScheduledJobRunEntity | null = null;
 
@@ -1375,7 +1346,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             }
 
             // Update job statistics and re-arm the poll timer for the advanced NextRunAt
-            await this.recordRunOutcome(job, result.Success, run.ID, execution);
+            await this.recordRunOutcome(job, result.Success, run.ID, execution, isScheduledRun);
             this.UpdatePollingInterval();
             this.rearmPollingTimer();
 
@@ -1404,7 +1375,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     );
                     // Continue — stats update + release still need to happen.
                 }
-                await this.recordRunOutcome(job, false, run.ID, execution);
+                await this.recordRunOutcome(job, false, run.ID, execution, isScheduledRun);
                 this.UpdatePollingInterval();
                 this.rearmPollingTimer();
             }
@@ -1418,7 +1389,6 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             if (lockToken) {
                 await this.releaseLockIfTokenMatches(job.ID, lockToken);
             }
-            await this.refreshJobTableSnapshot(contextUser);
         }
     }
 
@@ -1461,7 +1431,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         success: boolean,
         runId: string,
-        execution?: DispatchedExecution
+        execution?: DispatchedExecution,
+        isScheduledRun: boolean = true
     ): Promise<void> {
         if (execution) {
             if (execution.OutcomeRecorded) {
@@ -1470,7 +1441,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             }
             execution.OutcomeRecorded = true;
         }
-        await this.updateJobStatistics(job, success, runId);
+        await this.updateJobStatistics(job, success, runId, isScheduledRun);
     }
 
     /**
@@ -1481,17 +1452,21 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     private async updateJobStatistics(
         job: MJScheduledJobEntity,
         success: boolean,
-        _runId: string
+        _runId: string,
+        isScheduledRun: boolean = true
     ): Promise<void> {
         const now = new Date();
-        // 'RunAll' advances from the occurrence just consumed so backlogs step one occurrence per run.
-        // Other policies advance from max(now, job.NextRunAt) so early dispatch within DUE_TOLERANCE_MS
-        // advances past the occurrence that just ran instead of re-selecting it.
+        // Where the NEXT occurrence is measured from depends on the job's missed-run policy.
+        // 'RunAll' measures from the occurrence just consumed, so a backlog is walked one step per
+        // tick; scheduled runs for other policies advance from max(now, job.NextRunAt) so early
+        // dispatch within DUE_TOLERANCE_MS advances past the slot just consumed; manual runs
+        // (ExecuteScheduledJob) measure from now so an early on-demand run does not skip the next
+        // scheduled slot.
         const advanceFrom = job.MissedRunPolicy === 'RunAll' && job.NextRunAt
             ? job.NextRunAt
-            : job.NextRunAt
+            : isScheduledRun && job.NextRunAt
                 ? new Date(Math.max(now.getTime(), ToEpochMs(job.NextRunAt)))
-                : now;
+                : undefined;
         const nextRun = CronExpressionHelper.GetNextRunTime(job.CronExpression, job.Timezone, advanceFrom);
 
         // Persist first, then mirror in memory: if the sproc throws, memory must still match the
@@ -1792,8 +1767,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * Operates only on lock columns; never mutates the shared entity in
      * this.ScheduledJobs. Caller passes jobId (string), not the entity object.
      *
-     * @param maxRuntimeMinutes - Optional per-job lease override. When set and positive,
-     *        the initial lease is max(default, override).
+     * @param maxRuntimeMinutes - Optional per-job lease override (GH #2749). When
+     *        set and positive, the initial lease is max(default, override) — so
+     *        it only ever EXTENDS the acquire-time lease, never shrinks it.
      * @param dueBefore - Optional upper bound on DB NextRunAt; scheduled dispatches pass
      *        evalTime + DUE_TOLERANCE_MS, while manual runs and lock cleanup pass null.
      * @returns { acquired: true, token } on success; { acquired: false } otherwise.
@@ -1818,6 +1794,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         const expectedCompletion = new Date(Date.now() + leaseMs);
 
         const provider = this.Base.ProviderToUse as DatabaseProviderBase;
+        // MJ pattern: positional parameter array. The placeholder + call-wrapper
+        // syntax differs per platform — SQL Server binds the sproc's params by
+        // name to positional @p0/@p1 placeholders (request.input('p0', val)) via
+        // `EXEC`; PostgreSQL binds $1/$2 positionally via `SELECT * FROM fn(...)`.
+        // buildLockSprocCall picks the right form; the SAME value array below
+        // serves both. See packages/SchemaEngine/src/RuntimeSchemaManager.ts for
+        // the canonical SQL Server example.
         const rows = await provider.ExecuteSQL<{ Acquired: number }>(
             this.buildLockSprocCall(provider, 'spAcquireScheduledJobLock',
                 ['JobID', 'Token', 'Instance', 'ExpectedCompletionAt', 'DueBefore']),

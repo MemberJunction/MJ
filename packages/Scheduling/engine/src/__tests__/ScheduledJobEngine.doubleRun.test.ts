@@ -520,6 +520,21 @@ describe('SchedulingEngine double-run prevention (WS1 / Option A)', () => {
             expect(secondTick.dispatched).toBe(0);
             expect(sim.executions.get('job-1')).toBe(1);
         });
+
+        it('manual Run Now before the next slot leaves NextRunAt on that slot', async () => {
+            vi.setSystemTime(new Date('2026-12-17T12:05:00.000Z'));
+            const [job] = seedJobs(makeJobRow({
+                CronExpression: '0 */15 * * * *',
+                NextRunAt: new Date('2026-12-17T12:15:00.000Z'),
+                MissedRunPolicy: 'Skip',
+            }));
+
+            await engine.ExecuteScheduledJob('job-1', user);
+
+            expect(sim.executions.get('job-1')).toBe(1);
+            expect(sim.jobRows.get('job-1')?.NextRunAt?.toISOString()).toBe('2026-12-17T12:15:00.000Z');
+            expect(job.NextRunAt?.toISOString()).toBe('2026-12-17T12:15:00.000Z');
+        });
     });
 
     describe('Case 2: Overlapping poll() / JobsChanged$ re-arm coalescing', () => {
@@ -587,7 +602,7 @@ describe('SchedulingEngine double-run prevention (WS1 / Option A)', () => {
         });
     });
 
-    describe('Case 3: Re-arm polling timer after job completion and reconcile snapshot refresh', () => {
+    describe('Case 3: Re-arm polling timer after job completion without hiding external reconcile changes', () => {
         it('re-arms the polling timer for the updated NextRunAt after job completion instead of staying on OverduePollingIntervalMs (10s)', async () => {
             const startTime = new Date('2026-12-17T12:14:55.000Z');
             vi.setSystemTime(startTime);
@@ -634,36 +649,30 @@ describe('SchedulingEngine double-run prevention (WS1 / Option A)', () => {
             expect(sim.executions.get('job-1')).toBe(2);
         });
 
-        it('refreshes _jobTableSnapshot after self-initiated stats/lock writes so ReconcileJobsIfDue does not trigger redundant Config(true) reloads', async () => {
-            const startTime = new Date('2026-12-17T12:14:55.000Z');
-            vi.setSystemTime(startTime);
-            seedJobs(makeJobRow({
-                CronExpression: '0 */15 * * * *',
-                NextRunAt: new Date('2026-12-17T12:15:00.000Z'),
-            }));
+        it('an external job-row change made while a job runs is still found by the next reconcile', async () => {
+            vi.setSystemTime(new Date('2026-12-17T12:14:55.000Z'));
+            seedJobs(makeJobRow({ NextRunAt: new Date('2026-12-17T12:15:00.000Z') }));
+
+            let finishRun: ((v: { Success: boolean }) => void) | undefined;
+            sim.state.executeImpl = () =>
+                new Promise<{ Success: boolean }>(resolve => {
+                    finishRun = resolve;
+                });
 
             engine.JobReconcileIntervalMs = 5 * 60_000;
             await engine.StartPolling(user);
-
-            const configSpy = vi.spyOn(engine, 'Config');
-
-            // Dispatch at 12:15:00Z and let the job complete (bumps sim.state.tableUpdatedAt).
             await vi.advanceTimersByTimeAsync(5_000);
-            await flushMicrotasks(60);
-            expect(sim.executions.get('job-1')).toBe(1);
 
-            // 6 minutes later, ReconcileJobsIfDue runs — our own stats/lock write must not look external.
+            // External DB write (e.g. pause or cron edit from another instance without a cache event)
+            // happens while the job is running.
+            vi.setSystemTime(new Date('2026-12-17T12:16:00.000Z'));
+            sim.state.tableUpdatedAt = '2026-12-17T12:16:00.000Z';
+
+            finishRun!({ Success: true });
+            await flushMicrotasks(80);
+
             vi.setSystemTime(new Date('2026-12-17T12:21:00.000Z'));
-            const reloadedAfterSelfWrite = await engine.ReconcileJobsIfDue(user, Date.now());
-            expect(reloadedAfterSelfWrite).toBe(false);
-            expect(configSpy).not.toHaveBeenCalledWith(true, expect.anything());
-
-            // An external DB update (not written by this engine) still triggers a reload.
-            sim.state.tableUpdatedAt = '2026-12-17T12:22:00.000Z';
-            vi.setSystemTime(new Date('2026-12-17T12:27:00.000Z'));
-            const reloadedAfterExternalWrite = await engine.ReconcileJobsIfDue(user, Date.now());
-            expect(reloadedAfterExternalWrite).toBe(true);
-            expect(configSpy).toHaveBeenCalledWith(true, user);
+            expect(await engine.ReconcileJobsIfDue(user, Date.now())).toBe(true);
         });
     });
 
