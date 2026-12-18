@@ -39,26 +39,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spAcquireScheduledJobLock] TO [cdp_D
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spAcquireScheduledJobLock] TO [cdp_Integration];
 GO
 
-IF EXISTS (
-    SELECT 1
-      FROM sys.extended_properties ep
-      INNER JOIN sys.objects o ON o.object_id = ep.major_id
-      INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
-     WHERE ep.class = 1
-       AND ep.minor_id = 0
-       AND ep.name = N'MS_Description'
-       AND s.name = N'${flyway:defaultSchema}'
-       AND o.name = N'spAcquireScheduledJobLock'
-)
-    EXEC sp_updateextendedproperty
-        @name = N'MS_Description',
-        @value = N'Atomically acquires a lock on a ScheduledJob row if the row is currently unlocked (LockToken IS NULL) OR if the existing lock is stale (ExpectedCompletionAt < now), and—when @DueBefore is supplied—only if NextRunAt IS NOT NULL AND NextRunAt <= @DueBefore. Scheduled dispatches pass evalTime + DUE_TOLERANCE_MS so a stale instance cannot re-run a slot another instance already advanced; manual runs and lock cleanup pass NULL. Returns Acquired = 1 if the row was updated, 0 otherwise. Called by ScheduledJobEngine.tryAcquireLock.',
-        @level0type = N'SCHEMA',    @level0name = N'${flyway:defaultSchema}',
-        @level1type = N'PROCEDURE', @level1name = N'spAcquireScheduledJobLock';
-ELSE
-    EXEC sp_addextendedproperty
-        @name = N'MS_Description',
-        @value = N'Atomically acquires a lock on a ScheduledJob row if the row is currently unlocked (LockToken IS NULL) OR if the existing lock is stale (ExpectedCompletionAt < now), and—when @DueBefore is supplied—only if NextRunAt IS NOT NULL AND NextRunAt <= @DueBefore. Scheduled dispatches pass evalTime + DUE_TOLERANCE_MS so a stale instance cannot re-run a slot another instance already advanced; manual runs and lock cleanup pass NULL. Returns Acquired = 1 if the row was updated, 0 otherwise. Called by ScheduledJobEngine.tryAcquireLock.',
-        @level0type = N'SCHEMA',    @level0name = N'${flyway:defaultSchema}',
-        @level1type = N'PROCEDURE', @level1name = N'spAcquireScheduledJobLock';
+EXEC sp_updateextendedproperty
+    @name = N'MS_Description',
+    @value = N'Atomically acquires a lock on a ScheduledJob row if the row is currently unlocked (LockToken IS NULL) OR if the existing lock is stale (ExpectedCompletionAt < now), and—when @DueBefore is supplied—only if NextRunAt IS NOT NULL AND NextRunAt <= @DueBefore. Scheduled dispatches pass evalTime + DUE_TOLERANCE_MS so a stale instance cannot re-run a slot another instance already advanced; manual runs and lock cleanup pass NULL. Returns Acquired = 1 if the row was updated, 0 otherwise. Called by ScheduledJobEngine.tryAcquireLock.',
+    @level0type = N'SCHEMA',    @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'PROCEDURE', @level1name = N'spAcquireScheduledJobLock';
 GO
