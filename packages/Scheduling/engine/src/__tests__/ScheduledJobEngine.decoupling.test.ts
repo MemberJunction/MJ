@@ -1044,7 +1044,7 @@ describe('T15b: buildLockSprocCall emits dialect-appropriate SQL', () => {
             await engine.tryAcquireLock('job-1');
 
             const sql = String(provider.ExecuteSQL.mock.calls.at(-1)?.[0] ?? '');
-            expect(sql).toContain('SELECT * FROM __mj."spAcquireScheduledJobLock"($1, $2, $3, $4)');
+            expect(sql).toContain('SELECT * FROM __mj."spAcquireScheduledJobLock"($1, $2, $3, $4, $5)');
             expect(sql).not.toContain('EXEC');
             expect(sql).not.toContain('@p0');
         } finally {
