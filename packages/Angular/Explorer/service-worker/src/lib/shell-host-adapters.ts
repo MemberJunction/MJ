@@ -1,6 +1,10 @@
 import { DOCUMENT } from '@angular/common';
 import { Injectable, InjectionToken, inject } from '@angular/core';
-import type { UpdatePlatform } from '@memberjunction/interactive-component-types';
+import {
+    IOSNotificationHostAdapter,
+    NormalizeBadgeCount,
+    UpdatePlatform,
+} from '@memberjunction/interactive-component-types';
 
 /**
  * Options passed to {@link ShellNotificationHostAdapter.Notify}.
@@ -126,12 +130,47 @@ export class BrowserShellNotificationHostAdapter implements ShellNotificationHos
         if (!nav) {
             return;
         }
-        if (count > 0 && typeof nav.setAppBadge === 'function') {
-            await nav.setAppBadge(count);
-        } else if (count <= 0 && typeof nav.clearAppBadge === 'function') {
+        const normalized = NormalizeBadgeCount(count);
+        if (normalized > 0 && typeof nav.setAppBadge === 'function') {
+            await nav.setAppBadge(normalized);
+        } else if (normalized === 0 && typeof nav.clearAppBadge === 'function') {
             await nav.clearAppBadge();
         }
     }
+}
+
+/**
+ * Adapts a unified L0 {@link IOSNotificationHostAdapter} (such as `OSNotificationService`)
+ * to the legacy {@link ShellNotificationHostAdapter} interface used by update notifications.
+ */
+export function AdaptOSNotificationHostToShell(
+    adapter: IOSNotificationHostAdapter
+): ShellNotificationHostAdapter {
+    const platform: UpdatePlatform = adapter.HostKind === 'electron'
+        ? 'desktop'
+        : adapter.HostKind === 'mobile'
+            ? 'mobile'
+            : 'web';
+
+    return {
+        Platform: platform,
+        Notify: async (options: ShellNotificationOptions): Promise<void> => {
+            await adapter.Show({
+                Id: options.Tag ?? `shell-${Date.now()}`,
+                Title: options.Title,
+                Body: options.Body,
+                ...(options.Tag ? { Tag: options.Tag } : {}),
+                ...(options.Urgent !== undefined ? { Urgent: options.Urgent } : {}),
+            });
+        },
+        RequestPermission: async (): Promise<ShellNotificationPermission> => {
+            const state = await adapter.RequestPermission();
+            return state === 'unsupported' ? 'default' : state;
+        },
+        SetBadgeCount: async (count: number): Promise<void> => {
+            await adapter.SetBadgeCount(NormalizeBadgeCount(count));
+        },
+    };
 }
 
 /**

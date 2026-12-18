@@ -52,6 +52,10 @@ vi.mock('../rest/LiveKitWebhookHandler.js', () => ({
     LIVEKIT_WEBHOOK_ROUTE_PATH: '/livekit/webhook',
 }));
 vi.mock('../auth/AuthProviderCatalogRouter.js', () => ({ CreateAuthProviderCatalogRouter: stubRouter, AUTH_CATALOG_MOUNT_PATH: '/auth' }));
+vi.mock('../clientVersionPolicy/ClientVersionPolicyRouter.js', () => ({
+    CreateClientVersionPolicyRouter: stubRouter,
+    CLIENT_VERSION_POLICY_MOUNT_PATH: '/client-version-policy',
+}));
 vi.mock('../auth/magicLink/index.js', () => ({
     CreateMagicLinkHandler: stubHandler,
     CreateMagicLinkJwksRouter: stubRouter,
@@ -83,6 +87,7 @@ import {
     MountEngagementBeaconPublicRoute,
     MountExtensionHealthRoute,
     MountAuthCatalogRoute,
+    MountClientVersionPolicyRoute,
     MountAuthenticatedCoreRoutes,
 } from '../coreRoutes.js';
 import { ApiRoute } from '../apiRoot.js';
@@ -109,6 +114,7 @@ function bootCoreRoutes(): { app: Application; paths: string[] } {
     MountEngagementBeaconPublicRoute(app, log);
     MountExtensionHealthRoute(app, loader);
     MountAuthCatalogRoute(app, log);
+    MountClientVersionPolicyRoute(app, log);
     MountAuthenticatedCoreRoutes(app, routers, log);
     return { app, paths };
 }
@@ -141,6 +147,7 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/engagement', // public engagement beacon (engagementBeacon.enabled, default true)
     '/health/extensions',
     '/auth',
+    '/client-version-policy',
     '/oauth',
     '/magic-link',
     '/widget',

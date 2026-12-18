@@ -2114,6 +2114,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brands&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.714Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
           }
         }
       ]
@@ -2139,6 +2143,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&Name=ScopeRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.748Z",
+            "checksum": "81b8889e9414aac4948c72577d2248db615ae29097c5b3819784e6a3feb2207f"
           }
         }
       ]
@@ -2164,6 +2172,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Public Endpoints&Name=ResourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.779Z",
+            "checksum": "353a52f7e0dbe4b704169fa50e1f79f78513aa33f6a6b5f405781ac168a38847"
           }
         }
       ]
@@ -2189,6 +2201,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Visitors&Name=PrincipalRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.808Z",
+            "checksum": "a0f082f0c1bd719e90578e965475e05ec04512d7a5c91feb8b66a271474e4bcd"
           }
         }
       ]
@@ -2214,6 +2230,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Engagement Events&Name=PrincipalRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.830Z",
+            "checksum": "a0f082f0c1bd719e90578e965475e05ec04512d7a5c91feb8b66a271474e4bcd"
           }
         },
         {
@@ -2224,6 +2244,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Engagement Events&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.848Z",
+            "checksum": "7c1fb13d70f9b476470f6546b04278252ad89099eddb035a1b46b14a49bbb883"
           }
         }
       ]
@@ -2249,6 +2273,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Tests&Name=OwnerRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.868Z",
+            "checksum": "24899758a3853c436a4ce031e8b053bdefd524199e641e0df1f1ce30da1a33c0"
           }
         }
       ]
@@ -2274,6 +2302,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Assignments&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.896Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
           }
         }
       ]
@@ -2299,6 +2331,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Endpoints&Name=OwnerPrincipalRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.919Z",
+            "checksum": "8def5b86376372e595b74fa3e25d0ed7b155c3e8a564b04c1085d91248c884a4"
           }
         }
       ]
@@ -2324,6 +2360,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Workflow Enrollments&Name=SubjectRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:36.963Z",
+            "checksum": "5664df636c3127dbb4738947679853ddacac21d31c9a8aa23a125db583c73d7f"
           }
         }
       ]

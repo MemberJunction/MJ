@@ -100,3 +100,20 @@
   line-height: var(--mj-leading-relaxed);
   white-space: pre;
 }
+
+@media (max-width: 768px) {
+  .bk-kit-picker {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .bk-version-head {
+    flex-wrap: wrap;
+  }
+
+  .bk-version-date {
+    margin-left: 0;
+  }
+}

@@ -1,0 +1,270 @@
+/**
+ * @fileoverview Metro resolver bundle-diet rules for React Native / Hermes (ADR-3).
+ *
+ * Strips strictly server- or desktop-only transitive modules pulled through monorepo
+ * workspace barrel files while preserving 100% of `@memberjunction/core-entities`
+ * generated entity subclasses (`generated/entities/__mj.js`) and every engine/service
+ * used by MobileApp, GraphQLDataProvider, ConversationsRuntime, and RealtimeRuntime.
+ *
+ * Exported as a standalone CommonJS module so unit tests can assert every rule
+ * directly without booting a Metro bundler process.
+ */
+
+const path = require('node:path');
+
+const STUBS_DIR = path.resolve(__dirname, 'metro-stubs');
+
+const EMPTY_MODULE_STUB = path.join(STUBS_DIR, 'empty-module.cjs');
+const CORE_ENTITIES_NOOP_STUB = path.join(STUBS_DIR, 'core-entities-noop.cjs');
+const GOOGLE_GENAI_STUB = path.join(STUBS_DIR, 'google-genai-stub.cjs');
+const DATE_FNS_STUB = path.join(STUBS_DIR, 'date-fns-stub.cjs');
+const LODASH_SHIM_STUB = path.join(STUBS_DIR, 'lodash-shim.cjs');
+const DATABASE_PROVIDER_BASE_STUB = path.join(STUBS_DIR, 'database-provider-base-stub.cjs');
+const VIEWING_UTILITIES_STUB = path.join(STUBS_DIR, 'viewing-utilities-stub.cjs');
+const AI_VECTORS_MEMORY_STUB = path.join(STUBS_DIR, 'ai-vectors-memory-stub.cjs');
+const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cjs');
+const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
+const ACORN_STUB = path.join(STUBS_DIR, 'acorn-stub.cjs');
+const REALTIME_DRIVERS_NOOP_STUB = path.join(STUBS_DIR, 'realtime-drivers-noop.cjs');
+
+/**
+ * Exact normalized path suffixes under `packages/MJCoreEntities/dist/` that are strictly
+ * server- or desktop-only and safe to stub in the React Native Hermes bundle.
+ *
+ * IMPORTANT: `generated/entities/__mj.js` is NEVER in this list so every generated
+ * `BaseEntity` subclass remains registered with `MJGlobal.ClassFactory`.
+ */
+const MJ_CORE_ENTITIES_STUB_PATTERNS = [
+  // 2.71 MB minified Zod validation schemas — zero runtime usage on MobileApp.
+  /\/packages\/MJCoreEntities\/dist\/generated\/schemas\/__mj\.js$/,
+  // 386 KB minified Excel/formula engine — desktop/server spreadsheet artifacts only.
+  /\/packages\/MJCoreEntities\/dist\/custom\/SpreadsheetEngine\.js$/,
+  // Desktop document/deck/synthesis/graph engines — never invoked on MobileApp.
+  /\/packages\/MJCoreEntities\/dist\/custom\/SlideDeckEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/SlideDeckPptxEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/DocumentLiveBlockEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/DocumentDesignPresets\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactSynthesisEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactPreviewSnapshot\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactLockValidation\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/PromoteNoteToArtifact\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/MJThemeEntityExtended\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/approvals\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/PermissionProviders\//,
+  /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/index\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJArtifactPermissionEntityExtended\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJCollectionPermissionEntityExtended\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJDashboardPermissionEntityExtended\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJAccessControlRuleEntityExtended\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/MessagingApps\//,
+  /\/packages\/MJCoreEntities\/dist\/custom\/operations\//,
+  /\/packages\/MJCoreEntities\/dist\/custom\/FormScope\//,
+  /\/packages\/MJCoreEntities\/dist\/custom\/MetadataOverride\//,
+  /\/packages\/MJCoreEntities\/dist\/artifact-extraction\//,
+  /\/packages\/MJCoreEntities\/dist\/graph\//,
+  /\/packages\/MJCoreEntities\/dist\/engines\/VideoStudioEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/CanonGraphEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/MCPEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/MessagingAppEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/BrandKitEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/knowledgeHubMetadata\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/AuditLogTypeEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/IdentityClaimEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/EncryptionEngineBase\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/SearchEngineBase\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/UserRoutineEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/interactive-forms\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/TypeTablesCache\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/generated\/queries\//,
+];
+
+/**
+ * Other non-mobile transitive packages pulled through monorepo barrels that are
+ * never executed in React Native / Hermes.
+ */
+const TRANSITIVE_SERVER_STUB_PATTERNS = [
+  // React runtime's desktop compiler and browser script loaders
+  // (interactive components execute inside sandboxed DomComponentHost WebView on mobile;
+  // viewing-utilities.js is routed to VIEWING_UTILITIES_STUB so RuntimeUtilities.setupUtilities stays intact).
+  /\/packages\/React\/runtime\/dist\/utilities\/library-loader\.js$/,
+  /\/packages\/React\/runtime\/dist\/utilities\/component-library-theming\.js$/,
+  /\/packages\/React\/runtime\/dist\/utilities\/standard-libraries\.js$/,
+  /\/packages\/React\/runtime\/dist\/utilities\/component-error-analyzer\.js$/,
+  /\/packages\/React\/runtime\/dist\/compiler\/component-compiler\.js$/,
+  /\/packages\/React\/runtime\/dist\/component-manager\/component-manager\.js$/,
+  /\/packages\/React\/runtime\/dist\/registry\/component-registry-service\.js$/,
+  /\/packages\/React\/runtime\/dist\/registry\/component-resolver\.js$/,
+  /\/packages\/React\/runtime\/dist\/registry\/component-registry\.js$/,
+  /\/packages\/React\/runtime\/dist\/runtime\/react-root-manager\.js$/,
+  /\/packages\/React\/runtime\/dist\/runtime\/component-hierarchy\.js$/,
+  // Unsupported WebSocket+PCM16 realtime voice drivers are routed to REALTIME_DRIVERS_NOOP_STUB
+  // below so `RealtimeSessionRuntime`'s module-load `Load*RealtimeClient()` guards remain callable.
+  // Server-only AI provider base classes & server realtime relay engines unused on mobile.
+  /\/packages\/AI\/Core\/dist\/generic\/baseLLM\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseEmbeddings\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseImage\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseVideo\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseAudio\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseReranker\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseDecision\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseSystemOneDecision\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseRealtime\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/baseRealtimeChannelServer\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/realtimeProxyRegistry\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/errorAnalyzer\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/openAICompatibleTools\.js$/,
+  /\/packages\/AI\/Core\/dist\/generic\/thinkingStreamExtractor\.js$/,
+  // Server-side AI agent governance/workflow/policy engines & vector/actions deps unused on mobile.
+  /\/packages\/AI\/CorePlus\/dist\/prompt\.system-placeholders\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/AgentUserPolicyEngine\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/AgentUserPolicyChannelResolver\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/AgentUserPolicySettingsSchema\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/TypedActionPolicyGuard\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/human-task-provider\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/agent-configuration\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/agent-configuration-narrowing\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/conversation-routing-decision\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/doc-citation-bridge\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/FieldSuggestionAutoApplyPolicy\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/workflow-budget\.js$/,
+  /\/packages\/AI\/CorePlus\/dist\/task-graph\//,
+  /\/packages\/AI\/Vectors\//,
+  /\/packages\/Actions\/Base\/dist\//,
+  // Server-only RunQuery SQL template filter implementations inside MJCore
+  // (compositeFilterSQL.js and fieldSecuritySQLGate.js MUST remain intact for GraphQLDataProvider & FLS).
+  /\/packages\/MJCore\/dist\/generic\/runQuerySQLFilterImplementations\.js$/,
+];
+
+const REALTIME_DRIVER_NOOP_PATTERNS = [
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiEnterpriseRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiDuplexClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiAvatarOutput\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiVideoInput\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIVoiceRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenLabsRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/xaiRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/huggingFaceRealtimeClient\.js$/,
+];
+
+function toPosix(filePath) {
+  return typeof filePath === 'string' ? filePath.split(path.sep).join('/') : '';
+}
+
+/**
+ * Given a requested module specifier and its resolved absolute path (if available),
+ * returns an override stub file path or `null` to keep normal Metro resolution.
+ *
+ * @param {string} moduleName Raw import specifier.
+ * @param {string | null | undefined} resolvedFilePath Normal Metro resolved file path.
+ * @returns {string | null} Stub file path or `null`.
+ */
+function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
+  if (moduleName === '@google/genai' || moduleName.startsWith('@google/genai/')) {
+    return GOOGLE_GENAI_STUB;
+  }
+  if (moduleName === 'date-fns' || moduleName.startsWith('date-fns/')) {
+    return DATE_FNS_STUB;
+  }
+  if (moduleName === 'lodash') {
+    return LODASH_SHIM_STUB;
+  }
+  if (moduleName === 'acorn' || moduleName.startsWith('acorn/')) {
+    return ACORN_STUB;
+  }
+  if (moduleName === '@memberjunction/ai-vectors-memory' || moduleName.startsWith('@memberjunction/ai-vectors-memory/')) {
+    return AI_VECTORS_MEMORY_STUB;
+  }
+  if (moduleName === '@memberjunction/actions-base' || moduleName.startsWith('@memberjunction/actions-base/')) {
+    return EMPTY_MODULE_STUB;
+  }
+
+  const normalized = toPosix(resolvedFilePath);
+  if (!normalized) {
+    return null;
+  }
+
+  if (/\/packages\/MJCore\/dist\/generic\/databaseProviderBase\.js$/.test(normalized)) {
+    return DATABASE_PROVIDER_BASE_STUB;
+  }
+  if (/\/packages\/React\/runtime\/dist\/utilities\/viewing-utilities\.js$/.test(normalized)) {
+    return VIEWING_UTILITIES_STUB;
+  }
+  if (/\/packages\/AI\/Vectors\/Memory\/dist\//.test(normalized)) {
+    return AI_VECTORS_MEMORY_STUB;
+  }
+  if (/\/packages\/AI\/CorePlus\/dist\/limits-diagnostics\.js$/.test(normalized)) {
+    return LIMITS_DIAGNOSTICS_STUB;
+  }
+  if (/\/packages\/AI\/CorePlus\/dist\/runaway-governance\.js$/.test(normalized)) {
+    return RUNAWAY_GOVERNANCE_STUB;
+  }
+  if (/\/node_modules\/acorn\//.test(normalized)) {
+    return ACORN_STUB;
+  }
+
+  for (const pattern of MJ_CORE_ENTITIES_STUB_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return CORE_ENTITIES_NOOP_STUB;
+    }
+  }
+
+  for (const pattern of REALTIME_DRIVER_NOOP_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return REALTIME_DRIVERS_NOOP_STUB;
+    }
+  }
+
+  for (const pattern of TRANSITIVE_SERVER_STUB_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return EMPTY_MODULE_STUB;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Creates a Metro `resolver.resolveRequest` function that applies ADR-3 bundle-diet
+ * stubs cleanly on top of Metro's default resolver.
+ */
+function CreateMobileBundleDietResolver() {
+  return (context, moduleName, platform) => {
+    const directStub = ResolveMobileBundleDietStub(moduleName, null);
+    if (directStub) {
+      return { type: 'sourceFile', filePath: directStub };
+    }
+
+    const resolution = context.resolveRequest(context, moduleName, platform);
+    if (resolution && resolution.type === 'sourceFile' && resolution.filePath) {
+      const resolvedStub = ResolveMobileBundleDietStub(moduleName, resolution.filePath);
+      if (resolvedStub) {
+        return { type: 'sourceFile', filePath: resolvedStub };
+      }
+    }
+    return resolution;
+  };
+}
+
+module.exports = {
+  EMPTY_MODULE_STUB,
+  CORE_ENTITIES_NOOP_STUB,
+  GOOGLE_GENAI_STUB,
+  DATE_FNS_STUB,
+  LODASH_SHIM_STUB,
+  DATABASE_PROVIDER_BASE_STUB,
+  VIEWING_UTILITIES_STUB,
+  AI_VECTORS_MEMORY_STUB,
+  LIMITS_DIAGNOSTICS_STUB,
+  RUNAWAY_GOVERNANCE_STUB,
+  ACORN_STUB,
+  REALTIME_DRIVERS_NOOP_STUB,
+  MJ_CORE_ENTITIES_STUB_PATTERNS,
+  REALTIME_DRIVER_NOOP_PATTERNS,
+  TRANSITIVE_SERVER_STUB_PATTERNS,
+  ResolveMobileBundleDietStub,
+  CreateMobileBundleDietResolver,
+};
