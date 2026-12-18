@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/dashboards-core",
-  "version": "6.3.0-edge.5",
+  "version": "6.3.0-edge.6",
   "description": "Framework-agnostic L0 runtime for MemberJunction dashboards: Card Grid layered layout engine, roleLayouts priority resolution, flat userOverrides merging, Golden Layout config/tree editor, layout preview, dashboard properties/wires, part-type registry, and optional pure-JS Golden Layout DOM adapter.",
   "type": "module",
   "mjUILayer": "runtime",
@@ -43,10 +43,10 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/core": "6.3.0-edge.5",
-    "@memberjunction/core-entities": "6.3.0-edge.5",
-    "@memberjunction/global": "6.3.0-edge.5",
-    "@memberjunction/interactive-component-types": "6.3.0-edge.5",
+    "@memberjunction/core": "6.3.0-edge.6",
+    "@memberjunction/core-entities": "6.3.0-edge.6",
+    "@memberjunction/global": "6.3.0-edge.6",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.6",
     "rxjs": "^7.8.2"
   },
   "peerDependencies": {

@@ -12,6 +12,10 @@
       "AuditRecordAccess": false,
       "AuditViewRuns": false,
       "AllowCreateAPI": false
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:25:35.321Z",
+      "checksum": "c2441d950d4e2084eea6d3fdba271fa40947834b6f559bf0e38cb643fe3744d5"
     }
   },
   {
@@ -26,6 +30,10 @@
       "TrackRecordChanges": false,
       "AuditRecordAccess": false,
       "AuditViewRuns": false
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:25:35.351Z",
+      "checksum": "a96f8277d6bf967dc0ad2d51deae2116d321ed1c190ad3ea2aba2119628898d8"
     }
   },
   {
@@ -38,6 +46,10 @@
     "fields": {
       "Name": "MJ: Visitors",
       "TrackRecordChanges": false
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:25:35.374Z",
+      "checksum": "e902d9dafd8c7e68c8bf6f19ab89d04e28dce5d7e69abe4da47e3a84fd91323a"
     }
   }
 ]

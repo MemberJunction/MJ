@@ -1,5 +1,13 @@
 # @memberjunction/sql-converter
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [29f8bf2]
+  - @memberjunction/sqlglot-ts@6.3.0-edge.6
+  - @memberjunction/sql-dialect@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

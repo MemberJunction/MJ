@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612170831__v6.3.x__UserPushDevice_And_Push_Notification_Channel.sql
+-- MemberJunction PostgreSQL Migration — V202612171930__v6.3.x__UserPushDevice_And_Push_Notification_Channel.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.

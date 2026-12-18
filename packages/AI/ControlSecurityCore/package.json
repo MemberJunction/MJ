@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ai-control-security-core",
-  "version": "6.3.0-edge.5",
+  "version": "6.3.0-edge.6",
   "description": "Framework-agnostic L0 control security runtime for MemberJunction browser and OS desktop control: 5-tier SupportPermissionLadder, MDM ControlPolicyCascade, time-boxed ControlLeaseManager, SensitiveTargetGuard, and redacted audit logging.",
   "type": "module",
   "mjUILayer": "runtime",
