@@ -427,6 +427,82 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         // Verify pg_ system-role exclusion escapes underscore so user roles like pgapp/pgbouncer are NOT skipped
         const helperAclSql = capturedSql.find(q => q.includes('missing_role_execute')) ?? '';
         expect(helperAclSql).toContain("r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'");
+        // Verify _Unfiltered SQL predicate escapes literal underscore
+        const depViewSql = capturedSql.find(q => q.includes('WITH RECURSIVE rls_tables')) ?? '';
+        expect(depViewSql).toContain("vc.relname NOT ILIKE '%!_Unfiltered' ESCAPE '!'");
+    });
+
+    it('matches the "| PassThrough (" comment segment exactly during live introspection', async () => {
+        const filterNamedPassThroughComment = `${RLS_RULE_HASH_MARKER_PREFIX} ${hash} | ${RLS_EXPR_MD5_MARKER_PREFIX} ${digest} | Filtered=[e0: UI: PassThrough Access]`;
+        const realPassThroughComment = `${RLS_RULE_HASH_MARKER_PREFIX} ${hash} | ${RLS_EXPR_MD5_MARKER_PREFIX} ${digest} | PassThrough (Read)`;
+
+        const runWithComment = async (comment: string) =>
+            PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+                async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                    if (sql.includes('current_user::text')) {
+                        return [{ current_user_name: 'mj_migrator', is_exempt: true, active_policy_count: 4 }] as unknown as T[];
+                    }
+                    if (sql.includes('pg_catalog.pg_get_expr')) {
+                        return makePolRows().map(row => (row.policy_cmd === 'r' ? { ...row, comment } : row)) as unknown as T[];
+                    }
+                    if (sql.includes('WITH RECURSIVE rls_tables')) {
+                        return [{
+                            src_schema: '__mj',
+                            src_table: 'Conversation',
+                            view_schema: '__mj',
+                            view_name: 'vwConversations',
+                            reloptions: [],
+                        }] as unknown as T[];
+                    }
+                    return [] as T[];
+                }
+            );
+
+        // Comment with "PassThrough" inside the Filtered segment is not treated as pass-through
+        const filteredState = await runWithComment(filterNamedPassThroughComment);
+        const filteredViolations = filteredState.IntegrityViolationsByTable?.get('__mj.conversation') ?? [];
+        expect(filteredViolations.some(v => v.includes('vwConversations') && v.includes('security_invoker=true'))).toBe(true);
+
+        // Comment with the "| PassThrough (Read)" segment is treated as pass-through
+        const passThroughState = await runWithComment(realPassThroughComment);
+        const passThroughViolations = passThroughState.IntegrityViolationsByTable?.get('__mj.conversation') ?? [];
+        expect(passThroughViolations.some(v => v.includes('vwConversations'))).toBe(false);
+    });
+
+    it('uses ESCAPE on the _Unfiltered exclusion in buildPGDependentViewSecurityInvokerBlock', () => {
+        const driver = new PostgreSQLRLSEnforcementDriver();
+        const entity = makeEntity({
+            ID: CONV_ID,
+            Name: 'Conversation',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+            ],
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: entity.ID,
+            RoleID: ROLE_UI,
+            Role: 'UI',
+            CanRead: true,
+            ReadRLSFilterID: FILTER_OWN_ID,
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_OWN_ID,
+            Name: 'Own Rows',
+            FilterText: `"UserID" = '{{UserID}}'`,
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            entity,
+            [perm],
+            new Map([[FILTER_OWN_ID, filter]]),
+            BuildRLSFilterCatalogFromMetadata([entity]),
+            'postgresql'
+        );
+        const ddl = driver.GenerateNativeEnforcement(entity, rules, { NativeOperations: ['Read'] });
+        expect(ddl).toContain("AND c.relname NOT ILIKE '%!_Unfiltered' ESCAPE '!'");
     });
 
     it('sanitizes dollar-quotes and newlines in PG helper DDL and revokes EXECUTE on fn_rls_*_check from PUBLIC', () => {
