@@ -6,7 +6,7 @@
 --
 -- Scope:
 --   1. Finds every non-`_Unfiltered` view in non-system schemas owned by a role
---      that `current_user` is a member of where the view:
+--      whose privileges `current_user` inherits (`USAGE`) where the view:
 --        (a) transitively reads a table (`relkind IN ('r', 'p')`) with
 --            `relrowsecurity = TRUE` and an active non-PassThrough `pol_rls_*`
 --            SELECT policy (`polcmd IN ('r', '*')`), OR
@@ -105,7 +105,7 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
       AND c.relname NOT ILIKE '%_Unfiltered'
-      AND pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER')
+      AND pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
       AND (
           NOT EXISTS (
               SELECT 1
@@ -149,7 +149,7 @@ BEGIN
                ON bt.relnamespace = bt_ns.oid
               AND bt.relname = e."BaseTable"
               AND bt.relkind IN (''r'', ''p'')
-             WHERE pg_catalog.pg_has_role(current_user, bt.relowner, ''MEMBER'')'
+             WHERE pg_catalog.pg_has_role(current_user, bt.relowner, ''USAGE'')'
             || CASE
                 WHEN to_regclass('${flyway:defaultSchema}."EntityAlternateBaseView"') IS NOT NULL THEN
                     ' UNION
@@ -165,7 +165,7 @@ BEGIN
                         ON bt.relnamespace = bt_ns.oid
                        AND bt.relname = e."BaseTable"
                        AND bt.relkind IN (''r'', ''p'')
-                      WHERE pg_catalog.pg_has_role(current_user, bt.relowner, ''MEMBER'')'
+                      WHERE pg_catalog.pg_has_role(current_user, bt.relowner, ''USAGE'')'
                 ELSE ''
                END
         LOOP
