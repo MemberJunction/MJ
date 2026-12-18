@@ -24,7 +24,8 @@ export class MJTranscriptFormComponent extends BaseFormComponent {
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false },
             { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false }
         ]);
     }
 }

@@ -10,15 +10,12 @@
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
       "Instruction": "The previous evaluation noted that we need to click '... More 1' in the top navigation bar to reveal the 'Agent Channels' navigation item. Element [5] is the 'More navigation items' button.",
-      "UrlBefore": "%baseUrl%/app/my-agents/Overview",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -38,14 +35,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/my-agents/Overview"
+        "UrlPattern": "http://localhost:4200/app/my-agents/Overview"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/my-agents/Overview",
+      "UrlPattern": "http://localhost:4200/app/my-agents/Overview",
       "Description": "final URL of the passing run"
     }
   ]

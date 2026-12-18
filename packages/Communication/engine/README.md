@@ -180,12 +180,22 @@ sequenceDiagram
 | `SendMessages(provider, type, message, recipients, preview?, credentials?)` | Send to multiple recipients |
 | `CreateDraft(message, providerName, contextUser?, credentials?)` | Create a draft message |
 | `Send(params, contextUser?)` | Compliance-gated send to principals and endpoints |
-| `EvaluateEligibility(params, contextUser?)` | Run the compliance gate without sending |
+| `SendToAudience(params)` | Resolve an audience (`list`, `view`, `query`, or `ids`), subtract `ExcludeSources` (such as split-test holdouts), attach `PerRecipientCorrelation`, and either estimate (`PreviewOnly: true`) or dispatch |
+| `EvaluateEligibility(params, contextUser?)` | Run the compliance gate (including owner-principal inheritance for Agent endpoints and registered `BaseCommunicationConsentBridge` evaluators) without sending |
 | `ResolveEndpoints(records, channelID, contextUser?)` | Resolve (and register) the endpoints of principal records |
+| `InitiateDoubleOptIn(params, contextUser)` | Record a `Pending` double opt-in preference, issue a single-use UUID v4 `ConfirmationToken`, and append a `CommunicationConsentAuditLog` entry |
+| `RecordPublicConsent(params, contextUser)` | Record a public opt-in or opt-out (such as from a form or landing page) with consent audit logging and consent bridge notification |
+| `BulkImportConsent(params, contextUser)` | Ingest historical consent records sorted chronologically per principal/preference into `CommunicationConsentAuditLog` and reconcile current preference state |
+| `SyncExternalConsent(params, contextUser, options?)` | Ingest a consent update from an external bridge with timestamp recency enforcement and `OriginBridgeKey` loop prevention |
 | `ConfigureDispatch(config)` | Set chunking, tracking URL, HMAC secret, enforcement default and work-queue publisher |
 | `StartScheduledDeferralSweep(intervalMs?)` / `StopScheduledDeferralSweep()` | Periodically send due deferred and scheduled messages |
-| `ProcessDueScheduledLogs(contextUser?, batchSize?)` | Run one sweep pass |
+| `ProcessDueScheduledLogs(contextUser?, batchSize?, asOfUtc?)` | Run one dual-DBMS sweep pass using portable UTC timestamp parameters (SQL Server and PostgreSQL) |
 | `CheckComplianceGate(channelID, address, messageClass?, contextUser?)` / `CheckComplianceGateBatch(...)` | Endpoint-status and suppression check used by direct sends (`SendSingleMessage` / `SendMessages`) |
+| `ResolveSenderTemplateContext(senderID?, contextUser?)` | Resolve a sender's effective template context merged across `ParentSenderID` ancestry and linked `BrandKitID` metadata |
+
+### Sender BrandKit Template Context Inheritance
+
+When a `MJ: Communication Senders` record (or an ancestor along `ParentSenderID`) links a `BrandKitID`, `CommunicationEngine.ResolveSenderTemplateContext(senderID?, contextUser?)` (and direct sends/`CreateDraft` calls when `ContextData.SenderID` is provided) merges the active `BrandKit`'s `WebTokens`, `AssetSnapshot`, `EditorialVoice`, `Style`, `NeverInvent`, `LogoURL`, `PrimaryColor`, and `AccentColor` into template `ContextData`. Senders without a `BrandKitID` inherit their parent's resolved `BrandKit` context, while explicit sender `TemplateContext` fields and `BaseCommunicationSender.ResolveTemplateContext` driver extensions layer on top of inherited values. Sender, ancestry, and merged template-context caches are isolated per provider and calling user (`UserScopedCacheKey`), enforce entity/row/field-level visibility before materialization, and refresh automatically when `BrandKit.CurrentPublishedVersionID` advances.
 
 ## Compliance Send Pipeline
 
@@ -207,7 +217,10 @@ deployment requirements and the extension points; this section is the package's 
 | `ReadParamValue`, `ReadBooleanParam`, `ReadNumberParam`, `ReadStringParam` | Helpers for reading rule parameters in camelCase or PascalCase |
 | `DefaultCommunicationPrincipal` | Metadata-driven principal driver, used for any entity without its own |
 | `PrincipalRecordKey`, `NormalizeEndpointAddress`, `ComputeEndpointHash` | Keys, address normalization and the endpoint hash |
-| `CommsActivityWorker` | Applies `NormalizedActivityEvent`s: endpoint health, suppressions, opt-outs, audit log, activity rows; `EraseEndpointPII()` |
+| `CommsActivityWorker` | Applies `NormalizedActivityEvent`s: endpoint health, suppressions, opt-outs, audit log, activity rows, post-commit consent bridge batch fan-out (`NotifyConsentBridgesBatch`); `EraseEndpointPII()` |
+| `SuppressionListService` | Non-destructive delta sync of `MJ: Lists` members into `MJ: Communication Suppressions` strictly scoped by `CommunicationSuppressionListID` |
+| `SendToAudience`, `SendAudienceParams`, `SendToAudienceResult` | Audience-level send helper with `ExcludeSources`, `PerRecipientCorrelation`, and `PreviewOnly` dry-run estimation |
+| `InitiateDoubleOptIn`, `RecordPublicConsent`, `BulkImportConsent`, `SyncExternalConsent`, `DiscoverConsentBridges`, `ConsentBridgeDiscoveryCache`, `EvaluateConsentBridges`, `EvaluateConsentBridgesBatch`, `NotifyConsentBridges`, `NotifyConsentBridgesBatch` | Consent lifecycle APIs (atomic preference + audit persistence) and cached, bounded-concurrency `BaseCommunicationConsentBridge` ClassFactory orchestration |
 | `SoftBounceThresholdPolicy` | Built-in suppression policy |
 | `ComputeTrackingSignature`, `VerifyTrackingSignature`, `RewriteLinksForTracking`, `InjectOpenPixel`, `ComputeProtectedElementsHash` | Tracking and integrity helpers |
 
@@ -280,7 +293,17 @@ depends on the send's `DeliveryGuarantee`:
 
 The setting comes from the first of these that has one: `Envelope.DeliveryGuarantee`, the run's
 `DeliveryGuarantee`, the sender's, its ancestor senders' (nearest first), then the provider's (which defaults
-to `At Most Once`). If resolving it fails, `At Most Once` is used. The claim SQL is written for SQL Server.
+to `At Most Once`). If resolving it fails, `At Most Once` is used. The atomic log claim computes its stale
+cutoff against the database clock (`SYSDATETIMEOFFSET()` on SQL Server, `CURRENT_TIMESTAMP` on PostgreSQL)
+to eliminate app-vs-database clock skew, and the scheduled deferral sweep issues dialect-appropriate SQL using
+portable UTC timestamp parameters rather than SQL-Server-only `GETUTCDATE()`.
+
+**Per-recipient correlation data.** `RecipientSendTarget.CorrelationData` is shallow-merged over
+`Envelope.CorrelationData` (and any `PreProcess`/`PostProcess` mutations) and serialized onto each recipient's
+`CommunicationLog.CorrelationData` for both inline and deferred sends. Target-to-recipient matching validates
+principal presence/identity alongside explicit `CommunicationEndpointID` or normalized `Address` (including
+ID-to-address fallback) and consumes each recipient index at most once so multi-endpoint and mixed batches never
+cross-bind `CorrelationData` or `PayloadOverride`.
 
 **Dry runs.** With `Envelope.DryRun`, an accepted message is reported `DryRun` and counted in `DryRunCount`,
 not `QueuedCount`. Its log is `Complete` with `IsDryRun` set.
@@ -338,7 +361,14 @@ const erased = await worker.EraseEndpointPII('person@example.org', emailChannelI
 ```
 
 MJAPI calls `ProcessActivityBatch` from its `comms.activity` work-queue handler; call it yourself only when you
-ingest events another way.
+ingest events another way. `CommsActivityWorker` resolves endpoint hashes via `NormalizeEndpointAddress` (handling
+URL, email, and phone addresses consistently), canonicalizes single-UUID principal `RecordID` values to lowercase
+while matching both uppercase and lowercase stored variants on preference and suppression lookups (preserving exact
+casing for non-UUID and composite primary keys), and clears `ConfirmationToken` and `ConfirmedAt` when applying an
+`Unsubscribed` opt-out. For `Unsubscribed` events, `CommsActivityWorker` stages pending `ConsentChangeEvent`
+notifications per event, appends them only after the event's persistence and database transaction commit succeed,
+and flushes the committed batch outside open transactions via `NotifyConsentBridgesBatch` (catching and logging
+bridge notification errors so external bridge failures cannot fail an already-committed activity batch).
 
 ### Configuration
 
@@ -370,6 +400,55 @@ Each call merges into the existing configuration and clears the 60-second caches
 
 MJAPI configures all of this at startup (`ConfigureCommsWorkQueue` in `@memberjunction/server`); a standalone
 host must call `ConfigureDispatch()` and, if it wants deferred sends, `StartScheduledDeferralSweep()` itself.
+
+### Audience Sends (`SendToAudience`)
+
+`CommunicationEngine.Instance.SendToAudience(params)` (or the standalone `SendToAudience` function) resolves recipients from an `AudienceSource` (`list`, `view`, `query`, or `ids`), subtracts any `ExcludeSources` (such as split-test holdout segments), canonicalizes single-UUID primary keys to lowercase via `NormalizeUUID` (preserving exact casing for non-UUID keys) across `RecordID`, `PerRecipientCorrelation(row, recordId)`, `PreviewRecipients`, and principal links, and either returns a dry-run estimate when `PreviewOnly: true` or dispatches through either the compliance-gated `Send()` pipeline (when `Envelope` is supplied) or direct `SendMessages()`. On the `Envelope` compliance path, `SendToAudience` omits column-projected `RecordData` from `PrincipalRecordRef` so `DefaultCommunicationPrincipal` loads configured `Jurisdiction` and `PrincipalAttributes` slots from the database, and batch-resolves and upserts missing `MJ: Communication Endpoints` rows (and `MJ: Communication Endpoint Principals` links, with duplicate-key race re-read recovery) for each recipient's `RecipientField` address before invoking `CommunicationEngine.Instance.Send()`.
+
+```typescript
+const preview = await CommunicationEngine.Instance.SendToAudience({
+    Source: { kind: 'list', listId: audienceListId },
+    ExcludeSources: [{ kind: 'list', listId: holdoutListId }],
+    RecipientField: 'Email',
+    PerRecipientCorrelation: (row, recordId) => ({
+        SplitTestArmID: recordId === controlId ? 'control' : 'treatment',
+    }),
+    PreviewOnly: true,
+    ContextUser: contextUser,
+});
+// preview.TotalAudienceSize, preview.ExcludedCount, preview.WillReceiveCount, preview.PreviewRecipients
+```
+
+### Managed Suppression List Sync (`SuppressionListService`)
+
+`SuppressionListService.SyncList(suppressionListID, contextUser, options?)` synchronizes members of an `MJ: Lists` segment referenced by a `MJ: Communication Suppression Lists` record into `MJ: Communication Suppressions`:
+
+- Added members receive an active suppression row tagged with `CommunicationSuppressionListID = suppressionListID`.
+- Removed members have **only** rows owned by that exact `CommunicationSuppressionListID` revoked (`Status = 'Revoked'`, `RevokedAt = now`).
+- Manual `Admin Block`, `User Unsubscribe`, `Hard Bounce`, and suppressions owned by other suppression lists are never modified or revoked.
+- Each suppression write and its corresponding `CommunicationConsentAuditLog` entry execute atomically inside `RunInEntityTransaction` (with compensating rollback on non-transactional providers), recording per-member errors in `SyncSuppressionListResult.Errors` without aborting the remaining sync.
+- Reads use `IgnoreMaxRows: true` with a deterministic `OrderBy` and verify loaded row counts against `TotalRowCount`, aborting safely if a partial read is detected so large lists never revoke active suppressions or create duplicates.
+- `RecordID` comparisons normalize with `NormalizeUUID` only when the source list entity's primary key is a single UUID column; non-UUID and composite keys are compared case-sensitively.
+
+### Consent APIs and External Consent Bridges
+
+- `InitiateDoubleOptIn(params, contextUser)` creates or updates a `Pending` `MJ: Communication Principal Preferences` record with `OptInMethod = 'Double'`, generates a single-use UUID v4 `ConfirmationToken` (and optional `ConfirmationURL`), enforces timestamp recency against `max(ConsentAt, ConfirmedAt)` while leaving existing `'Opted In'` preferences (Single or Double) unchanged unless `Force: true`, and atomically appends a `CommunicationConsentAuditLog` entry inside an entity transaction (with compensating rollback on non-transactional providers). Public confirmation (`POST /comms/confirm/:token`) and preference-center updates/unsubscribe-all (`POST /comms/preferences/:token`) fan out registered consent bridge notifications asynchronously after the HTTP response finishes via `NotifyConsentBridgesBatch`.
+- `RecordPublicConsent(params, contextUser)` validates `ConsentAt` before any write, always honors public `'Opted Out'` requests regardless of clock skew, clears any stale `ConfirmationToken` on non-`Pending` transitions, persists the preference and audit log atomically, and notifies registered `BaseCommunicationConsentBridge` implementations.
+- `BulkImportConsent(params, contextUser)` sorts historical consent events per `(Principal, Preference, Sender)` by ascending `ConsentAt`, validates `ConsentAt`, `ConfirmedAt`, and `ExpiresAt` dates, rejects explicit `OptInMethod = 'Single'` on `State = 'Pending'` (defaulting `Pending` rows to `OptInMethod = 'Double'` and `ConfirmedAt = null` to satisfy `CK_CommunicationPrincipalPreference_Pending`), records each event in `CommunicationConsentAuditLog`, reconciles the final preference state atomically (always clearing any prior `ConfirmationToken` across all state transitions, including `Pending`, so only `InitiateDoubleOptIn` mints an active confirmation token), and notifies applicable consent bridges via `NotifyConsentBridgesBatch`.
+- `SyncExternalConsent(params, contextUser, options?)` validates `ConsentAt` and `ExpiresAt`, rejects explicit `OptInMethod = 'Single'` on `State = 'Pending'` (defaulting `Pending` rows to `OptInMethod = 'Double'` and `ConfirmedAt = null`), enforces timestamp recency against `max(ConsentAt, ConfirmedAt)` (ignoring stale events older than the stored confirmation/consent timestamp), always clears any prior `ConfirmationToken` across all state transitions (including `Pending`) so consumed tokens are never reactivated, persists preference + audit atomically, and enforces `OriginBridgeKey` loop prevention when broadcasting `OnConsentChanged` to peer bridges.
+- `ComplianceGate.EvaluateWithBridges(...)` and `CommunicationEngine.EvaluateEligibility(...)` discover `@RegisterClass(BaseCommunicationConsentBridge, ...)` subclasses once per send via `ConsentBridgeDiscoveryCache`, isolate broken bridge `CreateInstance` / `BridgeKey` / `AppliesToEntity` failures without aborting discovery or notifications, evaluate recipients concurrently with a bounded worker pool (`EvaluateConsentBridgesBatch`), enforce configurable per-bridge timeouts (`BridgeEvalTimeoutMs` / `DEFAULT_BRIDGE_EVAL_TIMEOUT_MS` and `DEFAULT_BRIDGE_NOTIFY_TIMEOUT_MS`, default 5,000 ms), attribute every `ExternalConsentBridgeDecision` to its evaluated `Principal` so recipient and agent-owner decisions compare recency strictly against their own local preference (unconditionally inheriting owner external opt-outs and pending states), compare bridge recency against `max(ConsentAt, ConfirmedAt)` (allowing a strictly newer external `'Opted In'` to supersede a stale local `'Opted Out'`/`'Pending'` row while failing closed on equal/missing timestamps and never bypassing local `User Unsubscribe` suppressions), propagate qualifying external opt-in state (`ComplianceEvalContext.ExternalOptIn`) into `ConsentModel`, `TrackingConsent`, and `ConsentExpiry` rule drivers without fabricating double opt-in or consent-text evidence (so `RequireDoubleOptIn`, `ConsentEvidence`, and undated `ConsentExpiry` checks continue to fail closed), and fail closed (`Opted Out`) on evaluation timeouts or exceptions.
+
+### AI Agent Endpoints
+
+When a `MJ: Communication Endpoints` row has `EndpointKind = 'Agent'` and links an `OwnerPrincipalEntityID` + `OwnerPrincipalRecordID`:
+
+- **URL-addressed endpoint normalization**: `NormalizeEndpointAddress` detects HTTP(S) URLs (and `Webhook`/`MCP`/`A2A`/`URL` channels) before phone-digit normalization, lowercasing scheme and authority while preserving path, query, and fragment casing, extracting `Domain`, and computing deterministic `ValueHash` digests across `Send`, `CheckComplianceGateBatch`, `CommsActivityWorker`, and `EraseEndpointPII` (returning `null` for malformed HTTP(S) URLs).
+- **Opt-out, suppression, and regime inheritance**: `CommunicationSendService` batch-loads any `MJ: Communication Endpoints` entities omitted by custom `ResolveEndpoints` drivers (attaching `EndpointEntity` for downstream dual-format dispatch and preloading owner suppressions, preferences, and bridge decisions before gate evaluation). `ComplianceGate` partitions the owner principal's suppressions, local topic preferences, and external consent bridge decisions separately from the agent principal's so any local or external opt-out, pending double opt-in, consent expiry, or suppression on the human owner automatically blocks marketing/operational dispatches to the owner's agent endpoint without being overridden by the agent principal's local preference (and vice versa). When neither local preference row exists, a valid external bridge opt-in for the owner principal satisfies opt-in consent while remaining subject to `ConsentExpiry`. Inside compliance regime evaluation, `ComplianceGate` enforces `ConsentExpiryRuleDriver` (against local `OwnerPrincipalPreference` or external `OwnerExternalOptIn`) and direct `ExpiresAt <= Now` checks against `OwnerPrincipalPreference` unconditionally (even if the agent principal also carries its own unexpired preference row), and supplies `OwnerPrincipalPreference` as the effective `PrincipalPreference` to regime rule drivers (`ConsentModel`, `RequireDoubleOptIn`, `ConsentEvidence`, `ConsentExpiry`, `TrackingConsent`) when the agent principal has no preference row of its own. Every matching overridable `User Unsubscribe` suppression row is evaluated individually against its own target principal's resubscribe preference rather than stopping at the first matching row.
+- **Dual-format and standalone payload dispatch**: Outgoing messages addressed to an agent endpoint preserve `CommunicationEndpointID` across deferred and scheduled dispatches (`ProcessDueScheduledLogs`), include `X-MJ-Endpoint-Kind: Agent` plus sanitized `X-MJ-Agent-Protocol` and `X-MJ-Agent-Schema` headers (rejecting control characters/CR/LF and overlong values with safe defaults), pass `MessagePayload.AgentPayload` in `ContextData.AgentPayload`, and support all payload/mode combinations:
+  - **HTML dual-format (`PreferDualFormat !== false` with `HTMLBody`)**: embeds a `<script type="application/ld+json" data-mj-agent-payload="true">` structured payload block alongside the human-readable HTML body.
+  - **Plain-text dual-format (`PreferDualFormat !== false` without `HTMLBody`)**: preserves non-empty human plain text alongside the appended serialized JSON envelope and verbatim compliance footer text.
+  - **Standalone mode (`PreferDualFormat: false`, with or without `HTMLBody`)**: clears `HTMLBody`, strips any trailing compliance footer from `structuredEnvelope.text` so it is not duplicated, embeds required compliance metadata (`unsubscribeUrl`, `senderPostalAddress`) inside the JSON envelope, and preserves the verbatim compliance footer text after the envelope.
+  - Only caller-explicit `AgentPayload.CorrelationData` is included in the outbound agent envelope; internal `CommunicationLog.CorrelationData` is never leaked externally.
 
 ### Direct sends can opt in to the suppression check
 

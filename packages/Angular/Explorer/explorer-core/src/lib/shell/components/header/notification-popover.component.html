@@ -56,6 +56,9 @@
       </div>
     </div>
 
+    <!-- Non-intrusive OS notification permission banner (never cold-prompts on page load) -->
+    <mj-os-notification-permission-banner Mode="banner"></mj-os-notification-permission-banner>
+
     <!-- Body -->
     <div class="notif-pop-list">
       @if (VisibleItems.length === 0) {

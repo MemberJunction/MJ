@@ -1,5 +1,119 @@
 # @memberjunction/react-test-harness
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- cc927fc: React test harness: two corrections for components that run against a live MJ provider.
+  - The data utilities that the harness makes when the caller gives none (`utilities.rv.RunView`, `utilities.rv.RunViews`, `utilities.rq.RunQuery` and `utilities.md.GetEntityObject`) now stay bound to their objects. Before, a component that read data through them failed with "Cannot read properties of undefined (reading 'RunView')".
+  - The entity metadata copied into the test page now comes from each entity's `toJSON()`. Before, it was a shallow copy that kept private caches. After an entity save, one of these caches holds the provider and its database pool, and `page.evaluate` failed with "Attempting to serialize unexpected value".
+
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [fb4c0ed]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d30efd8]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [9db0caf]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/core-entities-server@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/react-runtime@6.3.0-edge.6
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+  - @memberjunction/react-linter@6.3.0-edge.6
+  - @memberjunction/sql-dialect@6.3.0-edge.6
+  - @memberjunction/sql-parser@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [b27d08b]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [fda9063]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/sql-parser@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/core-entities-server@6.3.0-edge.5
+  - @memberjunction/interactive-component-types@6.3.0-edge.5
+  - @memberjunction/react-linter@6.3.0-edge.5
+  - @memberjunction/react-runtime@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.5
+  - @memberjunction/sql-dialect@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Patch Changes

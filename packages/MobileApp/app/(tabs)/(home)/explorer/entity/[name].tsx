@@ -1,41 +1,38 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useEntityRecords } from '@/hooks/useExplorer';
 import type { EntityRecordRow } from '@/data/services/explorer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Entity records screen.
  *
  * Route: `/explorer/entity/:name` (Expo Router, `app/explorer/entity/[name].tsx`).
- * The `name` route param is the MJ entity name to browse.
- * Purpose: read-only, card-list view of records for a chosen entity (never a grid).
- * Data: `useEntityRecords(name)` -> explorer service `LoadEntityRecords()`, which
- * resolves the `EntityInfo` from `Metadata` and issues a `RunView` over that
- * entity with a narrowed field set (title/subtitle projection per row). Pull to
- * refresh re-runs the view. Client-side substring filter over title/subtitle.
- * Interactions: search box filters in memory; pull-to-refresh; tap a card ->
- * `/explorer/record/[id]` (passing `id` + `entity` name); floating "Ask Skip
- * about these" -> `/new-conversation`.
- * Mockup: `plans/mobile-app-react-native/html/entity-records.html`.
+ * Uses `ViewerQueryPlanner` + `FieldFormatterCore` via `useEntityRecords` for paginated
+ * loading, formatted display values, and live search.
  */
 export default function EntityRecordsScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { name } = useLocalSearchParams<{ name: string }>();
     const entityName = name ?? '';
-    const { data, loading, error, refresh } = useEntityRecords(entityName);
     const [search, setSearch] = useState('');
+    const { data, loading, loadingMore, hasMore, error, refresh, loadMore } = useEntityRecords(entityName, search);
 
-    const filtered = useMemo(() => {
-        if (!data) return [];
-        const q = search.trim().toLowerCase();
-        if (!q) return data.Rows;
-        return data.Rows.filter((r) => r.title.toLowerCase().includes(q) || r.subtitle.toLowerCase().includes(q));
-    }, [data, search]);
+    // Server-side `UserSearchString` via `ViewerQueryPlanner` searches across all searchable
+    // columns — render the returned page directly without re-filtering to title/subtitle.
+    const rows = data?.Rows ?? [];
 
     const displayName = data?.entity.DisplayName || entityName;
+    const countLabel = !data
+        ? 'Loading…'
+        : data.TotalRowCount !== null
+            ? `${data.TotalShown} of ${data.TotalRowCount}`
+            : `${data.TotalShown} shown`;
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
@@ -45,7 +42,7 @@ export default function EntityRecordsScreen() {
                 </Pressable>
                 <View style={styles.headerCenter}>
                     <Text style={styles.headerTitle} numberOfLines={1}>{displayName}</Text>
-                    <Text style={styles.headerSub}>{data ? `${data.TotalShown} shown` : 'Loading…'}</Text>
+                    <Text style={styles.headerSub}>{countLabel}</Text>
                 </View>
                 <View style={styles.iconBtn} />
             </View>
@@ -72,16 +69,29 @@ export default function EntityRecordsScreen() {
                 {loading && !data ? (
                     <View style={styles.loadingBlock}><ActivityIndicator color={Colors.brand} /></View>
                 ) : null}
-                {data && filtered.length === 0 && !loading ? (
+                {data && rows.length === 0 && !loading ? (
                     <Text style={styles.empty}>No records{search ? ` match "${search}"` : ''}.</Text>
                 ) : null}
-                {filtered.map((row) => <RecordCard key={row.id} row={row} entityName={entityName} />)}
+                {rows.map((row) => <RecordCard key={row.id} row={row} entityName={entityName} />)}
+                {hasMore ? (
+                    <Pressable
+                        style={styles.loadMoreBtn}
+                        onPress={() => void loadMore()}
+                        disabled={loadingMore}
+                    >
+                        {loadingMore ? (
+                            <ActivityIndicator size="small" color={Colors.brand} />
+                        ) : (
+                            <Text style={styles.loadMoreText}>Load more records</Text>
+                        )}
+                    </Pressable>
+                ) : null}
             </ScrollView>
 
             {data ? (
                 <Pressable style={styles.fab} onPress={() => router.push('/new-conversation')}>
-                    <View style={styles.fabAv}><Text style={styles.fabAvText}>S</Text></View>
-                    <Text style={styles.fabText}>Ask Skip about these</Text>
+                    <View style={styles.fabAv}><Icons.Sparkle size={12} color={Colors.inverse} strokeWidth={2.2} /></View>
+                    <Text style={styles.fabText}>Ask Agent about these</Text>
                 </Pressable>
             ) : null}
         </SafeAreaView>
@@ -90,6 +100,7 @@ export default function EntityRecordsScreen() {
 
 /** One record row as a card (title + optional subtitle); tap navigates to record detail. */
 function RecordCard({ row, entityName }: { row: EntityRecordRow; entityName: string }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable
             style={styles.card}
@@ -101,7 +112,7 @@ function RecordCard({ row, entityName }: { row: EntityRecordRow; entityName: str
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
@@ -118,8 +129,9 @@ const styles = StyleSheet.create({
     card: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, padding: 14, marginBottom: 6, ...Shadow.card },
     cardName: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.1 },
     cardMeta: { fontSize: 12, color: Colors.ink3, marginTop: 4 },
+    loadMoreBtn: { marginTop: 8, marginBottom: 12, height: 44, borderRadius: Radius.lg, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, alignItems: 'center', justifyContent: 'center' },
+    loadMoreText: { fontSize: 13.5, fontWeight: Type.semibold, color: Colors.brand },
     fab: { position: 'absolute', bottom: 28, right: 20, backgroundColor: Colors.ink, paddingLeft: 14, paddingRight: 16, paddingVertical: 12, borderRadius: 999, flexDirection: 'row', alignItems: 'center', gap: 8, ...Shadow.fab },
     fabAv: { width: 22, height: 22, borderRadius: 11, backgroundColor: Colors.brand, alignItems: 'center', justifyContent: 'center' },
-    fabAvText: { color: Colors.inverse, fontSize: 10, fontWeight: '700' },
     fabText: { color: Colors.inverse, fontSize: 13.5, fontWeight: Type.semibold },
 });

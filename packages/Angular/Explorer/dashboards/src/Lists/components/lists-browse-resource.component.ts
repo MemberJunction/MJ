@@ -1,9 +1,9 @@
-import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy, ElementRef, HostListener } from '@angular/core';
+import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output, ViewEncapsulation, ChangeDetectorRef, OnDestroy, ElementRef, HostListener } from '@angular/core';
 import { RegisterClass , UUIDsEqual, MJGlobal, IndexByUUID } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJListCategoryEntity } from '@memberjunction/core-entities';
 import { MJListEntity, MJListEntityExtended, MJUserFavoriteEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { BaseEntity, BaseEntityEvent, Metadata, RunView } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, IMetadataProvider, Metadata, RunView } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { TabService } from '@memberjunction/ng-base-application';
@@ -50,56 +50,116 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
 @Component({
   standalone: false,
   selector: 'mj-lists-browse-resource',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <mj-page-layout>
-      <mj-page-header Title="Lists" Icon="fa-solid fa-list-check" [Subtitle]="BrowseSubtitle">
-        <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2. -->
-        <div meta>
-          <mj-stat-badge
-            [Count]="filteredLists.length"
-            [Total]="allLists.length"
-            Label="lists">
-          </mj-stat-badge>
+    @if (EmbeddedInHub) {
+      <div class="lists-browse-embedded" data-testid="lists-browse-embedded">
+        <mj-page-header-interior Title="All Lists" [Subtitle]="BrowseSubtitle">
+          <div meta>
+            <mj-stat-badge
+              [Count]="filteredLists.length"
+              [Total]="allLists.length"
+              Label="lists">
+            </mj-stat-badge>
+          </div>
+          <div actions>
+            <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+            <button mjButton type="button" variant="primary" size="sm" (click)="CreateNewList()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="action-btn-label">New List</span>
+            </button>
+          </div>
+          <div toolbar>
+            <mj-page-search
+              Placeholder="Search lists..."
+              [Value]="searchTerm"
+              (ValueChange)="onSearchChange($event)">
+            </mj-page-search>
+            <mj-filter-popover
+              Label="Filters"
+              Icon="fa-solid fa-filter"
+              [ActiveCount]="TotalActiveFilterCount"
+              [ShowClearAll]="TotalActiveFilterCount > 0"
+              (ClearAllRequested)="clearAllAppliedFilters()">
+              <mj-filter-panel
+                [Fields]="listFilterFields"
+                [Values]="listFilterValues"
+                (ValuesChange)="onFilterValuesChange($event)"
+                (Reset)="resetPopoverFilters()">
+              </mj-filter-panel>
+            </mj-filter-popover>
+            <mj-view-toggle
+              [Options]="listViewOptions"
+              [ActiveKey]="viewMode"
+              (KeyChange)="OnViewModeToggleChange($event)">
+            </mj-view-toggle>
+          </div>
+        </mj-page-header-interior>
+        <div class="lists-browse-embedded__body">
+          <ng-container *ngTemplateOutlet="browseBodyContent"></ng-container>
         </div>
-        <div actions>
-          <!-- Single primary CTA; all filters live behind the Filter button in
-               the control bar below (concise chrome). -->
-          <button mjButton variant="primary" size="sm" (click)="createNewList()">
-            <i class="fa-solid fa-plus"></i> <span class="action-btn-label">New List</span>
-          </button>
-        </div>
-        <div toolbar>
-          <!-- Control bar: search · Filter · view. Owner, Entity and Favorites
-               all live behind the one Filter button; applied filters (including
-               tags) show as removable chips below. On mobile the popover docks
-               as a bottom sheet and the Filter button is icon-only. -->
-          <mj-page-search
-            Placeholder="Search lists..."
-            [Value]="searchTerm"
-            (ValueChange)="onSearchChange($event)">
-          </mj-page-search>
-          <mj-filter-popover
-            Label="Filters"
-            Icon="fa-solid fa-filter"
-            [ActiveCount]="TotalActiveFilterCount"
-            [ShowClearAll]="TotalActiveFilterCount > 0"
-            (ClearAllRequested)="clearAllAppliedFilters()">
-            <mj-filter-panel
-              [Fields]="listFilterFields"
-              [Values]="listFilterValues"
-              (ValuesChange)="onFilterValuesChange($event)"
-              (Reset)="resetPopoverFilters()">
-            </mj-filter-panel>
-          </mj-filter-popover>
-          <mj-view-toggle
-            [Options]="listViewOptions"
-            [ActiveKey]="viewMode"
-            (KeyChange)="setViewMode($any($event))">
-          </mj-view-toggle>
-        </div>
-      </mj-page-header>
+        <ng-container *ngTemplateOutlet="browseModals"></ng-container>
+      </div>
+    } @else {
+      <mj-page-layout>
+        <mj-page-header Title="Lists" Icon="fa-solid fa-list-check" [Subtitle]="BrowseSubtitle">
+          <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2. -->
+          <div meta>
+            <mj-stat-badge
+              [Count]="filteredLists.length"
+              [Total]="allLists.length"
+              Label="lists">
+            </mj-stat-badge>
+          </div>
+          <div actions>
+            <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+            <!-- Single primary CTA; all filters live behind the Filter button in
+                 the control bar below (concise chrome). -->
+            <button mjButton type="button" variant="primary" size="sm" (click)="CreateNewList()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="action-btn-label">New List</span>
+            </button>
+          </div>
+          <div toolbar>
+            <!-- Control bar: search · Filter · view. Owner, Entity and Favorites
+                 all live behind the one Filter button; applied filters (including
+                 tags) show as removable chips below. On mobile the popover docks
+                 as a bottom sheet and the Filter button is icon-only. -->
+            <mj-page-search
+              Placeholder="Search lists..."
+              [Value]="searchTerm"
+              (ValueChange)="onSearchChange($event)">
+            </mj-page-search>
+            <mj-filter-popover
+              Label="Filters"
+              Icon="fa-solid fa-filter"
+              [ActiveCount]="TotalActiveFilterCount"
+              [ShowClearAll]="TotalActiveFilterCount > 0"
+              (ClearAllRequested)="clearAllAppliedFilters()">
+              <mj-filter-panel
+                [Fields]="listFilterFields"
+                [Values]="listFilterValues"
+                (ValuesChange)="onFilterValuesChange($event)"
+                (Reset)="resetPopoverFilters()">
+              </mj-filter-panel>
+            </mj-filter-popover>
+            <mj-view-toggle
+              [Options]="listViewOptions"
+              [ActiveKey]="viewMode"
+              (KeyChange)="OnViewModeToggleChange($event)">
+            </mj-view-toggle>
+          </div>
+        </mj-page-header>
 
-      <mj-page-body>
+        <mj-page-body>
+          <ng-container *ngTemplateOutlet="browseBodyContent"></ng-container>
+        </mj-page-body>
+
+        <ng-container *ngTemplateOutlet="browseModals"></ng-container>
+      </mj-page-layout>
+    }
+
+    <ng-template #browseBodyContent>
 
       <!-- Loading State -->
       @if (isLoading) {
@@ -175,14 +235,16 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
             <span class="result-count">{{filteredLists.length}} list{{filteredLists.length !== 1 ? 's' : ''}}</span>
             <div class="sort-options">
               <label>Sort:</label>
-              <select
-                [(ngModel)]="selectedSort"
-                (ngModelChange)="onSortChange($event)"
-                class="filter-select sort-select">
-                @for (opt of sortOptions; track opt) {
-                  <option [value]="opt.value">{{opt.name}}</option>
-                }
-              </select>
+              <mj-dropdown
+                class="browse-sort-dropdown"
+                AriaLabel="Sort lists"
+                [Data]="SortOptions"
+                TextField="name"
+                ValueField="value"
+                [ValuePrimitive]="true"
+                [ngModel]="SelectedSort"
+                (ValueChange)="OnSortDropdownChange($event)">
+              </mj-dropdown>
             </div>
           </div>
           <!-- Table View -->
@@ -479,7 +541,9 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           }
         </div>
       }
-      </mj-page-body>
+    </ng-template>
+
+    <ng-template #browseModals>
 
       <!-- Modals/overlays live outside mj-page-body so its stacking context
            doesn't trap them. Position:fixed overlays would otherwise render
@@ -547,15 +611,18 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           </div>
           <div class="modal-footer">
             <button
-              class="btn-primary"
-              (click)="saveList()"
-              [disabled]="!newListName || (!editingList && !selectedEntityId) || isSaving">
-              @if (isSaving) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
+              mjButton
+              type="button"
+              variant="primary"
+              size="sm"
+              (click)="SaveList()"
+              [disabled]="!NewListName || (!EditingList && !SelectedEntityId) || IsSaving">
+              @if (IsSaving) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               }
-              {{isSaving ? 'Saving...' : (editingList ? 'Save' : 'Create')}}
+              {{IsSaving ? 'Saving...' : (EditingList ? 'Save' : 'Create')}}
             </button>
-            <button class="btn-secondary" (click)="closeCreateDialog()" [disabled]="isSaving">Cancel</button>
+            <button mjButton type="button" variant="outline" size="sm" (click)="CloseCreateDialog()" [disabled]="IsSaving">Cancel</button>
           </div>
         </div>
       }
@@ -577,13 +644,13 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
             <p class="warning-text">This will also remove all items in the list.</p>
           </div>
           <div class="modal-footer">
-            <button class="btn-danger" (click)="deleteList()" [disabled]="isDeleting">
-              @if (isDeleting) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
+            <button mjButton type="button" variant="danger" size="sm" (click)="DeleteList()" [disabled]="IsDeleting">
+              @if (IsDeleting) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               }
-              {{isDeleting ? 'Deleting...' : 'Delete'}}
+              {{IsDeleting ? 'Deleting...' : 'Delete'}}
             </button>
-            <button class="btn-secondary" (click)="cancelDelete()" [disabled]="isDeleting">Cancel</button>
+            <button mjButton type="button" variant="outline" size="sm" (click)="CancelDelete()" [disabled]="IsDeleting">Cancel</button>
           </div>
         </div>
       }
@@ -667,7 +734,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           </div>
         </div>
       }
-    </mj-page-layout>
+    </ng-template>
     `,
   styles: [`
     /* Self-updating lists: attention banner and refresh status pills */
@@ -750,6 +817,33 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
       flex-direction: column;
       width: 100%;
       height: 100%;
+      min-height: 0;
+    }
+
+    .lists-browse-embedded {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--mj-bg-page);
+    }
+
+    .lists-browse-embedded__body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 0 var(--mj-space-4) var(--mj-space-4);
+    }
+
+    .lists-browse-embedded .browse-content {
+      padding: 0;
+      overflow: visible;
+    }
+
+    .browse-sort-dropdown {
+      min-width: 168px;
     }
 
     /* Control bar: on mobile search grows so the icon-only Filter + view toggle
@@ -992,7 +1086,8 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
     /* Table View */
     .lists-table {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       overflow: hidden;
       box-shadow: var(--mj-shadow-sm);
     }
@@ -1185,16 +1280,18 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
 
     .list-card {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       box-shadow: var(--mj-shadow-sm);
       overflow: hidden;
       cursor: pointer;
-      transition: transform 0.2s, box-shadow 0.2s, outline 0.1s;
+      transition: transform 0.2s, box-shadow 0.2s, border-color 0.15s, outline 0.1s;
       outline: 2px solid transparent;
     }
 
     .list-card:hover {
       transform: translateY(-2px);
+      border-color: var(--mj-brand-primary);
       box-shadow: var(--mj-shadow-md);
     }
 
@@ -1872,6 +1969,22 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
 export class ListsBrowseResource extends BaseResourceComponent implements OnDestroy {
   protected override destroy$ = new Subject<void>();
 
+  /** Optional non-default metadata provider forwarded from a parent hub. */
+  @Input() override Provider: IMetadataProvider | null = null;
+
+  /** ResourceData forwarded from ListsHubResource so tab/app context stays intact. */
+  @Input() set HubData(value: ResourceData | null) {
+    if (value) {
+      this.Data = value;
+    }
+  }
+
+  /** When true, renders interior chrome and lets ListsHubResource own tab lifecycle, URL params, and agent context. */
+  @Input() EmbeddedInHub = false;
+
+  /** Emitted when the user clicks "Review in Refreshes" while embedded inside ListsHubResource. */
+  @Output() OpenRefreshesRequested = new EventEmitter<void>();
+
   isLoading = true;
   SearchTerm = '';
 
@@ -2434,19 +2547,26 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       ListsBrowseResource.FAVORITES_FILTER_PREF_KEY,
     ) === 'true';
     this.restoreBrowsePreferences();
-    this.applyQueryParams(this.GetQueryParams());
+    if (!this.EmbeddedInHub) {
+      this.applyQueryParams(this.GetQueryParams());
+    }
     this.subscribeToCategoryChanges();
     await this.loadData();
-    this.registerAgentTools();
-    this.publishAgentContext();
-    this.NotifyLoadComplete();
+    if (!this.EmbeddedInHub) {
+      this.registerAgentTools();
+      this.publishAgentContext();
+      this.NotifyLoadComplete();
+    }
+    this.cdr.markForCheck();
   }
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    if (this.EmbeddedInHub) return;
     this.applyQueryParams(params);
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   private restoreBrowsePreferences(): void {
@@ -2481,14 +2601,16 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       Entity: this.SelectedEntity,
       Refresh: this.RefreshFilter,
     });
-    this.UpdateQueryParams({
-      view: this.ViewMode !== 'table' ? this.ViewMode : null,
-      owner: this.SelectedOwner !== 'mine' ? this.SelectedOwner : null,
-      entity: this.SelectedEntity !== 'all' ? this.SelectedEntity : null,
-      favorites: this.ShowOnlyFavorites ? 'favorites' : null,
-      refresh: this.RefreshFilter !== 'all' ? this.RefreshFilter : null,
-      q: this.SearchTerm.trim() ? this.SearchTerm : null,
-    });
+    if (!this.EmbeddedInHub) {
+      this.UpdateQueryParams({
+        view: this.ViewMode !== 'table' ? this.ViewMode : null,
+        owner: this.SelectedOwner !== 'mine' ? this.SelectedOwner : null,
+        entity: this.SelectedEntity !== 'all' ? this.SelectedEntity : null,
+        favorites: this.ShowOnlyFavorites ? 'favorites' : null,
+        refresh: this.RefreshFilter !== 'all' ? this.RefreshFilter : null,
+        q: this.SearchTerm.trim() ? this.SearchTerm : null,
+      });
+    }
   }
 
   // ================================================================
@@ -2514,6 +2636,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
    * what the user is looking at.
    */
   private publishAgentContext(): void {
+    if (this.EmbeddedInHub) return;
     this.navigationService.SetAgentContext(this, {
       ...buildListBrowseAgentContext({
       SearchTerm: this.SearchTerm,
@@ -2888,6 +3011,22 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.ViewMode = mode;
     this.syncBrowseState();
     this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  /** Type-safe adapter for `<mj-view-toggle>` KeyChange events (avoids `$any` in template). */
+  public OnViewModeToggleChange(key: string): void {
+    if (key === 'table' || key === 'card' || key === 'hierarchy') {
+      this.SetViewMode(key);
+    }
+  }
+
+  /** Type-safe adapter for `<mj-dropdown>` sort selection changes. */
+  public OnSortDropdownChange(value: unknown): void {
+    if (typeof value === 'string' && value.length > 0) {
+      this.SelectedSort = value;
+      this.OnSortChange(value);
+    }
   }
 
   /** @deprecated Use {@link SetViewMode}. */
@@ -3040,6 +3179,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link OnSearchChange}. */
@@ -3071,6 +3211,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link OnSortChange}. */
@@ -3152,8 +3293,12 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     return !!item.refreshSummary && item.refreshSummary.Status !== 'Static';
   }
 
-  /** Banner action: open the Lists app's Refreshes page. */
+  /** Banner action: open the Refreshes section (switches section in hub, or opens standalone nav item). */
   public async OpenRefreshesPage(): Promise<void> {
+    if (this.EmbeddedInHub) {
+      this.OpenRefreshesRequested.emit();
+      return;
+    }
     const appId = this.Data?.Configuration?.applicationId || undefined;
     await this.navigationService.OpenNavItemByName('Refreshes', undefined, appId);
   }
@@ -3420,6 +3565,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       this.tagFilteredListIds = new Set();
     }
     this.applyFilters();
+    this.cdr.markForCheck();
   }
 
   /**
@@ -3444,6 +3590,8 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     } catch {
       // Silent — favorites are a polish feature, not load-bearing.
       this.FavoriteListIds = new Set();
+    } finally {
+      this.cdr.markForCheck();
     }
   }
 
@@ -3489,6 +3637,8 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       if (wasFav) this.FavoriteListIds.add(item.list.ID);
       else this.FavoriteListIds.delete(item.list.ID);
       this.applyFilters();
+    } finally {
+      this.cdr.markForCheck();
     }
   }
 

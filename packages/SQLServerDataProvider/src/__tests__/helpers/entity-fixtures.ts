@@ -78,6 +78,8 @@ export function makeWidgetEntityInfo(options?: {
   saveReturnMode?: 'full' | 'datestamps_only';
   /** Extra field init rows appended after the standard Widget fields. */
   extraFields?: Record<string, unknown>[];
+  /** Unique key sets (`MJ: Entity Unique Keys` rows: Name + comma-separated FieldNames). */
+  uniqueKeys?: Array<{ Name: string; FieldNames: string }>;
 }): EntityInfo {
   return new EntityInfo({
     ID: WIDGET_ENTITY_ID,
@@ -102,6 +104,7 @@ export function makeWidgetEntityInfo(options?: {
     VirtualEntity: false,
     AllowMultipleSubtypes: false,
     EntityFields: [...widgetFieldInitData(), ...(options?.extraFields ?? [])],
+    EntityUniqueKeys: (options?.uniqueKeys ?? []).map((k, i) => ({ ID: `UK-${i}`, EntityID: WIDGET_ENTITY_ID, ...k })),
     EntityPermissions: [],
   });
 }

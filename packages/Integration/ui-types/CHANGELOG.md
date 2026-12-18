@@ -1,5 +1,9 @@
 # @memberjunction/integration-ui-types
 
+## 6.3.0-edge.6
+
+## 6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ## 6.3.0-edge.3

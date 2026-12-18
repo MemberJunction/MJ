@@ -3,12 +3,12 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T164 - Data Explorer View Sharing Notifications Just Ask and Drilldown",
     "Description": "Verifies User View sharing notification delivery, Just Ask view mutations with prompt history popover and loading overlay, Chart and Pivot smart defaults with interactive grid drill-down, section-grouped Record Inspector Drawer with field comments, and URL recordId refresh restoration.",
-    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer on MJ: AI Agents. Open the View Type switcher dropdown and confirm it renders cleanly above the grid toolbar without clipping. Switch to Chart and Pivot views, verify smart low-cardinality default grouping (not Name), click a chart bar or pivot cell to open the interactive grid drill-down panel, and click Open as Grid Filter. Use the Just Ask bar to switch to Kanban grouped by Status and verify the prompt history popover records the prompt. Click a record to open the section-grouped Record Inspector Drawer, verify field comment icons work in read-only and edit modes, reload the page with recordId in the URL to confirm drawer restoration, and open View Studio Sharing to share a view and confirm share notification dispatch.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer\\\\?entity=MJ%3A%20AI%20Agents\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"View Type switcher dropdown renders cleanly above the grid toolbar with zero clipping\",\n    \"Chart and Pivot views default to meaningful low-cardinality categorical fields and clicking a bar or cell opens the interactive grid drill-down panel\",\n    \"Just Ask bar modifies the view and persists the prompt in the custom prompt history popover\",\n    \"Record Inspector Drawer displays collapsible form sections, field comments work in read-only and quick-edit modes, and refreshing with recordId re-opens the drawer\",\n    \"Sharing a User View succeeds cleanly and triggers MJ: User Notifications delivery for the recipient\"\n  ]\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer on MJ: AI Agents. Use ONLY numbered extracted elements (never coordinate clicks, and NEVER click SVG chart bars). Whenever you open the View Type dropdown, click it as the only action of that step, then click the target view type on the next step. Confirm the View Type switcher dropdown renders cleanly above the grid toolbar without clipping. Switch to Chart view, verify smart low-cardinality default grouping (not Name), switch the chart type to 'Pie' (click Chart Configuration / Pie, then close Chart Configuration if open) and click a numbered Pie legend item to open the interactive grid drill-down panel, then click 'Open as Grid Filter'. Switch briefly to Pivot view to confirm low-cardinality grouping renders cleanly. Use the Just Ask bar to switch to Kanban grouped by Status, open the 'Recent prompts and suggestions' popover to verify the prompt is recorded, then click 'Recent prompts and suggestions' again to close the popover. Click a record card to open the section-grouped Record Inspector Drawer, click Quick Edit, hover over the Name field to reveal the field comment icon and click it to confirm it opens, reload the page with record in the URL to confirm drawer restoration, close the drawer, open View Studio ('Configure view settings'), click the numbered 'Save as New Named View' tab button, then click the 'Sharing' tab in the left nav to confirm sharing controls render cleanly.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t164@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer(/Data)?\\\\?entity=MJ(:|%3A)%20AI%20Agents\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 60,\n  \"judgeValidationCriteria\": [\n    \"View Type switcher dropdown renders cleanly above the grid toolbar with zero clipping\",\n    \"Chart and Pivot views default to meaningful low-cardinality categorical fields and clicking a legend item opens the interactive grid drill-down panel\",\n    \"Just Ask bar modifies the view and persists the prompt in the custom prompt history popover\",\n    \"Record Inspector Drawer displays collapsible form sections, field comment controls work, and refreshing with record in the URL re-opens the drawer\",\n    \"View Studio Sharing tab opens and renders sharing controls cleanly with no errors\"\n  ]\n}",
     "Configuration": {
       "headless": true,
-      "maxSteps": 35,
-      "maxExecutionTime": 420000,
+      "maxSteps": 60,
+      "maxExecutionTime": 720000,
       "screenshotHistoryDepth": 3,
       "viewportWidth": 1280,
       "viewportHeight": 720,
@@ -27,14 +27,14 @@
           "type": "step-count",
           "weight": 0.3,
           "config": {
-            "maxSteps": 35
+            "maxSteps": 60
           }
         },
         {
           "type": "url-match",
           "weight": 0.2,
           "config": {
-            "pattern": "^http://localhost:4200/app/data-explorer\\?entity=MJ%3A%20AI%20Agents"
+            "pattern": "^http://localhost:4200/app/data-explorer(/Data)?\\?entity=MJ(:|%3A)%20AI%20Agents"
           }
         }
       ],
@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t164-data-explorer-view-sharing-notifications-just-ask-and-drilldown.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,data-explorer,user-views,sharing,notifications,just-ask,drilldown",

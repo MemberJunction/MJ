@@ -13,9 +13,16 @@
  * the row survives — both are correct at teardown granularity. The FK-less `RecordID` string half
  * has no constraint and only dangles on single-record deletes, which is a separate spDelete concern.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import type { DatabaseProviderBase } from '@memberjunction/core';
 import { GetDialect, type SQLDialect } from '@memberjunction/sql-dialect';
-import { BuildEntityTeardownPlan, BuildTeardownBatchScript, BuildRootDoomedPredicate, type FkEdge } from '../install/entity-teardown.js';
+import {
+  BuildEntityTeardownPlan,
+  BuildTeardownBatchScript,
+  BuildRootDoomedPredicate,
+  RunFkGraphTeardown,
+  type FkEdge,
+} from '../install/entity-teardown.js';
 
 const dialects: Array<[string, SQLDialect]> = [
   ['SQLServer', GetDialect('sqlserver')],
@@ -125,6 +132,228 @@ describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, d
     expect(eapDelSource).toBeGreaterThan(-1);
     expect(entityDel).toBeGreaterThan(Math.max(pgmNullHier, ragDelTarget, ragDelSource, rhcDel, eapDelTarget, eapDelSource));
     expect(statements.some((s) => s.includes(`SET ${col('SourceEntityID')} = NULL`))).toBe(false);
+  });
+
+  it('EntityIndexField.EntityFieldID nullable FK DELETEs rows before EntityField delete instead of SET NULL (#7575)', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityField', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityIndex', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'EntityField', parentRefCol: 'ID', childTable: 'EntityIndexField', childCol: 'EntityFieldID', childNullable: true },
+      { parentTable: 'EntityIndex', parentRefCol: 'ID', childTable: 'EntityIndexField', childCol: 'EntityIndexID', childNullable: false },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    // Must NEVER SET NULL on EntityIndexField.EntityFieldID (violates CK_EntityIndexField_ColumnOrExpression on column indexes).
+    expect(statements.some((s) => s.includes(`UPDATE ${q('EntityIndexField')}`) && s.includes(`SET ${col('EntityFieldID')} = NULL`))).toBe(false);
+
+    const eifByFieldDel = at(statements, `DELETE FROM ${q('EntityIndexField')} WHERE ${col('EntityFieldID')}`);
+    const efDel = at(statements, `DELETE FROM ${q('EntityField')} WHERE ${col('EntityID')}`);
+    const eifByIndexDel = at(statements, `DELETE FROM ${q('EntityIndexField')} WHERE ${col('EntityIndexID')}`);
+    const eiDel = at(statements, `DELETE FROM ${q('EntityIndex')} WHERE ${col('EntityID')}`);
+    const entityDel = at(statements, `DELETE FROM ${q('Entity')} WHERE`);
+
+    expect(eifByFieldDel).toBeGreaterThan(-1);
+    expect(eifByFieldDel).toBeLessThan(efDel);
+    expect(eifByIndexDel).toBeGreaterThan(-1);
+    expect(eifByIndexDel).toBeLessThan(eiDel);
+    expect(entityDel).toBeGreaterThan(Math.max(efDel, eiDel));
+  });
+
+  it('clears paired CHECK-constrained columns together on nullable Entity unlink (Conversation, AIAgentSession, RubricEvaluation, etc.)', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'Conversation', childCol: 'LinkedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'AIAgentSession', childCol: 'LinkedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'RubricEvaluation', childCol: 'ContextEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'FieldSuggestion', childCol: 'EvidenceEntityID', childNullable: true },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    const convSql = statements.find((s) => s.includes(`UPDATE ${q('Conversation')}`));
+    expect(convSql).toBeDefined();
+    expect(convSql).toContain(`${col('LinkedEntityID')} = NULL`);
+    expect(convSql).toContain(`${col('LinkedRecordID')} = NULL`);
+    expect(convSql).toContain(`${col('AnchorType')} = NULL`);
+    expect(convSql).toContain(`${col('AnchorKey')} = NULL`);
+    expect(convSql).toContain(`${col('AnchorMetadata')} = NULL`);
+
+    const sessionSql = statements.find((s) => s.includes(`UPDATE ${q('AIAgentSession')}`));
+    expect(sessionSql).toContain(`${col('LinkedEntityID')} = NULL, ${col('LinkedRecordID')} = NULL`);
+
+    const rubricSql = statements.find((s) => s.includes(`UPDATE ${q('RubricEvaluation')}`));
+    expect(rubricSql).toContain(`${col('ContextEntityID')} = NULL, ${col('ContextRecordID')} = NULL`);
+
+    const suggestionSql = statements.find((s) => s.includes(`UPDATE ${q('FieldSuggestion')}`));
+    expect(suggestionSql).toContain(`${col('EvidenceEntityID')} = NULL, ${col('EvidenceRecordID')} = NULL, ${col('EvidencePassageRef')} = NULL`);
+  });
+
+  it('omits companion columns absent from existingTableColumns so older MJ schemas stay compatible', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'Conversation', childCol: 'LinkedEntityID', childNullable: true },
+    ];
+    const existingColumns = new Map<string, ReadonlySet<string>>([
+      ['Conversation', new Set(['ID', 'LinkedEntityID', 'LinkedRecordID'])],
+    ]);
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT, existingColumns);
+
+    const convSql = statements.find((s) => s.includes(`UPDATE ${q('Conversation')}`));
+    expect(convSql).toContain(`${col('LinkedEntityID')} = NULL, ${col('LinkedRecordID')} = NULL`);
+    expect(convSql).not.toContain('AnchorType');
+    expect(convSql).not.toContain('AnchorKey');
+    expect(convSql).not.toContain('AnchorMetadata');
+  });
+
+  it('DELETEs remaining CHECK-constrained nullable Entity edges instead of single-column SET NULL', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'AIAgentContextItem', childCol: 'ItemEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'AIAgentLearningCycleProposalSource', childCol: 'SourceEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'AIAgentLearningCycleProposal', childCol: 'PrimaryScopeEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'AIAgentLearningCycleProposal', childCol: 'AppliedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'ScopedNotificationConfig', childCol: 'PrimaryScopeEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityAction', childCol: 'ScopeEntityID', childNullable: true },
+      { parentTable: 'EntityAction', parentRefCol: 'ID', childTable: 'EntityActionParam', childCol: 'EntityActionID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityFormContribution', childCol: 'RelatedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'FormChromeRule', childCol: 'RelatedEntityID', childNullable: true },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    const expectedDeletes: Array<[string, string]> = [
+      ['AIAgentContextItem', 'ItemEntityID'],
+      ['AIAgentLearningCycleProposalSource', 'SourceEntityID'],
+      ['AIAgentLearningCycleProposal', 'PrimaryScopeEntityID'],
+      ['ScopedNotificationConfig', 'PrimaryScopeEntityID'],
+      ['EntityAction', 'ScopeEntityID'],
+      ['EntityFormContribution', 'RelatedEntityID'],
+      ['FormChromeRule', 'RelatedEntityID'],
+    ];
+
+    for (const [table, fkCol] of expectedDeletes) {
+      expect(statements.some((s) => s.startsWith(`DELETE FROM ${q(table)} WHERE ${col(fkCol)}`))).toBe(true);
+      expect(statements.some((s) => s.includes(`UPDATE ${q(table)}`) && s.includes(`SET ${col(fkCol)} = NULL`))).toBe(false);
+    }
+
+    // Children of deleted EntityAction rows are cleared before EntityAction itself.
+    expect(at(statements, `DELETE FROM ${q('EntityActionParam')}`)).toBeLessThan(
+      at(statements, `DELETE FROM ${q('EntityAction')} WHERE ${col('ScopeEntityID')}`),
+    );
+    // Proposal PrimaryScopeEntityID delete runs before AppliedEntityID unlink.
+    expect(at(statements, `DELETE FROM ${q('AIAgentLearningCycleProposal')} WHERE ${col('PrimaryScopeEntityID')}`)).toBeLessThan(
+      at(statements, `UPDATE ${q('AIAgentLearningCycleProposal')} SET ${col('AppliedEntityID')} = NULL`),
+    );
+  });
+
+  it('splits CommunicationSuppression into endpoint unlink and principal-only delete, erasing consent audit rows with session key', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'CommunicationSuppression', childCol: 'EntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'CommunicationPrincipalPreference', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'CommunicationSuppression', parentRefCol: 'ID', childTable: 'CommunicationConsentAuditLog', childCol: 'CommunicationSuppressionID', childNullable: true },
+      { parentTable: 'CommunicationPrincipalPreference', parentRefCol: 'ID', childTable: 'CommunicationConsentAuditLog', childCol: 'CommunicationPrincipalPreferenceID', childNullable: true },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    const unlinkEndpointIdx = statements.findIndex(
+      (s) =>
+        s.includes(`UPDATE ${q('CommunicationSuppression')} SET ${col('EntityID')} = NULL, ${col('RecordID')} = NULL`) &&
+        s.includes(`${col('CommunicationEndpointID')} IS NOT NULL`),
+    );
+    const deletePrincipalOnlyIdx = statements.findIndex(
+      (s) =>
+        s.startsWith(`DELETE FROM ${q('CommunicationSuppression')} WHERE `) &&
+        s.includes(`${col('CommunicationEndpointID')} IS NULL`),
+    );
+    const auditDelBySuppIdx = statements.findIndex(
+      (s) =>
+        s.startsWith(`DELETE FROM ${q('CommunicationConsentAuditLog')} WHERE ${col('CommunicationSuppressionID')}`) &&
+        s.includes(`${col('CommunicationEndpointID')} IS NULL`),
+    );
+    const auditDelByPrefIdx = statements.findIndex(
+      (s) => s.startsWith(`DELETE FROM ${q('CommunicationConsentAuditLog')} WHERE ${col('CommunicationPrincipalPreferenceID')}`),
+    );
+
+    expect(unlinkEndpointIdx).toBeGreaterThan(-1);
+    expect(deletePrincipalOnlyIdx).toBeGreaterThan(-1);
+    expect(auditDelBySuppIdx).toBeGreaterThan(-1);
+    expect(auditDelBySuppIdx).toBeLessThan(deletePrincipalOnlyIdx);
+    expect(auditDelByPrefIdx).toBeGreaterThan(-1);
+    expect(auditDelByPrefIdx).toBeLessThan(at(statements, `DELETE FROM ${q('CommunicationPrincipalPreference')}`));
+    expect(statements.some((s) => s.includes(`UPDATE ${q('CommunicationConsentAuditLog')}`))).toBe(false);
+
+    // Append-only trigger session key is enabled before and cleared after each audit delete.
+    const enableMarker = dialect.PlatformKey === 'postgresql'
+      ? "set_config('mj.comms_audit_erase', '1', true)"
+      : "sp_set_session_context @key = N'MJ.CommsAuditErase', @value = 1";
+    const clearMarker = dialect.PlatformKey === 'postgresql'
+      ? "set_config('mj.comms_audit_erase', '', true)"
+      : "sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL";
+    expect(statements[auditDelBySuppIdx - 1]).toContain(enableMarker);
+    expect(statements[auditDelBySuppIdx + 1]).toContain(clearMarker);
+    expect(statements[auditDelByPrefIdx - 1]).toContain(enableMarker);
+    expect(statements[auditDelByPrefIdx + 1]).toContain(clearMarker);
+  });
+
+  it('marks MetadataOverride as Orphaned when unlinking EntityID and filters absent columns on older schemas', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'MetadataOverride', childCol: 'EntityID', childNullable: true },
+    ];
+    const full = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+    const fullSql = full.statements.find((s) => s.includes(`UPDATE ${q('MetadataOverride')}`));
+    expect(fullSql).toContain(`${col('EntityID')} = NULL`);
+    expect(fullSql).toContain(`${col('Status')} = 'Orphaned'`);
+    expect(fullSql).toContain(`${col('ValidationErrorMessage')} = 'Target entity was retired.'`);
+    expect(fullSql).toContain(`${col('LastCoreChangeDetectedAt')} = `);
+
+    const olderCols = new Map<string, ReadonlySet<string>>([
+      ['MetadataOverride', new Set(['ID', 'EntityID', 'Status'])],
+    ]);
+    const older = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT, olderCols);
+    const olderSql = older.statements.find((s) => s.includes(`UPDATE ${q('MetadataOverride')}`));
+    expect(olderSql).toContain(`${col('EntityID')} = NULL`);
+    expect(olderSql).toContain(`${col('Status')} = 'Orphaned'`);
+    expect(olderSql).not.toContain('ValidationErrorMessage');
+    expect(olderSql).not.toContain('LastCoreChangeDetectedAt');
+  });
+
+  it('RunFkGraphTeardown forwards existingTableColumns from information_schema.columns into the executed batch', async () => {
+    const executedSql: string[] = [];
+    const executeSQL = vi.fn(async (sql: string) => {
+      executedSql.push(sql);
+      if (sql === dialect.ForeignKeyGraphSQL('__mj')) {
+        return [
+          {
+            parentTable: 'Entity',
+            parentRefCol: 'ID',
+            childTable: 'Conversation',
+            childCol: 'LinkedEntityID',
+            childNullable: true,
+            fkName: 'FK_Conversation_LinkedEntity',
+            colCount: 1,
+          },
+        ];
+      }
+      if (sql.includes('information_schema.columns')) {
+        return [
+          { table_name: 'Conversation', column_name: 'ID' },
+          { table_name: 'Conversation', column_name: 'LinkedEntityID' },
+          { table_name: 'Conversation', column_name: 'LinkedRecordID' },
+        ];
+      }
+      if (sql.startsWith('SELECT COUNT(*)')) {
+        return [{ n: 0 }];
+      }
+      return [];
+    });
+    const fakeProvider = {
+      Dialect: dialect,
+      CurrentUser: undefined,
+      ExecuteSQL: executeSQL,
+    } as unknown as DatabaseProviderBase;
+
+    await RunFkGraphTeardown(fakeProvider, '__mj', ROOT);
+
+    const batchSql = executedSql[executedSql.length - 1];
+    expect(batchSql).toContain(`UPDATE ${q('Conversation')} SET ${col('LinkedEntityID')} = NULL, ${col('LinkedRecordID')} = NULL`);
+    expect(batchSql).not.toContain('AnchorType');
+    expect(batchSql).not.toContain('AnchorKey');
+    expect(batchSql).not.toContain('AnchorMetadata');
   });
 });
 

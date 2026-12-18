@@ -1,33 +1,78 @@
-<!-- Query Browser Resource -->
+<!-- Query Browser Resource (Command Studio Chrome) -->
+@if (!IsEmbeddedInAdminShell) {
+  <mj-page-layout>
+    <mj-page-header
+      Title="Queries"
+      Icon="fa-solid fa-terminal"
+      Subtitle="Browse, inspect composed SQL lineage, and run approved parameterized queries">
+      <div meta>
+        <mj-stat-badge
+          [Count]="FilteredQueries.length"
+          [Total]="Queries.length"
+          Label="queries">
+        </mj-stat-badge>
+      </div>
+      <div actions>
+        @if (CanRefreshAllQueries) {
+          <button
+            mjButton
+            type="button"
+            variant="outline"
+            size="sm"
+            (click)="OpenRefreshForAll()"
+            title="Refresh the metadata of all queries (dry run first)"
+            aria-label="Refresh the metadata of all queries">
+            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+            <span>Dry-Run Refresh All</span>
+          </button>
+        }
+        <mj-refresh-button [Loading]="isLoading" (Clicked)="refresh()"></mj-refresh-button>
+        @if (CanCreateQuery) {
+          <button mjButton type="button" variant="primary" size="sm" (click)="OpenCreateDrawer()">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            <span>New Query</span>
+          </button>
+        }
+      </div>
+    </mj-page-header>
+    <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
+      <ng-container *ngTemplateOutlet="queryBrowserSplit"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+} @else {
+  <ng-container *ngTemplateOutlet="queryBrowserSplit"></ng-container>
+}
+
+<ng-template #queryBrowserSplit>
 <div class="query-browser-container" [class.resizing]="IsResizing">
   <!-- Left Panel: Query Tree -->
   <div class="query-tree-panel" [id]="TreePanelId" [style.width.px]="PanelWidth">
     <!-- Header -->
     <div class="tree-header">
       <div class="header-title">
-        <i class="fa-solid fa-database"></i>
+        <i class="fa-solid fa-terminal" aria-hidden="true"></i>
         <span>Queries</span>
         <span class="query-count">({{ getTotalQueryCount() }})</span>
       </div>
       <div class="header-actions">
         @if (CanCreateQuery) {
-          <button class="icon-btn" (click)="OpenCreateDrawer()" title="New Query">
-            <i class="fa-solid fa-plus"></i>
+          <button type="button" class="icon-btn" (click)="OpenCreateDrawer()" title="New Query">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
           </button>
         }
-        <button class="icon-btn" (click)="expandAll()" title="Expand all">
-          <i class="fa-solid fa-folder-open"></i>
+        <button type="button" class="icon-btn" (click)="expandAll()" title="Expand all">
+          <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
         </button>
-        <button class="icon-btn" (click)="collapseAll()" title="Collapse all">
-          <i class="fa-solid fa-folder"></i>
+        <button type="button" class="icon-btn" (click)="collapseAll()" title="Collapse all">
+          <i class="fa-solid fa-folder" aria-hidden="true"></i>
         </button>
-        <button class="icon-btn" (click)="refresh()" title="Refresh">
-          <i class="fa-solid fa-refresh"></i>
+        <button type="button" class="icon-btn" (click)="refresh()" title="Refresh">
+          <i class="fa-solid fa-refresh" aria-hidden="true"></i>
         </button>
         @if (CanRefreshAllQueries) {
-          <button class="icon-btn" (click)="OpenRefreshForAll()" title="Refresh the metadata of all queries (dry run first)"
+          <button type="button" class="icon-btn" (click)="OpenRefreshForAll()" title="Refresh the metadata of all queries (dry run first)"
             aria-label="Refresh the metadata of all queries">
-            <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
           </button>
         }
       </div>
@@ -152,14 +197,16 @@
             </span>
           }
           @if (CanRefreshQuery(selectedQuery)) {
-            <button class="icon-btn" (click)="OpenRefreshForQuery(selectedQuery)" title="Refresh this query's metadata (dry run first)"
+            <button mjButton type="button" variant="outline" size="sm" (click)="OpenRefreshForQuery(selectedQuery)" title="Refresh this query's metadata (dry run first)"
               aria-label="Refresh this query's metadata">
-              <i class="fa-solid fa-wand-magic-sparkles"></i>
+              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+              <span>Dry-Run Refresh</span>
             </button>
           }
           @if (CanEditQuery(selectedQuery)) {
-            <button class="icon-btn" (click)="OpenEditDrawer(selectedQuery)" title="Edit Query">
-              <i class="fa-solid fa-pen-to-square"></i>
+            <button mjButton type="button" variant="outline" size="sm" (click)="OpenEditDrawer(selectedQuery)" title="Edit Query">
+              <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+              <span>Edit</span>
             </button>
           }
         </div>
@@ -177,6 +224,7 @@
     }
   </div>
 </div>
+</ng-template>
 
 <!-- Category Node Template -->
 <ng-template #categoryNode let-node="node">
@@ -383,18 +431,18 @@
         </div>
       }
 
-      <!-- Action buttons -->
+      <!-- Action buttons (Confirm LEFT, Cancel RIGHT per MJ convention) -->
       <div class="drawer-footer-actions">
-        <button class="drawer-btn drawer-btn-primary"
+        <button mjButton type="button" variant="primary" size="sm"
           (click)="SaveDrawer()"
           [disabled]="IsSavingDrawer || !DrawerName.trim()">
           @if (IsSavingDrawer) {
-            <i class="fa-solid fa-spinner fa-spin"></i> Saving...
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Saving...
           } @else {
-            <i class="fa-solid fa-floppy-disk"></i> Save
+            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save
           }
         </button>
-        <button class="drawer-btn drawer-btn-secondary"
+        <button mjButton type="button" variant="outline" size="sm"
           (click)="CloseDrawer()"
           [disabled]="IsSavingDrawer">
           Cancel

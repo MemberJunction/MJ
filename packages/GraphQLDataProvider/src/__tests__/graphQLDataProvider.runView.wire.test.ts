@@ -15,6 +15,7 @@ vi.mock('graphql-request', async () => {
 
 import { CompositeKey, ProviderBase } from '@memberjunction/core';
 import { ViewColumnInfo } from '@memberjunction/core-entities';
+import { COLUMNAR_OMITTED_SENTINEL } from '../columnarWireFormat';
 import { GraphQLWire } from './support/graphQLWire';
 import {
     BuildCustomerEntityInfo,
@@ -225,7 +226,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             expect(row['First_Name']).toBe('Jo');
         });
 
-        it('returns the server result envelope verbatim (RowCount/TotalRowCount/ExecutionTime)', async () => {
+        it('preserves server metadata and drops the encoded rows once the single view has been decoded', async () => {
             GraphQLWire.EnqueueResponse({
                 RunDynamicView: {
                     Columns: ['ID', 'Name'],
@@ -247,6 +248,13 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             expect(result.TotalRowCount).toBe(42);
             expect(result.ExecutionTime).toBe(13);
             expect(result.UserViewRunID).toBe('RUN-9');
+            expect(result).toMatchObject({
+                EntityID: CUSTOMER_ENTITY_ID,
+                Columns: ['ID', 'Name'],
+                PrimaryKeyColumnIndices: [0],
+                Results: [{ ID: 'r1', Name: 'Acme' }],
+            });
+            expect(result).not.toHaveProperty('RowsJSON');
         });
 
         it('throws when the entity is not found in metadata', async () => {
@@ -340,6 +348,25 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
     });
 
     describe('InternalRunViews — batched views', () => {
+        it('resolves the saved-view target without expanding its columns for generic requests', async () => {
+            const view = BuildLoadedUserView(provider);
+            const columns = vi.spyOn(view, 'Columns', 'get');
+            GraphQLWire.EnqueueResponse({ RunViews: [] });
+            await provider.CallInternalRunViews([
+                { ViewID: 'VIEW-0001', ViewEntity: view },
+                { ViewName: 'Active Customers', ViewEntity: view, Fields: ['Name'] },
+            ]);
+            expect(GraphQLWire.LastInput).toMatchObject([
+                { ViewID: 'VIEW-0001', WireFormat: 'columnar' },
+                { ViewName: 'Active Customers', Fields: ['Name'], WireFormat: 'columnar' },
+            ]);
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByID', []));
+            await provider.CallInternalRunView({ ViewID: 'VIEW-0001', ViewEntity: view, BypassCache: true });
+            expect(columns).not.toHaveBeenCalled();
+            await expect(provider.CallInternalRunViews([{ EntityName: 'Missing' }])).rejects.toThrow('not found in metadata');
+            expect(GraphQLWire.Requests).toHaveLength(2);
+        });
+
         it('sends a single RunViews query with columnar fields and one RunViewGenericInput per view', async () => {
             GraphQLWire.EnqueueResponse({ RunViews: [] });
 
@@ -460,6 +487,36 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             ProviderBase.DedupLingerMs = originalLinger;
         });
 
+        it('reuses decoded results during linger without retaining wire text or removing a row field named RowsJSON', async () => {
+            ProviderBase.DedupLingerMs = originalLinger;
+            const response = {
+                Columns: ['ID', 'RowsJSON', 'Name', 'Tier', '_mj__UpdatedAt'],
+                PrimaryKeyColumnIndices: [0],
+                RowsJSON: JSON.stringify([['r1', 'row value', null, COLUMNAR_OMITTED_SENTINEL, '2026-03-03T00:00:00Z']]),
+                EntityID: CUSTOMER_ENTITY_ID,
+                UserViewRunID: 'RUN-10',
+                RowCount: 1,
+                TotalRowCount: 11,
+                ExecutionTime: 5,
+                Success: true,
+                ErrorMessage: '',
+            };
+            GraphQLWire.EnqueueResponse({ RunViews: [response] });
+            const params = { EntityName: 'Customers', ExtraFilter: 'Age > 21' };
+            type Row = { ID: string; RowsJSON: string; Name: string | null; __mj_UpdatedAt: Date };
+            const first = await provider.RunView<Row>(params);
+            const repeated = await provider.RunView<Row>(params);
+            expect(GraphQLWire.Requests).toHaveLength(1);
+            for (const result of [first, repeated]) {
+                expect(result).not.toHaveProperty('RowsJSON');
+                expect(result).toMatchObject({ UserViewRunID: 'RUN-10', RowCount: 1, TotalRowCount: 11, ExecutionTime: 5 });
+                expect(result.Results).toStrictEqual([{
+                    ID: 'r1', RowsJSON: 'row value', Name: null, __mj_UpdatedAt: new Date('2026-03-03T00:00:00Z'),
+                }]);
+            }
+            expect(response).not.toHaveProperty('Results');
+        });
+
         it('delegates single RunView calls to the batched RunViews wire query and returns deserialized rows', async () => {
             GraphQLWire.EnqueueResponse({
                 RunViews: [
@@ -557,7 +614,10 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                 { params: { EntityName: 'Customers' } },
             ]);
 
-            expect(GraphQLWire.LastRequest.document).toContain('RunViewsWithCacheCheck(input: $input)');
+            const document = GraphQLWire.LastRequest.document;
+            expect(document).toContain('RunViewsWithCacheCheck(input: $input)');
+            expect(document).not.toMatch(/PrimaryKeyColumnIndices|EntityID|\n/);
+            expect(document).toContain('differentialData { Columns RowsJSON deletedRecordIDs }');
             expect(GraphQLWire.LastInput).toEqual([
                 {
                     params: {

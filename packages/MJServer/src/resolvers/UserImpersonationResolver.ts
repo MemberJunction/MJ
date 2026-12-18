@@ -100,7 +100,7 @@ export const USER_IMPERSONATION_AUDIT_LOG_TYPES = {
  * `PreRunView`/`PreSave`/`PreDelete`/`ResolverBase` data-layer isolation.
  */
 export const IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN =
-    'MJ: API Key*,MJ: API Scopes,MJ: API Application*,MJ: Credential*,MJ: AI *Credential*,MJ: Company Integrations,MJ: MCP Servers,MJ: Encryption*,MJ: O Auth*,MJ: Audit Log*,MJ: Record Changes,MJ: Communication Logs,MJ: Communication Principal Preferences,MJ: Users,MJ: Roles,MJ: User Roles,MJ: Authorization*,MJ: Entity *Permissions,MJ: Access Control Rules,MJ: Application Roles,MJ: Resource Permissions,MJ: Row Level Security Filters,MJ: Query Permissions,MJ: Authentication Providers,MJ: Magic Link*,MJ: Artifact Guest Share Links,MJ: Public Links,MJ: List Invitations';
+    'MJ: API Key*,MJ: API Scopes,MJ: API Application*,MJ: Credential*,MJ: AI *Credential*,MJ: Company Integrations,MJ: MCP Servers,MJ: Encryption*,MJ: O Auth*,MJ: Audit Log*,MJ: Record Changes,MJ: Communication Logs,MJ: Communication Principal Preferences,MJ: Users,MJ: Roles,MJ: User Roles,MJ: Authorization*,MJ: Entity *Permissions,MJ: Access Control Rules,MJ: Application Roles,MJ: Resource Permissions,MJ: Row Level Security Filters,MJ: Query Permissions,MJ: Authentication Providers,MJ: Magic Link*,MJ: Artifact Guest Share Links,MJ: Public Links,MJ: Public Endpoints,MJ: Page Domains,MJ: List Invitations';
 
 interface UserQueryRow {
     ID: string;

@@ -46,10 +46,6 @@
   .workspace-autosave-status {
     display: none;
   }
-
-  .workspace-density-group {
-    gap: 2px;
-  }
 }
 
 .workspace-toolbar > * {
@@ -83,12 +79,17 @@
   height: 100%;
 }
 
-.workspace-density-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  flex-shrink: 0;
+.workspace-favorite-btn {
+  --mj-button-flat-text: var(--mj-text-muted);
+  --mj-button-flat-text-hover: var(--mj-status-warning);
+  --mj-button-bg-selected: color-mix(in srgb, var(--mj-status-warning) 12%, transparent);
+  --mj-button-bg-selected-hover: color-mix(in srgb, var(--mj-status-warning) 18%, transparent);
+  --mj-button-text-selected: var(--mj-status-warning);
+  --mj-button-text-selected-hover: var(--mj-status-warning);
+  --mj-button-border-selected: color-mix(in srgb, var(--mj-status-warning) 35%, transparent);
+  --mj-button-border-selected-hover: color-mix(in srgb, var(--mj-status-warning) 50%, transparent);
+  --mj-button-sm-padding: 6px 8px;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .workspace-viewer-pane,

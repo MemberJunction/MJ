@@ -10,7 +10,8 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import { useAppLock } from '@/auth/useAppLock';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Render `children` when unlocked; otherwise render the lock screen.
@@ -31,6 +32,8 @@ export function AppLockGate({ children }: { children: ReactNode }) {
  * @param props.onUnlock Invoked when the user taps Unlock.
  */
 function LockScreen({ authenticating, onUnlock }: { authenticating: boolean; onUnlock: () => void }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.root}>
             <View style={styles.badge}>
@@ -50,7 +53,7 @@ function LockScreen({ authenticating, onUnlock }: { authenticating: boolean; onU
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     root: { flex: 1, backgroundColor: Colors.bg, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },
     badge: {
         width: 72,

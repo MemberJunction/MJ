@@ -149,6 +149,38 @@ const DEFAULT_GUTTER_SIZE = 6;
     .mj-split-pane .as-split-gutter:focus-visible .as-split-gutter-icon {
       background-color: var(--mj-bg-surface);
     }
+
+    /* Stack non-collapsed horizontal split panes vertically on mobile viewports so
+       side-by-side fixed primary panes never crush or overlap the sibling pane. */
+    @media (max-width: 768px) {
+      .mj-split-pane:not(.mj-split-pane--vertical):not(.mj-split-pane--collapsed) {
+        height: 100%;
+        max-height: 100%;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+
+      .mj-split-pane:not(.mj-split-pane--vertical):not(.mj-split-pane--collapsed) > as-split {
+        display: flex !important;
+        flex-direction: column !important;
+        grid-template-columns: minmax(0, 1fr) !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+
+      .mj-split-pane:not(.mj-split-pane--vertical):not(.mj-split-pane--collapsed) > as-split > as-split-area {
+        flex: 0 0 auto !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+
+      .mj-split-pane:not(.mj-split-pane--vertical):not(.mj-split-pane--collapsed) > as-split > .as-split-gutter {
+        display: none !important;
+      }
+    }
   `],
 })
 export class MJSplitPaneComponent implements AfterViewInit, OnChanges, OnDestroy {

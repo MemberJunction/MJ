@@ -655,13 +655,23 @@ describe('RowLevelSecurityFilterInfo — $ in substituted values (#3171)', () =>
             visitorAnonGuest.AnonymousVisitorID = 'visitor-1';
             expect(filter.MarkupFilterText(visitorAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
 
-            // Unscoped IsMagicLinkAnonymous without ScopeResourceID or AnonymousVisitorID aligns fail-closed with BuildRLSSessionStamp (NULL -> unknown)
+            // Unscoped IsMagicLinkAnonymous without ScopeResourceID or AnonymousVisitorID fails closed
+            // identically to BuildRLSSessionStamp (EMPTY_RLS_SESSION_STAMP -> all identity tokens NULL).
             const unscopedAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
             unscopedAnonGuest.IsMagicLinkAnonymous = true;
-            expect(filter.MarkupFilterText(unscopedAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND NULL <> '1'");
+            expect(filter.MarkupFilterText(unscopedAnonGuest)).toBe("OwnerID = NULL AND NULL <> '1'");
+
+            const scopeFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "VisitorID = '{{ScopeResourceID}}'",
+            });
+            expect(scopeFilter.MarkupFilterText(visitorAnonGuest)).toBe("VisitorID = 'visitor-1'");
+            expect(scopeFilter.MarkupFilterText(unscopedAnonGuest)).toBe("VisitorID = NULL");
+            const regularWithStaleVisitor = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            regularWithStaleVisitor.AnonymousVisitorID = 'stale-visitor';
+            expect(scopeFilter.MarkupFilterText(regularWithStaleVisitor)).toBe("VisitorID = NULL");
 
             const widgetGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
-            widgetGuest.WidgetGuestContext = { WidgetID: 'w-1', PinnedAgentID: 'a-1' } as UserInfo['WidgetGuestContext'];
+            widgetGuest.WidgetGuestContext = { WidgetID: 'w-1' };
             expect(filter.MarkupFilterText(widgetGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
 
             const blankUser = new UserInfo(null, { ID: '' });

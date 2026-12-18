@@ -57,6 +57,9 @@ import { ChatParams, ChatMessageRole, ChatMessage, GetAIAPIKey } from "@memberju
  *   }]
  * });
  * ```
+ * @deprecated Scheduled for removal in MemberJunction 7.x. Betty is now distributed as an
+ * independent Open App (`BlueCypress/betty-open-app`, installed via `mj app install`)
+ * instead of shipping inside MemberJunction core.
  */
 @RegisterClass(BaseAction, "BettyAction")
 export class BettyAction extends BaseAction {

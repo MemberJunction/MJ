@@ -5,6 +5,7 @@ import {
     RunView,
     WellKnownUserSource,
     type IMetadataProvider,
+    type RunViewParams,
     type UserInfo,
     type VisibilityDecision,
 } from '@memberjunction/core';
@@ -162,9 +163,9 @@ describe('CanonConceptProfileBuilder (Wave 6 / Slice 6.2 / Follow-up Slice 2)', 
     });
 
     it('ranks most-connected Approved concepts via paged reads, synthesizes through AIPromptRunner, and records promptRunIds', async () => {
-        const capturedRunViewParams: Array<{ EntityName: string; IgnoreMaxRows?: boolean; MaxRows?: number }> = [];
-        const runViewMock = vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; IgnoreMaxRows?: boolean; MaxRows?: number }) => {
-            capturedRunViewParams.push({ EntityName: params.EntityName, IgnoreMaxRows: params.IgnoreMaxRows, MaxRows: params.MaxRows });
+        const capturedRunViewParams: RunViewParams[] = [];
+        const runViewMock = vi.fn().mockImplementation(async (params: RunViewParams) => {
+            capturedRunViewParams.push(params);
             if (params.EntityName === 'MJ: Graph Concepts') {
                 return {
                     Success: true,
@@ -253,6 +254,9 @@ describe('CanonConceptProfileBuilder (Wave 6 / Slice 6.2 / Follow-up Slice 2)', 
 
         // No whole-graph IgnoreMaxRows reads
         expect(capturedRunViewParams.every((p) => p.IgnoreMaxRows !== true)).toBe(true);
+        const pages = capturedRunViewParams.filter(p => p.OrderBy === 'ID ASC' && p.MaxRows);
+        expect(pages.length).toBeGreaterThan(0);
+        expect(pages.every(p => p.SkipTotalRowCount === true)).toBe(true);
         expect(result.EvaluatedConcepts).toBe(1);
         expect(result.CreatedProposals).toBe(1);
         expect(result.TotalCostUSD).toBe(0.004);

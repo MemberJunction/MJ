@@ -47,6 +47,26 @@ export interface FieldDisplayFormatOptions {
  * SQL `date` vs timestamp disambiguation, and `ColumnTextStyle` CSS conversion.
  */
 export class FieldFormatterCore {
+  private static readonly numberFormatters = new WeakMap<ColumnFormat, {
+    Options: Intl.NumberFormatOptions;
+    Formatter: Intl.NumberFormat;
+  }>();
+
+  /** A grid supplies the same settings object to every cell in a column.
+   * Check all the options we set, since the user can edit that object in place. */
+  private static numberFormatter(format: ColumnFormat, options: Intl.NumberFormatOptions): Intl.NumberFormat {
+    const saved = this.numberFormatters.get(format);
+    const prior = saved?.Options;
+    if (saved && prior && prior.style === options.style && prior.currency === options.currency &&
+        prior.minimumFractionDigits === options.minimumFractionDigits &&
+        prior.maximumFractionDigits === options.maximumFractionDigits && prior.useGrouping === options.useGrouping) {
+      return saved.Formatter;
+    }
+    const formatter = new Intl.NumberFormat('en-US', options);
+    this.numberFormatters.set(format, { Options: options, Formatter: formatter });
+    return formatter;
+  }
+
   /**
    * Formats a date-family value respecting SQL `date` (calendar day) vs timestamp (instant).
    * A SQL `date` column arrives as UTC midnight and is formatted in UTC so readers west of
@@ -159,7 +179,7 @@ export class FieldFormatterCore {
       maximumFractionDigits: format.decimals ?? 0,
       useGrouping: format.thousandsSeparator ?? true,
     };
-    return new Intl.NumberFormat('en-US', options).format(num);
+    return FieldFormatterCore.numberFormatter(format, options).format(num);
   }
 
   /**
@@ -174,7 +194,7 @@ export class FieldFormatterCore {
       minimumFractionDigits: format.decimals ?? 2,
       maximumFractionDigits: format.decimals ?? 2,
     };
-    return new Intl.NumberFormat('en-US', options).format(num);
+    return FieldFormatterCore.numberFormatter(format, options).format(num);
   }
 
   /**
@@ -188,7 +208,7 @@ export class FieldFormatterCore {
       minimumFractionDigits: format.decimals ?? 0,
       maximumFractionDigits: format.decimals ?? 0,
     };
-    return new Intl.NumberFormat('en-US', options).format(num / 100);
+    return FieldFormatterCore.numberFormatter(format, options).format(num / 100);
   }
 
   /**

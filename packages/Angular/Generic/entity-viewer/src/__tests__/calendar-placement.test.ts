@@ -163,18 +163,18 @@ describe('weeks and the month grid', () => {
 describe('ResolveCalendarFields', () => {
   it('defaults the start to the first date field (DefaultInView first, never an __mj_ stamp) and has no end', () => {
     const fields = ResolveCalendarFields(makeEntity(), {});
-    expect(fields.Start).toEqual({ Name: 'StartsAt', DateOnly: false });
+    expect(fields.Start).toEqual({ Name: 'StartsAt', DateOnly: false, SqlType: 'datetimeoffset' });
     expect(fields.End).toBeNull();
   });
 
   it('uses the configured fields, and knows a SQL date field is date-only', () => {
     const fields = ResolveCalendarFields(makeEntity(), { startFieldName: 'duedate', endFieldName: 'EndsAt' });
-    expect(fields.Start).toEqual({ Name: 'DueDate', DateOnly: true });
-    expect(fields.End).toEqual({ Name: 'EndsAt', DateOnly: false });
+    expect(fields.Start).toEqual({ Name: 'DueDate', DateOnly: true, SqlType: 'date' });
+    expect(fields.End).toEqual({ Name: 'EndsAt', DateOnly: false, SqlType: 'datetimeoffset' });
   });
 
   it('ignores a configured __mj_ stamp and falls back to the entity\'s own date field', () => {
-    expect(ResolveCalendarFields(makeEntity(), { startFieldName: '__mj_CreatedAt' }).Start).toEqual({ Name: 'StartsAt', DateOnly: false });
+    expect(ResolveCalendarFields(makeEntity(), { startFieldName: '__mj_CreatedAt' }).Start).toEqual({ Name: 'StartsAt', DateOnly: false, SqlType: 'datetimeoffset' });
   });
 
   it('drops an end that is not a date field or is the start itself', () => {

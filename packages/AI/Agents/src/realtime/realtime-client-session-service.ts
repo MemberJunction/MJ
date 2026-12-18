@@ -83,6 +83,7 @@ import {
     AppContextSnapshot,
     FormatAppContextNote,
     ResolvePromptRunUserID,
+    GetPromptRunLogEntityObject,
     ClientToolMetadataFromDefinition,
     ParseAgentSettings,
     ResolveAppClientToolMetadata,
@@ -142,6 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
+    REALTIME_APP_CONTROL_GUIDANCE,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -2350,7 +2352,7 @@ export class RealtimeClientSessionService {
         if (!coAgentRunID) {
             return null;
         }
-        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider);
+        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID);
         const runStepID = await this.createCoAgentRunStep(coAgentRunID, promptID, promptRunID, contextUser, provider);
         return { CoAgentRunID: coAgentRunID, PromptRunID: promptRunID ?? undefined, CoAgentRunStepID: runStepID ?? undefined };
     }
@@ -2449,42 +2451,43 @@ export class RealtimeClientSessionService {
     }
 
     /**
-     * Creates the co-agent `AIPromptRun` row (Status `Running`) linked to the co-agent run via
-     * `AgentRunID` AND to the co-agent itself via `AgentID` — so the run shows up both on the
-     * prompt's run history (`PromptID`) and in agent-scoped prompt-run views. Returns its id, or
-     * `null` when `promptID` is absent (skipped) or the save fails (logged).
+     * Creates the co-agent `AIPromptRun` row (Status `Running`) via {@link GetPromptRunLogEntityObject} so
+     * INSERT + read-back succeed under sensitive RLS before `createCoAgentRunStep` links `TargetLogID`,
+     * while preserving `UserID` attribution via {@link ResolvePromptRunUserID}. Returns `null` on skip/error.
      */
     private async createCoAgentPromptRun(
         coAgent: MJAIAgentEntityExtended,
         promptID: string | null,
         modelID: string,
         vendorID: string,
-        coAgentRunID: string,
+        _coAgentRunID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        userID?: string,
     ): Promise<string | null> {
         if (!promptID) {
             return null;
         }
-        const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
-        promptRun.NewRecord();
-        promptRun.PromptID = promptID;
-        promptRun.ModelID = modelID;
-        // VendorID is required on AIPromptRun ("Vendor cannot be null") — without it the prompt run
-        // save fails and the whole co-agent observability chain (transcript/tool-turn/usage) is dropped.
-        if (vendorID) {
-            promptRun.VendorID = vendorID;
+        try {
+            const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+            promptRun.NewRecord();
+            promptRun.PromptID = promptID;
+            promptRun.ModelID = modelID;
+            if (vendorID) promptRun.VendorID = vendorID; // Required on AIPromptRun
+            promptRun.AgentID = coAgent.ID;
+            promptRun.UserID = ResolvePromptRunUserID({ UserID: userID, ContextUser: contextUser });
+            promptRun.RunAt = new Date();
+            promptRun.RunType = 'Single';
+            promptRun.Status = 'Running';
+            if (await promptRun.Save()) {
+                return promptRun.ID;
+            }
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            return null;
+        } catch (error) {
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun failed: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
         }
-        promptRun.AgentID = coAgent.ID;
-        promptRun.UserID = ResolvePromptRunUserID({ ContextUser: contextUser });
-        promptRun.RunAt = new Date();
-        promptRun.RunType = 'Single';
-        promptRun.Status = 'Running';
-        if (await promptRun.Save()) {
-            return promptRun.ID;
-        }
-        LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        return null;
     }
 
     /**
@@ -2588,6 +2591,8 @@ export class RealtimeClientSessionService {
             return;
         }
         try {
+            // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+            // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
             const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             const run = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', contextUser);
             if (!(await promptRun.Load(promptRunID)) || !(await run.Load(coAgentRunID))) {
@@ -2785,6 +2790,8 @@ export class RealtimeClientSessionService {
         // Serialize the finalize against any in-flight message/usage writes so it can't race them — and so a
         // late usage flush queued behind it sees the run already Completed.
         await this.serializePromptRunWrite(promptRunID, async () => {
+            // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+            // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
             const run = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             if (!(await run.Load(promptRunID)) || run.Status !== 'Running') {
                 return false;
@@ -2834,6 +2841,8 @@ export class RealtimeClientSessionService {
         // the Messages we write here (and vice-versa). See promptRunWriteChains.
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
+                // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+                // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
                 const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AppendPromptRunMessage: co-agent prompt run ${promptRunID} not found — transcript turn dropped.`);
@@ -2887,6 +2896,8 @@ export class RealtimeClientSessionService {
     ): Promise<boolean> {
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
+                // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+                // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
                 const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AccumulatePromptRunUsage: co-agent prompt run ${promptRunID} not found — usage delta dropped.`);
@@ -3970,6 +3981,7 @@ export class RealtimeClientSessionService {
                 `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
                 `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
                 `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
+                REALTIME_APP_CONTROL_GUIDANCE +
                 `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
                 `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
                 `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +

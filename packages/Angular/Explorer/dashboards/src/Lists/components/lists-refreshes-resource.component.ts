@@ -1,5 +1,5 @@
-import { ChangeDetectorRef, Component, inject, AfterViewInit } from '@angular/core';
-import { CompositeKey } from '@memberjunction/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, inject, AfterViewInit } from '@angular/core';
+import { CompositeKey, IMetadataProvider } from '@memberjunction/core';
 import { ApplicationSettingEngine, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
@@ -46,6 +46,7 @@ type OwnerFilter = 'anyone' | 'me';
   selector: 'mj-lists-refreshes-resource',
   templateUrl: './lists-refreshes-resource.component.html',
   styleUrls: ['./lists-refreshes-resource.component.css'],
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ListsRefreshesResource extends BaseResourceComponent implements AfterViewInit {
   private readonly cdr = inject(ChangeDetectorRef);
@@ -53,6 +54,19 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
   private readonly refreshService = inject(ListRefreshService);
 
   private static readonly PREFS_KEY = 'mj.lists.refreshes.prefs.v1';
+
+  /** Optional non-default metadata provider forwarded from a parent hub. */
+  @Input() override Provider: IMetadataProvider | null = null;
+
+  /** ResourceData forwarded from ListsHubResource so tab/app context stays intact. */
+  @Input() set HubData(value: ResourceData | null) {
+    if (value) {
+      this.Data = value;
+    }
+  }
+
+  /** When true, renders interior chrome and lets ListsHubResource own tab lifecycle, URL params, and agent context. */
+  @Input() EmbeddedInHub = false;
 
   public IsLoading = true;
   public ErrorMessage: string | null = null;
@@ -77,26 +91,33 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
     if (prefs.OwnerFilter === 'anyone' || prefs.OwnerFilter === 'me') {
       this.OwnerFilter = prefs.OwnerFilter;
     }
-    const ownerParam = this.GetQueryParams()['owner'];
-    if (ownerParam === 'anyone' || ownerParam === 'me') {
-      this.OwnerFilter = ownerParam;
+    if (!this.EmbeddedInHub) {
+      const ownerParam = this.GetQueryParams()['owner'];
+      if (ownerParam === 'anyone' || ownerParam === 'me') {
+        this.OwnerFilter = ownerParam;
+      }
     }
     await this.LoadData();
-    this.NotifyLoadComplete();
+    if (!this.EmbeddedInHub) {
+      this.NotifyLoadComplete();
+    }
   }
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    if (this.EmbeddedInHub) return;
     const owner = params['owner'];
     if ((owner === 'anyone' || owner === 'me') && owner !== this.OwnerFilter) {
       this.OwnerFilter = owner;
       this.publishAgentContext();
-      this.cdr.detectChanges();
+      this.cdr.markForCheck();
     }
   }
 
   ngAfterViewInit(): void {
-    this.registerAgentTools();
-    this.publishAgentContext();
+    if (!this.EmbeddedInHub) {
+      this.registerAgentTools();
+      this.publishAgentContext();
+    }
   }
 
   ngOnDestroy(): void {
@@ -108,7 +129,7 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
   public async LoadData(): Promise<void> {
     this.IsLoading = true;
     this.ErrorMessage = null;
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
     try {
       this.refreshService.Provider = this.ProviderToUse;
       const [summaries] = await Promise.all([this.refreshService.LoadSummariesAsync(), this.loadDefaults()]);
@@ -118,7 +139,7 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
     } finally {
       this.IsLoading = false;
       this.publishAgentContext();
-      this.cdr.detectChanges();
+      this.cdr.markForCheck();
     }
   }
 
@@ -141,9 +162,11 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
   public SetOwnerFilter(filter: OwnerFilter): void {
     this.OwnerFilter = filter;
     WriteUserJsonSettingDebounced(ListsRefreshesResource.PREFS_KEY, { OwnerFilter: filter });
-    this.UpdateQueryParams({ owner: filter !== 'anyone' ? filter : null });
+    if (!this.EmbeddedInHub) {
+      this.UpdateQueryParams({ owner: filter !== 'anyone' ? filter : null });
+    }
     this.publishAgentContext();
-    this.cdr.detectChanges();
+    this.cdr.markForCheck();
   }
 
   // --- template helpers ---------------------------------------------------
@@ -193,6 +216,7 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
   // --- agent --------------------------------------------------------------
 
   private publishAgentContext(): void {
+    if (this.EmbeddedInHub) return;
     this.navigationService.SetAgentContext(this, {
       Surface: 'ListsRefreshes',
       IsLoading: this.IsLoading,

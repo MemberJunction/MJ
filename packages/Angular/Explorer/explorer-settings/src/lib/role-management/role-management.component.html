@@ -1,270 +1,193 @@
-<!--
-  Interior chrome — <mj-page-header-interior> is the body-level sibling of
-  <mj-page-header>. Same slot conventions ([toolbar] / [meta] / [actions]);
-  different visual shape (single-row card). See Section 10 of
-  explorer-chrome-conventions.
--->
-<mj-page-header-interior
-  AriaLabel="Filter roles"
-  Title="Roles"
-  Subtitle="Define system and custom roles for permissions">
-  <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2.
-       Partition badges (system/custom) stay dropped — they mirror the
-       System/Custom filter chips in [toolbar]. -->
-  <div meta>
-    <mj-stat-badge
-      [Count]="filteredRoles.length"
-      [Total]="roles.length"
-      Label="roles">
-    </mj-stat-badge>
-  </div>
-  <div toolbar>
-    <!-- Concise-chrome control bar: search · Filter. Type lives behind the one
-         Filter button; applied filters show as removable chips below the card.
-         On mobile the popover docks as a bottom sheet. -->
-    <mj-page-search
-      Placeholder="Search roles by name or description..."
-      [Value]="filters$.value.search"
-      (ValueChange)="updateFilter({ search: $event })">
-    </mj-page-search>
-    <mj-filter-popover
-      Label="Filters"
-      Icon="fa-solid fa-filter"
-      [ActiveCount]="TotalActiveFilterCount"
-      [ShowClearAll]="TotalActiveFilterCount > 0"
-      (ClearAllRequested)="clearAllAppliedFilters()">
-      <mj-filter-panel
-        [Fields]="filterFields"
-        [Values]="filterValues"
-        (ValuesChange)="onFilterPanelChange($event)"
-        (Reset)="clearAllAppliedFilters()">
-      </mj-filter-panel>
-    </mj-filter-popover>
-  </div>
-  <div actions>
-    <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
-    <button mjButton variant="primary" size="sm" (click)="createNewRole()" aria-label="Add new role">
-      <i class="fa-solid fa-plus"></i> <span class="mj-action-label">Add Role</span>
-    </button>
-  </div>
-</mj-page-header-interior>
-
-<!-- Scrollable Content Section — owned by <mj-page-body-interior>. -->
-<mj-page-body-interior>
-    <!-- Loading State -->
-    @if (isLoading) {
-      <div class="loading-container" role="status" aria-live="polite" aria-busy="true">
-        <mj-loading text="Loading roles..." size="medium"></mj-loading>
+<div class="id-page">
+  <mj-page-header-interior AriaLabel="Filter roles">
+    <div meta>
+      <span class="id-count-pill">{{ filteredRoles.length }} of {{ roles.length }} roles</span>
+    </div>
+    <div toolbar class="id-toolbar__left">
+      <div class="id-search">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input
+          type="search"
+          class="id-search__input"
+          placeholder="Search roles by name or description..."
+          [value]="filters$.value.search"
+          (input)="updateFilter({ search: $any($event.target).value })"
+          aria-label="Search roles" />
       </div>
-    }
-
-    <!-- Error State -->
-    @if (error && !isLoading) {
-      <div class="error-container" role="alert" aria-live="assertive">
-        <div class="error-content">
-          <i class="fa-solid fa-exclamation-triangle error-icon" aria-hidden="true"></i>
-          <p class="error-message">{{ error }}</p>
-          <button mjButton variant="primary" (click)="loadInitialData()" aria-label="Retry loading roles">
-            <i class="fa-solid fa-refresh" aria-hidden="true"></i>
-            Try Again
-          </button>
-        </div>
+      <div class="id-seg" role="group" aria-label="Filter by role type">
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'all'" [attr.aria-pressed]="filters$.value.type === 'all'" (click)="updateFilter({ type: 'all' })">All</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'system'" [attr.aria-pressed]="filters$.value.type === 'system'" (click)="updateFilter({ type: 'system' })">System</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'custom'" [attr.aria-pressed]="filters$.value.type === 'custom'" (click)="updateFilter({ type: 'custom' })">Custom</button>
       </div>
-    }
+    </div>
+    <div actions>
+      <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
+      <button mjButton variant="primary" size="sm" (click)="createNewRole()" aria-label="Add new role"
+        [disabled]="!CanManageRoles" [title]="CanManageRoles ? 'Add a new role' : ManageRolesReason">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span class="mj-action-label">Add Role</span>
+      </button>
+    </div>
+  </mj-page-header-interior>
 
-    <!-- Roles List -->
-    @if (!isLoading && !error) {
-      <div class="roles-list" role="list" aria-label="Roles list">
-          @for (role of filteredRoles; track role.ID) {
-            <div
-              class="role-card"
-              [class.expanded]="isRoleExpanded(role.ID)"
-              role="listitem"
-              [attr.aria-expanded]="isRoleExpanded(role.ID)"
-            >
-              <div
-                class="role-header"
-                (click)="toggleRoleExpansion(role.ID)"
-                tabindex="0"
-                (keydown.enter)="toggleRoleExpansion(role.ID)"
-                (keydown.space)="toggleRoleExpansion(role.ID); $event.preventDefault()"
-                role="button"
-                [attr.aria-label]="'Toggle details for ' + role.Name"
-              >
-                <div class="role-info">
-                  <div class="role-icon-wrapper" aria-hidden="true">
-                    <i [class]="'fa-solid ' + getRoleIcon(role)"></i>
-                  </div>
-                  <div class="role-details">
-                    <h3 class="role-name">{{ role.Name }}</h3>
-                    <p class="role-description">{{ role.Description || 'No description available' }}</p>
-                  </div>
-                </div>
-
-                <div class="role-meta">
-                  <span class="role-type-badge" [class]="getRoleTypeClass(role)">
-                    {{ getRoleTypeLabel(role) }}
-                  </span>
-                  <div class="role-actions" (click)="$event.stopPropagation()">
-                    <button
-                      mjButton variant="flat" size="sm"
-                      (click)="editRole(role)"
-                      title="Edit"
-                      [attr.aria-label]="'Edit ' + role.Name"
-                      [disabled]="isSystemRole(role)"
-                    >
-                      <i class="fa-solid fa-edit" aria-hidden="true"></i>
-                    </button>
-                    <button
-                      mjButton variant="danger" size="sm"
-                      (click)="confirmDeleteRole(role)"
-                      title="Delete"
-                      [attr.aria-label]="'Delete ' + role.Name"
-                      [disabled]="isSystemRole(role)"
-                    >
-                      <i class="fa-solid fa-trash" aria-hidden="true"></i>
-                    </button>
-                  </div>
-                  <button class="expand-btn" aria-label="Toggle details">
-                    <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
-                  </button>
-                </div>
-              </div>
-
-              @if (isRoleExpanded(role.ID)) {
-                <div class="role-content">
-                  <!-- Mobile-only actions bar -->
-                  <div class="mobile-actions-bar" (click)="$event.stopPropagation()">
-                    <span class="role-type-badge" [class]="getRoleTypeClass(role)">
-                      {{ getRoleTypeLabel(role) }}
-                    </span>
-                    <div class="mobile-action-buttons">
-                      <button
-                        mjButton variant="flat" size="sm"
-                        (click)="editRole(role)"
-                        title="Edit"
-                        [attr.aria-label]="'Edit ' + role.Name"
-                        [disabled]="isSystemRole(role)"
-                      >
-                        <i class="fa-solid fa-edit" aria-hidden="true"></i>
-                        <span class="btn-label">Edit</span>
-                      </button>
-                      <button
-                        mjButton variant="danger" size="sm"
-                        (click)="confirmDeleteRole(role)"
-                        title="Delete"
-                        [attr.aria-label]="'Delete ' + role.Name"
-                        [disabled]="isSystemRole(role)"
-                      >
-                        <i class="fa-solid fa-trash" aria-hidden="true"></i>
-                        <span class="btn-label">Delete</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="role-stats">
-                    <div class="stat-item">
-                      <i class="fa-solid fa-users" aria-hidden="true"></i>
-                      <span class="stat-label">Users:</span>
-                      <span class="stat-value">0</span>
-                    </div>
-                    <div class="stat-item">
-                      <i class="fa-solid fa-calendar" aria-hidden="true"></i>
-                      <span class="stat-label">Created:</span>
-                      <span class="stat-value">{{ role.__mj_CreatedAt | date:'short' }}</span>
-                    </div>
-                    <div class="stat-item">
-                      <i class="fa-solid fa-clock" aria-hidden="true"></i>
-                      <span class="stat-label">Updated:</span>
-                      <span class="stat-value">{{ role.__mj_UpdatedAt | date:'short' }}</span>
-                    </div>
-                  </div>
-
-                  <div class="permissions-preview">
-                    <h4 class="section-title">
-                      <i class="fa-solid fa-key" aria-hidden="true"></i>
-                      Permissions Preview
-                    </h4>
-                    <p class="permissions-note">Full permission management available in the Permissions tab</p>
-                  </div>
-                </div>
-              }
-            </div>
-          }
-
-          @if (filteredRoles.length === 0) {
-            <mj-empty-state
-              [Variant]="IsListNarrowed ? 'no-results' : 'empty'"
-              Icon="fa-solid fa-user-tag"
-              Title="No roles found"
-              Message="Try adjusting your filters or create a new role"
-              [ActionText]="IsListNarrowed ? 'Reset filters' : ''"
-              ActionIcon="fa-solid fa-rotate-left"
-              (Action)="resetAllFiltersAndSearch()" />
-          }
-        </div>
-    }
-  </mj-page-body-interior>
-
-  <!-- Role Create/Edit Dialog -->
-  <mj-role-dialog
-    [data]="roleDialogData"
-    [visible]="showRoleDialog"
-    (result)="onRoleDialogResult($event)">
-  </mj-role-dialog>
-
-  <!-- Delete Confirmation Dialog -->
-  @if (showDeleteConfirm && selectedRole) {
-    <div
-      class="modal-backdrop"
-      (click)="showDeleteConfirm = false"
-      role="presentation"
-    >
-      <div
-        class="modal-dialog"
-        (click)="$event.stopPropagation()"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="delete-dialog-title"
-        aria-describedby="delete-dialog-desc"
-      >
-        <div class="modal-header">
-          <h3 class="modal-title" id="delete-dialog-title">
-            <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
-            Confirm Delete
-          </h3>
-          <button
-            type="button"
-            mjButton
-            variant="icon"
-            size="sm"
-            class="modal-close"
-            (click)="showDeleteConfirm = false"
-            aria-label="Close dialog"
-          >
-            <i class="fa-solid fa-times" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="modal-body" id="delete-dialog-desc">
-          <p>Are you sure you want to delete the role <strong>{{ selectedRole.Name }}</strong>?</p>
-          <mj-alert Variant="warning" Message="This will affect all users assigned to this role." />
-        </div>
-        <div class="modal-footer">
-          <!-- Primary action (Delete) on LEFT per MD3 design guide -->
-          <button mjButton variant="danger" (click)="deleteRole()" [disabled]="isLoading">
-            @if (isLoading) {
-              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-              Deleting...
-            } @else {
-              <i class="fa-solid fa-trash" aria-hidden="true"></i>
-              Delete Role
-            }
-          </button>
-          <button mjButton (click)="showDeleteConfirm = false">
-            Cancel
-          </button>
-        </div>
-      </div>
+  @if (isLoading) {
+    <div class="id-loading" role="status" aria-live="polite" aria-busy="true">
+      <mj-loading text="Loading roles..." size="medium"></mj-loading>
     </div>
   }
 
+  @if (error && !isLoading) {
+    <div class="id-error" role="alert" aria-live="assertive">
+      <mj-alert Variant="error" [Message]="error" />
+      <button mjButton variant="primary" size="sm" (click)="loadInitialData()" aria-label="Retry loading roles">
+        <i class="fa-solid fa-refresh" aria-hidden="true"></i> Try Again
+      </button>
+    </div>
+  }
+
+  @if (!isLoading && !error) {
+    @if (filteredRoles.length > 0) {
+      <section class="id-panel">
+        <div class="id-table-wrap">
+          <table class="id-table" aria-label="Roles list">
+            <thead>
+              <tr>
+                <th>Role</th>
+                <th>Type</th>
+                <th class="id-num">Users</th>
+                <th>Database Role</th>
+                <th class="id-num">Actions</th>
+                <th class="id-col-chevron"></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (role of filteredRoles; track role.ID) {
+                <tr
+                  class="id-table__row"
+                  [class.is-expanded]="isRoleExpanded(role.ID)"
+                  (click)="toggleRoleExpansion(role.ID)">
+                  <td>
+                    <div class="id-entity-cell">
+                      <span class="id-icon-box" aria-hidden="true">
+                        <i [class]="'fa-solid ' + getRoleIcon(role)"></i>
+                      </span>
+                      <div class="id-entity-text">
+                        <span class="id-name">{{ role.Name }}</span>
+                        <span class="id-sub">{{ role.Description || 'No description available' }}</span>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="id-pill" [class.id-pill--amber]="isSystemRole(role)" [class.id-pill--blue]="!isSystemRole(role)">
+                      {{ getRoleTypeLabel(role) }}
+                    </span>
+                  </td>
+                  <td class="id-num">{{ GetMemberCount(role) }}</td>
+                  <td class="id-mono id-muted">{{ role.SQLName || '—' }}</td>
+                  <td class="id-num" (click)="$event.stopPropagation()">
+                    <div class="id-row-actions">
+                      <button
+                        type="button"
+                        class="id-icon-btn"
+                        (click)="editRole(role)"
+                        [title]="CanManageRoles ? (isSystemRole(role) ? 'System roles cannot be edited' : 'Edit') : ManageRolesReason"
+                        [attr.aria-label]="'Edit ' + role.Name"
+                        [disabled]="isSystemRole(role) || !CanManageRoles">
+                        <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="id-icon-btn id-icon-btn--danger"
+                        (click)="confirmDeleteRole(role)"
+                        [title]="CanManageRoles ? (isSystemRole(role) ? 'System roles cannot be deleted' : 'Delete') : ManageRolesReason"
+                        [attr.aria-label]="'Delete ' + role.Name"
+                        [disabled]="isSystemRole(role) || !CanManageRoles">
+                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                  </td>
+                  <td class="id-col-chevron" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="id-icon-btn"
+                      [attr.aria-expanded]="isRoleExpanded(role.ID)"
+                      [attr.aria-label]="(isRoleExpanded(role.ID) ? 'Collapse' : 'Expand') + ' details for ' + role.Name"
+                      (click)="toggleRoleExpansion(role.ID)">
+                      <i class="fa-solid" [class.fa-chevron-up]="isRoleExpanded(role.ID)" [class.fa-chevron-down]="!isRoleExpanded(role.ID)" aria-hidden="true"></i>
+                    </button>
+                  </td>
+                </tr>
+
+                @if (isRoleExpanded(role.ID)) {
+                  <tr class="id-expand-row">
+                    <td colspan="6">
+                      <div class="id-meta-grid">
+                        <span class="id-meta-item"><i class="fa-solid fa-users" aria-hidden="true"></i> Users: <strong>{{ GetMemberCount(role) }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-database" aria-hidden="true"></i> SQL Role: <strong class="id-mono">{{ role.SQLName || 'None' }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-id-badge" aria-hidden="true"></i> Directory ID: <strong class="id-mono">{{ role.DirectoryID || 'Not linked' }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-calendar" aria-hidden="true"></i> Created: <strong>{{ role.__mj_CreatedAt | date:'short' }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-clock" aria-hidden="true"></i> Updated: <strong>{{ role.__mj_UpdatedAt | date:'short' }}</strong></span>
+                      </div>
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    } @else {
+      <mj-empty-state
+        [Variant]="IsListNarrowed ? 'no-results' : 'empty'"
+        Icon="fa-solid fa-user-tag"
+        Title="No roles found"
+        Message="Try adjusting your filters or create a new role"
+        [ActionText]="IsListNarrowed ? 'Reset filters' : ''"
+        ActionIcon="fa-solid fa-rotate-left"
+        (Action)="resetAllFiltersAndSearch()" />
+    }
+  }
+</div>
+
+<!-- Role Create/Edit Dialog -->
+<mj-role-dialog
+  [data]="roleDialogData"
+  [visible]="showRoleDialog"
+  (result)="onRoleDialogResult($event)">
+</mj-role-dialog>
+
+<!-- Delete Confirmation Dialog -->
+@if (showDeleteConfirm && selectedRole) {
+  <div class="modal-backdrop" (click)="showDeleteConfirm = false" role="presentation">
+    <div class="modal-dialog" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-desc">
+      <div class="modal-header">
+        <h3 class="modal-title" id="delete-dialog-title">
+          <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
+          Confirm Delete
+        </h3>
+        <button type="button" mjButton variant="icon" size="sm" class="modal-close" (click)="showDeleteConfirm = false" aria-label="Close dialog">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body" id="delete-dialog-desc">
+        @if (GetMemberCount(selectedRole) > 0) {
+          <p><strong>{{ selectedRole.Name }}</strong> can't be deleted while users hold it.</p>
+          <mj-alert Variant="warning"
+            [Message]="GetMemberCount(selectedRole) + (GetMemberCount(selectedRole) === 1 ? ' user holds' : ' users hold') + ' this role. Remove it from them in Users first.'" />
+        } @else {
+          <p>Are you sure you want to delete the role <strong>{{ selectedRole.Name }}</strong>?</p>
+          <mj-alert Variant="warning" Message="This can't be undone." />
+        }
+      </div>
+      <div class="modal-footer">
+        <button mjButton variant="danger" (click)="deleteRole()" [disabled]="isLoading || GetMemberCount(selectedRole) > 0">
+          @if (isLoading) {
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Deleting...
+          } @else {
+            <i class="fa-solid fa-trash" aria-hidden="true"></i> Delete Role
+          }
+        </button>
+        <button mjButton (click)="showDeleteConfirm = false">Cancel</button>
+      </div>
+    </div>
+  </div>
+}

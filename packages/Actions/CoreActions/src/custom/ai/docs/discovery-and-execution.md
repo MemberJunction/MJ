@@ -21,11 +21,11 @@ Covers the non-Chief-of-Staff capabilities under `src/custom/ai/`: prompt & agen
 ## 2. Prompt, Agent, Decision & Clustering Execution
 
 - **`Execute AI Prompt` (`execute-ai-prompt.action.ts`):** Runs an active `MJ: AI Prompts` entry via `AIPromptRunner` with `Variables`, `ModelOverride`, `TemperatureOverride`, `MaxTokensOverride`, `SystemPromptOverride`, and `IncludeMetadata`.
-- **`Execute Agent` (`execute-agent.action.ts`):** Invokes an exposed top-level agent by `AgentID` or `AgentName` with `ConversationMessages`, `Data`, `ConversationDetailID`, `LastRunID`, and `MaxExecutionTimeMs`. Refuses sub-agents (`AGENT_IS_SUB_AGENT`) and non-exposed agents (`AGENT_NOT_EXPOSED`).
+- **`Execute Agent` (`execute-agent.action.ts`):** Invokes an active, exposed top-level agent by `AgentID` or `AgentName` with `ConversationMessages`, `Data`, `ConversationDetailID`, `LastRunID`, and `MaxExecutionTimeMs`. Refuses inactive agents (`AGENT_NOT_ACTIVE`), sub-agents (`AGENT_IS_SUB_AGENT`), and non-exposed agents (`AGENT_NOT_EXPOSED`).
 - **`Run Decision` (`run-decision.action.ts`):** Evaluates structured `Questions` against a `State` object using a named decision prompt (`DecisionPromptName`), outputting `Answers`, `ModelName`, `ResolvedModel`, and `PromptRunID`.
 - **`Run Cluster Analysis` (`run-cluster-analysis.action.ts`):** Thin wrapper over `ClusteringEngine.RunPipeline` (KMeans or DBSCAN over entity document embeddings, 2D/3D projection, optional LLM cluster naming).
 - **`SummarizeContentAction` (`summarize-content.action.ts`):** Summarizes either a fetched `URL` or supplied `Content` with configurable `SummaryWords`, `IncludeCitations`, `MaxCitations`, `Format`, and custom `Instructions`.
-- **`BettyAction` (`betty.action.ts`):** Queries the organization's Betty Bot knowledge base (`@memberjunction/ai-betty-bot`) using `UserPrompt` and optional `ConversationMessages`.
+- **`BettyAction` (`betty.action.ts`, Deprecated):** Queries the organization's Betty Bot knowledge base (`@memberjunction/ai-betty-bot`) using `UserPrompt` and optional `ConversationMessages`. Deprecated in MJ 6.3 for removal in 7.x; install the standalone Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`).
 
 ---
 

@@ -27,7 +27,7 @@ import {
 import { Subscription } from 'rxjs';
 import { autocompletion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { Extension } from '@codemirror/state';
-import { RunView } from '@memberjunction/core';
+import { IsUniqueViolation, RunView } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboard, ThemeService } from '@memberjunction/ng-shared';
 import { MJThemeEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
@@ -1660,7 +1660,7 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
       } else {
         const msg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
         this.CurrentName = this.nameBackup;
-        this.notify(/UQ_Theme_Name|UNIQUE KEY/i.test(msg) ? `A theme named "${entity.Name}" already exists — choose a different name.` : `Rename failed: ${msg}`, 'error');
+        this.notify(IsUniqueViolation(entity.LatestResult) ? `A theme named "${entity.Name}" already exists — choose a different name.` : `Rename failed: ${msg}`, 'error');
       }
     } catch (e) {
       this.CurrentName = this.nameBackup;
@@ -1809,12 +1809,13 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
         await this.loadData();
         this.themeService.NotifyThemesChanged();
         this.notify(`Saved "${entity.Name}".`);
+      } else if (IsUniqueViolation(entity.LatestResult)) {
+        this.notify(`A theme named "${name}" already exists — choose a different name.`, 'error');
       } else {
         this.notify(`Save failed: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`, 'error');
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.notify(/UQ_Theme_Name|UNIQUE KEY/i.test(msg) ? `A theme named "${name}" already exists — choose a different name.` : `Save failed: ${msg}`, 'error');
+      this.notify(`Save failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
       this.saving = false;
       this.cdRef.detectChanges();

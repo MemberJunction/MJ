@@ -35,7 +35,8 @@ export function ParseBoardStateJson(json: string | null | undefined): Whiteboard
   template: `
     @if (State) {
       <div class="wb-snapshot-board">
-        <mj-realtime-whiteboard [State]="State" [AgentName]="AgentName" [ReadOnly]="true" [Tool]="'pan'" />
+        <mj-realtime-whiteboard [State]="State" [AgentName]="AgentName" [ReadOnly]="true" [Tool]="'pan'"
+                                [ShowPageStrip]="ShowPageStrip" [ShowAuthorship]="ShowAuthorship" />
       </div>
     } @else {
       <mj-empty-state class="wb-snapshot-empty" Size="compact"
@@ -95,4 +96,13 @@ export class WhiteboardSnapshotComponent {
 
   /** Display name of the session's agent — ownership chips on the rendered board. */
   @Input() AgentName = 'Agent';
+
+  /** Render the page strip (switching pages on a saved board). Same as the board's input. */
+  @Input() ShowPageStrip = true;
+
+  /**
+   * Render the per-item authorship marks (chips, the agent text feather). Same scope as the
+   * board's input: an HTML widget's header caption stays.
+   */
+  @Input() ShowAuthorship = true;
 }

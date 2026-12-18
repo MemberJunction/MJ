@@ -532,6 +532,8 @@ export class NotesLeakedOracle implements IOracle {
           EntityName: 'MJ: AI Agent Notes',
           Fields: ['ID', 'AgentID', 'Status', 'UserID', 'CompanyID', 'SourceAIAgentRunID'],
           ExtraFilter: filter,
+          OrderBy: 'ID ASC',
+          SkipTotalRowCount: true,
           AfterKey: after,
           MaxRows: NotesLeakedOracle.NOTES_PAGE_SIZE,
           ResultType: 'simple',

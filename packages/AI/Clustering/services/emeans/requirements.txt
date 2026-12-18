@@ -1,0 +1,16 @@
+# Core HTTP & ASGI server
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+pydantic>=2.7.0,<3.0.0
+
+# Official Faiss library (includes faiss.contrib.e_means.NumpyEmeans >= 1.16.0)
+faiss-cpu>=1.16.0,<2.0.0
+numpy>=1.26.0,<3.0.0
+
+# Test dependencies
+pytest>=8.0.0,<10.0.0
+httpx>=0.27.0,<1.0.0
+
+# Optional GPU acceleration:
+# Install PyTorch with CUDA (and optionally faiss-gpu) on CUDA hosts, then set
+# EMEANS_USE_GPU=true to activate faiss.contrib.e_means.Emeans on GPU.

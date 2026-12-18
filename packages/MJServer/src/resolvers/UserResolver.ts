@@ -48,7 +48,6 @@ export class UserResolver extends MJUserResolverBase {
     if (context.userPayload.userRecord) {
       const userRecord = context.userPayload.userRecord;
       const userData = SessionUserFields(userRecord);
-      console.log('CurrentUser (from userRecord)', userData.Email);
       const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
       return WithImpersonationCurrentUserBootstrap(userRecord.ID, async () => {
         const mapped = await this.MapFieldNamesToCodeNames('MJ: Users', userData, userRecord, provider) as MJUser_;
@@ -67,7 +66,6 @@ export class UserResolver extends MJUserResolverBase {
       await this.UserByEmail(context.userPayload.email, context),
       context.userPayload.email,
     );
-    console.log('CurrentUser (from email lookup)', result.Email);
     return {
       ...result,
       Roles: await this.loadRolesForUser(result, context),

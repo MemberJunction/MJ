@@ -5,7 +5,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
-import { Colors, Radius, Shadow, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { MobileUpdateHostAdapter } from './mobile-update-host-adapter';
 import { UpdateBannerController, type UpdateBannerPresentation } from './update-banner-controller';
 
@@ -22,6 +23,8 @@ export interface UpdateBannerProps {
  * non-dismissible upgrade gate banner when `'store-upgrade-required'`.
  */
 export function UpdateBanner({ Adapter, CheckOnMount = true }: UpdateBannerProps): React.ReactElement | null {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const adapter = useMemo(() => Adapter ?? new MobileUpdateHostAdapter(), [Adapter]);
     const controller = useMemo(
         () => new UpdateBannerController(adapter, adapter.CurrentSnapshot),
@@ -87,7 +90,7 @@ export function UpdateBanner({ Adapter, CheckOnMount = true }: UpdateBannerProps
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     container: {
         marginHorizontal: Spacing.lg,
         marginVertical: Spacing.sm,

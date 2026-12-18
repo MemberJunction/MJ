@@ -3,8 +3,8 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T163 - Data Explorer Pluggable ViewTypes and Consolidated Library",
     "Description": "Verifies pluggable ViewTypes switching (Grid, Cards, Kanban, Chart, Pivot), Unified View Studio sharing and categories panel, and consolidated Library plus File Browser navigation.",
-    "InputDefinition": "{\n  \"goal\": \"You open directly at Data Explorer deep-linked to MJ: AI Agents. Wait patiently for the workspace and data grid to load. Use the View Type switcher in the toolbar to switch from Grid to Cards, then Kanban, then Chart, then Pivot, and finally back to Grid, waiting for each renderer to display cleanly. Open the View Studio (Configure button) and confirm the Sharing and Categories options render without errors, then close View Studio without saving. Next, open the application switcher next to the logo, switch to the Library application, and confirm that File Browser is available inside Library navigation. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer\\\\?entity=MJ%3A%20AI%20Agents\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer switches cleanly across Grid, Cards, Kanban, Chart, and Pivot view types with each renderer displaying content\",\n    \"Unified View Studio opens cleanly showing Sharing and Categories controls\",\n    \"The consolidated Library application opens and displays File Browser navigation alongside Library\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "InputDefinition": "{\n  \"goal\": \"You open directly at Data Explorer deep-linked to MJ: AI Agents. Wait patiently for the workspace and data grid to load. Use ONLY numbered extracted elements (never coordinate clicks). Whenever you open the View Type dropdown, click the dropdown button as the only action of that step, then click the target view type on the next step. Switch from Grid to Cards, then Kanban, then Chart, then Pivot, and finally back to Grid, waiting for each renderer to display cleanly. Open the View Studio (Configure button) and confirm the Sharing and Properties/Categories options render without errors, then close View Studio without saving. Next, open the application switcher next to the logo, switch to the Library application, and confirm that File Browser is available inside Library navigation. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t163@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/library\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer switches cleanly across Grid, Cards, Kanban, Chart, and Pivot view types with each renderer displaying content\",\n    \"Unified View Studio opens cleanly showing Sharing and Categories controls\",\n    \"The consolidated Library application opens and displays File Browser navigation alongside Library\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 35,
@@ -34,7 +34,7 @@
           "type": "url-match",
           "weight": 0.2,
           "config": {
-            "pattern": "^http://localhost:4200/app/data-explorer\\?entity=MJ%3A%20AI%20Agents"
+            "pattern": "^http://localhost:4200/app/library"
           }
         }
       ],
@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t163-data-explorer-pluggable-viewtypes-and-consolidated-library.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,data-explorer,user-views,view-types,navigation",

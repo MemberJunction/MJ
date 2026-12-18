@@ -629,6 +629,36 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(logged[0]).toContain("effective enforcement layer is 'Application'");
     });
 
+    it('does not enumerate entities when rollout is off with empty overrides', () => {
+        const entities = [convEntity];
+        const iterate = vi.spyOn(entities, Symbol.iterator);
+        expect(BuildProtectedRLSBaseTableSet(entities, { Mode: 'off', EntityOverrides: {} }).size).toBe(0);
+        expect(iterate).not.toHaveBeenCalled();
+    });
+
+    it('reads permissions only when they can add a table, retaining both directions of overrides', () => {
+        const entity = makeEntity({
+            ID: CONV_ID, Name: convEntity.Name, SchemaName: '__mj', BaseTable: 'Conversation',
+            BaseView: 'vwConversations', Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+        });
+        const permissions = vi.fn(() => [new EntityPermissionInfo({
+            EntityID: CONV_ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: FILTER_OWN_ID,
+        })]);
+        Object.defineProperty(entity, 'Permissions', { get: permissions });
+        const tables = new Set(['conversation', '__mj.conversation']);
+        const enabled = { [entity.Name]: 'on' } as const;
+        const disabled = { [entity.Name]: 'off' } as const;
+        expect(BuildProtectedRLSBaseTableSet([entity], null).size).toBe(0);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'off' }).size).toBe(0);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'off', EntityOverrides: enabled })).toEqual(tables);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'all', EntityOverrides: disabled }).size).toBe(0);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'sensitive' }, true)).toEqual(tables);
+        expect(permissions).not.toHaveBeenCalled();
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'off' }, true)).toEqual(tables);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'all', EntityOverrides: disabled }, true)).toEqual(tables);
+        expect(permissions).toHaveBeenCalledTimes(2);
+    });
+
     it('B2 VirtualEntity: skips virtual entities in BuildProtectedRLSBaseTableSet so BaseView is not refused', () => {
         const virtualEntity = makeEntity({
             ID: '99999999-9999-4999-8999-999999999999',

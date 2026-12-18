@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
-import { MJViewTypeEntity } from '@memberjunction/core-entities';
+import { MJViewTypeEntity, type MJUserViewEntity_IColumnFormat } from '@memberjunction/core-entities';
 import {
   AggregateField,
   AggregateFieldName,
@@ -124,6 +124,39 @@ describe('ViewTypeRegistryCore', () => {
 });
 
 describe('FieldFormatterCore & ColumnLayoutCore & CardTemplateEngine', () => {
+  it('uses one formatter per live numeric column and invalidates all editable number settings', () => {
+    const format: MJUserViewEntity_IColumnFormat = { type: 'number', decimals: 1 };
+    const price: MJUserViewEntity_IColumnFormat = { type: 'currency', currencyCode: 'EUR' };
+    const render = (cfg: MJUserViewEntity_IColumnFormat) =>
+      FieldFormatterCore.FormatWithCustomFormat(1234.5, cfg, { Type: 'decimal' });
+    const NativeNumberFormat = Intl.NumberFormat;
+    const created = vi.spyOn(Intl, 'NumberFormat').mockImplementation(function(locales, options) {
+      return new NativeNumberFormat(locales, options);
+    });
+    try {
+      for (let i = 0; i < 3; i++) {
+        expect(render(format)).toBe('1,234.5');
+        expect(render(price)).toBe('€1,234.50');
+      }
+      expect(created).toHaveBeenCalledTimes(2);
+      price.currencyCode = 'USD';
+      expect(render(price)).toBe('$1,234.50');
+      format.thousandsSeparator = false;
+      expect(render(format)).toBe('1234.5');
+      format.decimals = 2;
+      expect(render(format)).toBe('1234.50');
+      format.type = 'percent';
+      expect(render(format)).toBe('1,234.50%');
+      format.type = 'currency';
+      format.currencyCode = '$';
+      expect(() => render(format)).toThrow(RangeError);
+      format.currencyCode = 'USD';
+      expect(render(format)).toBe('$1,234.50');
+    } finally {
+      created.mockRestore();
+    }
+  });
+
   it('formats date-only fields, currency, percentages, and text styles cleanly', () => {
     const dateField = { Name: 'DueDate', Type: 'date', IsPrimaryKey: false } as Pick<EntityFieldInfo, 'Name' | 'Type' | 'IsPrimaryKey'>;
     expect(FieldFormatterCore.FormatDefaultDate('2026-03-05T00:00:00.000Z', dateField, false)).toBe('2026-03-05');

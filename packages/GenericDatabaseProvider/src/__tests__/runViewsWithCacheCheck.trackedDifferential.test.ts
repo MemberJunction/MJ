@@ -20,8 +20,11 @@ import {
     UserInfo,
     EntityInfo,
     ExecuteSQLOptions,
+    type SaveSQLResult,
+    type DeleteSQLResult,
+    type ProviderType,
+    type IMetadataProvider,
 } from '@memberjunction/core';
-import type { SaveSQLResult, DeleteSQLResult } from '../GenericDatabaseProvider';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 
 /**
@@ -71,6 +74,21 @@ class TrackedDifferentialTestProvider extends GenericDatabaseProviderTestBase {
     async BeginTransaction(): Promise<void> {}
     async CommitTransaction(): Promise<void> {}
     async RollbackTransaction(): Promise<void> {}
+
+    protected get AllowRefresh(): boolean { return false; }
+    public get ProviderType(): ProviderType { return 'Database'; }
+    public get DatabaseConnection(): object { return {}; }
+    public get InstanceConnectionString(): string { return 'tracked-test'; }
+    protected get Metadata(): IMetadataProvider { return this; }
+    protected async GetCurrentUser(): Promise<UserInfo> { return testUser; }
+
+    // This read-only provider should never enter a write or transaction path.
+    public async CreateTransactionGroup(): Promise<never> { throw new Error('Unexpected transaction'); }
+    protected CoerceSaveFieldValue(): never { throw new Error('Unexpected save'); }
+    protected RenderSaveCallBinding(): never { throw new Error('Unexpected save'); }
+    protected WrapSaveCallForResult(): never { throw new Error('Unexpected save'); }
+    protected ProjectSaveCallToDatestamps(): never { throw new Error('Unexpected save'); }
+    protected WrapSaveCallWithRecordChange(): never { throw new Error('Unexpected save'); }
 
     public FullViewReads: RunViewParams[] = [];
     public ExecutedSQLStatements: string[] = [];
@@ -146,7 +164,7 @@ describe('RunViewsWithCacheCheck: change-tracked entity with an older client cac
     const params: RunViewParams = { EntityName: TRACKED_ENTITY.Name, CacheLocal: true };
 
     beforeEach(async () => {
-        delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        delete GetGlobalObjectStore()?.['___SINGLETON__LocalCacheManager'];
         provider = new TrackedDifferentialTestProvider();
         await LocalCacheManager.Instance.Initialize(new InMemoryLocalStorageProvider(), { verboseLogging: false });
         // The server slot already holds the new row (12:10, 3 rows); the client still has 2 rows (12:00).
@@ -208,6 +226,42 @@ describe('RunViewsWithCacheCheck: change-tracked entity with an older client cac
         expectChangedRowsOnly(response);
         expect(provider.ExecutedSQLStatements).toHaveLength(3);
         expect(await LocalCacheManager.Instance.GetRunViewResult(fingerprint)).not.toBeNull();
+    });
+
+    it.each([
+        { MaxRows: 50 },
+        { StartRow: 1 },
+        { Aggregates: [{ expression: 'COUNT(*)' }] },
+    ])('skips both delta reads when a stale result must be refreshed in full: %o', async shape => {
+        const response = await runOlderClientCheck(undefined, { ...params, ...shape });
+
+        expect(response.success).toBe(true);
+        expect(response.results).toHaveLength(1);
+        expect(response.results[0]).toMatchObject({ viewIndex: 0, status: 'stale', results: [] });
+        expect(response.results[0].differentialData).toBeUndefined();
+        expect(provider.FullViewReads).toHaveLength(1);
+        expect(provider.FullViewReads[0]).toMatchObject(shape);
+        expect(provider.ExecutedSQLStatements).toHaveLength(1);
+        expect(provider.ExecutedSQLStatements[0]).toContain('COUNT(*)');
+    });
+
+    it('keeps a current capped result without forcing a full refresh', async () => {
+        const response = await provider.RunViewsWithCacheCheck([{
+            params: { ...params, MaxRows: 50 },
+            cacheStatus: { maxUpdatedAt: '2026-04-20T12:10:00.000Z', rowCount: 3 },
+        }], testUser);
+
+        expect(response.success).toBe(true);
+        expect(response.results[0].status).toBe('current');
+        expect(provider.FullViewReads).toHaveLength(0);
+        expect(provider.ExecutedSQLStatements.some(sql => sql.includes('vwRecordChanges'))).toBe(false);
+    });
+
+    it('keeps differential reads for an unbounded result at offset zero', async () => {
+        const response = await runOlderClientCheck(undefined, { ...params, MaxRows: 0, StartRow: 0, Aggregates: [] });
+
+        expectChangedRowsOnly(response);
+        expect(provider.ExecutedSQLStatements).toHaveLength(3);
     });
 
     it('sends the client timestamp to the changed-rows queries in ISO 8601 form', async () => {

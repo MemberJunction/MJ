@@ -1,5 +1,121 @@
 # @memberjunction/ai-core-plus
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 60404be: Implement the MemberJunction Browser Extension architecture across four phases:
+  - **`@memberjunction/computer-use`**: Extract Playwright-free DOM grounding (`INTERACTIVITYPROBE`, `ProbeDomInteractiveElements`, `ResolveDomSelector`) and target-healing (`ReresolveTarget`, `ShouldAcceptHeal`) into `@memberjunction/computer-use/browser-probe` for shared use across `PlaywrightBrowserAdapter` and MV3 Content Scripts.
+  - **`@memberjunction/ai-core-plus` & metadata**: Extend `IAgentSettings` in lockstep with `BrowserExtension` settings (`ContextRules`, `EntityFacets`, `DefaultControlBackend`, `AllowDebuggerCDP`, `BrandKitID`) and register the `LocalBrowser` AI Agent Channel.
+  - **`@memberjunction/browser-extension-core`**: Implement Dual-Mode Browser Control (`ContentScriptBrowserAdapter`, `ChromeDebuggerBrowserAdapter`, `ExtensionBrowserAdapter`, 4-Layer `ControlModeCascade`, `SensitivePageGuard`, `CoachMarkOverlayRenderer`), `LocalBrowserChannel` (Channels v2 `BaseRealtimeChannelClient`), Multi-App Context Braiding (`BrowserContextEngine`, `StandardPageExtractor`, `LinkedInPageExtractor`), Session Handoff (`ExtensionSessionHandoffCoordinator`), Guided Playbooks & Model-Blind Secret Vault Pipe (`GuidedPlaybookRunner`, `ModelBlindSecretVaultPipe`), and Runtime Brand Kit Hydration (`RuntimeBrandKitHydrator`).
+  - **`@memberjunction/ng-browser-extension`**: Add Angular 21 Side Panel components (`<mj-extension-side-panel>`, `<mj-trust-perception-bar>`, `<mj-braided-context-drawer>`, `<mj-playbook-stepper>`) and `MJExtensionBridgeService`.
+  - **`@memberjunction/browser-extension-host`**: Add Manifest V3 `service-worker.ts`, `content-script.ts`, `offscreen-audio.ts`, and `sidepanel.html`.
+  - **`@memberjunction/browser-extension-builder` & `Brands/`**: Add the White-Label Brand Stamping Factory (`ExtensionBrandBuilder`, `mj-ext-build` CLI) and reference brand profiles for `mj-copilot`, `betty`, and `sidecar`.
+
+- 0c72686: Workflows enrollment (Slice 6):
+  - `@memberjunction/task-graph`: `WorkflowEnrollmentService` — `EnrollAudience` dispatches chunked `workflow.enroll` WorkQueue jobs and returns `{ BatchID, QueuedCount }`; the worker enforces `(AgentID, SubjectEntityID, SubjectRecordID, ReenrollmentKey)` dedup under `ReenrollmentPolicy` (`Once` / `Cooldown` / `Multiple`) and treats unique-constraint races as skips. Enrollment progress (`RootTaskID`, `CurrentTaskID`, `CurrentStepID`, `CurrentStepName`, `Status`, `CompletedAt`) follows the dispatcher through `WorkflowEnrollmentTaskGraphObserver` (new `TaskWaiting` frame for reached Wait/External steps). Adds `ListDeltaEnrollmentWatcher` (list-membership deltas → `EnrollmentSource = 'List'`), an EngagementEvent goal-exit hook (`'Exited Goal'` + cancellation of pending waits, honouring tracking consent), `GetStepFunnelCounts` (single `GROUP BY` on SQL providers, view fallback), and `CombineTaskGraphObservers`.
+  - `@memberjunction/server`: `WorkflowEnrollmentWorkHandler` for `workflow.enroll`, the EngagementEvent post-save goal-exit listener, and the enrollment observer wired into the task-graph dispatcher. New `workflow.enroll` Work Queue topic + subscription metadata.
+  - `@memberjunction/ng-flow-editor`: generic `FlowStepDomainPreset` extension seam (`FlowStepDomainPresetProvider` via ClassFactory + `FlowStepDomainPresetRegistry`) — presets render in the palette under their domain with token-based tints, instantiate steps of their base type with layered configuration, and show their identity on the canvas and properties panel.
+
+  Hardening (cross-model review): rejected WorkQueue publishes are reported (never counted as queued) and chunks are bounded by serialized size; the queue's real `DeduplicationKey` is populated; cooldown keys anchor to the delivery's `PublishedAt`; `Multiple`/`Cooldown` eligibility + insert run under a per-subject transaction-scoped lock (`sp_getapplock` / `pg_advisory_xact_lock`) with insert, graph submission and link committed atomically on SQL providers; unlinked enrollments are resumed on redelivery; the worker dead-letters permanent failures and exhausted retries; graphs start as the originating requester (agent must be an active Flow the requester may run); goal-exit consent fails closed and cancellation intent is durable; progress writes re-read under an enrollment lock with no cross-host negative cache, plus a periodic reconcile; the funnel applies the effective row filter and field-level read permission; the list watcher follows `__mj_UpdatedAt` with stable membership-event identities; `TaskWaiting` is emitted only for a confirmed park; `TaskGraphService.Cancel` reports failed guarded writes as uncancelled. `@memberjunction/server` starts the enrollment lifecycle (publisher bridge, goal-exit listener, reconciler) on every node via `StartWorkflowEnrollmentLifecycle`. `@memberjunction/ng-flow-editor` presets are restricted to compiler-supported base types and normalize Wait `until` / `durationSeconds`.
+
+  Hardening round 2: recovering a never-started enrollment refuses to start a second live run (or one inside a cooldown); every enrollment records a durable delivery identity (`Configuration.Custom.WorkflowEnrollmentDeliveryID`) so a batch replayed after the queue's de-duplication ledger expires is a `DuplicateDelivery`; a recovered enrollment adopts the recovering delivery's configuration, source and list; the originating request's API-key row filters and acting context travel with each chunk (`RequesterScope`) and are re-stamped on a clone of the requester (other per-request scopes are refused up front, tampered scopes fail closed); requester and agent-permission lookups that fail for infrastructure reasons are retryable instead of dead-lettered; missing visitor consent fields fail closed; the reconciler independently retries outstanding goal-exit cancellations and `TaskGraphService.Cancel` reports a failed child read as a failure; out-of-order step frames are validated against durable task rows and settlement keeps the real final step; legacy mixed-case UUID subjects are matched case-insensitively via `LOWER()`; blank subject IDs are refused; field-restricted funnel buckets stay separate by step name; a null `sp_getapplock` result is a lock failure; the list watcher keys batches by re-enrollment key and uses a bounded `(UpdatedAt, ID)` keyset cursor. `@memberjunction/server` configures `WorkQueueEngine` on demand for cold API-only publishing, refuses enrollment on hosts no dispatcher can serve (PostgreSQL today), and its lifecycle stop awaits in-flight sweeps and restarts cleanly after `ShutdownAll`. `@memberjunction/ng-flow-editor` Wait presets reject `duration`, empty / non-ISO `until`, and non-positive `durationSeconds`.
+
+  Hardening round 3: distinct `Once` campaign keys that share a colon prefix (`spring` / `spring:vip`) no longer suppress each other — only the policy's own `:cd:<digits>` / `:run:<id>` suffixes relate keys; an API-key-scoped requester's `APIKeyRowFilters` and `APIKeyActingContext` now survive the DURABLE graph boundary — `@memberjunction/ai-core-plus` adds a strictly validated `TaskSecurityEnvelope.CallerAPIKeyScope` (merge refuses two different scopes), `TaskGraphService.Submit` captures it from the submitting user, and the dispatcher (plus the continuation deliverer and agent runner) re-stamps it on a per-task clone of the execution user; concurrently parked Wait steps resolve through one deterministic rule shared by frame validation and reconciliation; the list watcher stamps a per-membership-version `DeliveryID` (so a Cooldown rescan never re-enrolls an unchanged member), runs a bounded late-commit sweep below its cursor, and refuses a non-integer `PageSize` (with a no-progress loop guard); a Wait `until` of an impossible calendar date (`2027-02-30`) is refused by the preset validator and by the runtime instead of rolling over, and a bare `payload` path is refused; enrollment honours explicit task-graph submission suppression (`MJ_DISABLE_TASK_GRAPH_DISPATCHER=1`) in both the graph starter and the lifecycle while ordinary API-only replicas keep enrolling. The dual-DBMS integration check now exercises the production WorkQueue publisher adapter and a real dispatcher's park + `TaskWaiting` emission.
+
+### Patch Changes
+
+- b7c2a8a: Add conversation-scoped `ClarifiedTerms` disambiguation memory (`CanonClarifiedTerms`) and deterministic zero-LLM `AsOfDate` time-intent parsing (`ParseCanonAsOfDate`) to `@memberjunction/core-entities`, and wire both helpers into `CanonContextResolver` (with opt-in `StickyClarifiedTerms` and `AutoParseAsOfDate`, per-turn visibility/FLS/`Use` re-verification, and D34 random-holdout exemption for user-clarified concepts), `ExecuteAgentParams.canonContextOptions` / `AgentRunSetupHelper` (`BaseAgent` hosts), and `CanonSkipBridge`.
+- e055a4f: Move markdown document record-link parsing helpers into `@memberjunction/ai-core-plus` and share diagram PNG encoding from `@memberjunction/export-engine` so both `@memberjunction/ng-artifacts` and server-side messaging artifact exporters reuse the same implementations.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/templates-base-types@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- 30e7f45: Fix AI Prompt Run saves failing for UI, Developer and Integration users (MJ#7634). Row-level security hides standalone prompt runs from these roles while letting them insert one, so a prompt run saved as the user was inserted, could not be read back ("no rows returned from SQL"), and every retry hit the primary key. Prompt-run log rows are now written as the system user through the new `GetPromptRunLogEntityObject` (`@memberjunction/ai-core-plus`); `UserID` still records who ran the prompt, and what each user may read is unchanged. A new source guard (`PromptRunWriterCompliance`, part of `check:guards` and CI's Source guards job) fails any server code that builds a prompt run to write with a bare `GetEntityObject`. Loads of an existing prompt run by a caller-supplied ID (the realtime usage, message and finalize updates) stay on the caller's identity, so permissions and RLS still refuse a run the caller does not own, and a `Metadata` wrapper passed as the provider is unwrapped so parallel-child and judge runs also resolve the system user.
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [69ab07b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/templates-base-types@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

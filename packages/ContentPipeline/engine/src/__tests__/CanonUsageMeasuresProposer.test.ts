@@ -5,6 +5,7 @@ import {
     RunView,
     WellKnownUserSource,
     type IMetadataProvider,
+    type RunViewParams,
     type UserInfo,
     type VisibilityDecision,
 } from '@memberjunction/core';
@@ -118,11 +119,11 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4 / Follow-up Slice 2)', 
     it('produces EXACTLY ONE Measures proposal using paged reads when a query runs 10 times (Slice 6.4 Done when)', async () => {
         const provider = createProvider();
         let existingProposals: Array<{ ID: string }> = [];
-        const capturedParams: Array<{ EntityName: string; IgnoreMaxRows?: boolean }> = [];
+        const capturedParams: RunViewParams[] = [];
 
         vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; IgnoreMaxRows?: boolean }) => {
-                capturedParams.push({ EntityName: params.EntityName, IgnoreMaxRows: params.IgnoreMaxRows });
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                capturedParams.push(params);
                 if (params.EntityName === 'MJ: Audit Logs') {
                     // 7 real-shape 'Run Query' audit rows (null EntityID + RecordID/Details.QueryID)
                     return {
@@ -209,6 +210,9 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4 / Follow-up Slice 2)', 
         );
 
         expect(capturedParams.every((p) => p.IgnoreMaxRows !== true)).toBe(true);
+        const pages = capturedParams.filter(p => p.OrderBy === 'ID ASC' && p.MaxRows);
+        expect(pages.length).toBeGreaterThan(0);
+        expect(pages.every(p => p.SkipTotalRowCount === true)).toBe(true);
         expect(firstRun.EvaluatedPairs).toBe(1);
         expect(firstRun.CreatedProposals).toBe(1);
         expect(firstRun.Outcomes[0].RunCount).toBe(10);

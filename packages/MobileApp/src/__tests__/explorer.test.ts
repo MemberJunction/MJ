@@ -7,12 +7,12 @@ const state = vi.hoisted(() => ({
     entities: [] as Array<Record<string, unknown>>,
     queries: [] as Array<Record<string, unknown>>,
     dashboard: undefined as unknown,
+    userSettings: new Map<string, string>(),
     runView: (_p: { EntityName: string }): { Success: boolean; Results?: unknown[] } => ({ Success: true, Results: [] }),
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
-    // The real calendar-day helpers: the explorer's date-only rendering is what is under test.
-    const { FormatDateOnly, IsDateOnlySQLType } = await importOriginal<typeof import('@memberjunction/core')>();
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class Metadata {
         CurrentUser = { ID: 'user-1' };
         get Entities() {
@@ -51,7 +51,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             };
         }
     }
-    return { Metadata, RunView, RunQuery, CompositeKey, FormatDateOnly, IsDateOnlySQLType };
+    return { ...actual, Metadata, RunView, RunQuery, CompositeKey };
 });
 
 vi.mock('@memberjunction/core-entities', () => ({
@@ -65,7 +65,19 @@ vi.mock('@memberjunction/core-entities', () => ({
             },
         },
     },
+    UserInfoEngine: {
+        Instance: {
+            Config: async () => undefined,
+            GetSetting: (key: string) => state.userSettings.get(key),
+            SetSetting: async (key: string, value: string) => {
+                state.userSettings.set(key, value);
+                return true;
+            },
+        },
+    },
 }));
+
+import { BuildCardGridOverridesStorageKey, BuildDashboardConfig } from '@memberjunction/dashboards-core';
 
 import {
     LoadEntities,
@@ -82,6 +94,7 @@ beforeEach(() => {
     state.entities = [];
     state.queries = [];
     state.dashboard = undefined;
+    state.userSettings.clear();
     state.runView = () => ({ Success: true, Results: [] });
 });
 
@@ -204,6 +217,36 @@ describe('LoadDashboard', () => {
     it('returns null when the dashboard fails to load', async () => {
         state.dashboard = { ID: 'd1', Name: 'x', Description: null, UIConfigDetails: '', Load: async () => false };
         expect(await LoadDashboard('d1')).toBeNull();
+    });
+
+    it('P1-4: loads and applies UserInfoEngine Card Grid UserOverrides (hiding placements & applying overrides)', async () => {
+        const uiConfig = BuildDashboardConfig(
+            [
+                { Title: 'Panel 1', QueryID: 'q-1', PlacementID: 'p-1' },
+                { Title: 'Panel 2', QueryID: 'q-2', PlacementID: 'p-2' },
+            ],
+            { LayoutMode: 'card-grid' },
+        );
+        const key = BuildCardGridOverridesStorageKey('d1');
+        expect(key).toBeTruthy();
+        if (key) {
+            state.userSettings.set(
+                key,
+                JSON.stringify({
+                    placements: {
+                        'p-1': { placementId: 'p-1', hidden: true },
+                        'p-2': { placementId: 'p-2', title: 'Renamed By User', colSpan: 8 },
+                    },
+                }),
+            );
+        }
+        state.dashboard = dashboardEntity(uiConfig);
+
+        const loaded = await LoadDashboard('d1');
+        expect(loaded?.Parts).toHaveLength(1);
+        expect(loaded?.Parts[0].PlacementId).toBe('p-2');
+        expect(loaded?.Parts[0].title).toBe('Renamed By User');
+        expect(loaded?.Parts[0].ColSpan).toBe(8);
     });
 });
 
@@ -334,5 +377,65 @@ describe('LoadDashboards', () => {
     it('returns an empty list rather than throwing when the query fails', async () => {
         state.runView = () => ({ Success: false, Results: [] });
         expect(await LoadDashboards()).toEqual([]);
+    });
+});
+
+describe('LoadEntityRecords — ViewerQueryPlanner pagination & FieldFormatterCore formatting', () => {
+    const dealEntity = {
+        Name: 'Test Deals',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, DefaultInView: false, Type: 'uniqueidentifier' },
+            { Name: 'Name', IsPrimaryKey: false, DefaultInView: true, Type: 'nvarchar' },
+            { Name: 'Amount', IsPrimaryKey: false, DefaultInView: true, Type: 'money' },
+            { Name: 'IsWon', IsPrimaryKey: false, DefaultInView: true, Type: 'bit' },
+        ],
+        PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier' }],
+        FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
+        NameField: { Name: 'Name' },
+    };
+
+    beforeEach(() => {
+        state.entities = [dealEntity as unknown as Record<string, unknown>];
+    });
+
+    it('formats currency and boolean fields via FieldFormatterCore and computes pagination cursors', async () => {
+        const captured: Array<Record<string, unknown>> = [];
+        state.runView = (p) => {
+            captured.push(p as unknown as Record<string, unknown>);
+            return {
+                Success: true,
+                Results: [
+                    { ID: 'd1', Name: 'Northstar Renewal', Amount: 25000, IsWon: true },
+                    { ID: 'd2', Name: 'Contoso Expansion', Amount: 12000, IsWon: false },
+                ],
+            };
+        };
+
+        const page1 = await LoadEntityRecords('Test Deals', { PageSize: 2, StartRow: 0, UserSearchString: 'North' });
+        expect(page1).not.toBeNull();
+        expect(captured[0]).toMatchObject({
+            EntityName: 'Test Deals',
+            ResultType: 'simple',
+            MaxRows: 2,
+            StartRow: 0,
+            UserSearchString: 'North',
+            SkipTotalRowCount: true,
+        });
+        expect(page1?.Rows[0].subtitle).toContain('$25,000');
+        expect(page1?.Rows[0].subtitle).toContain('Yes');
+        expect(page1?.Rows[1].subtitle).toContain('No');
+        expect(page1?.HasMore).toBe(true);
+        expect(page1?.NextStartRow).toBe(2);
+        expect(page1?.CountFingerprint).toContain('Test Deals');
+
+        const page2 = await LoadEntityRecords('Test Deals', {
+            PageSize: 2,
+            StartRow: page1!.NextStartRow,
+            UserSearchString: 'North',
+            PreviousCountFingerprint: page1!.CountFingerprint,
+            PreviousTotalRowCount: 3,
+        });
+        expect(captured[1]).toMatchObject({ StartRow: 2, MaxRows: 2 });
+        expect(page2?.TotalRowCount).toBe(3);
     });
 });

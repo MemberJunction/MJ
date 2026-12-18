@@ -1,8 +1,10 @@
 // Metro config for MJ Mobile inside the MemberJunction monorepo.
-// Resolves @memberjunction/* packages from the workspace.
+// Resolves @memberjunction/* packages from the workspace and applies ADR-3 bundle-diet
+// stubs so server/desktop-only modules do not inflate the Hermes .hbc entry bundle.
 
 const { getDefaultConfig } = require('expo/metro-config');
 const path = require('node:path');
+const { CreateMobileBundleDietResolver } = require('./src/config/metro-bundle-diet.cjs');
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '../..');
@@ -20,5 +22,15 @@ config.resolver.nodeModulesPaths = [
 
 // Prefer symlinked workspace packages over hoisted copies.
 config.resolver.disableHierarchicalLookup = false;
+
+// Apply ADR-3 Hermes bundle-diet resolver rules for server/desktop-only transitive modules.
+config.resolver.resolveRequest = CreateMobileBundleDietResolver();
+
+// Trim unreferenced admin/server-only generated entity boilerplate from MJCoreEntities
+// while keeping all mobile/engine/extended entity subclasses intact with @RegisterClass.
+config.transformer.babelTransformerPath = path.resolve(
+  projectRoot,
+  'src/config/metro-entity-transformer.cjs',
+);
 
 module.exports = config;

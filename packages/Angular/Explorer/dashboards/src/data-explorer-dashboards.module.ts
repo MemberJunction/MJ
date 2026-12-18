@@ -2,7 +2,22 @@ import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
-import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJAccordionModule,
+  MJButtonDirective,
+  MJDialogActionsComponent,
+  MJDialogComponent,
+  MJDropdownComponent,
+  MJEmptyStateComponent,
+  MJPageBodyComponent,
+  MJPageHeaderComponent,
+  MJPageLayoutComponent,
+  MJPageSearchComponent,
+  MJRefreshButtonComponent,
+  MJSplitPaneComponent,
+  MJStatBadgeComponent,
+  MJViewToggleComponent,
+} from '@memberjunction/ng-ui-components';
 import {
   MJBadgeComponent,
   MJCardComponent,
@@ -30,6 +45,10 @@ import {
 } from './DataExplorer/components/data-explorer-entities-widget.component';
 import { ExplorerStateService } from './DataExplorer/services/explorer-state.service';
 import { AddViewToDashboardDialogComponent } from './DataExplorer/components/add-view-to-dashboard-dialog.component';
+import {
+  UserViewsLibraryResourceComponent,
+  LoadUserViewsLibraryResource,
+} from './DataExplorer/views-library/user-views-library-resource.component';
 
 /**
  * DataExplorerDashboardsModule — Data Explorer feature area: the dashboard and its left
@@ -40,7 +59,8 @@ import { AddViewToDashboardDialogComponent } from './DataExplorer/components/add
   declarations: [
     DataExplorerDashboardComponent,
     DataExplorerResourceComponent,
-    ExplorerNavigationPanelComponent
+    ExplorerNavigationPanelComponent,
+    UserViewsLibraryResourceComponent
   ],
   imports: [
     CommonModule,
@@ -50,6 +70,16 @@ import { AddViewToDashboardDialogComponent } from './DataExplorer/components/add
     MJEmptyStateComponent,
     MJAccordionModule,
     MJButtonDirective,
+    MJDialogComponent,
+    MJDialogActionsComponent,
+    MJDropdownComponent,
+    MJPageLayoutComponent,
+    MJPageHeaderComponent,
+    MJPageBodyComponent,
+    MJPageSearchComponent,
+    MJRefreshButtonComponent,
+    MJStatBadgeComponent,
+    MJViewToggleComponent,
     MJSplitPaneComponent,
     MJSurfaceComponent,
     MJCardComponent,
@@ -74,6 +104,7 @@ import { AddViewToDashboardDialogComponent } from './DataExplorer/components/add
   exports: [
     DataExplorerDashboardComponent,
     DataExplorerResourceComponent,
+    UserViewsLibraryResourceComponent,
     DataExplorerEntitiesWidgetComponent,
     AddViewToDashboardDialogComponent
   ]
@@ -82,6 +113,11 @@ export class DataExplorerDashboardsModule { }
 
 // Re-export types and components needed by consumers via subpath import
 export { DataExplorerDashboardComponent } from './DataExplorer/data-explorer-dashboard.component';
+export {
+  UserViewsLibraryResourceComponent,
+  LoadUserViewsLibraryResource,
+} from './DataExplorer/views-library/user-views-library-resource.component';
+export * from './DataExplorer/views-library/user-views-library.helper';
 export {
   DataExplorerEntitiesWidgetComponent,
   DATA_EXPLORER_ENTITIES_WIDGET_CLASS,
@@ -95,4 +131,5 @@ export { AddViewToDashboardDialogComponent } from './DataExplorer/components/add
 /** Retains compiled Data Explorer widgets from tree-shaking. */
 export function LoadDataExplorerDashboardsWidgets(): void {
   LoadDataExplorerEntitiesWidget();
+  LoadUserViewsLibraryResource();
 }

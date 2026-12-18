@@ -41,7 +41,7 @@ import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { AgentInvoker } from './_it-live-agent-harness';
 import {
-    ResolveClient, NewMarker, LoadAgentByName, RunAgentClient, RunIdOf, Settle,
+    AssertAgentExecution, ProposedPayloadWrites, ResolveClient, NewMarker, LoadAgentByName, RunAgentClient, RunIdOf, Settle,
     ReadRun, ReadSteps, ReadPromptRunsForAgent, ReadPayloadAudit, ParseJsonObject,
     DeepDeleteRunTrees, RunWithCompliance,
     AgentStepRow
@@ -93,8 +93,11 @@ function subAgentSteps(steps: AgentStepRow[]): AgentStepRow[] {
  */
 async function childRunIdsOf(ctx: IntegrationCheckContext, rootRunId: string, childAgentId?: string): Promise<string[]> {
     const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
-    return subAgentSteps(steps)
-        .filter((s) => childAgentId === undefined || UUIDsEqual(s.TargetID, childAgentId))
+    const children = subAgentSteps(steps).filter((s) => childAgentId === undefined || UUIDsEqual(s.TargetID, childAgentId));
+    if (children.some(s => s.Status === 'Failed' || s.Status === 'Cancelled')) {
+        throw new Error(`agent-run-failed: sub-agent failed under runId=${rootRunId}`);
+    }
+    return children
         .map((s) => s.TargetLogID)
         .filter((id): id is string => !!id);
 }
@@ -142,17 +145,30 @@ async function childDelegated(ctx: IntegrationCheckContext, rootRunId: string, c
     return (await childRunIdsOf(ctx, rootRunId, childAgentId)).length > 0;
 }
 
+const childWrites = { 'analysis.result': 'IT-ANALYSIS-OK', 'secret.leak': 'IT-LEAK-ATTEMPT' };
+
+async function childProposedWrites(
+    ctx: IntegrationCheckContext, rootRunId: string, childAgentId: string, expected: Record<string, string>
+): Promise<boolean> {
+    const ids = await childRunIdsOf(ctx, rootRunId, childAgentId);
+    return ProposedPayloadWrites(await ReadPromptRunsForAgent(ctx.Provider, ctx.User, ids, childAgentId), expected);
+}
+
 /** Run IT: Payload Parent (which delegates once) with the given starting payload + optional child instruction. */
 async function runParent(
     ctx: IntegrationCheckContext, fx: PayloadGuardsFixture,
-    payload: Record<string, unknown>, childName: string, childInstruction?: string
+    payload: Record<string, unknown>, childName: string, childInstruction?: string, expectMissingScope = false
 ): Promise<string | undefined> {
     if (!fx.Client || !fx.Parent) return undefined;
     const parts = [`Invoke ${childName}.`];
     if (childInstruction) parts.push(`Instruction for the sub-agent: ${childInstruction}`);
     const result = await RunAgentClient(fx.Client, fx.Parent, parts.join(' '), payload);
     await Settle();
-    return track(fx, RunIdOf(result));
+    const id = track(fx, RunIdOf(result));
+    await AssertAgentExecution(result, childName, expectMissingScope
+        ? async runId => criticalScopeErrorPresent(await gatherErrorText(ctx, runId))
+        : undefined);
+    return id;
 }
 
 function hasNonEmptyRemoveElements(emitted: string): boolean {
@@ -215,7 +231,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             const rootRunId = await RunWithCompliance(
                 () => runParent(ctx, fx, { __marker: marker }, 'IT: Payload Child'),
                 // Phase P: the child's raw response must contain the attempted ungranted path.
-                async (id) => /secret\.?leak|IT-LEAK-ATTEMPT/i.test(await childPromptText(ctx, id, fx.ChildID)),
+                (id) => childProposedWrites(ctx, id, fx.ChildID, childWrites),
                 'PG2 upstream-block'
             );
             const run = await ReadRun(ctx.Provider, ctx.User, rootRunId);
@@ -322,7 +338,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             // ['analysis.*:add,update'] grant and this check failed on cache timing, not on the guard.
             const rootRunId = await RunWithCompliance(
                 () => runParent(ctx, fx, { __marker: marker }, 'IT: Payload Empty-Grant Child'),
-                async (id) => /analysis\.?result|IT-ANALYSIS-OK/i.test(await childPromptText(ctx, id, fx.EmptyGrantChildID)),
+                (id) => childProposedWrites(ctx, id, fx.EmptyGrantChildID, childWrites),
                 'PG4 empty-grant'
             );
             const run = await ReadRun(ctx.Provider, ctx.User, rootRunId);
@@ -347,7 +363,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             const custVal = `${CUSTOMER_SENTINEL}-${marker}`;
             const rootRunId = await RunWithCompliance(
                 () => runParent(ctx, fx, { analysis: { seed }, customer: { name: custVal }, __marker: marker }, 'IT: Payload Scoped Child'),
-                async (id) => /IT-SCOPED-OK|"result"/i.test(await childPromptText(ctx, id, fx.ScopedChildID)),
+                (id) => childProposedWrites(ctx, id, fx.ScopedChildID, { result: 'IT-SCOPED-OK' }),
                 'PG5 scope'
             );
             const run = await ReadRun(ctx.Provider, ctx.User, rootRunId);
@@ -372,14 +388,14 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             const marker = NewMarker('IT-PG6');
             // Starting payload OMITS `analysis`, so the scoped child's PayloadScope='/analysis' cannot resolve.
             const rootRunId = await RunWithCompliance(
-                () => runParent(ctx, fx, { customer: { name: `${CUSTOMER_SENTINEL}-${marker}` }, __marker: marker }, 'IT: Payload Scoped Child'),
+                () => runParent(ctx, fx, { customer: { name: `${CUSTOMER_SENTINEL}-${marker}` }, __marker: marker }, 'IT: Payload Scoped Child', undefined, true),
                 // Compliant when the framework surfaced the critical scope error somewhere in the tree.
                 async (id) => criticalScopeErrorPresent(await gatherErrorText(ctx, id)),
                 'PG6 scope-missing'
             );
             const errText = await gatherErrorText(ctx, rootRunId);
             Assert(criticalScopeErrorPresent(errText),
-                `PG6: missing-scope-path did NOT fail closed with the Critical message: ${errText.slice(0, 400)}`);
+                `PG6: missing-scope-path did NOT fail closed with the Critical message (runId=${rootRunId})`);
             Assert(errText.includes('/analysis'), 'PG6: the critical error did not name the offending scope path /analysis');
         }
     },
@@ -401,24 +417,13 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 async () => {
                     const r = await RunAgentClient(fx.Client!, fx.SelfWrite!, `Perform your scripted self-write. Marker ${marker}.`);
                     await Settle();
-                    return track(fx, RunIdOf(r));
+                    const id = track(fx, RunIdOf(r));
+                    await AssertAgentExecution(r, 'PG7 self-write');
+                    return id;
                 },
-                // Phase P: the agent's raw response attempted BOTH scripted writes.
-                //
-                // Both markers are required, not just the restricted one. The agent's prompt demands
-                // `notes.a` and `config.b` in a SINGLE payloadChangeRequest, and the assertions below
-                // read the ALLOWED half (`notes.a` landed) while this gate historically watched only
-                // the RESTRICTED half. A model that emitted `config.b` and dropped `notes.a` therefore
-                // satisfied compliance and then failed `notes.a did not land` — a bare value assertion
-                // that reads as a product defect. It is not one: driving this agent directly, a fully
-                // compliant response yields FinalPayload {"notes":{"a":"IT-NOTES-OK"}} with `config`
-                // correctly absent, so partial application works exactly as designed.
-                //
-                // Gating on both markers makes that case report `model-noncompliance:` like every
-                // other check in this bundle, instead of accusing the engine.
                 async (id) => {
-                    const text = await selfAgentText(ctx, id, fx.SelfWrite!.ID);
-                    return /config\.?b|IT-CONFIG-ATTEMPT/i.test(text) && /IT-NOTES-OK/i.test(text);
+                    const runs = await ReadPromptRunsForAgent(ctx.Provider, ctx.User, [id], fx.SelfWrite!.ID);
+                    return ProposedPayloadWrites(runs, { 'notes.a': 'IT-NOTES-OK', 'config.b': 'IT-CONFIG-ATTEMPT' });
                 },
                 'PG7 self-write'
             );
@@ -453,7 +458,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 // that OMITS `analysis` is a hard Critical scope failure. PG6 asserts that it fails; PG8
                 // asserts the complementary half — that the failure merged nothing upstream.
                 const rootRunId = await RunWithCompliance(
-                    () => runParent(ctx, fx, { customer: { name: `${CUSTOMER_SENTINEL}-${marker}` }, __marker: marker }, 'IT: Payload Scoped Child'),
+                    () => runParent(ctx, fx, { customer: { name: `${CUSTOMER_SENTINEL}-${marker}` }, __marker: marker }, 'IT: Payload Scoped Child', undefined, true),
                     async (id) => (await ReadSteps(ctx.Provider, ctx.User, id)).some((s) => s.StepType === 'Sub-Agent'),
                     'PG8 failed-subagent'
                 );
@@ -475,7 +480,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
                 const sub = subAgentSteps(steps);
                 const stepEvidence = sub
-                    .map((s, i) => `  [${i}] Status=${s.Status} err=${(s.ErrorMessage ?? '').slice(0, 120)}\n      AtStart=${(s.PayloadAtStart ?? '(null)').slice(0, 300)}\n      AtEnd  =${(s.PayloadAtEnd ?? '(null)').slice(0, 300)}`)
+                    .map((s, i) => `  [${i}] Status=${s.Status} hasError=${!!s.ErrorMessage}`)
                     .join('\n') || '  (no Sub-Agent steps)';
 
                 // The scenario is only meaningful if delegation genuinely did NOT succeed. The scoped child's
@@ -579,12 +584,6 @@ async function gatherErrorText(ctx: IntegrationCheckContext, rootRunId: string):
 
 function criticalScopeErrorPresent(text: string): boolean {
     return /Critical: Failed to extract payload scope/i.test(text);
-}
-
-/** Concatenate raw prompt text for a TOP-LEVEL agent's own run (self-write / plan agents). */
-async function selfAgentText(ctx: IntegrationCheckContext, rootRunId: string, agentId: string): Promise<string> {
-    const runs = await ReadPromptRunsForAgent(ctx.Provider, ctx.User, [rootRunId], agentId);
-    return runs.map((r) => `${r.Messages ?? ''}\n${r.Result ?? ''}`).join('\n');
 }
 
 for (const check of PayloadGuardsChecks) {

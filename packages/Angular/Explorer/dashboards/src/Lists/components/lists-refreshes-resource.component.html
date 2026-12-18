@@ -1,17 +1,42 @@
-<mj-page-layout>
-  <mj-page-header Title="Refreshes" Icon="fa-solid fa-rotate"
-    Subtitle="Every list that refreshes from a view or query, in one place. Schedules run as User Routines owned by each list's owner.">
-    @if (Attention.length > 0) {
-      <div meta>
-        <mj-stat-badge [Count]="Attention.length" Label="need attention" Variant="warning"></mj-stat-badge>
+@if (EmbeddedInHub) {
+  <div class="rf-embedded" data-testid="lists-refreshes-embedded">
+    <mj-page-header-interior
+      Title="View Refreshes"
+      Subtitle="Every list that refreshes from a view or query, in one place. Schedules run as User Routines owned by each list's owner.">
+      @if (Attention.length > 0) {
+        <div meta>
+          <mj-stat-badge [Count]="Attention.length" Label="need attention" Variant="warning"></mj-stat-badge>
+        </div>
+      }
+      <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
       </div>
-    }
-    <div actions>
-      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+    </mj-page-header-interior>
+    <div class="rf-embedded__body">
+      <ng-container *ngTemplateOutlet="refreshesBody"></ng-container>
     </div>
-  </mj-page-header>
+  </div>
+} @else {
+  <mj-page-layout>
+    <mj-page-header Title="View Refreshes" Icon="fa-solid fa-rotate"
+      Subtitle="Every list that refreshes from a view or query, in one place. Schedules run as User Routines owned by each list's owner.">
+      @if (Attention.length > 0) {
+        <div meta>
+          <mj-stat-badge [Count]="Attention.length" Label="need attention" Variant="warning"></mj-stat-badge>
+        </div>
+      }
+      <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+      </div>
+    </mj-page-header>
 
-  <mj-page-body>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="refreshesBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
+
+<ng-template #refreshesBody>
     @if (IsLoading && Summaries.length === 0) {
       <div class="rf-loading"><mj-loading text="Loading self-updating lists..." size="medium"></mj-loading></div>
     } @else if (ErrorMessage) {
@@ -158,5 +183,4 @@
         </div>
       </div>
     }
-  </mj-page-body>
-</mj-page-layout>
+</ng-template>

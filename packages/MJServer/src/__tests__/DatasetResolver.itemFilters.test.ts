@@ -159,6 +159,32 @@ describe('GetDatasetByName', () => {
 });
 
 describe('GetDatasetStatusByName', () => {
+    it('screens each exact predicate once per request and preserves every item in order', async () => {
+        class CountingResolver extends DatasetStatusResolver {
+            public labels: string[] = [];
+            protected override assertClientClauseUsesEntityBaseViews(
+                ...args: Parameters<DatasetStatusResolver['assertClientClauseUsesEntityBaseViews']>
+            ): void {
+                this.labels.push(args[1]);
+                super.assertClientClauseUsesEntityBaseViews(...args);
+            }
+        }
+        const { provider, calls } = fakeProvider();
+        const resolver = new CountingResolver();
+        const filters = [
+            { ItemCode: 'Things', Filter: '1=0' },
+            { ItemCode: 'Other', Filter: '1=0' },
+            { ItemCode: 'Third', Filter: '1 = 0' },
+        ];
+        await resolver.GetDatasetStatusByName('MJ_Metadata', context(provider), filters);
+        expect(calls[0].ItemFilters).toEqual(filters);
+        expect(resolver.labels).toEqual(['ItemFilters[0].Filter', 'ItemFilters[2].Filter']);
+        await expect(resolver.GetDatasetStatusByName('MJ_Metadata', context(provider), [...filters, ...STACKED]))
+            .rejects.toThrow(/ItemFilters\[3\]/);
+        expect(resolver.labels.slice(2)).toEqual(['ItemFilters[0].Filter', 'ItemFilters[2].Filter', 'ItemFilters[3].Filter']);
+        expect(calls).toHaveLength(1);
+    });
+
     it('refuses a stacked-statement ItemFilter before the provider is reached', async () => {
         const { provider, calls } = fakeProvider();
 

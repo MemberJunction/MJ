@@ -3,12 +3,13 @@
     "fields": {
       "Name": "Knowledge Base Research Agent",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
-      "Description": "Specialized agent for querying organizational knowledge bases and curated internal knowledge systems. Expert at conversational knowledge retrieval, policy interpretation, and connecting related organizational information. Handles tools like Betty and other knowledge management platforms to access company policies, procedures, documentation, and institutional knowledge.",
+      "Description": "Specialized agent for querying organizational knowledge bases and curated internal knowledge systems. Expert at conversational knowledge retrieval, policy interpretation, and connecting related organizational information using Scoped Search and any configured knowledge management actions.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ModelSelectionMode": "Agent",
       "InvocationMode": "Sub-Agent",
       "ExposeAsAction": false,
+      "SearchScopeAccess": "All",
       "IconClass": "fa-solid fa-brain"
     },
     "relatedEntities": {
@@ -34,14 +35,28 @@
           "fields": {
             "AgentID": "@parent:ID",
             "ActionID": "@lookup:MJ: Actions.Name=Betty",
-            "Status": "Active"
+            "Status": "Revoked"
           },
           "primaryKey": {
             "ID": "21D2E6E0-3331-4DAF-B401-E0D5545CDE34"
           },
           "sync": {
-            "lastModified": "2026-02-13T21:09:23.421Z",
-            "checksum": "9efe4320881d6a1b52a2919fe6143d3ec3ce03b5fde5a0548e5ab8dbd7c273d9"
+            "lastModified": "2026-12-17T18:27:18.214Z",
+            "checksum": "9bc1ebd2ebae7601f3cb3a6e2101a6bf4783775f07f376ace76a7fca74105308"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Scoped Search",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D9715697-EA63-4EE2-BC9C-743119685A9E"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:18.349Z",
+            "checksum": "a3551e0d0bd09cc54d7b74086cc6945b3ef1761f9e3e071ba38c01489bf24c4d"
           }
         }
       ],
@@ -94,8 +109,8 @@
       "ID": "0388084B-97A8-4C3D-A38B-B6CE60471A87"
     },
     "sync": {
-      "lastModified": "2026-03-13T19:10:49.192Z",
-      "checksum": "73517e70a273478351dc8141dc1072fecd318f334dbf53b34b366e13108641ac"
+      "lastModified": "2026-12-17T18:27:18.116Z",
+      "checksum": "73787953e769a30e9c1d11117d02d223d851474516008bbb7c5de8205e0f74c7"
     }
   }
 ]

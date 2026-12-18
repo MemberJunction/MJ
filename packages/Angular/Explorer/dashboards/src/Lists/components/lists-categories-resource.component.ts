@@ -1,8 +1,8 @@
-import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, ViewEncapsulation, ChangeDetectorRef, OnDestroy } from '@angular/core';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJListCategoryEntity, MJListEntity } from '@memberjunction/core-entities';
-import { Metadata, RunView } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ValidateStringParam } from '../../shared/agent-tool-validation';
@@ -19,17 +19,42 @@ interface CategoryViewModel {
 @Component({
   standalone: false,
   selector: 'mj-lists-categories-resource',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <mj-page-layout>
-      <mj-page-header Title="List Categories" Icon="fa-solid fa-tags">
-        <div actions>
-          <button mjButton variant="primary" size="sm" (click)="createCategory()">
-            <i class="fa-solid fa-plus"></i> <span class="action-btn-label">New Category</span>
-          </button>
+    @if (EmbeddedInHub) {
+      <div class="categories-embedded" data-testid="lists-categories-embedded">
+        <mj-page-header-interior
+          Title="Categories"
+          Subtitle="Organize lists into hierarchical folders">
+          <div actions>
+            <button mjButton variant="primary" size="sm" (click)="CreateCategory()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="action-btn-label">New Category</span>
+            </button>
+          </div>
+        </mj-page-header-interior>
+        <div class="categories-embedded__body">
+          <ng-container *ngTemplateOutlet="categoriesBody"></ng-container>
         </div>
-      </mj-page-header>
+      </div>
+    } @else {
+      <mj-page-layout>
+        <mj-page-header Title="Categories" Icon="fa-solid fa-tags" Subtitle="Organize lists into hierarchical folders">
+          <div actions>
+            <button mjButton variant="primary" size="sm" (click)="CreateCategory()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="action-btn-label">New Category</span>
+            </button>
+          </div>
+        </mj-page-header>
 
-      <mj-page-body>
+        <mj-page-body>
+          <ng-container *ngTemplateOutlet="categoriesBody"></ng-container>
+        </mj-page-body>
+      </mj-page-layout>
+    }
+
+    <ng-template #categoriesBody>
       <!-- Loading State -->
       @if (isLoading) {
         <div class="loading-container">
@@ -81,11 +106,11 @@ interface CategoryViewModel {
                 <div class="panel-header">
                   <h3>Category Details</h3>
                   <div class="panel-actions">
-                    <button class="icon-btn" (click)="editCategory()" title="Edit">
-                      <i class="fa-solid fa-pen"></i>
+                    <button mjButton type="button" variant="flat" size="sm" (click)="EditCategory()" title="Edit" aria-label="Edit category">
+                      <i class="fa-solid fa-pen" aria-hidden="true"></i>
                     </button>
-                    <button class="icon-btn danger" (click)="deleteCategory()" title="Delete">
-                      <i class="fa-solid fa-trash"></i>
+                    <button mjButton type="button" variant="flat" size="sm" (click)="DeleteCategory()" title="Delete" aria-label="Delete category">
+                      <i class="fa-solid fa-trash" aria-hidden="true"></i>
                     </button>
                   </div>
                 </div>
@@ -217,27 +242,33 @@ interface CategoryViewModel {
                 </div>
                 <div class="form-group">
                   <label>Parent Category</label>
-                  <select
-                    [(ngModel)]="dialogParentId"
-                    class="form-input">
-                    @for (parent of availableParents; track parent) {
-                      <option [ngValue]="parent.ID">{{parent.displayName}}</option>
-                    }
-                  </select>
+                  <mj-dropdown
+                    AriaLabel="Parent Category"
+                    [Data]="ParentDropdownOptions"
+                    TextField="Label"
+                    ValueField="Value"
+                    [ValuePrimitive]="true"
+                    [Filterable]="true"
+                    [ngModel]="DialogParentId ?? ''"
+                    (ValueChange)="OnParentCategoryDropdownChange($event)">
+                  </mj-dropdown>
                 </div>
               </div>
             </div>
             <div class="modal-footer">
               <button
-                class="btn-primary"
-                (click)="saveCategory()"
-                [disabled]="!dialogName || isSaving">
-                @if (isSaving) {
-                  <i class="fa-solid fa-spinner fa-spin"></i>
+                mjButton
+                type="button"
+                variant="primary"
+                size="sm"
+                (click)="SaveCategory()"
+                [disabled]="!DialogName || IsSaving">
+                @if (IsSaving) {
+                  <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
                 }
-                {{isSaving ? 'Saving...' : (editingCategory ? 'Save' : 'Create')}}
+                {{IsSaving ? 'Saving...' : (EditingCategory ? 'Save' : 'Create')}}
               </button>
-              <button class="btn-secondary" (click)="closeDialog()" [disabled]="isSaving">Cancel</button>
+              <button mjButton type="button" variant="outline" size="sm" (click)="CloseDialog()" [disabled]="IsSaving">Cancel</button>
             </div>
           </div>
         </div>
@@ -257,16 +288,15 @@ interface CategoryViewModel {
               <p>{{deleteConfirmMessage}}</p>
             </div>
             <div class="modal-footer">
-              <button class="btn-danger" (click)="confirmDelete()">
+              <button mjButton type="button" variant="danger" size="sm" (click)="ConfirmDelete()">
                 Delete
               </button>
-              <button class="btn-secondary" (click)="cancelDelete()">Cancel</button>
+              <button mjButton type="button" variant="outline" size="sm" (click)="CancelDelete()">Cancel</button>
             </div>
           </div>
         </div>
       }
-      </mj-page-body>
-    </mj-page-layout>
+    </ng-template>
     `,
   styles: [`
     :host {
@@ -274,6 +304,29 @@ interface CategoryViewModel {
       flex-direction: column;
       width: 100%;
       height: 100%;
+      min-height: 0;
+    }
+
+    .categories-embedded {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--mj-bg-page);
+    }
+
+    .categories-embedded__body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .categories-embedded .categories-content {
+      padding: 0 var(--mj-space-4) var(--mj-space-4);
     }
 
     /* Header */
@@ -371,7 +424,8 @@ interface CategoryViewModel {
     .category-tree-panel,
     .category-detail-panel {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       box-shadow: var(--mj-shadow-sm);
       display: flex;
       flex-direction: column;
@@ -813,6 +867,22 @@ interface CategoryViewModel {
 export class ListsCategoriesResource extends BaseResourceComponent implements OnDestroy {
   protected override destroy$ = new Subject<void>();
 
+  /** Optional non-default metadata provider forwarded from a parent hub. */
+  @Input() override Provider: IMetadataProvider | null = null;
+
+  /** ResourceData forwarded from ListsHubResource so tab/app context stays intact. */
+  @Input() set HubData(value: ResourceData | null) {
+    if (value) {
+      this.Data = value;
+    }
+  }
+
+  /** When true, renders interior chrome and lets ListsHubResource own tab lifecycle, URL params, and agent context. */
+  @Input() EmbeddedInHub = false;
+
+  /** Dropdown-friendly parent category options for `<mj-dropdown>`. */
+  public ParentDropdownOptions: Array<{ Label: string; Value: string }> = [{ Label: '(Top Level)', Value: '' }];
+
   isLoading = true;
   Categories: MJListCategoryEntity[] = [];
 
@@ -966,12 +1036,16 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
     super.ngOnInit();
     await this.loadData();
     this.restoreSelectedCategory();
-    this.registerAgentTools();
-    this.publishAgentContext();
-    this.NotifyLoadComplete();
+    if (!this.EmbeddedInHub) {
+      this.registerAgentTools();
+      this.publishAgentContext();
+      this.NotifyLoadComplete();
+    }
+    this.cdr.markForCheck();
   }
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    if (this.EmbeddedInHub) return;
     const categoryId = params['categoryId']?.trim();
     if (categoryId && !UUIDsEqual(this.SelectedCategory?.ID, categoryId)) {
       const cat = this.categoryMap.get(categoryId) ?? this.Categories.find(c => UUIDsEqual(c.ID, categoryId));
@@ -981,7 +1055,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
 
   private restoreSelectedCategory(): void {
     const prefs = ReadUserJsonSetting<{ SelectedCategoryId?: string }>('mj.lists.categories.prefs.v1', {});
-    const targetId = this.GetQueryParams()['categoryId']?.trim() || prefs.SelectedCategoryId;
+    const targetId = (!this.EmbeddedInHub ? this.GetQueryParams()['categoryId']?.trim() : undefined) || prefs.SelectedCategoryId;
     if (targetId) {
       const cat = this.categoryMap.get(targetId) ?? this.Categories.find(c => UUIDsEqual(c.ID, targetId));
       if (cat) {
@@ -1015,6 +1089,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
    * Re-called whenever the selection changes or data reloads.
    */
   private publishAgentContext(): void {
+    if (this.EmbeddedInHub) return;
     this.navigationService.SetAgentContext(this, BuildListCategoriesAgentContext({
       SelectedCategoryId: this.SelectedCategory?.ID ?? null,
       SelectedCategoryName: this.SelectedCategory?.Name ?? null,
@@ -1205,6 +1280,16 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
         addCategory(cat, '');
       }
     }
+    this.ParentDropdownOptions = this.AvailableParents.map(p => ({
+      Label: p.displayName,
+      Value: p.ID ?? '',
+    }));
+  }
+
+  /** Handles `<mj-dropdown>` selection for the parent category field. */
+  public OnParentCategoryDropdownChange(value: unknown): void {
+    this.DialogParentId = typeof value === 'string' && value.length > 0 ? value : null;
+    this.cdr.markForCheck();
   }
 
   private isDescendantOf(category: MJListCategoryEntity, ancestor: MJListCategoryEntity): boolean {
@@ -1283,8 +1368,11 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
     this.SelectedCategory = category;
     this.SelectedCategoryLists = this.listsByCategoryId.get(category.ID) || [];
     WriteUserJsonSettingDebounced('mj.lists.categories.prefs.v1', { SelectedCategoryId: category.ID });
-    this.UpdateQueryParams({ categoryId: category.ID });
+    if (!this.EmbeddedInHub) {
+      this.UpdateQueryParams({ categoryId: category.ID });
+    }
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link SelectCategory}. */
@@ -1329,6 +1417,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
     this.DialogParentId = null;
     this.buildAvailableParents();
     this.ShowDialog = true;
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link CreateCategory}. */
@@ -1344,6 +1433,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
     this.DialogParentId = this.SelectedCategory.ParentID || null;
     this.buildAvailableParents();
     this.ShowDialog = true;
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link EditCategory}. */
@@ -1369,6 +1459,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
 
     this.DeleteConfirmMessage = message;
     this.ShowDeleteConfirm = true;
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link DeleteCategory}. */
@@ -1380,6 +1471,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
     this.ShowDeleteConfirm = false;
     this.categoryToDelete = null;
     this.DeleteConfirmMessage = '';
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link CancelDelete}. */
@@ -1427,6 +1519,7 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
   CloseDialog() {
     this.ShowDialog = false;
     this.EditingCategory = null;
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link CloseDialog}. */

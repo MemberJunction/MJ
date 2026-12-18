@@ -170,6 +170,8 @@ export interface KernelHelloMessage {
     MJAPIKey?: string;
     UserAPIKey?: string;
     CanRefreshToken: boolean;
+    /** Older tabs can only receive one execute acknowledgement per promoted view. */
+    SupportsRunViewPromotionBatch?: boolean;
     LastSequence: number;
     ServerProcessId: string | null;
 }
@@ -386,6 +388,8 @@ export interface KernelRunViewAcquireAckMessage {
     Data?: unknown;
     ErrorMessage?: string;
     Epoch?: number;
+    /** Other slots promoted to this same tab by the same owner departure. */
+    AdditionalPromotions?: Array<{ RequestId: string; Epoch: number }>;
 }
 
 export interface KernelRunViewCompleteMessage {
@@ -401,6 +405,9 @@ export interface KernelRunViewCompleteMessage {
     Data?: unknown;
     ErrorMessage?: string;
 }
+
+/** A response from the authoritative worker, distinct from losing the transport. */
+export class KernelStorageOperationError extends Error {}
 
 export interface KernelStorageRequestMessage {
     Type: 'kernel_storage_request';
@@ -507,16 +514,81 @@ interface NativeDomSharedWorkerGlobalScope {
     removeEventListener?(type: string, listener: (ev: NativeDomConnectEvent) => void): void;
 }
 
+// A structural port may hand the message straight to its peer. Only trust our
+// own wrapper's exact sender and the same realm's original MessagePort method.
+const nativeSenders = new WeakMap<TabPortLike['PostMessage'], MessagePort>();
+// A recorder may already have replaced the prototype before this module ran.
+// Only the named intrinsic is a candidate for eliminating the defensive copy.
+// Unrecognized engines, bound functions and wrappers keep the regular clone.
+function getNativePostMessage(): MessagePort['postMessage'] | undefined {
+    if (typeof MessagePort === 'undefined') return undefined;
+    const send = MessagePort.prototype.postMessage;
+    if (typeof send !== 'function') return undefined;
+    const namedIntrinsic = /^function\s+postMessage\s*\([^)]*\)\s*\{\s*\[native code\]\s*\}$/;
+    return namedIntrinsic.test(Function.prototype.toString.call(send)) ? send : undefined;
+}
+const nativePostMessage = getNativePostMessage();
+
+function postNativeSnapshot(port: TabPortLike, message: KernelHostToClientMessage | KernelClientToHostMessage): boolean {
+    const nativePort = nativeSenders.get(port.PostMessage);
+    if (nativePort && nativePostMessage && nativePort.postMessage === nativePostMessage) {
+        try {
+            // postMessage synchronously snapshots the payload without transferring ownership.
+            nativePostMessage.call(nativePort, message);
+            return true;
+        } catch (err) {
+            // A custom owner may have supplied a proxy. Keep CloneKernelValue's
+            // recursive fallback for values the platform cannot clone directly.
+            if (!err || typeof err !== 'object' || !('name' in err) || err.name !== 'DataCloneError') throw err;
+        }
+    }
+    return false;
+}
+
+/** Snapshot the caller's data before a custom transport can retain it. */
+export function PostKernelClientMessage(port: TabPortLike, message: KernelRunViewCompleteMessage | KernelStorageRequestMessage): void {
+    if (postNativeSnapshot(port, message)) return;
+    if (message.Type === 'kernel_rv_complete') {
+        port.PostMessage({ ...message, EntityNames: [...message.EntityNames], Data: CloneKernelValue(message.Data) });
+    } else {
+        port.PostMessage({ ...message, Keys: message.Keys?.slice(), Value: CloneKernelValue(message.Value) });
+    }
+}
+
+/** Protect host-owned view and storage values at the last send boundary. */
+export function PostKernelHostMessage(port: TabPortLike, message: KernelHostToClientMessage): void {
+    const view = message.Type === 'kernel_rv_acquire_ack' && 'Data' in message;
+    const storage = message.Type === 'kernel_storage_response' && ('Value' in message || 'Items' in message);
+    if (!view && !storage) {
+        port.PostMessage(message);
+        return;
+    }
+
+    if (postNativeSnapshot(port, message)) return;
+    if (message.Type === 'kernel_rv_acquire_ack') {
+        port.PostMessage({ ...message, Data: CloneKernelValue(message.Data) });
+    } else {
+        // Structural ports may keep or mutate any reference they receive.
+        // Clone each key separately, even when two keys share a source.
+        const reply = { ...message };
+        if ('Value' in message) reply.Value = CloneKernelValue(message.Value);
+        if (message.Items) reply.Items = message.Items.map(([key, value]) => [key, CloneKernelValue(value)]);
+        port.PostMessage(reply);
+    }
+}
+
 /**
  * Wraps a browser `MessagePort` into {@link TabPortLike}.
  */
 export function WrapNativeMessagePortForKernel(nativePort: unknown): TabPortLike {
     const port = nativePort as NativeDomMessagePort;
     const listenerMap = new Map<(ev: KernelPortMessageEventLike) => void, (ev: NativeDomMessageEvent) => void>();
+    const send = (message: unknown): void => port.postMessage(message);
+    if (typeof MessagePort !== 'undefined' && nativePort instanceof MessagePort) {
+        nativeSenders.set(send, nativePort);
+    }
     return {
-        PostMessage: (message: unknown): void => {
-            port.postMessage(message);
-        },
+        PostMessage: send,
         Start: (): void => {
             if (typeof port.start === 'function') {
                 port.start();

@@ -34,5 +34,19 @@
       "lastModified": "2026-12-10T03:05:21.666Z",
       "checksum": "1c595ec380b7f5c3613403d9f5c1ede5438b0539df1e07c5506565f9e0a1717d"
     }
+  },
+  {
+    "_comments": [
+      "Seeds Push base message type (covers Expo Push, Web Push, APNs, and FCM mobile/desktop push providers)."
+    ],
+    "fields": {
+      "Type": "Push",
+      "SupportsAttachments": false,
+      "SupportsSubjectLine": true,
+      "SupportsHtml": false
+    },
+    "primaryKey": {
+      "ID": "974AC70C-68DB-4B48-BFD7-B0FB28F50C7F"
+    }
   }
 ]

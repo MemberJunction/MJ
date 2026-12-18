@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { MJPostgresTranspiler } from '../MJPostgresTranspiler.js';
 
 /**
@@ -9,6 +9,14 @@ import { MJPostgresTranspiler } from '../MJPostgresTranspiler.js';
 
 let pythonAvailable = false;
 const pythonPath = process.env.MJ_SQLGLOT_PYTHON ?? 'python3';
+const hasSqlGlotPython = (() => {
+  try {
+    execFileSync(pythonPath, ['-c', 'import sqlglot'], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 beforeAll(() => {
   try {
@@ -100,7 +108,7 @@ END;
     expect(out).toContain(`IF to_regclass('\${flyway:defaultSchema}."vwWidgets"') IS NOT NULL THEN`);
     expect(out).toContain(`EXCEPTION WHEN undefined_object OR undefined_table THEN NULL;`);
     expect(out).toContain(`SELECT p.oid::regprocedure AS sig`);
-    expect(out).toContain(`WHERE n.nspname = '\${flyway:defaultSchema}' AND p.proname = 'spDeleteWidget'`);
+    expect(out).toContain(`WHERE n.oid = to_regnamespace('\${flyway:defaultSchema}') AND p.proname = 'spDeleteWidget'`);
     expect(out).toContain(`REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC`);
     expect(out).toContain(`REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"`);
   }, 30000);
@@ -163,4 +171,38 @@ describe('MJPostgresTranspiler — extending the BIT registry after construction
     const r = await t.transpile("INSERT INTO [__mj].[EntityField] ([ID],[IsVirtual]) VALUES ('a', 0);");
     expect(r.sql.join('\n')).toMatch(/FALSE/i);
   });
+
+  it.skipIf(!hasSqlGlotPython)(
+    'protects and restores bare ${mjSchema} in Open App CREATE TABLE FKs alongside ${flyway:defaultSchema} (issue #7618)',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath });
+      const r = await t.transpile(
+        'CREATE TABLE ${flyway:defaultSchema}.SocialPostPublishAttempt (ID UNIQUEIDENTIFIER NOT NULL, ResolvedByUserID UNIQUEIDENTIFIER NULL, CONSTRAINT FK_Attempt_User FOREIGN KEY (ResolvedByUserID) REFERENCES ${mjSchema}.[User](ID) ON DELETE NO ACTION);',
+      );
+      expect(r.unhandled).toEqual([]);
+      const sql = r.sql.join('\n');
+      expect(sql).toContain('CREATE TABLE ${flyway:defaultSchema}."SocialPostPublishAttempt"');
+      expect(sql).toContain('REFERENCES ${mjSchema}."User"');
+      expect(sql).not.toContain('__mj_flyway_');
+    },
+    30000,
+  );
+
+  it.skipIf(!hasSqlGlotPython)(
+    'resolves catalog-guard schemas via to_regnamespace / to_regclass matching DDL quoting (issue #7670)',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath });
+      const r = await t.transpile([
+        "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('[${mjSchema}_BizAppsCommon].[Person]') AND name = 'Bio') BEGIN ALTER TABLE [${mjSchema}_BizAppsCommon].[Person] ADD [Bio] NVARCHAR(100) NULL; END",
+        'GO',
+        "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('[__mj_UDT].[Foo]') AND name = 'Bar') BEGIN ALTER TABLE [__mj_UDT].[Foo] ADD [Bar] INT NULL; END",
+      ].join('\n'));
+      expect(r.unhandled).toEqual([]);
+      const sql = r.sql.join('\n');
+      expect(sql).toContain("table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}_BizAppsCommon'))");
+      expect(sql).toContain('table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj_UDT"\'))');
+      expect(sql).not.toContain('::text');
+    },
+    30000,
+  );
 });

@@ -1,4 +1,5 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, Output, EventEmitter, HostListener, ElementRef, ViewChild, NgZone, inject } from '@angular/core';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
@@ -17,9 +18,9 @@ import type { DeletedRecordRef } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, EntityInfo, EntityFieldTSType, LogError } from '@memberjunction/core';
-import { MJUserViewEntityExtended, ResourceData, UserInfoEngine, UserViewEngine } from '@memberjunction/core-entities';
+import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, EntityInfo, EntityFieldTSType, LogError, RunView } from '@memberjunction/core';
+import { MJUserViewCategoryEntity, MJUserViewEntityExtended, ResourceData, UserInfoEngine, UserViewEngine } from '@memberjunction/core-entities';
 import {
   RecordSelectedEvent,
   RecordOpenedEvent,
@@ -29,12 +30,16 @@ import {
   NavigateToRelatedEvent,
   ViewWorkspaceComponent,
   ViewRelatedRecordNavigation,
+  ViewTypeEngine,
+  type WorkspaceFavoriteViewToggledEvent,
 } from '@memberjunction/ng-entity-viewer';
 import {
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
   DEFAULT_DATA_EXPLORER_LAYOUT_PREFS,
   DataExplorerLayoutPrefsV1,
+  FALLBACK_VIEW_TYPE_PREVIEW_SVG,
   NormalizeDataExplorerLayoutPrefs,
+  SanitizePreviewSvg,
   buildCompositeKey,
   buildPkString,
 } from '@memberjunction/viewing-core';
@@ -43,6 +48,7 @@ import { DataExplorerState, DataExplorerFilter, BreadcrumbItem, DataExplorerDeep
 import { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';
 import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal } from '@memberjunction/global';
 import { BuildDashboardAgentContextFromLiveState, GetAvailableViewModesForEntity } from './data-explorer-agent-context';
+import { DescribeSavedViews } from './views-library/saved-view-agent-tools';
 import { BuildDataExplorerAgentTools, DataExplorerAgentToolHost } from './data-explorer-agent-tools';
 import {
   BuildAppEntityGroupsFromApplications,
@@ -67,7 +73,22 @@ import {
   MatchesExplorerRecordKey,
   ResolveRecordDisplayName,
 } from './data-explorer-navigation.helper';
-import { DASHBOARDS_LIBRARY_NAV_ITEM, EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
+import {
+  BuildSavedViewCardModels,
+  BuildViewTypeNameLookup,
+  COMMAND_STUDIO_HOME_VIEWS_LIMIT,
+  ComputeSavedViewScopeCounts,
+  CountSavedViewsByEntity,
+  ExplorerRailMode,
+  ReadExplorerRailModeFromUserSettings,
+  ReadPinnedViewIdsFromUserSettings,
+  SavedViewCardModel,
+  SavedViewScope,
+  SavedViewTypeDescriptor,
+  SaveExplorerRailModeToUserSettings,
+  SavePinnedViewIdsToUserSettings,
+  SelectHomeSpotlightViews,
+} from './views-library/user-views-library.helper';
 
 /**
  * Default server-side page size used by the inner entity viewer when {@link viewerConfig}
@@ -105,11 +126,15 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   protected override destroy$ = new Subject<void>();
   private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
+  private readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef, { optional: true });
+  private readonly sanitizer = inject(DomSanitizer, { optional: true });
+  private readonly trustedPreviewSvgCache = new Map<string, SafeHtml>();
   private inputsInitialized = false;
   private _entityFilter: DataExplorerFilter | null = null;
 
   /** Reference to the filter input for keyboard shortcuts */
   @ViewChild('filterInput') FilterInputRef: ElementRef<HTMLInputElement> | undefined;
+  @ViewChild('savedViewsSection') SavedViewsSectionRef: ElementRef<HTMLElement> | undefined;
 
   /** Reference to the view workspace (owns view CRUD + the inner data renderer) */
   @ViewChild(ViewWorkspaceComponent) ViewWorkspaceRef: ViewWorkspaceComponent | undefined;
@@ -163,6 +188,11 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Emitted when the display title should change (entity selected, record opened, etc.) */
   @Output() DisplayNameChanged = new EventEmitter<string>();
+
+  private static readonly MOBILE_NAV_BREAKPOINT_PX = 768; // Viewport width at or below which Data Explorer navigation collapses into a slide-over drawer
+
+  public IsMobileViewport: boolean = typeof window !== 'undefined' && window.innerWidth <= DataExplorerDashboardComponent.MOBILE_NAV_BREAKPOINT_PX;
+  public MobileNavOpen: boolean = false;
 
   public State: DataExplorerState;
   /** @deprecated Use {@link State}. */
@@ -238,19 +268,41 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   public IsLoadingRecentRecords: boolean = true;
   public RecentRecordsEntityFilter: string | null = null;
 
-  /** User setting that records the dismissal of the "Dashboards moved" banner. */
-  private static readonly DASHBOARDS_MOVED_KEY = 'DataExplorer.DashboardsMovedBanner';
+  // ========================================
+  // Option A — Command Studio Home & Rail State
+  // ========================================
 
-  /** True until the user dismisses the "Dashboards moved" banner. ngOnInit sets it from the user's settings. */
-  private dashboardsMovedBannerOpen = false;
+  /** All accessible saved views enriched with entity, category, view-type, and pin metadata. */
+  public AccessibleSavedViews: SavedViewCardModel[] = [];
+  private savedViewsLoading = true;
 
-  /**
-   * Shows the "Dashboards moved" banner on the Data tab, with or without a selected entity.
-   * An explorer that has an entity filter (an application's own scoped explorer) never shows it.
-   */
-  public get ShowDashboardsMovedBanner(): boolean {
-    return this.dashboardsMovedBannerOpen && !this.EntityFilter;
-  }
+  /** Active scope filter for the Command Studio Home "Jump Back In — Saved Views" section. */
+  public HomeViewsScope: SavedViewScope = 'all';
+
+  /** Inline search text filtering the Command Studio Home "Jump Back In — Saved Views" grid. */
+  public HomeViewsSearchText = '';
+
+  /** True when the user expands "Jump Back In — Saved Views" beyond the initial 8-card fold. */
+  public HomeViewsExpanded = false;
+
+  /** Active tab in the Command Studio Home lower Workbench Activity card. */
+  public HomeWorkbenchTab: 'recentRecords' | 'recentEntities' | 'favoriteRecords' = 'recentRecords';
+
+  /** Current left-rail grouping mode (`apps` | `favs` | `flat`), persisted via `UserInfoEngine`. */
+  public RailMode: ExplorerRailMode = 'apps';
+
+  /** Pinned view IDs persisted via `UserInfoEngine`. */
+  private pinnedViewIds = new UUIDSet();
+
+  /** Cached `EntityID -> saved view count` map for left-rail badges. */
+  public EntityViewCounts: UUIDMap<number> = new UUIDMap<number>();
+
+  /** Cached `UUIDSet` of favorited entity IDs for O(1) left-rail star lookups. */
+  private favoriteEntityIdsCache: UUIDSet = new UUIDSet();
+  private favoriteEntityIdsSig = '';
+
+  /** Loaded `MJ: User View Categories` for resolving saved view category names. */
+  private viewCategories: MJUserViewCategoryEntity[] = [];
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {
     return "Data Explorer"
@@ -345,6 +397,69 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
   /** @deprecated Use {@link ApplicationCount}. */
   get applicationCount(): number { return this.ApplicationCount; }
+
+  /** Distinct schema count across visible entities for the Command Studio KPI strip. */
+  public get SchemaCount(): number {
+    const schemas = new Set<string>();
+    for (const entity of this.Entities) {
+      if (entity.SchemaName) {
+        schemas.add(entity.SchemaName.toLowerCase());
+      }
+    }
+    return schemas.size;
+  }
+
+  /** All saved view cards matching the active Command Studio Home scope + search query. */
+  public get MatchingHomeSavedViews(): SavedViewCardModel[] {
+    return SelectHomeSpotlightViews(this.AccessibleSavedViews, this.HomeViewsScope, {
+      Limit: null,
+      SearchText: this.HomeViewsSearchText,
+    });
+  }
+
+  /**
+   * Saved view cards rendered in Command Studio Home "Jump Back In — Saved Views".
+   * Shows all matches when searching or expanded, otherwise highlights the top 8 views.
+   */
+  public get HomeSpotlightViews(): SavedViewCardModel[] {
+    const allMatching = this.MatchingHomeSavedViews;
+    if (this.HomeViewsExpanded || this.HomeViewsSearchText.trim().length > 0) {
+      return allMatching;
+    }
+    return allMatching.slice(0, COMMAND_STUDIO_HOME_VIEWS_LIMIT);
+  }
+
+  /** True when the active scope contains more saved views than the initial 8-card fold (and no search query is active). */
+  public get HasMoreHomeViews(): boolean {
+    return this.HomeViewsSearchText.trim().length === 0 && this.MatchingHomeSavedViews.length > COMMAND_STUDIO_HOME_VIEWS_LIMIT;
+  }
+
+  /** Pinned saved views surfaced in the persistent left rail. */
+  public get RailPinnedViews(): SavedViewCardModel[] {
+    return this.AccessibleSavedViews.filter(v => v.IsPinned);
+  }
+
+  /** Scope counts across accessible saved views (All / Mine / Shared / Favorites). */
+  public get SavedViewCounts() {
+    return ComputeSavedViewScopeCounts(this.AccessibleSavedViews);
+  }
+
+  /** O(1) UUIDSet of favorited entity IDs passed to `<mj-explorer-navigation-panel>`. */
+  public get FavoriteEntityIdSet(): UUIDSet {
+    const favs = this.State.favoriteEntities ?? [];
+    const sig = favs.map(f => f.entityId).join(',');
+    if (sig !== this.favoriteEntityIdsSig) {
+      this.favoriteEntityIdsSig = sig;
+      const next = new UUIDSet();
+      for (const fav of favs) {
+        if (fav.entityId) {
+          next.Add(fav.entityId);
+        }
+      }
+      this.favoriteEntityIdsCache = next;
+    }
+    return this.favoriteEntityIdsCache;
+  }
 
   /** Get recent entities for home screen display (max 5) */
   get RecentEntities(): EntityInfo[] {
@@ -491,7 +606,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // This prevents race conditions where we try to load default view settings
     // before the user settings have been loaded from the server
     await UserInfoEngine.Instance.Config(false);
-    this.dashboardsMovedBannerOpen = !this.isDashboardsMovedBannerDismissed();
+    this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
+    this.RailMode = ReadExplorerRailModeFromUserSettings();
 
     // Read initial query params — prefer params forwarded from the resource wrapper
     // (which has Data.Configuration.queryParams from the shell), then fall back to
@@ -524,6 +640,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // Load available entities (async to support applicationId filter)
     // Pass urlState so we don't restore persisted entity if URL specifies one
     await this.loadEntities(urlState);
+
+    // Load accessible saved views for Command Studio Home & Left Rail (non-blocking if engine fails)
+    void this.loadAccessibleSavedViews();
 
     // Apply URL state after entities are loaded
     if (urlState) {
@@ -665,6 +784,19 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   ngAfterViewInit(): void {
     this.publishAgentContext();
     this.syncAgentToolsForMode();
+    // A direct URL can render Overview before the shell finishes activating its app.
+    // The interim Home registration may have replaced ours without any change of mode.
+    this.appManager.ActiveApp.pipe(takeUntil(this.destroy$)).subscribe(app => {
+      const host = this.hostElement?.nativeElement;
+      if (app?.Name !== 'Data Explorer' || !host?.isConnected || host.checkVisibility?.() === false) return;
+      this.republishActiveSurface();
+    });
+  }
+
+  private republishActiveSurface(): void {
+    this.lastRegisteredToolMode = null;
+    this.syncAgentToolsForMode();
+    this.publishAgentContext();
   }
 
   // ========================================
@@ -673,7 +805,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Publish the current Data Explorer state to the AI agent via NavigationService. */
   private publishAgentContext(): void {
+    const visible = this.visibleSavedViews;
     const context = BuildDashboardAgentContextFromLiveState({
+      EntityViews: this.SelectedEntity ? visible : [],
       SelectedEntity: this.SelectedEntity,
       Provider: this.ProviderToUse,
       State: this.State,
@@ -690,7 +824,28 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       IncludeAppGroups: !this.EntityFilter?.applicationId,
       FilteredAppEntityGroups: this.FilteredAppEntityGroups,
     });
-    this.navigationService.SetAgentContext(this, context);
+    const pinned = this.RailPinnedViews;
+    this.navigationService.SetAgentContext(this, {
+      ...context,
+      Workspace: this.ViewWorkspaceRef?.AgentSummary,
+      SavedViewsLoading: this.savedViewsLoading,
+      SavedViewCount: this.AccessibleSavedViews.length,
+      VisibleSavedViews: DescribeSavedViews(visible),
+      VisibleSavedViewCount: visible.length,
+      PinnedViews: DescribeSavedViews(pinned),
+      PinnedViewCount: pinned.length,
+      ...(!this.SelectedEntity ? {
+        SavedViewScope: this.HomeViewsScope,
+        SavedViewSearch: this.HomeViewsSearchText,
+        SavedViewsExpanded: this.HomeViewsExpanded,
+        WorkbenchTab: this.HomeWorkbenchTab,
+      } : {}),
+    });
+  }
+
+  private get visibleSavedViews(): SavedViewCardModel[] {
+    const entity = this.SelectedEntity;
+    return entity ? this.AccessibleSavedViews.filter(card => UUIDsEqual(card.EntityID, entity.ID)) : this.HomeSpotlightViews;
   }
 
   /**
@@ -727,21 +882,27 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   private createAgentToolHost(): DataExplorerAgentToolHost {
+    // Registration is mode-scoped, but data loads asynchronously and the user may switch
+    // entities without changing mode. Read the current dashboard on every tool invocation.
+    const self = this;
     return {
-      Entities: this.Entities,
-      SelectedEntity: this.SelectedEntity,
-      SelectedViewEntity: this.SelectedViewEntity,
-      SelectedRecord: this.SelectedRecord,
-      EntityFilter: this.EntityFilter,
-      EntityFilterText: this.EntityFilterText,
-      FilteredEntityCount: this.FilteredEntityCount,
-      AppEntityGroups: this.AppEntityGroups,
-      LoadedRecords: this.loadedRecords,
-      ProviderToUse: this.ProviderToUse,
-      CurrentUser: this.metadata.CurrentUser,
+      get Entities() { return self.Entities; },
+      get SelectedEntity() { return self.SelectedEntity; },
+      get SelectedViewEntity() { return self.SelectedViewEntity; },
+      get SelectedRecord() { return self.SelectedRecord; },
+      get EntityFilter() { return self.EntityFilter; },
+      get EntityFilterText() { return self.EntityFilterText; },
+      set EntityFilterText(value) { self.EntityFilterText = value; },
+      get FilteredEntityCount() { return self.FilteredEntityCount; },
+      get AppEntityGroups() { return self.AppEntityGroups; },
+      get LoadedRecords() { return self.loadedRecords; },
+      get ProviderToUse() { return self.ProviderToUse; },
+      get CurrentUser() { return self.metadata.CurrentUser; },
       StateService: this.StateService,
-      GetAccessibleViewsForSelectedEntity: () =>
-        this.SelectedEntity ? UserViewEngine.Instance.GetAccessibleViewsForEntity(this.SelectedEntity.ID) : [],
+      get SavedViewsLoading() { return self.savedViewsLoading; },
+      get AccessibleSavedViews() { return self.AccessibleSavedViews; },
+      get VisibleSavedViews() { return self.visibleSavedViews; },
+      OpenSavedView: card => this.OnSavedViewCardSelected(card),
       GetAvailableViewTypesForSelectedEntity: () =>
         GetAvailableViewModesForEntity(this.SelectedEntity, this.ProviderToUse),
       GetVisibleRecordNames: () =>
@@ -826,6 +987,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       return;
     }
 
+    if (event.key === 'Escape' && this.MobileNavOpen) {
+      event.preventDefault();
+      this.CloseMobileNav();
+      return;
+    }
+
     // "/" to focus filter (Ctrl/Cmd+/ belongs to the shell's command palette)
     if (event.key === '/' && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
@@ -885,6 +1052,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   override ngOnDestroy(): void {
     this.isDestroyed = true;
+    this.trustedPreviewSvgCache?.clear();
     if (this.recentTimeRefreshTimer !== null) {
       clearInterval(this.recentTimeRefreshTimer);
       this.recentTimeRefreshTimer = null;
@@ -899,6 +1067,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     await this.StateService.setContext(this.EntityFilter);
     this.State = this.StateService.CurrentState;
     await this.loadEntities();
+    if (!this.isDestroyed) this.rebuildAccessibleSavedViewModels();
   }
 
   protected initDashboard(): void {
@@ -972,10 +1141,30 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return FilterExplorerEntities(entities, this.EntityFilter, this.applicationEntityIds);
   }
 
+  @HostListener('window:resize')
+  public OnWindowResize(): void {
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= DataExplorerDashboardComponent.MOBILE_NAV_BREAKPOINT_PX;
+    if (isMobile !== this.IsMobileViewport) {
+      this.IsMobileViewport = isMobile;
+      if (!isMobile) {
+        this.MobileNavOpen = false;
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  public CloseMobileNav(): void {
+    if (this.MobileNavOpen) {
+      this.MobileNavOpen = false;
+      this.cdr.markForCheck();
+    }
+  }
+
   /**
    * Handle entity selection from navigation panel or home screen
    */
   public OnEntitySelected(entity: EntityInfo): void {
+    this.CloseMobileNav();
     this.urlApplyGeneration++;
     this.resetRecordCounts();
     // Clear the previous entity's view — it belongs to the old entity and its sort/filter
@@ -1083,6 +1272,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Clear the Explorer "view modified" flag after the workspace persists/reverts a view. */
   public OnWorkspaceViewSaved(): void {
     this.StateService.setViewModified(false);
+    void this.loadAccessibleSavedViews(true);
   }
 
   // ========================================
@@ -1402,6 +1592,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   public OnNavCollapsedChanged(collapsed: boolean): void {
+    if (this.IsMobileViewport) {
+      return;
+    }
     if (this.State.navigationPanelCollapsed !== collapsed) {
       this.ToggleNavigationPanel();
     }
@@ -1437,6 +1630,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Handle opening a record from navigation panel (recent/favorites) */
   public OnOpenRecordFromNav(event: OpenRecordEvent): void {
+    this.CloseMobileNav();
     this.OpenEntityRecord.emit({
       EntityName: event.entityName,
       RecordPKey: event.CompositeKey
@@ -1454,6 +1648,11 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Toggle navigation panel */
   public ToggleNavigationPanel(): void {
+    if (this.IsMobileViewport) {
+      this.MobileNavOpen = !this.MobileNavOpen;
+      this.cdr.markForCheck();
+      return;
+    }
     this.StateService.toggleNavigationPanel();
     this.persistLayoutPrefs();
   }
@@ -1647,39 +1846,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.StateService.toggleShowAllEntities();
   }
 
-  /** Opens the Library page of the Dashboards app. */
-  public async OpenDashboardsApp(): Promise<void> {
-    const app = await EnsureDashboardsApp(this.appManager);
-    if (app) {
-      await this.navigationService.SwitchToApp(app.ID, DASHBOARDS_LIBRARY_NAV_ITEM);
-    } else {
-      MJNotificationService.Instance.CreateSimpleNotification(
-        'Could not open the Dashboards app. Try again, or ask your administrator for access.',
-        'warning',
-        4000,
-      );
-    }
-  }
-
-  /** Hides the "Dashboards moved" banner and saves the dismissal in the user's settings. */
-  public async DismissDashboardsMovedBanner(): Promise<void> {
-    this.dashboardsMovedBannerOpen = false;
-    await UserInfoEngine.Instance.SetSetting(DataExplorerDashboardComponent.DASHBOARDS_MOVED_KEY, 'dismissed');
-  }
-
-  private isDashboardsMovedBannerDismissed(): boolean {
-    try {
-      return UserInfoEngine.Instance.GetSetting(DataExplorerDashboardComponent.DASHBOARDS_MOVED_KEY) === 'dismissed';
-    } catch (error) {
-      LogError(`Data Explorer: cannot read the Dashboards moved banner setting: ${error instanceof Error ? error.message : String(error)}`);
-      return true;
-    }
-  }
-
   /** Toggle an application group's expanded/collapsed state */
   public ToggleAppGroup(groupId: string): void {
     this.StateService.toggleAppGroupExpanded(groupId);
-    const group = this.AppEntityGroups.find(g => g.applicationId === groupId);
+    const group = this.AppEntityGroups.find(g => UUIDsEqual(g.applicationId, groupId));
     if (group) {
       group.isExpanded = !group.isExpanded;
     }
@@ -1752,6 +1922,277 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** True when no entity is currently selected (home entity browser). */
   get IsAtHomeLevel(): boolean {
     return !this.SelectedEntity;
+  }
+
+  // ========================================
+  // COMMAND STUDIO HOME & RAIL ACTIONS
+  // ========================================
+
+  /** Loads accessible saved views and optional categories to populate Command Studio Home & Left Rail. */
+  private async loadAccessibleSavedViews(forceRefresh = false): Promise<void> {
+    this.savedViewsLoading = true;
+    if (forceRefresh) this.publishAgentContext();
+    try {
+      await Promise.all([
+        UserViewEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse),
+        this.configureViewTypeEngineSafely(forceRefresh),
+      ]);
+      if (this.viewCategories.length === 0 || forceRefresh) await this.loadViewCategories();
+      if (this.isDestroyed) return;
+      this.savedViewsLoading = false;
+      this.rebuildAccessibleSavedViewModels();
+    } catch {
+      if (this.isDestroyed) return;
+      // Fail closed rather than publishing stale views after a permission or load failure.
+      this.savedViewsLoading = false;
+      this.AccessibleSavedViews = [];
+      this.EntityViewCounts = new UUIDMap<number>();
+      this.publishAgentContext();
+      this.cdr.detectChanges();
+    }
+  }
+
+  private async loadViewCategories(): Promise<void> {
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const result = await rv.RunView<MJUserViewCategoryEntity>({
+        EntityName: 'MJ: User View Categories',
+        OrderBy: 'Name ASC',
+        ResultType: 'entity_object',
+      });
+      if (!this.isDestroyed && result.Success && result.Results) this.viewCategories = result.Results;
+    } catch {
+      // Category labels are optional. The permission-filtered views remain usable without them.
+    }
+  }
+
+  private async configureViewTypeEngineSafely(forceRefresh: boolean): Promise<void> {
+    try {
+      await ViewTypeEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse);
+    } catch {
+      // Optional when ViewTypeEngine metadata is unavailable (e.g., offline unit tests)
+    }
+  }
+
+  private rebuildAccessibleSavedViewModels(): void {
+    const allowedEntityIds = this.EntityFilter ? new UUIDSet(this.Entities.map(e => e.ID)) : null;
+    const allViews = UserViewEngine.Instance.AllViews ?? [];
+    const viewTypes = this.readViewTypesSafely();
+    this.AccessibleSavedViews = BuildSavedViewCardModels({
+      Views: allViews,
+      Entities: this.Entities,
+      Categories: this.viewCategories,
+      CurrentUserId: this.metadata.CurrentUser?.ID ?? null,
+      PinnedViewIds: this.pinnedViewIds,
+      ViewTypeNamesById: BuildViewTypeNameLookup(viewTypes),
+      ViewTypes: viewTypes,
+      AllowedEntityIds: allowedEntityIds,
+    });
+    this.EntityViewCounts = CountSavedViewsByEntity(this.AccessibleSavedViews);
+    if (!this.isDestroyed) {
+      this.publishAgentContext();
+      this.cdr.detectChanges();
+    }
+  }
+
+  private readViewTypesSafely(): ReadonlyArray<SavedViewTypeDescriptor> {
+    try {
+      return ViewTypeEngine.Instance.ViewTypes ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Returns a sanitized, memoized `SafeHtml` schematic preview SVG for a Saved View card.
+   * Defense-in-depth re-sanitizes via `SanitizePreviewSvg` and caches by sanitized string so
+   * Angular change detection never reallocates `SafeHtml` objects every cycle.
+   */
+  public GetTrustedPreviewSvg(card: SavedViewCardModel): SafeHtml {
+    const safeSvg = SanitizePreviewSvg(card.PreviewSvg) || FALLBACK_VIEW_TYPE_PREVIEW_SVG;
+    let cached = this.trustedPreviewSvgCache.get(safeSvg);
+    if (cached === undefined) {
+      cached = this.sanitizer ? this.sanitizer.bypassSecurityTrustHtml(safeSvg) : (safeSvg as SafeHtml);
+      this.trustedPreviewSvgCache.set(safeSvg, cached);
+    }
+    return cached;
+  }
+
+  /** Returns to Command Studio Overview Home from the left rail or breadcrumbs. */
+  public OnOverviewSelected(): void {
+    this.CloseMobileNav();
+    this.HomeViewsScope = 'all';
+    this.HomeViewsExpanded = false;
+    const alreadyHome = this.IsAtHomeLevel;
+    this.goToEntityBrowser();
+    if (alreadyHome) this.republishActiveSurface();
+  }
+
+  /** Opens a saved view card or pinned rail view straight into `<mj-view-workspace>`. */
+  public OnSavedViewCardSelected(card: SavedViewCardModel): void {
+    this.CloseMobileNav();
+    const entity = IndexByUUID(this.Entities).Get(card.EntityID);
+    if (!entity) {
+      return;
+    }
+    this.urlApplyGeneration++;
+    this.resetRecordCounts();
+    this.SelectedAlternateBaseView = null;
+    this.SelectedViewEntity = card.View;
+    this.SelectedEntity = entity;
+    this.reconcileViewModeForEntity(entity);
+    const smartPrompt = card.HasSmartFilter && card.SmartFilterPrompt ? card.SmartFilterPrompt : '';
+    if (typeof this.StateService.SelectEntityAndView === 'function') {
+      this.StateService.SelectEntityAndView(entity.Name, card.ID, smartPrompt);
+    } else {
+      this.StateService.selectEntity(entity.Name);
+      this.StateService.selectView(card.ID);
+      this.StateService.setSmartFilterPrompt(smartPrompt);
+    }
+    this.StateService.trackEntityAccess(entity.Name, entity.ID);
+    this.cdr.detectChanges();
+  }
+
+  /** Toggles whether a saved view is pinned to the Command Studio rail & Home spotlight (persisted via `UserInfoEngine`). */
+  public async OnToggleSavedViewPin(card: SavedViewCardModel, event: Event): Promise<void> {
+    event.stopPropagation();
+    if (this.pinnedViewIds.Has(card.ID)) {
+      this.pinnedViewIds.Delete(card.ID);
+    } else {
+      this.pinnedViewIds.Add(card.ID);
+    }
+    this.rebuildAccessibleSavedViewModels();
+    await SavePinnedViewIdsToUserSettings(this.pinnedViewIds);
+  }
+
+  /**
+   * Synchronizes the persistent left rail's Pinned Views list and badge count immediately when the
+   * user toggles the favorite star button inside `<mj-view-workspace>`.
+   */
+  public OnWorkspaceViewFavoriteToggled(event: WorkspaceFavoriteViewToggledEvent): void {
+    this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
+    this.rebuildAccessibleSavedViewModels();
+    if (event.IsFavorited && !this.AccessibleSavedViews.some(v => UUIDsEqual(v.ID, event.ViewID))) {
+      void this.loadAccessibleSavedViews(true);
+    }
+  }
+
+  /** Switches the scope filter on the Command Studio Home saved views section. */
+  public SetHomeViewsScope(scope: SavedViewScope): void {
+    this.HomeViewsScope = scope;
+    this.HomeViewsExpanded = false;
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  /** Updates the inline search query for Command Studio Home saved views. */
+  public OnHomeViewsSearchChanged(value: string): void {
+    this.HomeViewsSearchText = value ?? '';
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  /** Clears the inline search query for Command Studio Home saved views. */
+  public ClearHomeViewsSearch(): void {
+    this.HomeViewsSearchText = '';
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  /** Expands or collapses Command Studio Home saved views beyond the initial 8-card fold. */
+  public ToggleHomeViewsExpanded(): void {
+    this.HomeViewsExpanded = !this.HomeViewsExpanded;
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  /** Switches the active tab in the Command Studio Home lower Workbench Activity card. */
+  public SetHomeWorkbenchTab(tab: 'recentRecords' | 'recentEntities' | 'favoriteRecords'): void {
+    this.HomeWorkbenchTab = tab;
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  /** Persists left-rail grouping mode (`apps` | `favs` | `flat`) via `UserInfoEngine`. */
+  public OnRailModeChanged(mode: ExplorerRailMode): void {
+    this.RailMode = mode;
+    void SaveExplorerRailModeToUserSettings(mode);
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Opens the Saved Views library scoped to `all` | `mine` | `shared` | `favorites`.
+   * If the host application defines a dedicated `Views` nav tab, navigates there; otherwise
+   * returns to the Command Studio Overview in-place, activates the requested scope filter,
+   * expands all matching views, and scrolls the Saved Views section into view.
+   */
+  public async OpenViewsLibrary(scope?: SavedViewScope): Promise<void> {
+    this.CloseMobileNav();
+    const app = this.findDataExplorerApp();
+    if (app && (await this.appHasViewsNavItem(app))) {
+      const queryParams = scope && scope !== 'all' ? { scope } : undefined;
+      await this.navigationService.SwitchToApp(app.ID, 'Views', queryParams);
+      return;
+    }
+
+    const targetScope: SavedViewScope = scope ?? 'all';
+    if (!this.IsAtHomeLevel) {
+      this.goToEntityBrowser();
+    }
+    this.HomeViewsScope = targetScope;
+    this.HomeViewsSearchText = '';
+    this.HomeViewsExpanded = true;
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+
+    const scrollToSavedViews = (): void => {
+      if (this.isDestroyed) {
+        return;
+      }
+      const section = this.SavedViewsSectionRef?.nativeElement;
+      if (section && typeof section.scrollIntoView === 'function') {
+        section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(scrollToSavedViews);
+    } else {
+      scrollToSavedViews();
+    }
+  }
+
+  private async appHasViewsNavItem(app: { GetNavItems?: () => Promise<Array<{ Label?: string; Route?: string }>> | Array<{ Label?: string; Route?: string }> }): Promise<boolean> {
+    if (typeof app.GetNavItems !== 'function') {
+      return false;
+    }
+    try {
+      const items = await app.GetNavItems();
+      return Array.isArray(items) && items.some((item) => {
+        const label = item?.Label?.trim().toLowerCase();
+        const route = item?.Route?.trim().toLowerCase();
+        return label === 'views' || route === 'views';
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  /** Navigates to the Data Explorer `Queries` tab. */
+  public async OpenQueriesTab(): Promise<void> {
+    const app = this.findDataExplorerApp();
+    if (!app) {
+      return;
+    }
+    await this.navigationService.SwitchToApp(app.ID, 'Queries');
+  }
+
+  private findDataExplorerApp() {
+    const apps = typeof this.appManager.GetAllApps === 'function' ? this.appManager.GetAllApps() : [];
+    return (
+      apps.find(a => a.Name === 'Data Explorer') ??
+      (typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null) ??
+      null
+    );
   }
 
   /** Handles related-record navigation from a plug-in renderer by opening the target record tab. */

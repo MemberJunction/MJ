@@ -122,3 +122,9 @@ describe('resolveClient — contextUser threading (WI1, #3251)', () => {
         expect(runAgentMock).not.toHaveBeenCalled();
     });
 });
+
+it('does not expose provider exceptions from the IT56/IT57 invoker', async () => {
+    runAgentMock.mockRejectedValueOnce(new Error('private text'));
+    const client = ResolveClient(providerWithCurrentUser(null), user('bound-user'));
+    await expect(client.RunAIAgent(baseParams())).rejects.toThrow(/^agent-run-failed: AgentRunner threw before returning a result$/);
+});

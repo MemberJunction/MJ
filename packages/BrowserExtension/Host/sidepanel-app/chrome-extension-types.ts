@@ -1,0 +1,120 @@
+/**
+ * @fileoverview Strongly-typed Side Panel domain models for the standalone Angular 21
+ * MemberJunction Browser Extension Side Panel application.
+ *
+ * Strictly adheres to MemberJunction strong-typing and PascalCase naming rules (zero `any` types).
+ */
+
+/**
+ * Authenticated session credentials cached in `chrome.storage.local` for Side Panel reload continuity.
+ */
+export interface PersistedAuthSession {
+  Provider: string;
+  IdToken: string;
+  AccessToken?: string;
+  UserName?: string;
+  Email?: string;
+  GraphQLUrl?: string;
+  ExplorerOrigin?: string;
+  ActiveConversationId?: string;
+}
+
+/**
+ * Host web-portal session state extracted from an open MemberJunction Explorer tab.
+ */
+export interface MjHostSessionExtractResult {
+  Success: boolean;
+  HasHostSession: boolean;
+  IdToken: string | null;
+  GraphQLUrl: string | null;
+  ConversationID: string | null;
+  LastSessionID: string | null;
+  Origin: string;
+  Url: string;
+  UserName?: string | null;
+  UserEmail?: string | null;
+}
+
+/**
+ * Single cross-application facet record card displayed inside the Side Panel context dossier.
+ */
+export interface LiveBraidedFacetItem {
+  RecordID: string;
+  EntityName: string;
+  Title: string;
+  Subtitle: string;
+  Badge: string;
+}
+
+/**
+ * Grouped cross-application facet section associated with a matched entity record.
+ */
+export interface LiveBraidedFacetGroup {
+  App: string;
+  Header: string;
+  Badge: string;
+  Items: LiveBraidedFacetItem[];
+}
+
+/**
+ * Live page context dossier combining DOM-extracted signals with matched backend entity records and facets.
+ */
+export interface LivePageContextDossier {
+  EntityType: string;
+  RuleName: string;
+  TargetEntityName: string;
+  LookupFilter: string;
+  SearchQuery: string;
+  DisplayName: string;
+  Subtitle: string;
+  BadgeText: string;
+  MatchedInMJ: boolean;
+  MatchedRecordID: string | null;
+  MatchedEntityName: string | null;
+  Fields: Record<string, string>;
+  FieldEntries: Array<{ Key: string; Value: string }>;
+  Facets: LiveBraidedFacetGroup[];
+}
+
+/**
+ * Normalized OAuth/OIDC provider entry discovered from MJAPI `/auth/providers` or `BrandProfile.OAuthProviders`.
+ */
+export interface DiscoveredAuthProviderCatalogEntry {
+  Name: string;
+  DisplayName?: string;
+  Type: string;
+  ClientId?: string;
+  Domain?: string;
+  Issuer?: string;
+  AuthorizationEndpoint?: string;
+  TokenEndpoint?: string;
+  RedirectUri?: string;
+  Scopes?: string[];
+  Authority?: string;
+}
+
+/**
+ * Lightweight conversation message rendered before full `ConversationEngine` metadata hydration completes.
+ */
+export interface SyncedConversationMessage {
+  ID: string;
+  Role: string;
+  Message: string;
+}
+
+/**
+ * Role filter tabs for the interactive DOM elements list in the Side Panel Actions view.
+ */
+export type InteractiveElementRoleFilter = 'all' | 'button' | 'link' | 'input';
+
+/**
+ * Contextual quick action rendered in the Side Panel Context tab for the active web page.
+ */
+export interface ContextualQuickActionItem {
+  Id: string;
+  Label: string;
+  IconClass: string;
+  Kind: 'agent-prompt' | 'open-in-explorer' | 'spotlight-page';
+  Prompt?: string;
+  Badge?: string;
+}

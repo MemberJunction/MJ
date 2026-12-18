@@ -65,6 +65,9 @@ import {
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
 const W1B_V4_ISOLATED_LLM_DRIVER = 'CanonW1BV4IsolatedMatcherLLM';
+/** Prompt-run finalize UPDATEs are queued fire-and-forget, so W1B_V4 re-reads until they land: 40 x 250 ms = 10 s ceiling. */
+const W1B_V4_RUN_SETTLE_MAX_ATTEMPTS = 40; // 40 polls x 250 ms; a finalize that has not landed in 10 s is a failure, not slowness
+const W1B_V4_RUN_SETTLE_POLL_MS = 250; // poll interval while waiting for queued prompt-run UPDATEs
 let w1bV4IsolatedResponseFn: ((promptText: string) => string) | null = null;
 @RegisterClass(BaseLLM, W1B_V4_ISOLATED_LLM_DRIVER)
 class CanonW1BV4IsolatedMatcherLLM extends BaseLLM {
@@ -587,10 +590,22 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 AssertEqual(isoMatchRes.Concepts.length + isoMatchRes.Edges.length, 0, 'Finding 179: isolated-blocked candidates must yield 0 concepts and 0 edges');
                 Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoSameCand}': not written`) && isoMatchRes.RejectedReasons.includes(`concept '${uiIsoInvalidCand}': not written`), 'Finding 179: isolated match & invalid verdict must yield identical not-written reasons');
 
-                type IsoRunRow = Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result' | 'ErrorMessage' | 'ErrorDetails' | 'ValidationSummary' | 'TokensPrompt' | 'TokensCompletion' | 'TokensUsed'>;
-                const isoRunQuery = { EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result', 'ErrorMessage', 'ErrorDetails', 'ValidationSummary', 'TokensPrompt', 'TokensCompletion', 'TokensUsed'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple' as const, BypassCache: true };
-                const [adminPromptRuns, uiReadableRuns] = await Promise.all([rv.RunView<IsoRunRow>(isoRunQuery, ctx.User), rv.RunView<IsoRunRow>(isoRunQuery, uiAuthorUser)]);
+                type IsoRunRow = Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Status' | 'Messages' | 'Result' | 'ErrorMessage' | 'ErrorDetails' | 'ValidationSummary' | 'TokensPrompt' | 'TokensCompletion' | 'TokensUsed'>;
+                const isoRunQuery = { EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Status', 'Messages', 'Result', 'ErrorMessage', 'ErrorDetails', 'ValidationSummary', 'TokensPrompt', 'TokensCompletion', 'TokensUsed'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple' as const, BypassCache: true };
+                // MJ#7634: the UI author's prompt runs must be fully saved, not only inserted. Before the fix the INSERT
+                // committed but its read-back was hidden by the same RLS filter, so the save failed and the finalize
+                // UPDATE never landed: the rows stayed 'Running'. The INSERT and the finalize are both queued, so wait
+                // (bounded) until both rows exist and neither is still 'Running'.
+                let adminPromptRuns = await rv.RunView<IsoRunRow>(isoRunQuery, ctx.User);
+                for (let attempt = 1; attempt < W1B_V4_RUN_SETTLE_MAX_ATTEMPTS && adminPromptRuns.Success && (adminPromptRuns.Results.length < 2 || adminPromptRuns.Results.some((r) => r.Status === 'Running')); attempt++) {
+                    await new Promise((r) => setTimeout(r, W1B_V4_RUN_SETTLE_POLL_MS));
+                    adminPromptRuns = await rv.RunView<IsoRunRow>(isoRunQuery, ctx.User);
+                }
+                const uiReadableRuns = await rv.RunView<IsoRunRow>(isoRunQuery, uiAuthorUser);
                 Assert(adminPromptRuns.Success && adminPromptRuns.Results.length >= 2, `Expected >=2 real persisted isolated MJ: AI Prompt Runs rows, got ${adminPromptRuns.Results.length} (${adminPromptRuns.ErrorMessage})`);
+                const unfinishedRuns = adminPromptRuns.Results.filter((r) => r.Status !== 'Completed');
+                AssertEqual(unfinishedRuns.length, 0, `MJ#7634: every isolated prompt run of the UI-role author must be saved through to 'Completed' after ${W1B_V4_RUN_SETTLE_MAX_ATTEMPTS} polls; not completed: ${JSON.stringify(unfinishedRuns.map((r) => ({ ID: r.ID, Status: r.Status, ErrorMessage: r.ErrorMessage })))}`);
+                Assert(adminPromptRuns.Results.every((r) => UUIDsEqual(r.UserID, uiAuthorUser.ID)), 'MJ#7634: isolated prompt runs written as the system user must still be attributed to the UI-role author (UserID)');
                 Assert(adminPromptRuns.Results.some((r) => String(r.Messages ?? '').includes(hiddenRejectedName)), 'Admin control read must see stored isolated prompt text (hiddenRejectedName in Messages), proving UI: Own AI Prompt Runs RLS (E1AF0003-...) is what protects UI authors');
                 Assert(uiReadableRuns.Success, `RunView MJ: AI Prompt Runs as UI author failed: ${uiReadableRuns.ErrorMessage}`);
                 AssertEqual(uiReadableRuns.Results.length, 0, `D50: UI-role author must receive ZERO rows for standalone isolated MJ: AI Prompt Runs under UI: Own AI Prompt Runs RLS (E1AF0003-0000-4000-B000-000000000003), got ${uiReadableRuns.Results.length}`);

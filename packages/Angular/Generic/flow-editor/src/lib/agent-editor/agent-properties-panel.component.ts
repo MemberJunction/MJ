@@ -25,6 +25,7 @@ import {
   WithWaitMode,
   type WaitFieldValues
 } from './waiting-step-config';
+import { FlowStepDomainPresetRegistry, ReadStepPresetKey, type FlowStepDomainPreset } from '../presets/flow-step-domain-preset';
 
 /** Step type accent color mapping */
 const STEP_TYPE_COLORS: Record<string, string> = {
@@ -97,6 +98,11 @@ export class AgentPropertiesPanelComponent {
     return this._step;
   }
   private _step: MJAIAgentStepEntity | null = null;
+
+  /** The domain step preset the selected step was created from, while that preset is registered. */
+  public get StepPreset(): FlowStepDomainPreset | null {
+    return this._step ? FlowStepDomainPresetRegistry.Instance.GetPreset(ReadStepPresetKey(this._step.Configuration)) : null;
+  }
 
   @Input() SelectedConnection: FlowConnection | null = null;
   @Input() PathEntity: MJAIAgentStepPathEntity | null = null;

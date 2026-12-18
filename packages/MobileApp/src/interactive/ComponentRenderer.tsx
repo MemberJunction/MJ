@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Metadata } from '@memberjunction/core';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import type {
-    ComponentStyles,
     JsonObject,
     WidgetInvokeActionRequest,
     WidgetInvokeActionResult,
@@ -11,7 +10,8 @@ import type {
     WidgetSizeClass,
     WidgetSurface,
 } from '@memberjunction/interactive-component-types';
-import { Colors, Spacing } from '@/theme/tokens';
+import { UseTheme } from '@/theme/ThemeContext';
+import { Spacing } from '@/theme/tokens';
 import { AssessSpec, type RenderMode } from './mobile-safety';
 import { DesktopFallback, InteractiveComponentRenderer } from './InteractiveComponentRenderer';
 import { BuildMobileComponentStyles } from './component-styles';
@@ -48,7 +48,6 @@ type Prepared = {
     Spec: ComponentSpec;
     Mode: RenderMode;
     Reason?: string;
-    Styles: ComponentStyles;
     SavedUserSettings: JsonObject;
     Libraries: DomHostLibrary[];
 };
@@ -68,7 +67,13 @@ export function ComponentRenderer({
     onActionRequested,
     componentProps,
 }: ComponentRendererProps): React.ReactElement {
+    const { Colors, Mode, Derived } = UseTheme();
     const [prepared, setPrepared] = useState<Prepared | null>(null);
+    const activeThemeTokens = Mode === 'dark' ? Derived.tokens.dark : Derived.tokens.light;
+    const componentStyles = useMemo(
+        () => BuildMobileComponentStyles(spec, activeThemeTokens),
+        [spec, activeThemeTokens],
+    );
 
     useEffect(() => {
         let active = true;
@@ -89,7 +94,6 @@ export function ComponentRenderer({
                 Spec: resolved,
                 Mode: assessment.Mode,
                 Reason: assessment.reason,
-                Styles: BuildMobileComponentStyles(spec),
                 SavedUserSettings: savedUserSettings,
                 Libraries: libraries,
             });
@@ -130,7 +134,7 @@ export function ComponentRenderer({
         <DomComponentHost
             Spec={prepared.Spec}
             Libraries={prepared.Libraries}
-            Styles={prepared.Styles}
+            Styles={componentStyles}
             SavedUserSettings={prepared.SavedUserSettings}
             OnSaveUserSettings={BuildSaveUserSettings(spec, Metadata.Provider?.CurrentUser, prepared.SavedUserSettings)}
             OnNotify={(message, style) => console.log(`[component:${style}] ${message}`)}
@@ -141,6 +145,7 @@ export function ComponentRenderer({
             settings={settings}
             onRecordOpenRequested={onRecordOpenRequested}
             onActionRequested={onActionRequested}
+            ComponentProps={componentProps}
         />
     );
 }

@@ -6,8 +6,7 @@ import {
   MJArtifactVersionEntity,
   MJArtifactEntity,
   MJAIModalityEntity,
-  MJAIAgentEntity,
-  ArtifactMetadataEngine
+  MJAIAgentEntity
 } from '@memberjunction/core-entities';
 import {
   ConversationUtility,
@@ -20,7 +19,12 @@ import { GraphQLAttachmentBlobStore } from './graphql-attachment-blob-store';
 import { MessageAttachment } from '../components/message/message-item.component';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+
+// Attachment tiles open the viewer by ID. Fetch the version body only in the viewer.
+type AttachmentLink = Pick<MJConversationDetailArtifactEntity, 'ID' | 'ConversationDetailID' | 'ArtifactVersionID'>;
+type AttachmentVersion = Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'ContentMode' | 'MimeType' | 'FileName' | 'Name' | 'ContentSizeBytes'>;
+type AttachmentParent = Pick<MJArtifactEntity, 'ID' | 'Type'>;
 
 /**
  * Service for managing conversation attachments.
@@ -78,7 +82,8 @@ export class ConversationAttachmentService {
     }
 
     try {
-      const rv = RunView.FromMetadataProvider(this.Provider);
+      const provider = this.Provider;
+      const rv = RunView.FromMetadataProvider(provider);
       const idList = conversationDetailIds.map(id => `'${id}'`).join(',');
 
       // Load input artifacts (ConversationDetailArtifact with Direction='Input').
@@ -86,55 +91,56 @@ export class ConversationAttachmentService {
       // converted all legacy ConversationDetailAttachment rows to artifact pairs,
       // the artifact junction is the single source of truth — no separate attachment
       // query needed.
-      const artifactLinksResult = await rv.RunView<MJConversationDetailArtifactEntity>({
+      const artifactLinksResult = await rv.RunView<AttachmentLink>({
         EntityName: 'MJ: Conversation Detail Artifacts',
         ExtraFilter: `ConversationDetailID IN (${idList}) AND Direction = 'Input'`,
-        ResultType: 'entity_object'
+        ResultType: 'simple',
+        Fields: ['ID', 'ConversationDetailID', 'ArtifactVersionID']
       }, contextUser);
 
       if (artifactLinksResult.Success && artifactLinksResult.Results && artifactLinksResult.Results.length > 0) {
-        // Load the referenced artifact versions AND their parent artifacts in parallel
-        // so we can resolve the semantic artifact-type name for the tile badge.
-        const versionIds = artifactLinksResult.Results.map(l => `'${l.ArtifactVersionID}'`).join(',');
-        const versionsResult = await rv.RunView<MJArtifactVersionEntity>({
+        // Several messages can link to one version. Preserve all the links in their original order.
+        const versionIds = [...new Set(artifactLinksResult.Results.map(l => NormalizeUUID(l.ArtifactVersionID)).filter(Boolean))].map(id => `'${id}'`).join(',');
+        if (!versionIds) return result;
+        const versionsResult = await rv.RunView<AttachmentVersion>({
           EntityName: 'MJ: Artifact Versions',
           ExtraFilter: `ID IN (${versionIds})`,
-          ResultType: 'entity_object'
+          ResultType: 'simple',
+          Fields: ['ID', 'ArtifactID', 'ContentMode', 'MimeType', 'FileName', 'Name', 'ContentSizeBytes']
         }, contextUser);
 
         if (versionsResult.Success && versionsResult.Results) {
-          const versionMap = new Map<string, MJArtifactVersionEntity>();
+          const versionMap = new Map<string, AttachmentVersion>();
           for (const v of versionsResult.Results) {
-            versionMap.set(v.ID, v);
+            versionMap.set(NormalizeUUID(v.ID), v);
           }
 
-          // Bulk-load parent artifacts to get TypeID, then resolve type names via cached engine.
-          const artifactIds = Array.from(new Set(versionsResult.Results.map(v => v.ArtifactID).filter(Boolean)));
-          const artifactMap = new Map<string, MJArtifactEntity>();
+          // The parent view already joins the type name. Use this provider's
+          // field projection, including any restrictions on the badge text.
+          const artifactIds = Array.from(new Set(versionsResult.Results.map(v => NormalizeUUID(v.ArtifactID)).filter(Boolean)));
+          const artifactMap = new Map<string, AttachmentParent>();
           if (artifactIds.length > 0) {
             const artifactIdList = artifactIds.map(id => `'${id}'`).join(',');
-            const artifactsResult = await rv.RunView<MJArtifactEntity>({
+            const artifactsResult = await rv.RunView<AttachmentParent>({
               EntityName: 'MJ: Artifacts',
               ExtraFilter: `ID IN (${artifactIdList})`,
-              ResultType: 'entity_object'
+              ResultType: 'simple',
+              Fields: ['ID', 'Type']
             }, contextUser);
             if (artifactsResult.Success && artifactsResult.Results) {
               for (const a of artifactsResult.Results) {
-                artifactMap.set(a.ID, a);
+                artifactMap.set(NormalizeUUID(a.ID), a);
               }
             }
-            // Ensure the artifact-type cache is populated so FindArtifactTypeByID resolves.
-            await ArtifactMetadataEngine.Instance.Config(false, contextUser);
           }
 
+          const requestedIds = new Map(conversationDetailIds.map(id => [NormalizeUUID(id), id]));
           for (const link of artifactLinksResult.Results) {
-            const version = versionMap.get(link.ArtifactVersionID);
+            const version = versionMap.get(NormalizeUUID(link.ArtifactVersionID));
             if (version) {
-              const parentArtifact = artifactMap.get(version.ArtifactID);
-              const artifactType = parentArtifact
-                ? ArtifactMetadataEngine.Instance.FindArtifactTypeByID(parentArtifact.TypeID)
-                : undefined;
-              const detailId = link.ConversationDetailID;
+              const parentArtifact = artifactMap.get(NormalizeUUID(version.ArtifactID));
+              const detailId = requestedIds.get(NormalizeUUID(link.ConversationDetailID));
+              if (!detailId) continue;
               if (!result.has(detailId)) {
                 result.set(detailId, []);
               }
@@ -143,12 +149,12 @@ export class ConversationAttachmentService {
                 type: version.ContentMode === 'File' ? this.getMimeAttachmentType(version.MimeType || '') : 'Document',
                 mimeType: version.MimeType || 'text/plain',
                 fileName: version.FileName || version.Name || 'Artifact',
-                sizeBytes: version.ContentSizeBytes || 0,
+                sizeBytes: Number(version.ContentSizeBytes) || 0,
                 source: 'artifact',
                 artifactId: version.ArtifactID || undefined,
                 artifactVersionId: version.ID,
-                artifactTypeName: artifactType?.Name || undefined
-              } as MessageAttachment);
+                artifactTypeName: parentArtifact?.Type || undefined
+              });
             }
           }
         }

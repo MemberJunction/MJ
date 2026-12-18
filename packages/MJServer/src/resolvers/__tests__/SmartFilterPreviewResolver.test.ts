@@ -6,6 +6,7 @@ import {
     FieldPermissionAccess,
     UserInfo,
     type DeleteSQLResult,
+    type IMetadataProvider,
     type QueryExecutionSpec,
     type RunQueryResult,
     type SaveSQLResult,
@@ -692,5 +693,209 @@ describe('SmartFilterPreviewResolver', () => {
             })
         ).toBe(false);
         SmartFilterPreviewRegistry.Instance.Clear();
+    });
+
+    it('validates typed ViewTypeConfigJson across all 10 built-in ViewTypes and blocks FLS-denied fields or invalid enums', async () => {
+        const { entities } = makeEntityCatalog();
+        const employeesEntity = entities.find((e) => e.Name === 'Employees')!;
+        const provider = makeProvider(entities);
+        const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
+        const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
+
+        // 1. Valid typed ViewTypeConfigJson for Combo Chart, Kanban, Pivot, Cluster, and TagCloud
+        const comboResolver = new TestableSmartFilterPreviewResolver({
+            ViewTypeName: 'Chart',
+            ViewTypeConfigJson: JSON.stringify({
+                chartType: 'combo',
+                categoryField: 'FullName',
+                valueField: 'Salary',
+                op: 'sum',
+                secondaryValueField: 'Salary',
+                secondaryOp: 'avg',
+            }),
+            UserExplanation: 'Switched to combo chart of Salary sum and average by FullName.',
+        });
+        const comboRes = await comboResolver.PreviewSmartFilterInternal(
+            'Employees',
+            'combo chart of salary by employee',
+            undefined,
+            makeUserPayload(hr),
+            provider
+        );
+        expect(comboRes.Success).toBe(true);
+        expect(comboRes.ViewTypeName).toBe('Chart');
+        expect(JSON.parse(comboRes.ViewTypeConfigJson ?? '{}')).toEqual({
+            chartType: 'combo',
+            categoryField: 'FullName',
+            valueField: 'Salary',
+            op: 'sum',
+            secondaryValueField: 'Salary',
+            secondaryOp: 'avg',
+        });
+
+        // 2. Supports Cluster and TagCloud built-in ViewTypes
+        const tagCloud = ValidateJustAskViewMutationResult(
+            {
+                ViewTypeName: 'TagCloud',
+                ViewTypeConfigJson: JSON.stringify({
+                    sourceMode: 'field',
+                    fieldName: 'Notes',
+                    weightField: 'Salary',
+                    weightOp: 'sum',
+                    colorScheme: 'categorical',
+                }),
+            },
+            employeesEntity,
+            hr
+        );
+        expect(tagCloud.ViewTypeName).toBe('TagCloud');
+        expect(JSON.parse(tagCloud.ViewTypeConfigJson ?? '{}')).toMatchObject({
+            sourceMode: 'field',
+            fieldName: 'Notes',
+            weightField: 'Salary',
+            weightOp: 'sum',
+        });
+
+        const cluster = ValidateJustAskViewMutationResult(
+            {
+                ViewTypeName: 'Cluster',
+                ViewTypeConfigJson: JSON.stringify({ algorithm: 'kmeans', k: 5, showConvexHulls: true }),
+            },
+            employeesEntity,
+            hr
+        );
+        expect(cluster.ViewTypeName).toBe('Cluster');
+
+        // 3. Rejects FLS-denied field inside ViewTypeConfigJson for restricted intern user
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                {
+                    ViewTypeName: 'Kanban',
+                    ViewTypeConfigJson: JSON.stringify({
+                        groupByField: 'FullName',
+                        summaryField: 'Salary',
+                        summaryOp: 'sum',
+                    }),
+                },
+                employeesEntity,
+                intern
+            )
+        ).toThrow(/FLS-restricted field 'Salary'/i);
+
+        // 4. Rejects invalid enum inside ViewTypeConfigJson
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                {
+                    ViewTypeName: 'Pivot',
+                    ViewTypeConfigJson: JSON.stringify({
+                        rowFields: ['FullName'],
+                        heatmapMode: 'neon_rainbow',
+                    }),
+                },
+                employeesEntity,
+                hr
+            )
+        ).toThrow(/Pivot\.heatmapMode/i);
+    });
+
+    it('permits a subquery against a readable IS-A subtype related view and refuses an unreadable one', async () => {
+        const { entities } = makeEntityCatalog();
+        const employees = entities.find(e => e.Name === 'Employees')!;
+        const contractorSubtypeId = 'B9000001-0000-4000-8000-000000000001';
+        const assignmentsId = 'B9000001-0000-4000-8000-000000000002';
+        const auditNotesId = 'B9000001-0000-4000-8000-000000000003';
+
+        const contractorSubtype = new EntityInfo({
+            ID: contractorSubtypeId,
+            ParentID: employees.ID,
+            Name: 'Contractors',
+            SchemaName: 'hr',
+            BaseView: 'vwContractors',
+            Permissions: [
+                { EntityID: contractorSubtypeId, RoleID: HR_ROLE_ID, CanRead: true },
+                { EntityID: contractorSubtypeId, RoleID: INTERN_ROLE_ID, CanRead: true },
+            ],
+            Fields: [
+                { ID: 'con-id', EntityID: contractorSubtypeId, Sequence: 1, Name: 'ID', Entity: 'Contractors', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'con-agency', EntityID: contractorSubtypeId, Sequence: 2, Name: 'AgencyName', Entity: 'Contractors', Type: 'nvarchar' },
+            ],
+            RelatedEntities: [
+                { EntityID: contractorSubtypeId, RelatedEntityID: assignmentsId, RelatedEntity: 'Assignments', RelatedEntityJoinField: 'ContractorID' },
+                { EntityID: contractorSubtypeId, RelatedEntityID: auditNotesId, RelatedEntity: 'Audit Notes', RelatedEntityJoinField: 'ContractorID' },
+            ],
+        });
+
+        const assignments = new EntityInfo({
+            ID: assignmentsId,
+            Name: 'Assignments',
+            SchemaName: 'hr',
+            BaseView: 'vwAssignments',
+            Permissions: [
+                { EntityID: assignmentsId, RoleID: HR_ROLE_ID, CanRead: true },
+                { EntityID: assignmentsId, RoleID: INTERN_ROLE_ID, CanRead: true },
+            ],
+            Fields: [
+                { ID: 'asg-id', EntityID: assignmentsId, Sequence: 1, Name: 'ID', Entity: 'Assignments', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'asg-con', EntityID: assignmentsId, Sequence: 2, Name: 'ContractorID', Entity: 'Assignments', Type: 'uniqueidentifier', RelatedEntityID: contractorSubtypeId, RelatedEntity: 'Contractors', RelatedEntityBaseView: 'vwContractors' },
+                { ID: 'asg-status', EntityID: assignmentsId, Sequence: 3, Name: 'Status', Entity: 'Assignments', Type: 'nvarchar' },
+            ],
+        });
+
+        const auditNotes = new EntityInfo({
+            ID: auditNotesId,
+            Name: 'Audit Notes',
+            SchemaName: 'hr',
+            BaseView: 'vwAuditNotes',
+            Permissions: [
+                { EntityID: auditNotesId, RoleID: HR_ROLE_ID, CanRead: true },
+                { EntityID: auditNotesId, RoleID: INTERN_ROLE_ID, CanRead: false },
+            ],
+            Fields: [
+                { ID: 'an-id', EntityID: auditNotesId, Sequence: 1, Name: 'ID', Entity: 'Audit Notes', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'an-con', EntityID: auditNotesId, Sequence: 2, Name: 'ContractorID', Entity: 'Audit Notes', Type: 'uniqueidentifier', RelatedEntityID: contractorSubtypeId, RelatedEntity: 'Contractors', RelatedEntityBaseView: 'vwContractors' },
+                { ID: 'an-sev', EntityID: auditNotesId, Sequence: 3, Name: 'Severity', Entity: 'Audit Notes', Type: 'nvarchar' },
+            ],
+        });
+
+        const extendedEntities = [...entities, contractorSubtype, assignments, auditNotes];
+        const provider = makeProvider(extendedEntities);
+        for (const e of extendedEntities) {
+            e.SetOwningProvider(provider as unknown as IMetadataProvider);
+        }
+
+        const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
+        const userPayload = makeUserPayload(intern);
+
+        // Readable IS-A subtype related view (vwAssignments) passes screening
+        const readableResolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: "ID IN (SELECT ContractorID FROM hr.vwAssignments WHERE Status = 'Active')",
+            UserExplanation: 'Employees with active contractor assignments',
+        });
+        const okResult = await readableResolver.PreviewSmartFilterInternal(
+            'Employees',
+            'Employees with active contractor assignments',
+            undefined,
+            userPayload,
+            provider
+        );
+        expect(okResult.Success).toBe(true);
+        expect(okResult.WhereClause).toBe("ID IN (SELECT ContractorID FROM hr.vwAssignments WHERE Status = 'Active')");
+        expect(readableResolver.LastTempView?.CapturedTemplateData?.relatedViewsDescription).toContain('hr.vwAssignments');
+        expect(readableResolver.LastTempView?.CapturedTemplateData?.relatedViewsDescription).not.toContain('hr.vwAuditNotes');
+
+        // Unreadable IS-A subtype related view (vwAuditNotes) is refused by assertClientClauseUsesEntityBaseViews
+        const deniedResolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: "ID IN (SELECT ContractorID FROM hr.vwAuditNotes WHERE Severity = 'High')",
+            UserExplanation: 'Employees with high-severity audit notes',
+        });
+        await expect(
+            deniedResolver.PreviewSmartFilterInternal(
+                'Employees',
+                'Employees with high-severity audit notes',
+                undefined,
+                userPayload,
+                provider
+            )
+        ).rejects.toThrow(/Invalid SmartFilterPreview\.WhereClause: you do not have read permission on entity 'Audit Notes' referenced by 'hr\.vwAuditNotes'/);
     });
 });
