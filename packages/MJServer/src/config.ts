@@ -1277,6 +1277,8 @@ const limitsResourceGuardsSchema = z.object({
   MaxReinvokeDepth: z.number().int().positive().optional(),
   maxProviderRaiseAttempts: z.number().int().positive().optional(),
   MaxProviderRaiseAttempts: z.number().int().positive().optional(),
+  maxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
+  MaxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
   clientToolTimeoutMs: z.number().int().positive().optional(),
   ClientToolTimeoutMs: z.number().int().positive().optional(),
   pipelineDeadlineMs: z.number().int().positive().optional(),

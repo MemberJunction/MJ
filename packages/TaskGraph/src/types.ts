@@ -686,10 +686,10 @@ export const DEFAULT_DISPATCHER_CONFIG: Omit<TaskGraphDispatcherConfig, 'Instanc
     ReconciliationIntervalSeconds: 120,
 };
 
-/** Why a reconciliation sweep touched a task — logged loudly, never silently corrected. */
+/** What a reconciliation sweep did about a task: released its claim, or only reported it. Logged, never silent. */
 export type ReconciliationAction =
     | 'ExpiredClaimReleased'
-    | 'OrphanedInProgressReleased'
+    | 'OrphanedInProgressReported'
     | 'StaleClaimCleared';
 
 /** One normalization the sweep performed. */

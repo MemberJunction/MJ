@@ -61,8 +61,9 @@ import {
     TASK_GRAPH_RUNTIME_SECURITY_OPERATION,
     type BudgetCostEvent,
     type TaskSecurityEnvelope,
+    type HumanTaskRaiseResult,
 } from '@memberjunction/ai-core-plus';
-import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
+import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsAccessDenied, IsConstraintViolation, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
 import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, NormalizeUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { createHash } from 'node:crypto';
 import { Subject, takeUntil } from 'rxjs';
@@ -180,6 +181,21 @@ const STOP_DRAIN_TIMEOUT_MS = 30_000;
  * re-reported every poll; short enough that one that recovers (the user reactivated) moves on its own.
  */
 const FAILED_GRAPH_BACKOFF_MS = 5 * 60 * 1000;
+
+/**
+ * The delay before a Human step's second raise attempt; it doubles from there, up to 30 times this
+ * ({@link RetryBackoffMs}). One default poll interval, so the first retry is as prompt as before. With the
+ * default `MaxHumanRequestRaiseAttempts` the attempts span about twelve minutes: long enough to ride out a
+ * failover or a deploy, short enough that a lasting fault is on the step while somebody can still act on it.
+ */
+const HUMAN_RAISE_BACKOFF_BASE_MS = 5_000;
+
+/**
+ * How trying to raise a Human step's request ended. `no-asker` is apart from the failures because
+ * nothing failed: the workflow has no agent to ask on behalf of, so the step waits in the Tasks UI,
+ * where a person can still complete it, without an inbox request.
+ */
+type HumanRequestRaiseResult = HumanTaskRaiseResult | { Outcome: 'no-asker' };
 
 /**
  * How many passes in a row may fail to write one saga row (a compensation, or the Human step escalating a
@@ -648,6 +664,22 @@ export class TaskGraphDispatcher implements IShutdownable {
      * or once the graph is no longer active (settled elsewhere).
      */
     private readonly failedGraphs = new UUIDMap<{ RetryAt: number }>();
+
+    /**
+     * Human steps whose raise outcome could not be written to their row, and when this instance may
+     * try each again. The row is where attempts are counted, so while it cannot be written nothing
+     * durable stops the next poll from raising again; this does. Dropped when the time is reached.
+     */
+    private readonly unrecordedRaises = new UUIDMap<{ RetryAt: number }>();
+
+    /** Steps already reported as having no runner and not being a person's. A restart reports them again. */
+    private readonly reportedNoRunner = new UUIDSet();
+
+    /** Asked steps already reported as having no request this instance can see; forgotten once one is seen. */
+    private readonly reportedRequestNotSeen = new UUIDSet();
+
+    /** Orphaned steps already reported ({@link reportOrphans}); forgotten once they are no longer orphaned. */
+    private readonly reportedOrphans = new UUIDSet();
 
     /**
      * Saga rows this instance failed to write on its last passes, by the task each would compensate
@@ -1235,17 +1267,40 @@ export class TaskGraphDispatcher implements IShutdownable {
             // A released claim makes its step claimable again with no event in this process. The
             // release reports which tasks, not reliably which graphs, so every resting graph is read.
             if (released.length > 0) this.idleGraphs.WakeAll();
-            const orphaned = await this.claims.FindOrphanedInProgress(provider, this.contextUser);
-            if (released.length > 0 || orphaned.length > 0) {
+            const typeID = await this.workflowTaskTypeID(provider);
+            const orphans = typeID ? await this.claims.FindOrphanedInProgress(provider, typeID, this.contextUser) : null;
+            const orphansReported = this.reportOrphans(orphans);
+            if (released.length > 0 || orphansReported > 0) {
                 LogStatus(
                     `[TaskGraphDispatcher] Reconciliation: ${released.length} expired claim(s) released, ` +
-                    `${orphaned.length} orphaned task(s) reported.`,
+                    `${orphansReported} orphaned task(s) reported.`,
                 );
             }
             await this.announceReclaims(provider, released);
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Reconciliation failed: ${e instanceof Error ? e.message : String(e)}`);
         }
+    }
+
+    /**
+     * Says once per orphaned step that it needs a person. Reconciliation finds the same orphans on
+     * every pass until somebody resolves them, so repeating the line would only bury it.
+     *
+     * @param orphans this pass's orphans, or null when they could not be read, which changes nothing
+     * @returns how many were reported for the first time
+     */
+    private reportOrphans(orphans: readonly ReconciliationEvent[] | null): number {
+        if (!orphans) return 0;
+        const current = new UUIDSet(orphans.map((o) => o.TaskID));
+        for (const id of [...this.reportedOrphans]) {
+            if (!current.Has(id)) this.reportedOrphans.Delete(id);
+        }
+        const unreported = orphans.filter((o) => !this.reportedOrphans.Has(o.TaskID));
+        for (const orphan of unreported) {
+            this.reportedOrphans.Add(orphan.TaskID);
+            LogError(`[TaskGraph reconciliation] ${orphan.Action}: ${orphan.Detail}`);
+        }
+        return unreported.length;
     }
 
     /**
@@ -2856,25 +2911,21 @@ export class TaskGraphDispatcher implements IShutdownable {
         // is a legitimate "somebody needs to look at this", and a request nobody was notified about
         // is still findable in the inbox — whereas returning early here is how such a step used to
         // become invisible work that stalled a workflow with nothing anywhere saying why.
-        // TRANSIENT failures retry; PERMANENT ones stop. That distinction is the whole point, and
-        // getting it wrong took a server down: retrying unconditionally meant a task whose workflow
-        // has no owning agent — which can never succeed — was re-attempted on every poll forever,
-        // each pass re-reading the graph, until the process was OOM-killed. The marker exists to
-        // prevent exactly that storm; a permanent failure has to set it.
+        //
+        // Every way this can end is written to the step's row, because the row is all the next poll
+        // reads: an outcome that is not written is an outcome that repeats on every poll (#7921).
+        if (this.raiseIsBackingOff(task.ID)) return;
         const raised = await this.raiseHumanRequest(task, provider, preloadedParent);
-        if (raised === 'transient-failure') return;   // try again next poll
-        if (raised === 'permanent-failure') {
-            // Nothing will change on a retry. Mark it so the loop stops, and leave the task Pending
-            // and visible — a person can still see it in the Tasks UI, which is the fallback the
-            // notification was only ever an accelerant for.
-            await this.markHumanTaskNotified(task, provider);
+        if (raised.Outcome === 'transient-failure' || raised.Outcome === 'permanent-failure') {
+            await this.recordRaiseFailure(task, provider, raised.Message, raised.Outcome === 'permanent-failure');
             return;
         }
 
-        if (!task.UserID) {
-            await this.markHumanTaskNotified(task, provider);
-            return;
-        }
+        // Marked BEFORE the notification goes out. The marker is a guarded write that one instance
+        // wins, so one instance notifies; and if it cannot be written, nobody is notified again on
+        // every poll. A crash between the two loses a nudge, never the request, which is in the inbox.
+        if (!(await this.markHumanTaskNotified(task, provider))) return;
+        if (raised.Outcome === 'no-asker' || !task.UserID) return;
 
         try {
             await NotificationEngine.Instance.Config(false, this.contextUser);
@@ -2888,8 +2939,6 @@ export class TaskGraphDispatcher implements IShutdownable {
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Could not notify ${task.UserID} about task ${task.ID}: ${e instanceof Error ? e.message : String(e)}`);
         }
-
-        await this.markHumanTaskNotified(task, provider);
 
         // Emitted once, alongside the marker, so a viewer sees the graph stop on a person rather
         // than appearing to stall for no reason.
@@ -3362,10 +3411,13 @@ export class TaskGraphDispatcher implements IShutdownable {
                     if (!IsHumanTask(entity)) {
                         // Neither a runner nor a person: nothing can ever move this. Loud, because
                         // the alternative is a graph that waits forever on nobody.
-                        LogError(
-                            `[TaskGraphDispatcher] Task '${entity.Name}' (${entity.ID}) has no runner ` +
-                            `assignment and is not a human step — nothing can execute it. The graph will stall.`,
-                        );
+                        if (!this.reportedNoRunner.Has(entity.ID)) {
+                            this.reportedNoRunner.Add(entity.ID);
+                            LogError(
+                                `[TaskGraphDispatcher] Task '${entity.Name}' (${entity.ID}) has no runner ` +
+                                `assignment and is not a human step — nothing can execute it. The graph will stall.`,
+                            );
+                        }
                         continue;
                     }
                     await this.notifyHumanTaskReady(entity, provider, graph.parent);
@@ -3529,20 +3581,82 @@ export class TaskGraphDispatcher implements IShutdownable {
     /**
      * Marks a human task as notified, so the request is raised exactly once.
      *
-     * Written even when delivery threw. Retrying on every poll is a worse failure than one missed
-     * notification: the task stays visible in the inbox either way, whereas a notification storm is
-     * not self-correcting.
+     * @returns true when this call wrote the marker, so this instance is the one that notifies
      */
-    private async markHumanTaskNotified(task: MJTaskEntity, provider: IMetadataProvider): Promise<void> {
+    private async markHumanTaskNotified(task: MJTaskEntity, provider: IMetadataProvider): Promise<boolean> {
         // Guarded, not a full-row save against a snapshot (R3-5). This row was loaded at the top of
         // the pass; a full-row write could revert a status it has reached since, and two instances
         // could both stamp it after both having seen it absent. The predicate makes it once-only.
         if (await this.claims.TryMarkHumanNotified(provider, task.ID, HUMAN_TASK_NOTIFIED_MARKER, this.contextUser)) {
             task.ClaimedBy = HUMAN_TASK_NOTIFIED_MARKER;
-            return;
+            return true;
         }
         // Rowcount 0 is ordinary: another instance marked it, or the task is no longer Pending.
-        // Either way this instance has nothing left to do about the notification.
+        // Either way this instance has nothing left to do about the notification. A write that never
+        // ran is different: the row still says nobody was asked.
+        if (this.claims.LastWriteFailed) this.backOffRaise(task.ID);
+        return false;
+    }
+
+    /**
+     * Records a failed raise on the step: tried again later while attempts remain, otherwise Failed
+     * with the reason, where `TaskGraph.RetryTask` raises it afresh. The same ending a provider-Human
+     * step gets ({@link WaitingStepRunner}), except that the attempts are spread over polls and counted
+     * on the row, so they survive a restart and every instance shares one count.
+     *
+     * @param permanent true when trying again cannot help, so the step fails on this attempt
+     */
+    private async recordRaiseFailure(task: MJTaskEntity, provider: IMetadataProvider, message: string, permanent: boolean): Promise<void> {
+        const maxAttempts = LimitsConfigResolver.Resolve().Limits.ResourceGuards.MaxHumanRequestRaiseAttempts;
+        const attempt = task.AttemptCount + 1;
+        const isFinal = permanent || attempt >= maxAttempts;
+        const reason = `The request for a person to complete this step could not be created (attempt ${attempt}): ${message.trim().replace(/\.$/, '')}.`;
+
+        const recorded = await this.claims.TryRecordRaiseFailure(provider, task.ID, {
+            ExpectedAttemptCount: task.AttemptCount,
+            RetryDelayMs: isFinal ? null : RetryBackoffMs(attempt, HUMAN_RAISE_BACKOFF_BASE_MS),
+            ErrorMessage: reason,
+        }, this.contextUser);
+        if (!recorded) {
+            // Refused means another instance recorded it or the step moved on: nothing to say. A write
+            // that never ran is logged by the store, without the reason this instance was writing it.
+            if (!this.claims.LastWriteFailed) return;
+            this.backOffRaise(task.ID);
+            LogError(`[TaskGraphDispatcher] Task ${task.ID}: ${reason} This could not be recorded on the step, so it is tried again later.`);
+            return;
+        }
+        if (!isFinal) {
+            // The step shows the error and when it is tried again, so the log says it once, as it starts.
+            if (attempt === 1) LogStatus(`[TaskGraphDispatcher] Task ${task.ID} ('${task.Name}') will be tried again. ${reason}`);
+            return;
+        }
+        LogError(
+            `[TaskGraphDispatcher] Task ${task.ID} ('${task.Name}') failed. ${reason} ` +
+            `Once the cause is fixed, TaskGraph.RetryTask asks again.`,
+        );
+        this.emit({
+            Kind: 'TaskFailed',
+            ParentTaskID: task.ParentID ?? task.ID,
+            OwnerUserID: await this.resolveOwner(provider, task.ParentID ?? task.ID),
+            TaskID: task.ID,
+            TaskName: task.Name,
+            Status: 'Failed',
+            ErrorMessage: reason,
+        });
+    }
+
+    /** Leaves a step's raise alone on this instance for a while, because its row could not be written. */
+    private backOffRaise(taskID: string): void {
+        this.unrecordedRaises.Set(taskID, { RetryAt: Date.now() + FAILED_GRAPH_BACKOFF_MS });
+    }
+
+    /** True while {@link backOffRaise} still holds for the step. Forgets it once it does not. */
+    private raiseIsBackingOff(taskID: string): boolean {
+        const held = this.unrecordedRaises.Get(taskID);
+        if (!held) return false;
+        if (held.RetryAt > Date.now()) return true;
+        this.unrecordedRaises.Delete(taskID);
+        return false;
     }
 
     /**
@@ -3562,14 +3676,14 @@ export class TaskGraphDispatcher implements IShutdownable {
         task: MJTaskEntity,
         provider: IMetadataProvider,
         preloadedParent?: MJTaskEntity | null,
-    ): Promise<'raised' | 'permanent-failure' | 'transient-failure'> {
+    ): Promise<HumanRequestRaiseResult> {
         try {
             const existing = await this.findOpenRequests(provider, task.ID);
             if (existing.length > 0) {
                 // Somebody IS waiting on this task — but "somebody" may be two rows, so collapse
                 // before returning. Free: the rows are already in hand.
                 await this.withdrawDuplicateRequests(provider, task.ID, existing, existing[0].ID);
-                return 'raised';
+                return { Outcome: 'raised' };
             }
 
             const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(
@@ -3589,7 +3703,9 @@ export class TaskGraphDispatcher implements IShutdownable {
                     `agent to ask on behalf of, so no request can be raised. The task stays Pending ` +
                     `and visible in the Tasks UI; it will not be retried.`,
                 );
-                return 'permanent-failure';
+                // Said here, so the sweep that finds it waiting without a request does not say it again.
+                this.reportedRequestNotSeen.Add(task.ID);
+                return { Outcome: 'no-asker' };
             }
             request.AgentID = owningAgentID;
             request.RequestForUserID = task.UserID;
@@ -3624,24 +3740,32 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // inserts happen and then agree on a winner: the oldest open row. A loser withdraws
                 // its own row and returns `raised` — somebody IS waiting on this task, which is what
                 // the caller needs to know.
-                await this.withdrawDuplicateRequests(
-                    provider, task.ID, await this.findOpenRequests(provider, task.ID), request.ID);
-                return 'raised';
+                await this.withdrawDuplicatesAfterRaise(provider, task.ID, request.ID);
+                return { Outcome: 'raised' };
             }
-            {
-                LogError(
-                    `[TaskGraphDispatcher] Could not raise a request for task ${task.ID}: ` +
-                    `${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-                // A failed SAVE may be transient (deadlock, contention), so this one earns a retry.
-                return 'transient-failure';
-            }
-            return 'raised';
+            // A security policy or a broken reference refuses the next attempt too. Anything else may
+            // pass (a timeout, a dropped connection), and the attempt limit bounds it if it does not.
+            const result = request.LatestResult;
+            return {
+                Outcome: IsAccessDenied(result) || IsConstraintViolation(result) ? 'permanent-failure' : 'transient-failure',
+                Message: result?.CompleteMessage || 'the save was refused without a reason',
+            };
         } catch (e) {
-            // Never fatal. The task remains Pending and visible; a missing request is recoverable,
-            // whereas throwing here would abort the whole dispatch pass for every other branch.
-            LogError(`[TaskGraphDispatcher] Could not raise a request for task ${task.ID}: ${e instanceof Error ? e.message : String(e)}`);
-            return 'transient-failure';
+            // Never thrown on: it would abort the whole dispatch pass for every other branch. The
+            // caller records it on the step, which bounds how often it can happen.
+            return { Outcome: 'transient-failure', Message: e instanceof Error ? e.message : String(e) };
+        }
+    }
+
+    /**
+     * The re-read half of insert-then-reselect. Its failure is not the raise's failure: the request
+     * exists, and {@link reconcileWaitingHumanTasks} collapses duplicates on every later pass.
+     */
+    private async withdrawDuplicatesAfterRaise(provider: IMetadataProvider, taskID: string, requestID: string): Promise<void> {
+        try {
+            await this.withdrawDuplicateRequests(provider, taskID, await this.findOpenRequests(provider, taskID), requestID);
+        } catch (e) {
+            LogError(`[TaskGraphDispatcher] Could not check task ${taskID} for duplicate requests: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
@@ -3650,6 +3774,9 @@ export class TaskGraphDispatcher implements IShutdownable {
      *
      * Reads the graph's parent row, falling back to the run that submitted it. A human step has no
      * agent of its own by design: `AgentID` names what EXECUTES a step, and a person is not an agent.
+     *
+     * @returns the agent, or null when the workflow names none
+     * @throws when a row that does exist cannot be read, which says nothing about who owns the workflow
      */
     private async owningAgentOf(
         provider: IMetadataProvider,
@@ -3658,21 +3785,17 @@ export class TaskGraphDispatcher implements IShutdownable {
     ): Promise<string | null> {
         if (task.AgentID) return task.AgentID;
         if (!task.ParentID) return null;
-        try {
-            let parent = preloadedParent ?? null;
-            if (!parent) {
-                const candidate = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
-                if (!(await candidate.Load(task.ParentID))) return null;
-                parent = candidate;
-            }
-            if (parent.AgentID) return parent.AgentID;
-
-            if (!parent.AgentRunID) return null;
-            const run = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', this.contextUser);
-            return (await run.Load(parent.AgentRunID)) ? run.AgentID : null;
-        } catch {
-            return null;
+        let parent = preloadedParent ?? null;
+        if (!parent) {
+            parent = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
+            if (!(await parent.Load(task.ParentID))) throw new Error(`The step's workflow ${task.ParentID} could not be read.`);
         }
+        if (parent.AgentID) return parent.AgentID;
+
+        if (!parent.AgentRunID) return null;
+        const run = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', this.contextUser);
+        if (!(await run.Load(parent.AgentRunID))) throw new Error(`The agent run ${parent.AgentRunID} that submitted the workflow could not be read.`);
+        return run.AgentID;
     }
 
     /**
@@ -3689,10 +3812,23 @@ export class TaskGraphDispatcher implements IShutdownable {
         provider: IMetadataProvider,
         taskID: string,
     ): Promise<MJAIAgentRequestEntity[]> {
+        const requests = await this.readRequests(provider, taskID);
+        if ('Error' in requests) throw requests.Error;
+        return requests.Results.filter((r) => r.Status === 'Requested');
+    }
+
+    /**
+     * Every request ever raised for a task, whatever its status, oldest first. A failed read is
+     * returned as an error rather than as no rows: "none" makes the callers ask a person again.
+     */
+    private async readRequests(
+        provider: IMetadataProvider,
+        taskID: string,
+    ): Promise<{ Results: MJAIAgentRequestEntity[] } | { Error: Error }> {
         const result = await RunView.FromMetadataProvider(provider).RunView<MJAIAgentRequestEntity>(
             {
                 EntityName: 'MJ: AI Agent Requests',
-                ExtraFilter: `OriginatingTaskID='${taskID}' AND Status='Requested'`,
+                ExtraFilter: `OriginatingTaskID='${taskID}'`,
                 OrderBy: '__mj_CreatedAt ASC, ID ASC',
                 ResultType: 'entity_object',
                 BypassCache: true,
@@ -3702,13 +3838,11 @@ export class TaskGraphDispatcher implements IShutdownable {
         );
         const validated = ValidateDecisionReadResult(result, {
             EntityName: 'MJ: AI Agent Requests',
-            OperationName: 'TaskGraphDispatcher.findOpenRequests',
+            OperationName: 'TaskGraphDispatcher.readRequests',
         });
-        if ('Error' in validated) {
-            if (validated.Truncated) throw validated.Error;
-            return [];
-        }
-        return validated.Results;
+        if (!('Error' in validated)) return { Results: validated.Results };
+        if (validated.Truncated) throw validated.Error;
+        return { Error: validated.Error };
     }
 
     /**
@@ -3775,6 +3909,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // this whole path exists to avoid, and a give-up edge can now route around it.
                 task.ErrorMessage = 'Nobody answered this step before its request expired.';
             } else {
+                task.ErrorMessage = null;
                 // Who answered: the step's review clears taint only when its assignee gave it
                 // (HumanReviewClearsTaint). The request records its responder server-side when answered.
                 task.Configuration = this.configurationWithCompletedBy(task, request.ResponseByUserID);
@@ -3823,6 +3958,10 @@ export class TaskGraphDispatcher implements IShutdownable {
      * Clearing the marker is the whole fix — the next poll sees an un-notified Pending human task
      * and raises a fresh request, which is exactly the replacement the design assumed. Bounded by
      * human action: it takes another person cancelling again to come back here.
+     *
+     * **Only a cancelled request that was actually read re-opens a step.** Seeing no request at all
+     * is not evidence of one: a security policy that hides the rows looks exactly the same, and
+     * re-opening on it asked people twice and set off the raise again on every poll (#7921).
      */
     private async reconcileWaitingHumanTasks(
         provider: IMetadataProvider,
@@ -3867,17 +4006,28 @@ export class TaskGraphDispatcher implements IShutdownable {
         }
 
         for (const task of tasksToInspect) {
-            // Only when there is nothing live AND nothing terminal. A task with an open request is
-            // simply waiting; one with a terminal request is settled on the next pass by
+            const requests = await this.readRequests(provider, task.ID);
+            if ('Error' in requests) {
+                this.reportRequestNotSeenOnce(task, `its requests could not be read (${requests.Error.message})`);
+                continue;
+            }
+            if (requests.Results.length === 0) {
+                this.reportRequestNotSeenOnce(task, 'this server sees no request for it: a security policy hides it, it was deleted, or none could be raised because the workflow has no agent');
+                continue;
+            }
+            this.reportedRequestNotSeen.Delete(task.ID);
+
+            // Re-opened only when there is nothing live AND nothing terminal. A task with an open
+            // request is simply waiting; one with a terminal request is settled on the next pass by
             // settleAnsweredHumanTasks, and re-raising either would ask the same question twice.
-            const open = await this.findOpenRequests(provider, task.ID);
+            const open = requests.Results.filter((r) => r.Status === 'Requested');
             if (open.length > 0) {
                 // Waiting, correctly — but on however many asks happen to exist. Collapse them here
                 // or nothing ever will: the raise is behind the notified marker for good.
                 await this.withdrawDuplicateRequests(provider, task.ID, open, open[0].ID);
                 continue;
             }
-            if (await this.answeredRequestFor(provider, task.ID)) continue;
+            if (requests.Results.some((r) => r.Status !== 'Canceled')) continue;
 
             LogStatus(
                 `[TaskGraphDispatcher] The request for '${task.Name}' was cancelled and nothing ` +
@@ -3891,6 +4041,16 @@ export class TaskGraphDispatcher implements IShutdownable {
                 );
             }
         }
+    }
+
+    /** Says once that an asked step is left waiting although its request cannot be seen, and why. */
+    private reportRequestNotSeenOnce(task: MJTaskEntity, why: string): void {
+        if (this.reportedRequestNotSeen.Has(task.ID)) return;
+        this.reportedRequestNotSeen.Add(task.ID);
+        LogError(
+            `[TaskGraphDispatcher] Human step '${task.Name}' (${task.ID}) is waiting for a person, but ${why}. ` +
+            `It is left waiting and is not asked again. If there is no request, complete the step or cancel its workflow.`,
+        );
     }
 
     /** The step's Configuration with `runtime.completedByUserID` set to `userID` (removed when there is none). */

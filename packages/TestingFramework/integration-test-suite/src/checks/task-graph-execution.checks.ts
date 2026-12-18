@@ -18,7 +18,7 @@
  *
  * @module @memberjunction/integration-test-suite
  */
-import { RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     MJTaskEntity,
     MJTaskTypeEntity,
@@ -27,6 +27,7 @@ import {
 } from '@memberjunction/core-entities';
 import type { TaskGraphSpec, TaskGraphSpecNode } from '@memberjunction/ai-core-plus';
 import {
+    HUMAN_TASK_NOTIFIED_MARKER,
     ParseTaskGraphDebugState,
     ParseTaskGraphParentMetadata,
     TASK_TYPE_NAME,
@@ -628,6 +629,46 @@ async function countStarted(ctx: IntegrationCheckContext, parentID: string): Pro
         .filter((t) => t.Status !== 'Pending').length;
 }
 
+/** How long to let a dispatcher poll when the assertion is that it does NOT keep trying. */
+const NO_REPEAT_WINDOW_MS = 5_000;
+
+/**
+ * Runs `work` while a native SQL Server security policy applies to one task's agent requests, then
+ * removes the policy. `Block` refuses inserting them; `Filter` hides them from every read. Limited to
+ * that one task, so nothing else on the database is affected even if the process dies before cleanup.
+ *
+ * @returns false, without running `work`, on a platform other than SQL Server
+ */
+async function withRequestSecurityPolicy(
+    ctx: IntegrationCheckContext,
+    kind: 'Block' | 'Filter',
+    taskID: string,
+    work: () => Promise<void>,
+): Promise<boolean> {
+    const db = ctx.Provider as unknown as DatabaseProviderBase;
+    if (db.PlatformKey !== 'sqlserver') return false;
+    const suffix = `IT7921_${taskID.replace(/-/g, '')}`;
+    const schema = `[${db.MJCoreSchemaName}]`;
+    const run = (sql: string) => db.ExecuteSQL(
+        sql, undefined, MarkInternalRLSSessionStampSkip({ isMutation: true, ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
+    const predicate = `${kind === 'Block' ? 'BLOCK' : 'FILTER'} PREDICATE ${schema}.[fn${suffix}]([OriginatingTaskID])`;
+    try {
+        await run(
+            `CREATE FUNCTION ${schema}.[fn${suffix}](@TaskID UNIQUEIDENTIFIER) RETURNS TABLE WITH SCHEMABINDING AS ` +
+            `RETURN SELECT 1 AS [Allowed] WHERE @TaskID IS NULL OR @TaskID <> '${taskID}'`,
+        );
+        await run(
+            `CREATE SECURITY POLICY ${schema}.[sp${suffix}] ADD ${predicate} ON ${schema}.[AIAgentRequest]` +
+            `${kind === 'Block' ? ' AFTER INSERT' : ''} WITH (STATE = ON)`,
+        );
+        await work();
+    } finally {
+        await run(`DROP SECURITY POLICY IF EXISTS ${schema}.[sp${suffix}]`);
+        await run(`DROP FUNCTION IF EXISTS ${schema}.[fn${suffix}]`);
+    }
+    return true;
+}
+
 /** Lets the dispatchers poll, then reports how many steps have started. */
 async function settleAndCount(ctx: IntegrationCheckContext, parentID: string): Promise<number> {
     await settle(TWO_INSTANCE_DRAIN_MS);
@@ -637,6 +678,11 @@ async function settleAndCount(ctx: IntegrationCheckContext, parentID: string): P
 /** One task's current status. */
 async function statusOf(ctx: IntegrationCheckContext, taskID: string): Promise<string> {
     return (await loadTask(ctx, taskID)).Status;
+}
+
+/** Who holds one task's claim; for an asked Human step, the notified marker. */
+async function claimedByOf(ctx: IntegrationCheckContext, taskID: string): Promise<string | null> {
+    return (await loadTask(ctx, taskID)).ClaimedBy;
 }
 
 /** True once the graph records that a BREAKPOINT paused it, rather than a person. */
@@ -1710,6 +1756,100 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 'a cancelled workflow left an ask standing in someone\'s inbox');
 
             console.log('      → duplicate asks collapsed to the older one, and cancelling closed it');
+        }
+    },
+
+    {
+        Id: 'task-graph-execution.TX28',
+        Name: 'TX28: a request the database refuses fails the human step once, and a retry asks again',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            // #7921. A native security policy refused every insert for hours, and the step was raised again
+            // on every poll because nothing about the failure was written to it. Run against a real policy:
+            // what has to be recognised is the database's own error, after the provider has wrapped it.
+            const run = await createRun(ctx, 'Paused');
+            const parentID = await submitGraph(ctx, {
+                workflowName: 'mj-it-exec-raise-refused (safe to delete)',
+                tasks: [humanTask('a', 'RR One')],
+            }, run.ID);
+            const taskID = (await loadChildren(ctx, parentID)).get('RR One')!.ID;
+
+            const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx28');
+            try {
+                const ran = await withRequestSecurityPolicy(ctx, 'Block', taskID, async () => {
+                    await dispatcher.Start();
+                    await waitFor(() => statusOf(ctx, taskID), (s) => s === 'Failed', 'the refused step was never failed');
+                    await settle(NO_REPEAT_WINDOW_MS);
+                    const failed = await loadTask(ctx, taskID);
+                    AssertEqual(failed.AttemptCount, 1, 'a refusal that cannot change was tried again');
+                    Assert((failed.ErrorMessage ?? '').includes('block predicate'),
+                        `the step does not say why nobody was asked: ${failed.ErrorMessage}`);
+                });
+                if (!ran) {
+                    console.log('      → not run: native security policies are exercised on SQL Server only');
+                    return;
+                }
+
+                const retried = await new TaskGraphService().RetryTask(taskID, {
+                    EnvironmentID: await resolveEnvironmentID(ctx),
+                    ConversationDetailID: null,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(retried.Success, `the failed step could not be retried: ${retried.ErrorMessage}`);
+                await waitFor(() => openRequestCount(ctx, taskID), (n) => n === 1, 'the retried step was never asked');
+                await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER,
+                    'the retried step was never marked as asked');
+                const asked = await loadTask(ctx, taskID);
+                AssertEqual(asked.Status, 'Pending', 'an asked step waits for its person');
+                AssertEqual(asked.ErrorMessage, null, 'the step still shows an error that is over');
+                AssertEqual(asked.AttemptCount, 0, 'the step kept the attempts of the raise that failed');
+            } finally {
+                await dispatcher.Stop();
+            }
+            console.log('      → refused once, failed with the reason, and asked after a retry');
+        }
+    },
+
+    {
+        Id: 'task-graph-execution.TX29',
+        Name: 'TX29: a human step already asked is left waiting while its request cannot be seen',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            // #7921. A policy that hides the request makes a healthy waiting step look like one whose request
+            // was cancelled. Re-opening it on that evidence asked the person a second time.
+            const run = await createRun(ctx, 'Paused');
+            const parentID = await submitGraph(ctx, {
+                workflowName: 'mj-it-exec-request-hidden (safe to delete)',
+                tasks: [humanTask('a', 'RH One')],
+            }, run.ID);
+            const taskID = (await loadChildren(ctx, parentID)).get('RH One')!.ID;
+
+            const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx29');
+            await dispatcher.Start();
+            try {
+                await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER, 'the step was never asked');
+                const original = (await openRequests(ctx, taskID))[0];
+
+                const ran = await withRequestSecurityPolicy(ctx, 'Filter', taskID, async () => {
+                    AssertEqual(await openRequestCount(ctx, taskID), 0, 'the fixture policy did not hide the request');
+                    await settle(NO_REPEAT_WINDOW_MS);
+                    const waiting = await loadTask(ctx, taskID);
+                    AssertEqual(waiting.Status, 'Pending', 'a healthy waiting step was moved');
+                    AssertEqual(waiting.ClaimedBy, HUMAN_TASK_NOTIFIED_MARKER, 'a healthy waiting step was re-opened');
+                });
+                if (!ran) {
+                    console.log('      → not run: native security policies are exercised on SQL Server only');
+                    return;
+                }
+
+                const requests = await openRequests(ctx, taskID);
+                AssertEqual(requests.length, 1, 'the person was asked again for the same step');
+                Assert(UUIDsEqual(requests[0].ID, original.ID), 'the original request did not survive');
+            } finally {
+                await dispatcher.Stop();
+            }
+            console.log('      → nobody was asked twice, and the original request stands');
         }
     },
 
