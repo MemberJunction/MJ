@@ -1,5 +1,74 @@
 # @memberjunction/realtime-runtime
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 23a7a6c: Prefer Gemini Live 1 for automatic realtime voice calls when a Google credential is available. Keep existing agent preferences and avatar routing, and offer Gemini Live Duplex 1 in the voice model picker. Live 1 supports typed and spoken turns. Duplex 1 lets both speakers talk at once and supports camera or screen input, overlapping captions and asynchronous tool calls.
+
+  Share realtime transcript and usage handling in AI Core. Keep Gemini Duplex and GPT Live event processing in separate browser-safe provider packages used by the browser and server drivers.
+
+  Keep an active voice call accessible outside Chat with a movable timer. Expand opens the floating controls. Minimize preserves the call, and ending it restores the usual chat button. Users can also minimize the screen share preview while continuing to share.
+
+  During guided tours, check the current MJ view at each stop and offer screen sharing once when the call supports it. The user chooses what to share.
+
+  Let agents find and open saved views directly from Data Explorer Home, including pinned views. Ask for a choice when multiple accessible views share a name.
+
+  While sharing the current Explorer tab in a supported browser, users can separately allow agent navigation, typing in search and filter fields, and scrolling. Control ends when revoked, when the tab is hidden, or when the share changes or ends.
+
+### Patch Changes
+
+- 77c7987: Share Explorer's client tool dispatcher across chat and realtime. Standard widgets expose scoped navigation and inspection through ComponentUI. Realtime screen and camera indicators follow frame delivery, and shared input requires a live, verified grant. Fix realtime test loading in the xAI and ElevenLabs packages.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [e3eb91a]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [0a6bfe6]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-realtime-client@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

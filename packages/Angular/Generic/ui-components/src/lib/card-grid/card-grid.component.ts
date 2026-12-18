@@ -17,6 +17,7 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { BehaviorSubject, Subscription } from 'rxjs';
+import { ComputeCardProps } from '@memberjunction/ui-primitives-core/core';
 
 let nextCardId = 0;
 
@@ -24,7 +25,7 @@ let nextCardId = 0;
  * Directive to provide a custom template for the Card Title.
  */
 @Directive({
-    selector: '[mjCardTitle]',
+    selector: '[mjGridCardTitle], [mjCardTitle]',
     standalone: true,
 })
 export class MJCardTitleDirective {
@@ -35,7 +36,7 @@ export class MJCardTitleDirective {
  * Directive to provide custom action controls in the Card Header.
  */
 @Directive({
-    selector: '[mjCardActions]',
+    selector: '[mjGridCardActions], [mjCardActions]',
     standalone: true,
 })
 export class MJCardActionsDirective {
@@ -46,7 +47,7 @@ export class MJCardActionsDirective {
  * Directive to provide custom tools/badges in the Card Header.
  */
 @Directive({
-    selector: '[mjCardTools]',
+    selector: '[mjGridCardTools], [mjCardTools]',
     standalone: true,
 })
 export class MJCardToolsDirective {
@@ -55,9 +56,11 @@ export class MJCardToolsDirective {
 
 /**
  * Directive to provide a custom template for the Card Footer.
+ * Scoped to `ng-template[mjCardFooter]` for legacy compatibility so it never collides
+ * with `@memberjunction/ui-primitives-core/angular`'s `[mjCardFooter]` slot directive.
  */
 @Directive({
-    selector: '[mjCardFooter]',
+    selector: '[mjGridCardFooter], ng-template[mjCardFooter]',
     standalone: true,
 })
 export class MJCardFooterDirective {
@@ -151,19 +154,26 @@ export class MJCardGridComponent implements OnChanges {
 }
 
 /**
- * Modular card component with header title, icon, actions, and maximize/restore capability.
+ * Modular expandable card component (`<mj-grid-card>`) for use inside `<mj-card-grid>`,
+ * with header title, icon, actions, and maximize/restore capability.
+ *
+ * Delegates base card surface classes and ARIA attributes to `@memberjunction/ui-primitives-core`'s
+ * `ComputeCardProps` while keeping `<mj-card>` reserved exclusively for `@memberjunction/ui-primitives-core/angular`.
  */
 @Component({
-    selector: 'mj-card',
+    selector: 'mj-grid-card',
     standalone: true,
     imports: [CommonModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <div class="mj-card"
+        <div class="mj-grid-card"
+             [class]="CardSurfaceClass"
              [class.mj-card--maximized]="IsMaximized"
+             [class.mj-grid-card--maximized]="IsMaximized"
              [class.mj-card--hidden]="IsHidden"
-             role="region"
-             [attr.aria-label]="Title || 'Card'">
+             [class.mj-grid-card--hidden]="IsHidden"
+             [attr.role]="CardAriaRole"
+             [attr.aria-label]="CardAriaLabel">
             
             <!-- Card Header -->
             @if (ShowHeader) {
@@ -224,15 +234,17 @@ export class MJCardGridComponent implements OnChanges {
         </div>
     `,
 })
-export class MJCardComponent implements OnInit, OnDestroy {
+export class MJGridCardComponent implements OnInit, OnDestroy {
     private grid = inject(MJCardGridComponent, { optional: true });
     private cdr = inject(ChangeDetectorRef);
     private sub?: Subscription;
 
-    @Input() CardId = `mj-card-${++nextCardId}`;
+    @Input() CardId = `mj-grid-card-${++nextCardId}`;
     @Input() Title?: string;
     @Input() Subtitle?: string;
     @Input() Icon?: string;
+    @Input() Level = 'elevated';
+    @Input() Elevation = 'sm';
     @Input() AllowMaximize = true;
     @Input() MaximizeTooltip = 'Expand card';
     @Input() RestoreTooltip = 'Restore view';
@@ -245,6 +257,21 @@ export class MJCardComponent implements OnInit, OnDestroy {
     @ContentChild(MJCardActionsDirective) ActionsTemplate?: MJCardActionsDirective;
     @ContentChild(MJCardToolsDirective) ToolsTemplate?: MJCardToolsDirective;
     @ContentChild(MJCardFooterDirective) FooterTemplate?: MJCardFooterDirective;
+
+    /** Base card classes computed by `@memberjunction/ui-primitives-core`'s `ComputeCardProps`. */
+    public get CardSurfaceClass(): string {
+        return this.computePrimitiveProps().ClassName;
+    }
+
+    /** ARIA role computed by `@memberjunction/ui-primitives-core`'s `ComputeCardProps`. */
+    public get CardAriaRole(): string {
+        return this.computePrimitiveProps().AriaRole ?? 'region';
+    }
+
+    /** ARIA label computed by `@memberjunction/ui-primitives-core`'s `ComputeCardProps`. */
+    public get CardAriaLabel(): string {
+        return this.computePrimitiveProps().AriaLabel ?? 'Card';
+    }
 
     public get IsMaximized(): boolean {
         if (this.grid) {
@@ -262,10 +289,10 @@ export class MJCardComponent implements OnInit, OnDestroy {
 
     public ngOnInit(): void {
         if (!this.CardId) {
-            this.CardId = `mj-card-${++nextCardId}`;
+            this.CardId = `mj-grid-card-${++nextCardId}`;
         }
         if (this.grid) {
-            this.sub = this.grid.maximizedCard$.subscribe(() => {
+            this.sub = this.grid.MaximizedCard$.subscribe(() => {
                 this.cdr.markForCheck();
             });
         }
@@ -288,4 +315,18 @@ export class MJCardComponent implements OnInit, OnDestroy {
         }
         this.cdr.markForCheck();
     }
+
+    private computePrimitiveProps() {
+        return ComputeCardProps({
+            Level: this.Level,
+            Elevation: this.IsMaximized ? 'lg' : this.Elevation,
+            AriaLabel: this.Title || 'Card',
+        });
+    }
 }
+
+/**
+ * @deprecated Use {@link MJGridCardComponent} (`<mj-grid-card>`) for expandable grid cards.
+ * For the base card primitive (`<mj-card>`), import `MJCardComponent` from `@memberjunction/ui-primitives-core/angular`.
+ */
+export { MJGridCardComponent as MJCardComponent };

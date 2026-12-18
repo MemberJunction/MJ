@@ -1,7 +1,23 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { GraphQLProviderConfigData, setupGraphQLClient } from '@memberjunction/graphql-dataprovider';
+import { LocalCacheManager, type ILocalStorageProvider } from '@memberjunction/core';
+import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
+import { UUIDsEqual } from '@memberjunction/global';
+import {
+    GraphQLDataProvider,
+    GraphQLProviderConfigData,
+    setupGraphQLClient,
+} from '@memberjunction/graphql-dataprovider';
 import { Env } from '@/config/env';
+import { ResolveAppVersion } from '@/config/app-version';
+import type { ThemeLogos } from '@memberjunction/theme-engine';
+import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
+import {
+    MobileRuntimeBrandCoordinator,
+    type MobileClientVersionPolicy,
+    type MobileScopedLoginScreen,
+} from '@/brand/runtime-brand-hydration';
+import { UseTheme } from '@/theme/ThemeContext';
 import {
     ClearAuth0Tokens,
     GetValidAuth0IdToken,
@@ -18,15 +34,84 @@ import {
     type MJAuthTokens,
 } from '@/auth/msal';
 import { ResetMentionCaches } from '@/data/mention-display';
+import { Clear as clearOfflineQueue } from '@/data/offline-queue';
+import {
+    ClearUserScopedPreferences,
+    GetLastPreferenceOwnerUserId,
+    HydratePreferencesFromUserSettings,
+} from '@/data/preferences';
 import { ResetModalityCache } from '@/data/services/attachment-storage';
+import { UnregisterDeviceToken } from '@/data/services/notifications';
+import { MMKVStorageProvider } from '@/providers/mmkv-storage-provider';
+
+let mobileStorageSingleton: MMKVStorageProvider | null = null;
+
+/**
+ * Returns the process-wide {@link MMKVStorageProvider} backing MJ's local cache
+ * (`LocalCacheManager` and `GraphQLDataProvider.LocalStorageProvider`) on React Native.
+ */
+export function GetMobileLocalStorageProvider(): MMKVStorageProvider {
+    if (!mobileStorageSingleton) {
+        mobileStorageSingleton = new MMKVStorageProvider();
+    }
+    return mobileStorageSingleton;
+}
+
+/**
+ * React Native `GraphQLDataProvider` subclass backed by {@link MMKVStorageProvider} so
+ * both metadata snapshots and `LocalCacheManager` persist cleanly across app restarts.
+ */
+class MobileGraphQLDataProvider extends GraphQLDataProvider {
+    public override get LocalStorageProvider(): ILocalStorageProvider {
+        return GetMobileLocalStorageProvider();
+    }
+}
+
+let mobileGraphQLProviderSingleton: MobileGraphQLDataProvider | null = null;
+
+function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
+    if (!mobileGraphQLProviderSingleton) {
+        mobileGraphQLProviderSingleton = new MobileGraphQLDataProvider();
+    }
+    return mobileGraphQLProviderSingleton;
+}
+
+/**
+ * Drops every per-user cache, pending offline queue entry, user-scoped preference,
+ * and runtime subscription so state never bleeds across users on a shared device
+ * (on explicit sign-out or when a different user authenticates after token expiry).
+ */
+async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
+    clearOfflineQueue();
+    ClearUserScopedPreferences();
+    ResetMentionCaches();
+    ResetModalityCache();
+    try {
+        ConversationsRuntime.Instance.Dispose();
+    } catch {
+        // Ignore teardown errors when runtime was never initialized.
+    }
+    if (LocalCacheManager.Instance.IsInitialized) {
+        await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
+    }
+    if (teardownProvider && mobileGraphQLProviderSingleton) {
+        try {
+            mobileGraphQLProviderSingleton.disposeWebSocketResources();
+            mobileGraphQLProviderSingleton.ResetCacheSequenceState();
+        } catch {
+            // Best-effort socket teardown.
+        }
+        mobileGraphQLProviderSingleton = null;
+    }
+}
 
 /**
  * MJ provider boot. Supports three auth paths in priority order:
  *
  *   1. Auth0 (primary) — OAuth via expo-auth-session against the
- *      BlueCypress dev Auth0 tenant.
+ *      configured Auth0 tenant (`EXPO_PUBLIC_AUTH0_*`).
  *   2. MSAL (Azure AD) — same library, different tenant. Available once
- *      the `mjmobile://auth` redirect URI is registered in Azure AD.
+ *      the `memberjunction://auth` redirect URI is registered in Azure AD.
  *   3. Dev JWT paste (fallback) — manual JWT for ad-hoc API testing.
  *
  * On boot we attempt #1 → #2 → #3. The provider is "ready" once a token
@@ -52,6 +137,20 @@ type MJState = {
     status: MJStatus;
     error: Error | null;
     authMethod: AuthMethod;
+    /** Active brand display name (hydrated from `/auth/login-screen` or stamped fallback). */
+    brandDisplayName: string;
+    /** Active brand/app slug used for scoped pre-auth and post-auth hydration. */
+    brandSlug: string;
+    /** Active brand logo URLs (hydrated from `/auth/login-screen` or stamped fallback). */
+    brandLogos: ThemeLogos;
+    /** Last fetched public login screen payload, or `null` when offline/unavailable. */
+    loginScreen: MobileScopedLoginScreen | null;
+    /** Last fetched client version policy payload, or `null` when offline/unavailable. */
+    versionPolicy: MobileClientVersionPolicy | null;
+    /** `true` when server policy requires a mandatory native binary update. */
+    forceUpdateRequired: boolean;
+    /** Re-fetches `/auth/login-screen` + `/client-version-policy` (supports Tier 1 tenant switching). */
+    refreshRuntimeBrandAndPolicy: (overrideServerUrl?: string, overrideAppSlug?: string) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained Auth0 token bundle. */
     bootWithAuth0Tokens: (tokens: Auth0Tokens) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained MSAL token bundle. */
@@ -100,9 +199,71 @@ export function useMJ(): MJState {
  * @returns The context provider wrapping `children`.
  */
 export function MJProviderRoot({ children }: { children: ReactNode }) {
+    const { SetBrandIdentity } = UseTheme();
+    const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
+    const brandCoordinatorRef = useRef<MobileRuntimeBrandCoordinator | null>(null);
+    if (!brandCoordinatorRef.current) {
+        brandCoordinatorRef.current = new MobileRuntimeBrandCoordinator({
+            StampedBrand: stampedBrand,
+            ExplicitGraphqlEnvUrl: Env.ExplicitGraphqlUrl,
+            ExplicitGraphqlWsUrl: Env.ExplicitGraphqlWsUrl,
+            FallbackEnvGraphqlUrl: Env.graphqlUrl,
+        });
+    }
+    const mountedRef = useRef<boolean>(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            brandCoordinatorRef.current?.InvalidatePending();
+        };
+    }, []);
     const [status, setStatus] = useState<MJStatus>('loading');
     const [error, setError] = useState<Error | null>(null);
     const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
+    const [brandDisplayName, setBrandDisplayName] = useState<string>(stampedBrand.DisplayName);
+    const [brandSlug, setBrandSlug] = useState<string>(stampedBrand.Slug);
+    const [brandLogos, setBrandLogos] = useState<ThemeLogos>(stampedBrand.Logos);
+    const [loginScreen, setLoginScreen] = useState<MobileScopedLoginScreen | null>(null);
+    const [versionPolicy, setVersionPolicy] = useState<MobileClientVersionPolicy | null>(null);
+    const [forceUpdateRequired, setForceUpdateRequired] = useState<boolean>(false);
+
+    /**
+     * Hydrates runtime brand seeds/logos (`GET /auth/login-screen?appSlug=...`) and client
+     * version policy (`GET /client-version-policy?...`), updating ThemeEngine reactively for
+     * both pre-auth and post-auth screens with clean offline fallback to `brand-stamped.json`.
+     * Preserves active Tier 1 switched tenant URL/slug across no-arg refreshes and discards
+     * stale out-of-order responses.
+     */
+    const refreshRuntimeBrandAndPolicy = useCallback(
+        async (overrideServerUrl?: string, overrideAppSlug?: string) => {
+            const coordinator = brandCoordinatorRef.current;
+            if (!coordinator) {
+                return;
+            }
+            const next = await coordinator.Refresh({
+                OverrideServerUrl: overrideServerUrl,
+                OverrideAppSlug: overrideAppSlug,
+                CurrentVersion: ResolveAppVersion(),
+            });
+            if (!next || !mountedRef.current) {
+                return;
+            }
+            setBrandDisplayName(next.Brand.DisplayName);
+            setBrandSlug(next.Brand.Slug);
+            setBrandLogos(next.Brand.Logos);
+            setLoginScreen(next.LoginScreen);
+            setVersionPolicy(next.VersionPolicy);
+            setForceUpdateRequired(next.ForceUpdateRequired);
+            SetBrandIdentity({
+                DisplayName: next.Brand.DisplayName,
+                Slug: next.Brand.Slug,
+                Logos: next.Brand.Logos,
+                Seeds: next.Brand.Seeds,
+            });
+        },
+        [SetBrandIdentity],
+    );
 
     /**
      * Core boot routine: configure and start the MJ GraphQL client with a
@@ -122,10 +283,14 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         setStatus('loading');
         setError(null);
         try {
+            const activeEndpoints = brandCoordinatorRef.current?.GetActiveGraphqlEndpoints() ?? {
+                GraphqlUrl: Env.graphqlUrl,
+                GraphqlWsUrl: Env.graphqlWsUrl,
+            };
             const config = new GraphQLProviderConfigData(
                 token,
-                Env.graphqlUrl,
-                Env.graphqlWsUrl,
+                activeEndpoints.GraphqlUrl,
+                activeEndpoints.GraphqlWsUrl,
                 async () => {
                     if (method === 'auth0') {
                         try { return await GetValidAuth0IdToken(); }
@@ -139,14 +304,48 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 },
             );
 
+            // Bind MMKVStorageProvider to LocalCacheManager BEFORE setupGraphQLClient so
+            // metadata and RunView/RunQuery caches persist across app restarts.
+            const mmkvStorage = GetMobileLocalStorageProvider();
+            if (!LocalCacheManager.Instance.IsInitialized) {
+                await LocalCacheManager.Instance.Initialize(mmkvStorage);
+            }
+            const mobileProvider = getMobileGraphQLProvider();
+
             // Hard timeout so a hung MJAPI / bad token doesn't lock us in 'loading' forever.
             const SETUP_TIMEOUT_MS = 15_000;
             await Promise.race([
-                setupGraphQLClient(config).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
+                setupGraphQLClient(config, mobileProvider).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
                 new Promise<never>((_, reject) =>
-                    setTimeout(() => reject(new Error(`Connection to ${Env.graphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)), SETUP_TIMEOUT_MS),
+                    setTimeout(
+                        () => reject(new Error(`Connection to ${activeEndpoints.GraphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)),
+                        SETUP_TIMEOUT_MS,
+                    ),
                 ),
             ]);
+            // Detect silent account switches (e.g., refresh token expired and a different user
+            // signed in without going through signOut()) and wipe prior-user caches before hydrating.
+            const previousOwnerId = GetLastPreferenceOwnerUserId();
+            const currentUser = mobileProvider.CurrentUser;
+            if (previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID)) {
+                await clearUserSessionState(false);
+            }
+
+            // Sync user settings (default agent ID + resolved name, appearance, voice prefs) from MJ: User Settings.
+            const resolveAgentName = async (agentId: string): Promise<string | undefined> => {
+                if (!currentUser) return undefined;
+                try {
+                    await MentionAutocomplete.Instance.initialize(currentUser);
+                    const matched = MentionAutocomplete.Instance.getAvailableAgents().find((a) =>
+                        UUIDsEqual(a.ID, agentId),
+                    );
+                    return matched?.Name ?? undefined;
+                } catch {
+                    return undefined;
+                }
+            };
+            void HydratePreferencesFromUserSettings(currentUser, resolveAgentName);
+            void refreshRuntimeBrandAndPolicy();
             setAuthMethod(method);
             setStatus('ready');
         } catch (e) {
@@ -154,7 +353,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             setError(e instanceof Error ? e : new Error(String(e)));
             setStatus('error');
         }
-    }, []);
+    }, [refreshRuntimeBrandAndPolicy]);
 
     /**
      * Boot the GraphQL client from a freshly-obtained Auth0 token bundle
@@ -186,6 +385,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         (async () => {
             try {
                 console.log('[MJProvider] boot start');
+                void refreshRuntimeBrandAndPolicy();
 
                 // 0. Dev-mode seeding (no-op in committed code): if env supplies an
                 //    Auth0 bundle (id + refresh + access + exp) and secure-store has
@@ -194,12 +394,16 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 //    same code that handles a real in-app OAuth login.
                 if (Env.devAuthToken && Env.devAuth0RefreshToken && !(await LoadAuth0Tokens())) {
                     console.log('[MJProvider] seeding Auth0 secure-store from env (dev)');
-                    await PersistAuth0Tokens({
-                        idToken: Env.devAuthToken,
-                        accessToken: Env.devAuth0AccessToken,
-                        refreshToken: Env.devAuth0RefreshToken,
-                        expiresAt: Env.devAuth0ExpiresAtMs,
-                    });
+                    try {
+                        await PersistAuth0Tokens({
+                            idToken: Env.devAuthToken,
+                            accessToken: Env.devAuth0AccessToken,
+                            refreshToken: Env.devAuth0RefreshToken,
+                            expiresAt: Env.devAuth0ExpiresAtMs,
+                        });
+                    } catch (e) {
+                        console.warn('[MJProvider] Dev Auth0 secure-store seeding skipped (Keychain unavailable):', e);
+                    }
                 }
 
                 // 1. Try Auth0 stored tokens
@@ -244,8 +448,8 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     }
                 }
 
-                // 3. Try stored dev token
-                const stored = await SecureStore.getItemAsync(DEV_TOKEN_KEY);
+                // 3. Try stored dev token (gracefully treat Keychain entitlement/read errors as absent)
+                const stored = await SecureStore.getItemAsync(DEV_TOKEN_KEY).catch(() => null);
                 if (stored) {
                     console.log('[MJProvider] using stored dev token');
                     if (!cancelled) await bootWith(stored, 'dev-token');
@@ -270,14 +474,20 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             }
         })();
         return () => { cancelled = true; };
-    }, [bootWith]);
+    }, [bootWith, refreshRuntimeBrandAndPolicy]);
 
     /**
-     * Persist a manually-supplied dev JWT to secure-store and boot with it.
-     * @param token The raw JWT to use (and remember across launches).
+     * Persist a manually-supplied dev JWT to secure-store (best-effort on unsigned
+     * simulators lacking Keychain entitlements — never falls back to unencrypted disk
+     * storage) and boot with it in memory.
+     * @param token The raw JWT to use (and remember across launches when Keychain is available).
      */
     const setDevToken = useCallback(async (token: string) => {
-        await SecureStore.setItemAsync(DEV_TOKEN_KEY, token);
+        try {
+            await SecureStore.setItemAsync(DEV_TOKEN_KEY, token);
+        } catch (e) {
+            console.warn('[MJProvider] SecureStore unavailable for dev token; using in-memory session only:', e);
+        }
         await bootWith(token, 'dev-token');
     }, [bootWith]);
 
@@ -287,18 +497,16 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * screen takes over. Does not itself tear down the GraphQL client.
      */
     const signOut = useCallback(async () => {
+        // Best-effort deactivation of this device's push registration while credentials are still valid.
+        await UnregisterDeviceToken().catch(() => undefined);
+
         await ClearAuth0Tokens();
         await clearMsalTokens();
         await SecureStore.deleteItemAsync(DEV_TOKEN_KEY).catch(() => undefined);
 
-        // Drop every per-user cache along with the credentials. These are process-wide singletons
-        // that survive a sign-out on their own, and two of them hold PERMISSION-FILTERED data: the
-        // mention engine's agent/skill rosters, and the user-settings cache. On a shared or demo
-        // device the next person to sign in would otherwise open the `@` picker and be served the
-        // previous user's run-permitted agents, because the engine short-circuits when it believes
-        // it is already initialized.
-        ResetMentionCaches();
-        ResetModalityCache();
+        // Drop every per-user cache, offline queue entry, user-scoped preference, and
+        // provider socket along with the credentials so nothing leaks across accounts.
+        await clearUserSessionState(true);
 
         setAuthMethod(null);
         setError(null);
@@ -306,9 +514,36 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     }, []);
 
     const value = useMemo<MJState>(() => ({
-        status, error, authMethod,
-        bootWithAuth0Tokens, bootWithMsalTokens, setDevToken, signOut,
-    }), [status, error, authMethod, bootWithAuth0Tokens, bootWithMsalTokens, setDevToken, signOut]);
+        status,
+        error,
+        authMethod,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        loginScreen,
+        versionPolicy,
+        forceUpdateRequired,
+        refreshRuntimeBrandAndPolicy,
+        bootWithAuth0Tokens,
+        bootWithMsalTokens,
+        setDevToken,
+        signOut,
+    }), [
+        status,
+        error,
+        authMethod,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        loginScreen,
+        versionPolicy,
+        forceUpdateRequired,
+        refreshRuntimeBrandAndPolicy,
+        bootWithAuth0Tokens,
+        bootWithMsalTokens,
+        setDevToken,
+        signOut,
+    ]);
 
     return <MJContext.Provider value={value}>{children}</MJContext.Provider>;
 }

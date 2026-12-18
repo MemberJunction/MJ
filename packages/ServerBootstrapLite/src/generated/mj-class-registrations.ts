@@ -242,7 +242,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (641 classes)
+// @memberjunction/core-entities (642 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -837,6 +837,7 @@ import {
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -2651,6 +2652,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -2782,11 +2784,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetLearnWorldsUserDetailsAction,
     GetLearnWorldsUserProgressAction,
     GetLearnWorldsUsersAction,
-    GetQuizResultsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetQuizResultsAction,
     GetUserEnrollmentsAction,
     OnboardLearnerAction,
     SSOLoginAction,
@@ -2986,11 +2988,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentSkillsHelper,
     AgentStepExecutionHelper,
     AgentSubAgentHelper,
-    ArtifactWorkspaceChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
     ChatStepHandler,
@@ -3190,11 +3192,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
-    MJGraphContradictionSweepVerdictEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
@@ -3394,11 +3396,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
     GitHubMergePullRequestAction,
-    GitHubReadRepositoryFileAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
@@ -3604,7 +3606,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1587;
+export const CLASS_REGISTRATIONS_COUNT = 1588;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -21,6 +21,7 @@
  * concurrent invocations onto the same promise.
  */
 import { Metadata, CompositeKey, type BaseEntity } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { list, remove, RecordError, type OfflineMutation } from '@/data/offline-queue';
 
 /** The tally returned by a replay pass. */
@@ -112,10 +113,26 @@ async function replayEntry(entry: OfflineMutation): Promise<EntryOutcome> {
 }
 
 /** Drain the queue oldest-first, stopping on the first offline signal. */
-async function drainQueue(): Promise<ReplayResult> {
+async function drainQueue(expectedUserId?: string): Promise<ReplayResult> {
     let synced = 0;
     let failed = 0;
+    const activeUserId = expectedUserId ?? Metadata.Provider?.CurrentUser?.ID;  // global-provider-ok: single-provider mobile client
+
     for (const entry of list()) {
+        if (entry.UserID) {
+            if (!activeUserId) {
+                // Fail-closed: never replay a user-scoped mutation without an authenticated user.
+                break;
+            }
+            if (!UUIDsEqual(entry.UserID, activeUserId)) {
+                console.warn(
+                    `[offline-sync] dropping cross-user mutation ${entry.id} (${entry.entityName}): queued by a different user`,
+                );
+                remove(entry.id);
+                failed += 1;
+                continue;
+            }
+        }
         const outcome = await replayEntry(entry);
         if (outcome === 'synced') synced += 1;
         else if (outcome === 'dropped') failed += 1;
@@ -126,17 +143,18 @@ async function drainQueue(): Promise<ReplayResult> {
 
 /**
  * Replay every pending mutation against MJAPI. Successful saves are removed from
- * the queue; unrecoverable business failures are dropped and counted; the first
- * network throw stops the pass, leaving the rest queued.
+ * the queue; unrecoverable business failures and cross-user entries are dropped
+ * and counted; the first network throw stops the pass, leaving the rest queued.
  *
  * Idempotent and safe to call repeatedly — concurrent calls share one in-flight
  * pass rather than double-draining the queue.
  *
+ * @param expectedUserId Optional authenticated user ID used to verify mutation ownership.
  * @returns A {@link ReplayResult} tallying what synced and what was dropped.
  */
-export async function ReplayQueue(): Promise<ReplayResult> {
+export async function ReplayQueue(expectedUserId?: string): Promise<ReplayResult> {
     if (inFlight) return inFlight;
-    inFlight = drainQueue().finally(() => {
+    inFlight = drainQueue(expectedUserId).finally(() => {
         inFlight = null;
     });
     return inFlight;
@@ -146,8 +164,9 @@ export async function ReplayQueue(): Promise<ReplayResult> {
  * Manually trigger a replay pass. Thin, intention-revealing alias over
  * {@link ReplayQueue} for UI "Sync now" affordances.
  *
+ * @param expectedUserId Optional authenticated user ID used to verify mutation ownership.
  * @returns The {@link ReplayResult} of the pass.
  */
-export async function SyncNow(): Promise<ReplayResult> {
-    return ReplayQueue();
+export async function SyncNow(expectedUserId?: string): Promise<ReplayResult> {
+    return ReplayQueue(expectedUserId);
 }

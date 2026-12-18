@@ -1,0 +1,98 @@
+[
+  {
+    "fields": {
+      "Name": "Admin: Access",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Root authorization for all Admin application tabs and sections. Roles granted this authorization inherit access to Overview, Analytics & Audit, Identity & Access, and System & Dev."
+    },
+    "primaryKey": {
+      "ID": "C0711BA4-2682-4BA0-8579-1EA6F1CF7281"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Overview",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to the configurable Admin Overview Card Grid dashboard."
+    },
+    "primaryKey": {
+      "ID": "AD97DAE0-C606-46B6-9CB1-9C6F1BFBCF29"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Analytics",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to the Admin Analytics & Audit tab and all child usage and audit sections."
+    },
+    "primaryKey": {
+      "ID": "9AC6FEE0-D204-495C-AD8E-8A17235B7C2A"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Analytics: Usage",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Analytics",
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to User Activity, Content & Data, and per-user AI Spend views inside Admin -> Analytics & Audit."
+    },
+    "primaryKey": {
+      "ID": "17A92163-B57D-4D30-AAD0-7AB019E14826"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Analytics: Audit Log",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Analytics",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants access to raw MJ: Audit Logs and Error Hotspots inside Admin -> Analytics & Audit."
+    },
+    "primaryKey": {
+      "ID": "BC639E71-18B9-4F75-BE88-D0A505CFF2C3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Identity & Access",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants access to Users, Roles, Apps, Security Center, Authorizations, Permissions, Credentials, and API Keys."
+    },
+    "primaryKey": {
+      "ID": "6A3326AB-9083-4C2B-9152-7F76F4820AE5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: System & Dev",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants access to Health & Telemetry, Telemetry Sharing, SQL Logging, Execution Limits, Metadata Overrides, Database Designer, and Developer Tools."
+    },
+    "primaryKey": {
+      "ID": "AA4186BF-B55D-4B53-8780-7AA0478DAA48"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Data Explorer: ERD",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants visibility to the Entity-Relationship Diagram (ERD) tab inside Data Explorer."
+    },
+    "primaryKey": {
+      "ID": "85C33D4A-A985-4434-A05E-52EB377A6621"
+    }
+  }
+]

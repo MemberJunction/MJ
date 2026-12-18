@@ -72,26 +72,142 @@ export function useEntities() {
     return UseEntities();
 }
 
+/** Debounce delay (ms) applied to live search text in UseEntityRecords before querying MJAPI. */
+export const DEFAULT_ENTITY_SEARCH_DEBOUNCE_MS = 250; // Debounce keystrokes so typing does not flood RunView
+
 /**
- * Loads a page of records for a named entity via `LoadEntityRecords` (RunView).
- * @param entityName The entity to query; `undefined` keeps the hook idle.
- * @returns `{ data, loading, error, refresh }` — the {@link EntityRecordsLoad}
- *   (or `null`), in-flight flag, last error, and a manual `refresh` handler.
+ * Pure monotonic request-epoch tracker used by {@link UseEntityRecords} to drop
+ * out-of-order `refresh()` and cross-query `loadMore()` responses.
  */
-export function UseEntityRecords(entityName: string | undefined) {
+export class EntityRecordsRequestGuard {
+    private epoch = 0;
+
+    /** Begin a new query epoch (invalidating all earlier in-flight refreshes and loadMore calls). */
+    public NextEpoch(): number {
+        this.epoch += 1;
+        return this.epoch;
+    }
+
+    /** Current active epoch (captured by `loadMore()` before awaiting). */
+    public get CurrentEpoch(): number {
+        return this.epoch;
+    }
+
+    /** Returns `true` iff `token` still matches the latest active epoch. */
+    public IsCurrent(token: number): boolean {
+        return token === this.epoch;
+    }
+}
+
+/**
+ * Loads paginated records for a named entity via `LoadEntityRecords` (`ViewerQueryPlanner` + `FieldFormatterCore`).
+ * Debounces live search updates and guards both `refresh()` and `loadMore()` with a monotonic request epoch
+ * so out-of-order responses or stale page-2 loads cannot overwrite or pollute newer results.
+ * @param entityName The entity to query; `undefined` keeps the hook idle.
+ * @param searchString Optional server-side search string (`UserSearchString`).
+ * @returns `{ data, loading, loadingMore, hasMore, error, refresh, loadMore }`.
+ */
+export function UseEntityRecords(entityName: string | undefined, searchString?: string) {
     const { status } = useMJ();
+    const normalizedSearch = searchString?.trim() || '';
+    const [debouncedSearch, setDebouncedSearch] = useState(normalizedSearch);
     const [data, setData] = useState<EntityRecordsLoad | null>(null);
     const [loading, setLoading] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState<Error | null>(null);
+    const dataRef = useRef<EntityRecordsLoad | null>(null);
+    const loadingMoreRef = useRef(false);
+    const guardRef = useRef<EntityRecordsRequestGuard | null>(null);
+    if (!guardRef.current) {
+        guardRef.current = new EntityRecordsRequestGuard();
+    }
+    dataRef.current = data;
+
+    // Debounce live search edits (immediate when cleared or matching current debounced value).
+    useEffect(() => {
+        if (normalizedSearch === debouncedSearch) return;
+        if (!normalizedSearch) {
+            setDebouncedSearch('');
+            return;
+        }
+        const timer = setTimeout(() => {
+            setDebouncedSearch(normalizedSearch);
+        }, DEFAULT_ENTITY_SEARCH_DEBOUNCE_MS);
+        return () => clearTimeout(timer);
+    }, [normalizedSearch, debouncedSearch]);
 
     const refresh = useCallback(async () => {
         if (status !== 'ready' || !entityName) return;
+        const guard = guardRef.current!;
+        const epoch = guard.NextEpoch();
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
         setLoading(true);
         setError(null);
-        try { setData(await LoadEntityRecords(entityName)); }
-        catch (e) { setError(e instanceof Error ? e : new Error(String(e))); }
-        finally { setLoading(false); }
-    }, [status, entityName]);
+        try {
+            const firstPage = await LoadEntityRecords(entityName, {
+                StartRow: 0,
+                UserSearchString: debouncedSearch || null,
+            });
+            if (!guard.IsCurrent(epoch)) return;
+            setData(firstPage);
+        } catch (e) {
+            if (!guard.IsCurrent(epoch)) return;
+            setError(e instanceof Error ? e : new Error(String(e)));
+        } finally {
+            if (guard.IsCurrent(epoch)) {
+                setLoading(false);
+            }
+        }
+    }, [status, entityName, debouncedSearch]);
+
+    const loadMore = useCallback(async () => {
+        const current = dataRef.current;
+        if (status !== 'ready' || !entityName || !current || !current.HasMore || loadingMoreRef.current) {
+            return;
+        }
+        const guard = guardRef.current!;
+        const epoch = guard.CurrentEpoch;
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+        try {
+            const nextPage = await LoadEntityRecords(entityName, {
+                StartRow: current.NextStartRow,
+                UserSearchString: debouncedSearch || null,
+                PreviousCountFingerprint: current.CountFingerprint,
+                PreviousTotalRowCount: current.TotalRowCount,
+            });
+            if (!guard.IsCurrent(epoch)) return;
+            if (nextPage) {
+                setData((prev) => {
+                    if (!prev) return nextPage;
+                    const seen = new Set(prev.Rows.map((r) => r.id));
+                    const mergedRows = [...prev.Rows, ...nextPage.Rows.filter((r) => !seen.has(r.id))];
+                    return {
+                        ...nextPage,
+                        Rows: mergedRows,
+                        TotalShown: mergedRows.length,
+                    };
+                });
+            }
+        } catch (e) {
+            if (!guard.IsCurrent(epoch)) return;
+            setError(e instanceof Error ? e : new Error(String(e)));
+        } finally {
+            if (guard.IsCurrent(epoch)) {
+                loadingMoreRef.current = false;
+                setLoadingMore(false);
+            }
+        }
+    }, [status, entityName, debouncedSearch]);
+
+    // Invalidate any in-flight work on unmount so late resolutions cannot update state.
+    useEffect(() => {
+        const guard = guardRef.current!;
+        return () => {
+            guard.NextEpoch();
+        };
+    }, []);
 
     useEffect(() => { void refresh(); }, [refresh]);
 
@@ -103,12 +219,20 @@ export function UseEntityRecords(entityName: string | undefined) {
     // Backstop: also refetch when the screen regains focus.
     useFocusEffect(reactiveRefresh);
 
-    return { data, loading, error, refresh };
+    return {
+        data,
+        loading,
+        loadingMore,
+        hasMore: data?.HasMore ?? false,
+        error,
+        refresh,
+        loadMore,
+    };
 }
 
 /** @deprecated Use {@link UseEntityRecords}. */
-export function useEntityRecords(entityName: string | undefined) {
-    return UseEntityRecords(entityName);
+export function useEntityRecords(entityName: string | undefined, searchString?: string) {
+    return UseEntityRecords(entityName, searchString);
 }
 
 /**

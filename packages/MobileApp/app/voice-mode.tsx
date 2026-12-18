@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Easing, Pressable, type ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { Icons } from '@/components/Icon';
 import { Type } from '@/theme/tokens';
 import { ResolveTargetAgent } from '@/data/services/agents';
@@ -226,6 +227,7 @@ export default function VoiceModeScreen() {
 
     return (
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+            <StatusBar style="light" />
             <View style={styles.atmospheric} />
             <View style={styles.topRow}>
                 <View style={[styles.listeningPill, { backgroundColor: status.pillBg, borderColor: status.pillBorder }]}>
@@ -295,6 +297,7 @@ export default function VoiceModeScreen() {
 function FallbackScreen({ title, body, onClose }: { title: string; body: string; onClose: () => void }) {
     return (
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+            <StatusBar style="light" />
             <View style={styles.atmospheric} />
             <View style={styles.topRow}>
                 <View style={{ flex: 1 }} />

@@ -1,0 +1,280 @@
+/**
+ * @fileoverview Non-dismissible hard-update modal enforced when `GET /client-version-policy`
+ * returns `forceUpdate: true` (`currentVersion < minSupportedVersion`).
+ */
+
+import { useCallback, useState } from 'react';
+import { Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import type { MobileClientVersionPolicy } from '@/brand/runtime-brand-hydration';
+import { Icons } from '@/components/Icon';
+import { ResolveAppVersion } from '@/config/app-version';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+
+/** Props accepted by {@link HardUpdateModal}. */
+export interface HardUpdateModalProps {
+    /** Whether the mandatory update gate is active. */
+    readonly Visible: boolean;
+    /** Server-returned client version policy payload. */
+    readonly Policy: MobileClientVersionPolicy | null;
+    /** Currently installed app binary version (defaults to {@link ResolveAppVersion}). */
+    readonly CurrentVersion?: string;
+    /** Optional URL opener override for unit tests (defaults to `Linking.openURL`). */
+    readonly OpenUrl?: (url: string) => Promise<void>;
+}
+
+const ALLOWED_STORE_SCHEMES = new Set(['https:', 'itms-apps:', 'market:']);
+
+function resolveDefaultStoreUrl(): string {
+    return Platform.OS === 'android'
+        ? 'market://details?id=org.memberjunction.mobile'
+        : 'itms-apps://itunes.apple.com/app/id0';
+}
+
+function isAllowedStoreLink(rawUrl: string): boolean {
+    try {
+        const parsed = new URL(rawUrl.trim());
+        const protocol = parsed.protocol.toLowerCase();
+        if (ALLOWED_STORE_SCHEMES.has(protocol)) {
+            return true;
+        }
+        return (
+            protocol === 'http:' &&
+            (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+        );
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Full-screen, non-dismissible hard-update gate blocking app usage until the user installs
+ * the required native binary from the App Store or Google Play.
+ */
+export function HardUpdateModal({
+    Visible,
+    Policy,
+    CurrentVersion,
+    OpenUrl,
+}: HardUpdateModalProps): React.ReactElement | null {
+    const { Colors, BrandDisplayName, ActiveLogoUrl } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const [linkError, setLinkError] = useState<string | null>(null);
+    const [logoFailed, setLogoFailed] = useState(false);
+
+    const installedVersion = CurrentVersion?.trim() || ResolveAppVersion();
+    const minVersion = Policy?.minSupportedVersion;
+    const storeUrl = Policy?.updateUrl || resolveDefaultStoreUrl();
+    const releaseNotesUrl = Policy?.releaseNotesUrl;
+    const storeLabel = Platform.OS === 'android' ? 'Update on Google Play' : 'Update on App Store';
+
+    const message =
+        Policy?.message ||
+        (minVersion
+            ? `${BrandDisplayName} v${minVersion} or newer is required to continue. You are currently running v${installedVersion}.`
+            : `A newer version of ${BrandDisplayName} is required to continue.`);
+
+    const openExternal = useCallback(
+        async (targetUrl: string) => {
+            setLinkError(null);
+            if (!isAllowedStoreLink(targetUrl)) {
+                setLinkError('Update link is unavailable. Please open your app store manually.');
+                return;
+            }
+            try {
+                if (OpenUrl) {
+                    await OpenUrl(targetUrl);
+                } else {
+                    await Linking.openURL(targetUrl);
+                }
+            } catch (err) {
+                setLinkError(err instanceof Error ? err.message : 'Unable to open the app store link.');
+            }
+        },
+        [OpenUrl],
+    );
+
+    if (!Visible) {
+        return null;
+    }
+
+    return (
+        <Modal
+            visible={Visible}
+            animationType="fade"
+            transparent={false}
+            presentationStyle="fullScreen"
+            onRequestClose={() => undefined}
+        >
+            <View style={styles.safe}>
+                <View style={styles.card} accessibilityRole="alert" testID="hard-update-modal">
+                    <View style={styles.logoWrap}>
+                        {ActiveLogoUrl && !logoFailed ? (
+                            <Image
+                                source={{ uri: ActiveLogoUrl }}
+                                style={styles.logoImg}
+                                resizeMode="contain"
+                                onError={() => setLogoFailed(true)}
+                            />
+                        ) : (
+                            <Icons.ArrowUpCircle size={34} color={Colors.inverse} strokeWidth={2} />
+                        )}
+                    </View>
+
+                    <Text style={styles.eyebrow}>{BrandDisplayName}</Text>
+                    <Text style={styles.title}>Update Required</Text>
+                    <Text style={styles.message}>{message}</Text>
+
+                    <View style={styles.versionRow}>
+                        <View style={styles.versionBadge}>
+                            <Text style={styles.versionLabel}>Installed</Text>
+                            <Text style={styles.versionValue}>v{installedVersion}</Text>
+                        </View>
+                        {minVersion ? (
+                            <View style={styles.versionBadge}>
+                                <Text style={styles.versionLabel}>Minimum Required</Text>
+                                <Text style={styles.versionValue}>v{minVersion}</Text>
+                            </View>
+                        ) : null}
+                    </View>
+
+                    <Pressable
+                        style={styles.primaryBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={storeLabel}
+                        testID="hard-update-action-btn"
+                        onPress={() => void openExternal(storeUrl)}
+                    >
+                        <Text style={styles.primaryBtnText}>{storeLabel}</Text>
+                    </Pressable>
+
+                    {releaseNotesUrl ? (
+                        <Pressable
+                            style={styles.secondaryBtn}
+                            accessibilityRole="link"
+                            accessibilityLabel="View release notes"
+                            testID="hard-update-notes-btn"
+                            onPress={() => void openExternal(releaseNotesUrl)}
+                        >
+                            <Text style={styles.secondaryBtnText}>What's new</Text>
+                        </Pressable>
+                    ) : null}
+
+                    {linkError ? <Text style={styles.errorText}>{linkError}</Text> : null}
+                </View>
+            </View>
+        </Modal>
+    );
+}
+
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
+    safe: {
+        flex: 1,
+        backgroundColor: Colors.bg,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: Spacing.xl,
+        paddingVertical: 48,
+    },
+    card: {
+        width: '100%',
+        maxWidth: 400,
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.xl,
+        borderWidth: 1,
+        borderColor: Colors.line2,
+        padding: Spacing.xxl,
+        alignItems: 'center',
+        gap: Spacing.md,
+        ...Shadow.cardLarge,
+    },
+    logoWrap: {
+        width: 72,
+        height: 72,
+        borderRadius: Radius.xl,
+        backgroundColor: Colors.brand,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginBottom: Spacing.xs,
+    },
+    logoImg: {
+        width: 48,
+        height: 48,
+    },
+    eyebrow: {
+        fontSize: Type.caption,
+        fontWeight: Type.semibold,
+        color: Colors.ink3,
+        textTransform: 'uppercase',
+        letterSpacing: 0.8,
+    },
+    title: {
+        fontSize: Type.heading,
+        fontWeight: Type.bold,
+        color: Colors.ink,
+        textAlign: 'center',
+    },
+    message: {
+        fontSize: Type.body,
+        color: Colors.ink2,
+        textAlign: 'center',
+        lineHeight: 22,
+    },
+    versionRow: {
+        flexDirection: 'row',
+        gap: Spacing.sm,
+        width: '100%',
+        marginVertical: Spacing.xs,
+    },
+    versionBadge: {
+        flex: 1,
+        backgroundColor: Colors.surface2,
+        borderRadius: Radius.md,
+        borderWidth: 1,
+        borderColor: Colors.line,
+        paddingVertical: Spacing.sm,
+        paddingHorizontal: Spacing.md,
+        alignItems: 'center',
+        gap: 2,
+    },
+    versionLabel: {
+        fontSize: Type.caption,
+        color: Colors.ink3,
+    },
+    versionValue: {
+        fontSize: Type.small,
+        fontWeight: Type.semibold,
+        color: Colors.ink,
+    },
+    primaryBtn: {
+        width: '100%',
+        minHeight: 48,
+        borderRadius: Radius.lg,
+        backgroundColor: Colors.brand,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: Spacing.lg,
+        marginTop: Spacing.xs,
+    },
+    primaryBtnText: {
+        fontSize: Type.body,
+        fontWeight: Type.semibold,
+        color: Colors.inverse,
+    },
+    secondaryBtn: {
+        minHeight: 44,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: Spacing.md,
+    },
+    secondaryBtnText: {
+        fontSize: Type.small,
+        fontWeight: Type.semibold,
+        color: Colors.brand,
+    },
+    errorText: {
+        fontSize: Type.caption,
+        color: Colors.danger,
+        textAlign: 'center',
+    },
+});

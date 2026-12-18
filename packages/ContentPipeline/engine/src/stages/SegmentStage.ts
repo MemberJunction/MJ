@@ -536,7 +536,13 @@ export class SegmentStage extends BasePipelineStage {
         // The resolved key is registered (unregistered ones were skipped); the built-in choice for the text backs it
         // up, so markup is never cleaned as plain text. The result names the key that actually ran.
         const cleaner = ResolveContentCleaner(resolved.CleanerKey ?? undefined, SuggestCleanerKey(mimeType));
-        const result = cleaner.Clean({ Content: text, MimeType: mimeType, Options: resolved.CleaningOptions });
+        const itemUrl = parseHttpUrl(record.Identity.EphemeralID);
+        const result = cleaner.Clean({
+            Content: text,
+            MimeType: mimeType,
+            ...(itemUrl ? { URL: itemUrl } : {}),
+            Options: resolved.CleaningOptions,
+        });
         if (!result.Success) {
             context.Log.Warning(`cleaning with '${result.CleanerKey}' failed, segmenting the text uncleaned: ${result.ErrorMessage ?? 'unknown reason'}`);
         }
@@ -781,6 +787,20 @@ export class SegmentStage extends BasePipelineStage {
 /** A trimmed non-empty string, or `null`. */
 function nonEmpty(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+/** Returns `value` if it is a valid HTTP(S) URL, else `undefined` (non-URL ephemeral IDs are ignored). */
+function parseHttpUrl(value: string | undefined): string | undefined {
+    const trimmed = nonEmpty(value);
+    if (!trimmed) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /**

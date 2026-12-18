@@ -38,6 +38,17 @@ import { RealtimeDisclosurePolicy } from './realtime-coagent-config';
  */
 export const INVOKE_TARGET_AGENT_TOOL_NAME = 'invoke-target-agent';
 
+/** Prefer semantic client actions. Include only in a session that offers ContextTool. */
+export const REALTIME_APP_CONTROL_GUIDANCE =
+    `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
+    `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
+    `Use shared video for context. If an app action covers the request, call it directly without ` +
+    `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
+    `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
+    `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
+    `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
+    `through another route. If the outcome is uncertain, check the current state before retrying. `;
+
 /** The shared description for the `invoke-target-agent` tool. */
 export const INVOKE_TARGET_AGENT_DESCRIPTION =
     'Invoke the target agent to perform complex, multi-step, or background work (seconds to minutes). ' +

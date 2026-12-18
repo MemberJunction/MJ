@@ -1,5 +1,17 @@
 # @memberjunction/ng-kanban
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [4763f00]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/ng-ui-components@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes
