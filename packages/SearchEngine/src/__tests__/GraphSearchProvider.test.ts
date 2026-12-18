@@ -545,9 +545,99 @@ describe('Slice 4.1 Review 1 hardenings (Findings 403, 405, 406, 407, 409)', () 
             });
             expect(emptyDimWithGlobal).toEqual([]);
             expect(Calls).toHaveLength(3);
+
+            // TenantScopedGraphs + governed Graphs rows strictly INTERSECTS (never replaces or widens past governed rows)
+            await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [
+                    { GraphID: G_ORG_B, GraphName: 'Org B Canon', Priority: 10 },
+                    { GraphID: G_GLOBAL, GraphName: 'Global Canon', Priority: 20 },
+                ],
+                ScopeConfig: { tenantScopedGraphs: true, includeGlobalGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A },
+            });
+            expect(Calls).toHaveLength(4);
+            expect(Calls[3].GraphNames).toEqual([G_GLOBAL]);
+
+            // PrimaryScopeEntityID must match ScopeEntityID (different entity fails closed)
+            const G_ORG_A_ENTITY_OTHER = '8F97B4EA-9500-45CB-A53C-C5F67047EB9B';
+            const G_ORG_A_DISABLED = '90A8C5FB-A611-46DC-B64D-D6078158FC0C';
+            const ENTITY_A = '11111111-1111-4111-8111-1111111111AA';
+            const ENTITY_OTHER = '22222222-2222-4222-8222-2222222222BB';
+            graphsSpy.mockReturnValue([
+                { ID: G_ORG_A, Name: 'Org A Active', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: ENTITY_A },
+                { ID: G_ORG_A_ENTITY_OTHER, Name: 'Org A Wrong Entity', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: ENTITY_OTHER },
+                { ID: G_ORG_A_DISABLED, Name: 'Org A Disabled', Status: 'Disabled', ScopeRecordID: ORG_A, ScopeEntityID: ENTITY_A },
+            ] as unknown as typeof GraphEngine.Instance.Graphs);
+
+            await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { tenantScopedGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A, PrimaryScopeEntityID: ENTITY_A },
+            });
+            expect(Calls).toHaveLength(5);
+            expect(Calls[4].GraphNames).toEqual([G_ORG_A]);
+
+            // graphIdDimension + tenantScopedGraphs intersect when no governed rows exist
+            await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { graphIdDimension: 'EntitledGraphIDs', tenantScopedGraphs: true },
+                Context: {
+                    PrimaryScopeRecordID: ORG_A,
+                    PrimaryScopeEntityID: ENTITY_A,
+                    SecondaryScopes: { EntitledGraphIDs: [G_ORG_A, G_ORG_B] },
+                },
+            });
+            expect(Calls).toHaveLength(6);
+            expect(Calls[5].GraphNames).toEqual([G_ORG_A]);
+
+            // Direct caller passing Graphs: [] WITH hasGovernedGraphRows=true still fails closed even with dynamic keys
+            const retiredGoverned = await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { hasGovernedGraphRows: true, tenantScopedGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A, PrimaryScopeEntityID: ENTITY_A },
+            });
+            expect(retiredGoverned).toEqual([]);
+            expect(Calls).toHaveLength(6);
         } finally {
             loadedSpy.mockRestore();
             graphsSpy.mockRestore();
         }
+    });
+
+    it('supports ScopeConfig.graphEntityNames to override scopeConstraints.Entities on hybrid scopes while intersecting caller EntityNames and failing closed on empty array', async () => {
+        const { Service } = fixedService(expansion, seeds);
+        const provider = new GraphSearchProvider(Service);
+
+        // 1. Without graphEntityNames, hybrid scopeConstraints.Entities=['Accounts'] filters out graph hits
+        const withoutOverride = await provider.Search('Open AR', 10, undefined, caller, {
+            Entities: [{ EntityName: 'Accounts', EntityID: 'ent-acc' }],
+        });
+        expect(withoutOverride).toEqual([]);
+
+        // 2. With ScopeConfig.graphEntityNames, Graph lane admits configured entities despite scopeConstraints.Entities
+        const withOverride = await provider.Search('Open AR', 10, undefined, caller, {
+            Entities: [{ EntityName: 'Accounts', EntityID: 'ent-acc' }],
+            ScopeConfig: { graphEntityNames: ['MJ: Queries'] },
+        });
+        expect(withOverride.map((r) => r.RecordID)).toEqual(['query-002']);
+
+        // 3. Caller filters.EntityNames still intersects with ScopeConfig.graphEntityNames
+        const intersected = await provider.Search(
+            'Open AR',
+            10,
+            { EntityNames: ['MJ: Entity Alternate Base Views'] },
+            caller,
+            {
+                Entities: [{ EntityName: 'Accounts', EntityID: 'ent-acc' }],
+                ScopeConfig: { graphEntityNames: ['MJ: Queries', 'MJ: Entity Alternate Base Views'] },
+            },
+        );
+        expect(intersected.map((r) => r.RecordID)).toEqual(['view-001', 'view-rev']);
+
+        // 4. Explicit empty ScopeConfig.graphEntityNames fails closed to []
+        const emptyOverride = await provider.Search('Open AR', 10, undefined, caller, {
+            ScopeConfig: { graphEntityNames: [] },
+        });
+        expect(emptyOverride).toEqual([]);
     });
 });

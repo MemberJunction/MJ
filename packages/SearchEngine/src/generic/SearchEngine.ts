@@ -1509,6 +1509,27 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         } else if (this.usesLegacyGraphNamesFallback(bundle)) {
             diagnostics.push('Graph lane is using legacy ScopeConfig.graphNames fallback; migrate to MJ: Search Scope Graphs rows (D8).');
         }
+        const rawScopeConfigForExplain = this.parseJson(scope.ScopeConfig);
+        if (HasDynamicGraphScopingConfig(rawScopeConfigForExplain)) {
+            if (scope.IsGlobal) {
+                diagnostics.push(
+                    'Dynamic graph scoping keys (graphIdDimension / tenantScopedGraphs) have no effect on a global scope (IsGlobal = true) because global scopes run unconstrained; configure a non-global scope to narrow graph lanes.',
+                );
+            } else {
+                const { GraphIdDimension: explainDimName, TenantScopedGraphs: explainTenantScoped } =
+                    ReadDynamicGraphConfig(rawScopeConfigForExplain);
+                if (explainDimName.length > 0 && !this.isServerDerivedGraphDimension(scope, explainDimName)) {
+                    diagnostics.push(
+                        `Graph lane refused: ScopeConfig.graphIdDimension ("${explainDimName}") must be declared with trust: "ServerDerived" (or restricts: true) in SearchContextConfig so callers cannot spoof graph IDs.`,
+                    );
+                }
+                if (explainTenantScoped) {
+                    diagnostics.push(
+                        'Graph lane selection via ScopeConfig.tenantScopedGraphs reads SearchContext.PrimaryScopeRecordID / PrimaryScopeEntityID (caller-supplied unless bound server-side); tenant isolation still relies on per-graph Read permissions and/or tenant-scoped Search Scope Permissions.',
+                    );
+                }
+            }
+        }
         const indexBackedGraphs = await this.resolveIndexBackedGraphs(bundle, contextUser, input.AudienceReaders);
 
         return {
@@ -2602,21 +2623,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             hasGovernedRows && rawScopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] !== true
                 ? { ...(rawScopeConfig ?? {}), [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true }
                 : rawScopeConfig;
-        const { GraphIdDimension, TenantScopedGraphs } = ReadDynamicGraphConfig(scopeConfig);
-        const hasExplicitGraphScoping = hasGovernedRows || GraphIdDimension.length > 0 || TenantScopedGraphs;
 
         // A NON-global scope hands every provider a defined list, even an empty one: an empty list means
         // "nothing for you", and `undefined` would read as "unscoped" — every entity, every index, no
         // filter. Only a global scope keeps the old collapse (it runs unconstrained anyway).
-        // Scopes with governed graph rows or dynamic multi-tenant graph scoping also preserve `Graphs`
-        // (including `[]`) even when `IsGlobal` is true so an empty narrowing result stays fail-closed.
         const graphs = this.buildGraphConstraints(bundle, scopeConfig, searchContext);
         const lanesOrUnscoped = <T>(rows: T[]): T[] | undefined => (rows.length || !bundle.Scope.IsGlobal ? rows : undefined);
         return {
             ExternalIndexes: lanesOrUnscoped(externalIndexes),
             Entities: lanesOrUnscoped(entities),
             StorageAccounts: lanesOrUnscoped(storage),
-            Graphs: hasExplicitGraphScoping ? graphs : lanesOrUnscoped(graphs),
+            Graphs: lanesOrUnscoped(graphs),
             Context: searchContext,
             QueryTransforms: queryTransforms,
             ScopeConfig: scopeConfig ?? undefined
@@ -2807,13 +2824,18 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         }
 
         const { GraphIdDimension: dimName, TenantScopedGraphs: tenantScoped } = ReadDynamicGraphConfig(scopeConfig);
-
-        if (baseConstraints !== null) {
-            return this.applyDynamicGraphNarrowing(baseConstraints, scopeConfig, searchContext, dimName, tenantScoped);
+        if (!bundle.Scope.IsGlobal && (dimName.length > 0 || tenantScoped)) {
+            if (dimName.length > 0 && !this.isServerDerivedGraphDimension(bundle.Scope, dimName)) {
+                return [];
+            }
+            if (baseConstraints !== null) {
+                return this.applyDynamicGraphNarrowing(baseConstraints, scopeConfig, searchContext, dimName, tenantScoped);
+            }
+            return this.buildDynamicGraphConstraints(scopeConfig, searchContext, dimName, tenantScoped);
         }
 
-        if (dimName.length > 0 || tenantScoped) {
-            return this.buildDynamicGraphConstraints(scopeConfig, searchContext, dimName, tenantScoped);
+        if (baseConstraints !== null) {
+            return baseConstraints;
         }
 
         const legacyNames = scopeConfig?.['graphNames'];
@@ -2830,12 +2852,41 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         return [];
     }
 
+    /**
+     * Returns `true` when `scope.SearchContextConfig` explicitly declares dimension `dimName` as
+     * server-derived (`trust === 'ServerDerived'` or `restricts === true`, and not `advisory: true`),
+     * guaranteeing `ScopeDimensionResolver` discarded any caller-supplied values for that key.
+     */
+    private isServerDerivedGraphDimension(scope: MJSearchScopeEntity, dimName: string): boolean {
+        const trimmed = dimName.trim();
+        if (!trimmed || !scope.SearchContextConfig?.trim()) {
+            return false;
+        }
+        const parsed = this.parseJson(scope.SearchContextConfig);
+        if (!parsed || !Array.isArray(parsed['dimensions'])) {
+            return false;
+        }
+        for (const rawDim of parsed['dimensions']) {
+            if (!rawDim || typeof rawDim !== 'object') {
+                continue;
+            }
+            const dim = rawDim as { name?: unknown; trust?: unknown; restricts?: unknown; advisory?: unknown };
+            if (typeof dim.name === 'string' && dim.name.trim() === trimmed) {
+                return dim.advisory !== true && (dim.trust === 'ServerDerived' || dim.restricts === true);
+            }
+        }
+        return false;
+    }
+
     private scopeNeedsGraphEngine(bundle: ScopeBundle): boolean {
         if (this.isScopeGraphsLoadFailed()) {
             return false;
         }
         if (this.resolveGovernedRowsForScope(bundle).length > 0) {
             return true;
+        }
+        if (bundle.Scope.IsGlobal) {
+            return false;
         }
         const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
         if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {

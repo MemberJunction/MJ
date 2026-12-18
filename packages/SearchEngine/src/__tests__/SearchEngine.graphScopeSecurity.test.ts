@@ -16,6 +16,7 @@ import {
     BaseSearchProvider,
     GraphSearchProvider,
     SCOPE_GRAPHS_LOAD_FAILED_NOTICE,
+    ScopeDimensionResolver,
     SearchEngine,
     type LaneKind,
     type ScopeConstraints,
@@ -757,14 +758,29 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
         );
 
         // Governed scope WITHOUT hasGovernedGraphRows persisted yet: tests runtime stamping + intersection
+        // with EntitledGraphIDs declared `trust: 'ServerDerived'` in SearchContextConfig.
         const scope = {
             ID: SCOPE_ID,
             Name: 'Governed Dim Scope',
             IsGlobal: false,
             Status: 'Active',
             ScopeConfig: JSON.stringify({ graphIdDimension: 'EntitledGraphIDs' }),
-            SearchContextConfig: null,
+            SearchContextConfig: JSON.stringify({
+                dimensions: [{ name: 'EntitledGraphIDs', trust: 'ServerDerived', valueType: 'uuid[]' }],
+            }),
         } as unknown as MJSearchScopeEntity;
+        let serverDerivedGraphIds: string[] = [GRAPH_READABLE_ACTIVE, G_EXTRA_OUTSIDE_SCOPE];
+        vi.spyOn(ScopeDimensionResolver.prototype, 'Resolve').mockImplementation(async (input) => ({
+            Context: {
+                ...(input.CallerContext ?? {}),
+                SecondaryScopes: {
+                    ...(input.CallerContext?.SecondaryScopes ?? {}),
+                    EntitledGraphIDs: serverDerivedGraphIds,
+                },
+            },
+            Diagnostics: [],
+            Provenance: [],
+        }));
         const bundle = {
             Scope: scope,
             Providers: [{ ID: 'sp-1', SearchScopeID: SCOPE_ID, SearchProviderID: PROV_ID, Enabled: true }] as unknown as MJSearchScopeProviderEntity[],
@@ -797,6 +813,7 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
 
         // 2. Disjoint dimension narrows governed rows to [] -> MUST NOT widen to G_EXTRA_OUTSIDE_SCOPE in GraphSearchProvider
         engine.ClearResultCache();
+        serverDerivedGraphIds = [G_EXTRA_OUTSIDE_SCOPE];
         const disjointCtx = { SecondaryScopes: { EntitledGraphIDs: [G_EXTRA_OUTSIDE_SCOPE] } };
         const [explainDisjoint] = await engine.ExplainScope({ ScopeIDs: [SCOPE_ID], SearchContext: disjointCtx }, caller);
         expect(explainDisjoint.Reachable).toBe(false);
@@ -807,6 +824,7 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
 
         // 3. Malformed non-UUID dimension fails closed across ExplainScope and Search
         engine.ClearResultCache();
+        serverDerivedGraphIds = [GRAPH_READABLE_ACTIVE, 'not-a-uuid'];
         const malformedCtx = { SecondaryScopes: { EntitledGraphIDs: [GRAPH_READABLE_ACTIVE, 'not-a-uuid'] } };
         const [explainBad] = await engine.ExplainScope({ ScopeIDs: [SCOPE_ID], SearchContext: malformedCtx }, caller);
         expect(explainBad.Reachable).toBe(false);
@@ -814,6 +832,145 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
 
         await engine.Search({ Query: 'margin', ScopeIDs: [SCOPE_ID], MaxResults: 5, SearchContext: malformedCtx }, caller);
         expect(resolveCalls).toHaveLength(1);
+    });
+
+    it('refuses ScopeConfig.graphIdDimension when the dimension is not declared ServerDerived in SearchContextConfig', async () => {
+        const caller = makeUser('u-dim-untrusted');
+        const resolveCalls: Array<readonly string[] | undefined> = [];
+        const provider = makeGraphProviderMetadata([
+            { ID: GRAPH_READABLE_ACTIVE, Name: 'Org A Graph', Status: 'Active' },
+        ]);
+        await GraphEngine.Instance.Config(true, caller, provider);
+
+        const { engine } = makeProbeEngine(
+            {
+                ResolveSeeds: async (_q, graphNames) => {
+                    resolveCalls.push(graphNames);
+                    return [];
+                },
+                Expand: async () => ({ Nodes: [], Edges: [] }),
+            },
+            provider,
+        );
+
+        const untrustedConfigs: Array<{ label: string; config: string | null }> = [
+            { label: 'null SearchContextConfig', config: null },
+            {
+                label: 'CallerFilter trust',
+                config: JSON.stringify({
+                    dimensions: [{ name: 'EntitledGraphIDs', trust: 'CallerFilter', valueType: 'uuid[]' }],
+                }),
+            },
+            {
+                label: 'advisory ServerDerived',
+                config: JSON.stringify({
+                    dimensions: [{ name: 'EntitledGraphIDs', trust: 'ServerDerived', advisory: true, valueType: 'uuid[]' }],
+                }),
+            },
+        ];
+
+        for (const { label, config } of untrustedConfigs) {
+            const scope = {
+                ID: SCOPE_ID,
+                Name: `Untrusted Dim Scope (${label})`,
+                IsGlobal: false,
+                Status: 'Active',
+                ScopeConfig: JSON.stringify({ graphIdDimension: 'EntitledGraphIDs' }),
+                SearchContextConfig: config,
+            } as unknown as MJSearchScopeEntity;
+            const bundle = {
+                Scope: scope,
+                Providers: [{ ID: 'sp-1', SearchScopeID: SCOPE_ID, SearchProviderID: PROV_ID, Enabled: true }] as unknown as MJSearchScopeProviderEntity[],
+                ExternalIndexes: [],
+                Entities: [],
+                StorageAccounts: [],
+                Graphs: [] as MJSearchScopeGraphEntity[],
+            };
+
+            vi.spyOn(SearchEngineBase.Instance, 'Config').mockResolvedValue();
+            vi.spyOn(SearchEngineBase.Instance, 'GetActiveScopeByID').mockReturnValue(scope);
+            vi.spyOn(SearchEngineBase.Instance, 'GetScopeBundle').mockReturnValue(bundle);
+            vi.spyOn(SearchEngineBase.Instance, 'IsScopeGraphsLoadFailed').mockReturnValue(false);
+            vi.spyOn(SearchEngineBase.Instance, 'ScopeGraphs', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            engine.ClearResultCache();
+
+            const ctx = { SecondaryScopes: { EntitledGraphIDs: [GRAPH_READABLE_ACTIVE] } };
+            const [explain] = await engine.ExplainScope({ ScopeIDs: [SCOPE_ID], SearchContext: ctx }, caller);
+            expect(explain.Reachable, label).toBe(false);
+            expect(explain.Lanes, label).toHaveLength(0);
+            expect(
+                explain.Diagnostics.some((d) => d.includes('must be declared with trust: "ServerDerived"')),
+                label,
+            ).toBe(true);
+
+            await engine.Search({ Query: 'margin', ScopeIDs: [SCOPE_ID], MaxResults: 5, SearchContext: ctx }, caller);
+            expect(resolveCalls, label).toHaveLength(0);
+        }
+    });
+
+    it('reports global scopes with dynamic graph scoping keys as unbounded with an explicit diagnostic matching unconstrained Search', async () => {
+        const caller = makeUser('u-global-dynamic');
+        const ORG_A = 'D61B109F-AEC4-4FF0-9F4E-245641D72600';
+        const G_ORG_A = 'CC4E1CBE-8606-4C21-99F3-AB4696EB5A9F';
+        const resolveCalls: Array<readonly string[] | undefined> = [];
+        const provider = makeGraphProviderMetadata([
+            { ID: G_ORG_A, Name: 'Org A Graph', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: null },
+        ]);
+        await GraphEngine.Instance.Config(true, caller, provider);
+
+        const { engine } = makeProbeEngine(
+            {
+                ResolveSeeds: async (_q, graphNames) => {
+                    resolveCalls.push(graphNames);
+                    return [];
+                },
+                Expand: async () => ({ Nodes: [], Edges: [] }),
+            },
+            provider,
+        );
+
+        const globalScope = {
+            ID: SCOPE_ID,
+            Name: 'Global Dynamic Scope',
+            IsGlobal: true,
+            Status: 'Active',
+            ScopeConfig: JSON.stringify({ tenantScopedGraphs: true }),
+            SearchContextConfig: null,
+        } as unknown as MJSearchScopeEntity;
+        const globalBundle = {
+            Scope: globalScope,
+            Providers: [{ ID: 'sp-1', SearchScopeID: SCOPE_ID, SearchProviderID: PROV_ID, Enabled: true }] as unknown as MJSearchScopeProviderEntity[],
+            ExternalIndexes: [],
+            Entities: [],
+            StorageAccounts: [],
+            Graphs: [] as MJSearchScopeGraphEntity[],
+        };
+
+        vi.spyOn(SearchEngineBase.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(SearchEngineBase.Instance, 'GetActiveScopeByID').mockReturnValue(globalScope);
+        vi.spyOn(SearchEngineBase.Instance, 'GetScopeBundle').mockReturnValue(globalBundle);
+        vi.spyOn(SearchEngineBase.Instance, 'IsScopeGraphsLoadFailed').mockReturnValue(false);
+        vi.spyOn(SearchEngineBase.Instance, 'ScopeGraphs', 'get').mockReturnValue([]);
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+
+        const [explain] = await engine.ExplainScope(
+            { ScopeIDs: [SCOPE_ID], SearchContext: { PrimaryScopeRecordID: ORG_A } },
+            caller,
+        );
+        expect(explain.Unbounded).toBe(true);
+        expect(explain.Reachable).toBe(true);
+        expect(explain.Lanes).toEqual([]);
+        expect(
+            explain.Diagnostics.some((d) => d.includes('have no effect on a global scope (IsGlobal = true)')),
+        ).toBe(true);
+
+        await engine.Search(
+            { Query: 'margin', ScopeIDs: [SCOPE_ID], MaxResults: 5, SearchContext: { PrimaryScopeRecordID: ORG_A } },
+            caller,
+        );
+        // Global scope runs unconstrained (undefined graph list), matching ExplainScope's Unbounded: true report.
+        expect(resolveCalls).toEqual([undefined]);
     });
 
     it('preloads GraphEngine for dynamic tenantScopedGraphs before ExplainScope/Search and fails closed when GraphEngine is unloaded', async () => {
@@ -890,6 +1047,7 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
         expect(explainDynamic.Reachable).toBe(true);
         expect(explainDynamic.Lanes.map((l) => l.Target)).toEqual(['Org A Graph', 'Global Graph']);
         expect(explainDynamic.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(false);
+        expect(explainDynamic.Diagnostics.some((d) => d.includes('PrimaryScopeRecordID / PrimaryScopeEntityID'))).toBe(true);
 
         await engine.Search(
             { Query: 'margin', ScopeIDs: [SCOPE_ID], MaxResults: 5, SearchContext: { PrimaryScopeRecordID: ORG_A } },
@@ -934,5 +1092,46 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
         );
         // Never widened to Org B or Org A while GraphEngine.Loaded is false!
         expect(resolveCalls).toHaveLength(1);
+
+        // 3. When GraphEngine IS loaded on a governed scope with tenantScopedGraphs=true, governed rows
+        //    STRICTLY intersect with tenant graphs (matching PrimaryScopeEntityID and Active status only)
+        const G_ORG_A_UNGOVERNED = 'AA112233-4455-4666-8777-8899AABBCCDD';
+        const G_ORG_A_WRONG_ENTITY = 'BB112233-4455-4666-8777-8899AABBCCDD';
+        const G_ORG_A_DISABLED = 'CC112233-4455-4666-8777-8899AABBCCDD';
+        const OTHER_ENTITY_ID = '99999999-9999-4999-8999-999999999999';
+        const intersectedProvider = makeGraphProviderMetadata([
+            { ID: G_ORG_A, Name: 'Org A Governed', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: ACCOUNTS_ENTITY_ID },
+            { ID: G_ORG_A_UNGOVERNED, Name: 'Org A Ungoverned', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: ACCOUNTS_ENTITY_ID },
+            { ID: G_ORG_A_WRONG_ENTITY, Name: 'Org A Wrong Entity', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: OTHER_ENTITY_ID },
+            { ID: G_ORG_A_DISABLED, Name: 'Org A Disabled', Status: 'Disabled', ScopeRecordID: ORG_A, ScopeEntityID: ACCOUNTS_ENTITY_ID },
+            { ID: G_ORG_B, Name: 'Org B Governed', Status: 'Active', ScopeRecordID: ORG_B, ScopeEntityID: ACCOUNTS_ENTITY_ID },
+        ]);
+        engineLoaded = true;
+        configSpy.mockRestore();
+        await GraphEngine.Instance.Config(true, caller, intersectedProvider);
+
+        const governedIntersectionBundle = {
+            ...governedBundle,
+            Graphs: [
+                { ID: 'sg-a', SearchScopeID: SCOPE_ID, GraphID: G_ORG_A, Graph: 'Org A Governed', Priority: 10 },
+                { ID: 'sg-wrong-ent', SearchScopeID: SCOPE_ID, GraphID: G_ORG_A_WRONG_ENTITY, Graph: 'Org A Wrong Entity', Priority: 15 },
+                { ID: 'sg-disabled', SearchScopeID: SCOPE_ID, GraphID: G_ORG_A_DISABLED, Graph: 'Org A Disabled', Priority: 18 },
+                { ID: 'sg-b', SearchScopeID: SCOPE_ID, GraphID: G_ORG_B, Graph: 'Org B Governed', Priority: 20 },
+            ] as unknown as MJSearchScopeGraphEntity[],
+        };
+        vi.spyOn(SearchEngineBase.Instance, 'GetScopeBundle').mockReturnValue(governedIntersectionBundle);
+        vi.spyOn(SearchEngineBase.Instance, 'ScopeGraphs', 'get').mockReturnValue(governedIntersectionBundle.Graphs);
+        engine.ClearResultCache();
+
+        const tenantCtx = { PrimaryScopeRecordID: ORG_A, PrimaryScopeEntityID: ACCOUNTS_ENTITY_ID };
+        const [explainIntersected] = await engine.ExplainScope({ ScopeIDs: [SCOPE_ID], SearchContext: tenantCtx }, caller);
+        expect(explainIntersected.Reachable).toBe(true);
+        // Only G_ORG_A survives: G_ORG_A_UNGOVERNED excluded (not in governed rows), G_ORG_B excluded (wrong org),
+        // G_ORG_A_WRONG_ENTITY excluded (wrong entity), G_ORG_A_DISABLED excluded (not Active).
+        expect(explainIntersected.Lanes.map((l) => l.Target)).toEqual(['Org A Governed']);
+
+        await engine.Search({ Query: 'margin', ScopeIDs: [SCOPE_ID], MaxResults: 5, SearchContext: tenantCtx }, caller);
+        expect(resolveCalls).toHaveLength(2);
+        expect(resolveCalls[1]).toEqual([G_ORG_A]);
     });
 });

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as mjCore from '@memberjunction/core';
 import { IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
-import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
+import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
+import { CanonContextResolver } from '../canon/CanonContextResolver';
 import { RecordCitedCanonConcepts } from '../canon/CanonContextTelemetry';
 import { RunCanonRetrospectiveProposals } from '../canon/CanonRetrospectiveProposer';
 import * as CanonSettings from '../canon/CanonContextConfig';
@@ -308,6 +309,7 @@ describe('Canon multi-tenant seams: ExplicitCitedConceptIDs and scoped retrospec
         expect(capturedBatches[0][0].ExtraFilter).not.toContain(`''`);
         expect(capturedBatches[0][1].ExtraFilter).toContain(tailConceptId);
         expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(firstResult.SkippedContextItemBatchCount).toBe(1);
         expect(firstResult.Outcomes.some((o) => o.TargetConceptID === firstConceptId)).toBe(true);
 
         // Now succeed on both batches and verify tail concept in chunk 2 produces a candidate too
@@ -339,7 +341,75 @@ describe('Canon multi-tenant seams: ExplicitCitedConceptIDs and scoped retrospec
             Provider: mockProvider,
         });
         expect(warnSpy).not.toHaveBeenCalled();
+        expect(bothResult.SkippedContextItemBatchCount).toBe(0);
         expect(bothResult.Outcomes.some((o) => o.TargetConceptID === firstConceptId)).toBe(true);
         expect(bothResult.Outcomes.some((o) => o.TargetConceptID === tailConceptId)).toBe(true);
+    });
+
+    it('CanonContextResolver passes graph IDs (not non-unique graph names) to ResolveConceptsSemantic when two active graphs share the same name', async () => {
+        const GRAPH_A_ID = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+        const GRAPH_B_ID = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+        const sharedName = 'Org Canon';
+        const graphB = { ID: GRAPH_B_ID, Name: sharedName, Status: 'Active' } as unknown as MJGraphEntity;
+        const graphA = { ID: GRAPH_A_ID, Name: sharedName, Status: 'Active' } as unknown as MJGraphEntity;
+
+        vi.spyOn(CanonSettings, 'ResolveCanonContextConfig').mockResolvedValue({
+            Enabled: true,
+            MaxTerms: 5,
+            MaxDepth: 2,
+            MaxNodes: 25,
+            MaxConceptsInPrompt: 10,
+            MaxPromptChars: 8000,
+            IncludePrecedenceRules: false,
+            IncludeDefinitions: true,
+            IncludeGroundTruthQueries: false,
+            IncludeProvenance: false,
+            IncludeNotes: false,
+            IncludeExamples: false,
+            MaxNotes: 0,
+            MaxExamples: 0,
+            MaxConversationMessages: 10,
+            RetrospectiveProposalsEnabled: false,
+        } as unknown as Awaited<ReturnType<typeof CanonSettings.ResolveCanonContextConfig>>);
+
+        vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([graphA, graphB]);
+        vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([]);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphsConceptsLoaded').mockResolvedValue();
+        vi.spyOn(GraphEngine.Instance, 'CheckGraphPermission').mockImplementation(
+            async (_u, graphId) => graphId.toLowerCase() === GRAPH_B_ID.toLowerCase(),
+        );
+        vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graphB]);
+
+        const capturedGraphRefs: Array<readonly string[] | undefined> = [];
+        vi.spyOn(CanonGraphEngine.Instance, 'ResolveConceptsSemantic').mockImplementation(
+            async (_term, _user, _provider, options) => {
+                capturedGraphRefs.push(options?.GraphNames);
+                return {
+                    Status: 'NoMatch',
+                    Matches: [],
+                    CoverageScore: 0,
+                };
+            },
+        );
+
+        const mockProvider = {
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+
+        await new CanonContextResolver().Resolve({
+            Question: 'What is active membership?',
+            Terms: ['active membership'],
+            GraphNames: [GRAPH_B_ID],
+            IncludePreExecutionRAG: false,
+            IncludeScopedPromptParts: false,
+            IncludeNotesAndExamples: false,
+            ContextUser: makeUser(),
+            Provider: mockProvider,
+        });
+
+        expect(capturedGraphRefs).toHaveLength(1);
+        expect(capturedGraphRefs[0]).toEqual([GRAPH_B_ID]);
+        expect(capturedGraphRefs[0]).not.toContain(sharedName);
     });
 });

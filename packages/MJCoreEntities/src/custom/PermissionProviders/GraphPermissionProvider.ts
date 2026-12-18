@@ -85,27 +85,42 @@ export function HasCustomGraphPermissionProvider(): boolean {
  * stateless with respect to request/tenant context (all methods accept `contextUser`).
  *
  * Runtime contracts for downstream subclasses:
- * - **Narrowing vs. widening `RunView` reads:** Stock Graph Read-RLS filters
- *   (`GRAPH_SUBSUMED_READ_RLS_FILTER_IDS`) query `[__mj].[GraphPermission]` directly in SQL, so a
- *   TS `GraphPermissionProvider` subclass can *narrow* access on its own, while *widening*
- *   `RunView` reads for non-Owner/non-Admin callers also requires matching `GraphPermission` rows
- *   or a host `PreRunView` security predicate that subsumes `GRAPH_SUBSUMED_READ_RLS_FILTER_IDS`.
- * - **RLS-equivalence fast-paths:** When {@link HasCustomGraphPermissionProvider} returns `true`,
- *   `GraphEngine` stored-edge preload and `CanonGraphEngine` graph-listing fast-paths are bypassed
- *   so `RunView` / `FilterNodesForUser` (and host `PreRunView` hooks) always execute.
+ * - **Generic `RunView` reads (both narrowing and widening):** Generic entity reads on
+ *   `MJ: Graphs`, `MJ: Graph Links`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and
+ *   `MJ: Graph Contradiction Sweep Verdicts` are governed in SQL by the stock filters in
+ *   `GRAPH_SUBSUMED_READ_RLS_FILTER_IDS` (which query `[__mj].[GraphPermission]` directly and do
+ *   not invoke this provider). A TypeScript subclass alone only governs code paths that resolve
+ *   `GetGraphPermissionProvider()` (graph permission checks, `GraphEngine`, `CanonGraphEngine`,
+ *   and server hooks calling this helper). For generic `RunView` entity reads, **both narrowing
+ *   and widening** require either matching `[__mj].[GraphPermission]` rows or a trusted host
+ *   `PreRunView` security predicate (`AttachServerSecurityPredicate(..., { ReplacesAppLayerRoleFilter: true, SubsumedRoleFilterIDs: GRAPH_SUBSUMED_READ_RLS_FILTER_IDS })` when native DB RLS is off).
+ * - **RLS-equivalence fast-paths:** Registering a `GraphPermissionProvider` subclass is the switch
+ *   that turns the fast-paths off ({@link HasCustomGraphPermissionProvider} returns `true`), causing
+ *   `GraphEngine` stored-edge preload and `CanonGraphEngine` graph-listing paths to fall back to
+ *   `RunView` / `FilterNodesForUser` so host `PreRunView` hooks always run. A host that attaches a
+ *   `PreRunView` predicate while keeping the stock `GraphPermissionProvider` still takes the
+ *   fast-paths unless it registers a subclass.
  * - **Owner & Admin semantics:** `Type === 'Owner'` bypasses `GetGraphPermissionProvider()`
  *   entirely, and `IsGraphAdminUser(user)` returns `true` unless the custom provider returns
  *   `MatchedPermission: { Effect: 'Deny' }`.
- * - **Single `ClassFactory` slot:** The highest-priority registration wins; if multiple
- *   downstream packages independently register under {@link GRAPH_PERMISSION_PROVIDER_KEY} in the
- *   same host, they must chain subclasses or back access with shared SQL rows.
+ * - **Single `ClassFactory` slot & shape check:** The highest-priority registration wins; if
+ *   multiple downstream packages independently register under {@link GRAPH_PERMISSION_PROVIDER_KEY}
+ *   in the same host, they must chain subclasses or back access with shared SQL rows. Any registered
+ *   class must extend {@link GraphPermissionProvider} (otherwise `GetGraphPermissionProvider()`
+ *   throws immediately instead of failing at a call site).
  */
 export function GetGraphPermissionProvider(): GraphPermissionProvider {
-    const resolution = MJGlobal.Instance.ClassFactory.TryCreateInstance<GraphPermissionProvider>(
+    const resolution = MJGlobal.Instance.ClassFactory.TryCreateInstance<PermissionProviderBase>(
         PermissionProviderBase,
         GRAPH_PERMISSION_PROVIDER_KEY,
     );
     if (resolution.Resolved && resolution.Instance) {
+        if (!(resolution.Instance instanceof GraphPermissionProvider)) {
+            const actualName = resolution.Instance.constructor?.name ?? typeof resolution.Instance;
+            throw new Error(
+                `ClassFactory registration for '${GRAPH_PERMISSION_PROVIDER_KEY}' resolved to '${actualName}', which does not extend GraphPermissionProvider.`,
+            );
+        }
         return resolution.Instance;
     }
     if (!defaultGraphPermissionProvider) {

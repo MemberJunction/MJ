@@ -582,9 +582,9 @@ export class CanonContextResolver {
         const conceptEntries: ConceptEntryCandidate[] = [];
         const withheldHits: Array<{ readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }> = [];
         const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
-        const usableGraphNames = usableGraphs.map((g) => g.Name);
+        const usableGraphIdList = usableGraphs.map((g) => g.ID);
         await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
-            usableGraphs.map((g) => g.ID),
+            usableGraphIdList,
             params.ContextUser,
             provider,
         );
@@ -592,7 +592,7 @@ export class CanonContextResolver {
             terms.map((term) => {
                 const termKey = term.trim().toLowerCase();
                 return CanonGraphEngine.Instance.ResolveConceptsSemantic(term, params.ContextUser, provider, {
-                    GraphNames: usableGraphNames, AudienceReaders: audienceReaders, IncludeProposed: includeProposed,
+                    GraphNames: usableGraphIdList, AudienceReaders: audienceReaders, IncludeProposed: includeProposed,
                     AsOfDate: effectiveAsOf, OnWithheldHit: (hit) => withheldHits.push({ Hit: hit, TermKey: termKey }),
                 });
             }),

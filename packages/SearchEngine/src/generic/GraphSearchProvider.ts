@@ -444,7 +444,23 @@ export class GraphSearchProvider extends BaseSearchProvider {
 
     private buildAllowedEntitySet(filters: SearchFilters | undefined, scopeConstraints: ScopeConstraints | undefined): Set<string> | null {
         const filterNames = filters?.EntityNames?.map((n) => n.trim().toLowerCase()).filter(Boolean);
-        const scopeNames = scopeConstraints?.Entities?.map((e) => e.EntityName.trim().toLowerCase()).filter(Boolean);
+        const rawGraphEntityNames = scopeConstraints?.ScopeConfig?.['graphEntityNames'];
+        let scopeNames: string[] | undefined;
+        if (Array.isArray(rawGraphEntityNames)) {
+            // Optional Graph-lane entity allow-list overrides `scopeConstraints.Entities` so hybrid
+            // Entity/Vector + Graph scopes do not drop `MJ: Graph Concepts` or linked nodes. An
+            // explicit empty or blank array fails closed to an empty set.
+            const normalized = rawGraphEntityNames
+                .filter((n): n is string => typeof n === 'string')
+                .map((n) => n.trim().toLowerCase())
+                .filter(Boolean);
+            if (normalized.length === 0) {
+                return new Set<string>();
+            }
+            scopeNames = normalized;
+        } else {
+            scopeNames = scopeConstraints?.Entities?.map((e) => e.EntityName.trim().toLowerCase()).filter(Boolean);
+        }
         if (filterNames && filterNames.length > 0 && scopeNames && scopeNames.length > 0) {
             const scopeSet = new Set(scopeNames);
             return new Set(filterNames.filter((n) => scopeSet.has(n)));

@@ -729,4 +729,166 @@ describe('App-layer role-RLS skip fail-closed gates (positive proof & opt-in sub
             WellKnownUserSource.Instance.GetSystemUser = prevGetSysUser;
         }
     });
+
+    it('ReplacesAppLayerRoleFilter replaces allow-listed app-layer role RLS when native DB RLS is off, while failing closed on trivial predicates, custom roles, active native RLS, materialized reads, and preserving API-key filters', async () => {
+        const STOCK_GRAPH_FILTER_ID = '462D8750-FF1F-4FEC-BF4B-074F1B451481';
+        const CUSTOM_GRAPH_FILTER_ID = 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC';
+        const API_KEY_FILTER_ID = 'DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD';
+        const GRAPH_ENTITY_ID = 'EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE';
+        const ROLE_UI = '10000000-0000-4000-8000-000000000011';
+        const ROLE_CUSTOM = '10000000-0000-4000-8000-000000000012';
+        const HOST_PREDICATE = `"ID" IN ('11111111-1111-4111-8111-111111111111')`;
+
+        const makeGraphFixture = (nativeRlsEnabled: boolean) => {
+            const provider = new TestPgProvider();
+            provider.EnableRLSSessionStamping = nativeRlsEnabled;
+            provider.RLSEnforcementRolloutConfig = nativeRlsEnabled
+                ? { Mode: 'all', Entities: [] }
+                : { Mode: 'off', Entities: [] };
+
+            const stockFilter = new RowLevelSecurityFilterInfo({
+                ID: STOCK_GRAPH_FILTER_ID,
+                Name: 'UI: Accessible Graphs',
+                FilterText: `"Name" = 'StockGraphPermissionOnly'`,
+                PostgreSQLFilterText: `"Name" = 'StockGraphPermissionOnly'`,
+            });
+            const customFilter = new RowLevelSecurityFilterInfo({
+                ID: CUSTOM_GRAPH_FILTER_ID,
+                Name: 'Custom Tenant Graph Filter',
+                FilterText: `"Name" = 'CustomRoleOnly'`,
+                PostgreSQLFilterText: `"Name" = 'CustomRoleOnly'`,
+            });
+            const apiKeyFilter = new RowLevelSecurityFilterInfo({
+                ID: API_KEY_FILTER_ID,
+                Name: 'API Key Graph Filter',
+                FilterText: `"Name" = 'ApiKeyAllowed'`,
+                PostgreSQLFilterText: `"Name" = 'ApiKeyAllowed'`,
+            });
+            const graphEntity = new EntityInfo({
+                ID: GRAPH_ENTITY_ID,
+                Name: 'MJ: Graphs',
+                SchemaName: '__mj',
+                BaseTable: 'Graph',
+                BaseView: 'vwGraphs',
+                Fields: [
+                    { ID: 'gf-1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                    { ID: 'gf-2', Name: 'Name', IsPrimaryKey: false, Type: 'nvarchar' },
+                ],
+                Permissions: [
+                    {
+                        EntityID: GRAPH_ENTITY_ID,
+                        RoleID: ROLE_UI,
+                        CanRead: true,
+                        CanCreate: false,
+                        CanUpdate: false,
+                        CanDelete: false,
+                        ReadRLSFilterID: STOCK_GRAPH_FILTER_ID,
+                    },
+                    {
+                        EntityID: GRAPH_ENTITY_ID,
+                        RoleID: ROLE_CUSTOM,
+                        CanRead: true,
+                        CanCreate: false,
+                        CanUpdate: false,
+                        CanDelete: false,
+                        ReadRLSFilterID: CUSTOM_GRAPH_FILTER_ID,
+                    },
+                ],
+            });
+            provider.SeedEntities([graphEntity], [stockFilter, customFilter, apiKeyFilter]);
+            Metadata.Provider = provider as unknown as ProviderBase;
+
+            const uiUser = new UserInfo(undefined, {
+                ID: USER_ID,
+                Name: 'Tenant UI User',
+                Email: 'tenant-ui@example.com',
+                Type: 'User',
+                UserRoles: [{ UserID: USER_ID, RoleID: ROLE_UI, Role: 'UI' }],
+            });
+            const customRoleUser = new UserInfo(undefined, {
+                ID: USER_ID,
+                Name: 'Custom Role User',
+                Email: 'custom-role@example.com',
+                Type: 'User',
+                UserRoles: [
+                    { UserID: USER_ID, RoleID: ROLE_UI, Role: 'UI' },
+                    { UserID: USER_ID, RoleID: ROLE_CUSTOM, Role: 'CustomTenantRole' },
+                ],
+            });
+            return { provider, graphEntity, uiUser, customRoleUser };
+        };
+
+        // 1. Native DB RLS OFF + real predicate + allow-listed stock filter => stock filter replaced by host predicate
+        const { provider, graphEntity, uiUser, customRoleUser } = makeGraphFixture(false);
+        const replacedParams = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Graphs', ResultType: 'simple' },
+            HOST_PREDICATE,
+            {
+                ReplacesAppLayerRoleFilter: true,
+                SubsumedRoleFilterIDs: [STOCK_GRAPH_FILTER_ID],
+            },
+        );
+        const resReplaced = await provider.InternalRunView(replacedParams, uiUser);
+        expect(resReplaced.Success).toBe(true);
+        expect(provider.ExecutedSQL[0]).toContain(HOST_PREDICATE);
+        expect(provider.ExecutedSQL[0]).not.toContain(`"Name" = 'StockGraphPermissionOnly'`);
+
+        // 2. API-key row filters are STILL enforced even when app-layer role filter is replaced
+        uiUser.APIKeyRowFilters = [
+            { EntityID: GRAPH_ENTITY_ID, PermissionType: EntityPermissionType.Read, FilterID: API_KEY_FILTER_ID },
+        ];
+        provider.ExecutedSQL = [];
+        await provider.InternalRunView(replacedParams, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(HOST_PREDICATE);
+        expect(provider.ExecutedSQL[0]).not.toContain(`"Name" = 'StockGraphPermissionOnly'`);
+        expect(provider.ExecutedSQL[0]).toContain(`"Name" = 'ApiKeyAllowed'`);
+        uiUser.APIKeyRowFilters = [];
+
+        // 3. Fail closed when predicate is trivial ('1 = 1', '((1 = 1))', 'TRUE')
+        for (const trivial of ['1 = 1', '(( 1 = 1 ))', 'TRUE', '0 = 0']) {
+            provider.ExecutedSQL = [];
+            const trivialParams = AttachServerSecurityPredicate(
+                { EntityName: 'MJ: Graphs', ResultType: 'simple' },
+                trivial,
+                {
+                    ReplacesAppLayerRoleFilter: true,
+                    SubsumedRoleFilterIDs: [STOCK_GRAPH_FILTER_ID],
+                },
+            );
+            await provider.InternalRunView(trivialParams, uiUser);
+            expect(provider.ExecutedSQL[0], `trivial predicate ${trivial}`).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+        }
+
+        // 4. Fail closed when a caller holds a custom role filter NOT in SubsumedRoleFilterIDs
+        provider.ExecutedSQL = [];
+        await provider.InternalRunView(replacedParams, customRoleUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Name" = 'CustomRoleOnly'`);
+
+        // 5. Fail closed when SubsumedRoleFilterIDs is omitted / empty
+        provider.ExecutedSQL = [];
+        const noIdsParams = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Graphs', ResultType: 'simple' },
+            HOST_PREDICATE,
+            { ReplacesAppLayerRoleFilter: true },
+        );
+        await provider.InternalRunView(noIdsParams, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+
+        // 6. Fail closed on DataSource: 'Materialized'
+        const matParams = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Graphs', DataSource: 'Materialized', ResultType: 'simple' },
+            HOST_PREDICATE,
+            {
+                ReplacesAppLayerRoleFilter: true,
+                SubsumedRoleFilterIDs: [STOCK_GRAPH_FILTER_ID],
+            },
+        );
+        const matWhere = await provider.BuildCacheCheckWhere(matParams, graphEntity, uiUser);
+        expect(matWhere).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+
+        // 7. Fail closed when native DB RLS IS active on the entity (app-layer predicate cannot override DB policy)
+        const { provider: nativeProvider, uiUser: nativeUser } = makeGraphFixture(true);
+        await nativeProvider.InternalRunView(replacedParams, nativeUser);
+        expect(nativeProvider.ExecutedSQL[0]).toContain(`"Name" = 'StockGraphPermissionOnly'`);
+    });
 });

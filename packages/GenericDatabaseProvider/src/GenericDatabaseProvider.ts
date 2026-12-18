@@ -1404,13 +1404,90 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Returns `true` when `sql` is empty or a trivial allow-all predicate (`1 = 1`, `true`, `0 = 0`,
+     * etc., ignoring outer balanced parentheses and whitespace). Used to prevent a `PreRunView` hook
+     * from passing `ReplacesAppLayerRoleFilter: true` with a no-op predicate.
+     */
+    private isTrivialAllowAllSqlPredicate(sql: string): boolean {
+        let normalized = sql.trim().toLowerCase();
+        while (normalized.startsWith('(') && normalized.endsWith(')')) {
+            let depth = 0;
+            let wrapsEntireExpression = true;
+            for (let i = 0; i < normalized.length; i++) {
+                const ch = normalized[i];
+                if (ch === '(') {
+                    depth++;
+                } else if (ch === ')') {
+                    depth--;
+                    if (depth === 0 && i < normalized.length - 1) {
+                        wrapsEntireExpression = false;
+                        break;
+                    }
+                }
+            }
+            if (!wrapsEntireExpression) {
+                break;
+            }
+            normalized = normalized.slice(1, -1).trim();
+        }
+        const compact = normalized.replace(/\s+/g, '');
+        return (
+            compact.length === 0 ||
+            compact === '1=1' ||
+            compact === '0=0' ||
+            compact === 'true' ||
+            compact === '1'
+        );
+    }
+
+    /**
+     * Returns `true` when `user` holds at least one active role-level `ReadRLSFilter` on
+     * `entityInfo` and every such filter's normalized UUID is listed in `entries`'s
+     * `SubsumedRoleFilterIDs` allow-lists.
+     */
+    private allUserReadFiltersCoveredByEntries(
+        entityInfo: EntityInfo,
+        user: UserInfo,
+        entries: readonly { readonly SubsumedRoleFilterIDs?: readonly string[] }[],
+    ): boolean {
+        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
+        if (activeUserFilters.length === 0) {
+            return false;
+        }
+        const allowedIds = new Set<string>();
+        for (const entry of entries) {
+            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
+                for (const id of entry.SubsumedRoleFilterIDs) {
+                    if (typeof id === 'string' && id.trim().length > 0) {
+                        allowedIds.add(NormalizeUUID(id));
+                    }
+                }
+            }
+        }
+        if (allowedIds.size === 0) {
+            return false;
+        }
+        for (const filter of activeUserFilters) {
+            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Returns `true` ONLY when positive proof holds that skipping the redundant app-layer
      * role-RLS WHERE clause is safe for this `RunView` call (never skips API-key row filters):
      * - Never skips on a materialized target (`DataSource: 'Materialized'` reads a snapshot table
      *   outside native base-table RLS).
-     * - When `ServerSecurityPredicate` entries are attached, requires at least one explicit opt-in
-     *   (`SubsumesRoleFilter: true` with an explicit `SubsumedRoleFilterIDs` allow-list matching
-     *   every active `ReadRLSFilter` on `user`'s granting roles) alongside verified DB RLS health.
+     * - When `ServerSecurityPredicate` entries are attached:
+     *   1. `SubsumesRoleFilter: true` (with explicit `SubsumedRoleFilterIDs` covering every active
+     *      `ReadRLSFilter` on `user`'s granting roles) skips the app-layer role filter only when
+     *      verified native DB RLS health holds for `entityInfo`.
+     *   2. `ReplacesAppLayerRoleFilter: true` (with a non-trivial SQL predicate and explicit
+     *      `SubsumedRoleFilterIDs` covering every active `ReadRLSFilter`) replaces the app-layer
+     *      role filter ONLY when native DB RLS is NOT enabled on `entityInfo` (an app-layer
+     *      predicate cannot override a database `SECURITY POLICY`).
      * - When no server security predicates are attached, delegates to
      *   {@link shouldSkipAppLayerRoleRLSForVerifiedNativeRead}.
      *
@@ -1429,53 +1506,38 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (entries.length === 0) {
             return this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, user, isMaterializedTarget);
         }
+
+        const nativeRlsRolloutEnabled =
+            this.EnableRLSSessionStamping &&
+            EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled;
+
+        // Path 1: Native DB RLS subsumption (`SubsumesRoleFilter: true`) — requires verified DB RLS health.
         const subsumingEntries = entries.filter((e) => e.SubsumesRoleFilter);
-        if (subsumingEntries.length === 0) {
-            return false;
-        }
-        if (!this.EnableRLSSessionStamping) {
-            return false;
-        }
-        if (!EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
-            return false;
-        }
-        const report = this._lastRLSEnforcementHealthReport;
-        if (
-            !report ||
-            report.Status !== 'healthy' ||
-            report.LoginExempt ||
-            report.UnstampedProbeStatus !== 'passed'
-        ) {
-            return false;
-        }
-        if (
-            report.MissingEntities.includes(entityInfo.Name) ||
-            report.DriftedEntities.includes(entityInfo.Name) ||
-            this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name)
-        ) {
-            return false;
-        }
-        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
-        if (activeUserFilters.length === 0) {
-            return false;
-        }
-        const allowedIds = new Set<string>();
-        for (const entry of subsumingEntries) {
-            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
-                for (const id of entry.SubsumedRoleFilterIDs) {
-                    allowedIds.add(NormalizeUUID(id));
-                }
+        if (subsumingEntries.length > 0 && nativeRlsRolloutEnabled) {
+            const report = this._lastRLSEnforcementHealthReport;
+            const nativeHealthOk =
+                report != null &&
+                report.Status === 'healthy' &&
+                !report.LoginExempt &&
+                report.UnstampedProbeStatus === 'passed' &&
+                !report.MissingEntities.includes(entityInfo.Name) &&
+                !report.DriftedEntities.includes(entityInfo.Name) &&
+                !this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name);
+            if (nativeHealthOk && this.allUserReadFiltersCoveredByEntries(entityInfo, user, subsumingEntries)) {
+                return true;
             }
         }
-        if (allowedIds.size === 0) {
-            return false;
+
+        // Path 2: Trusted app-layer replacement (`ReplacesAppLayerRoleFilter: true`) — requires a real
+        // (non-trivial) SQL predicate, allow-listed role filters, and native DB RLS OFF on this entity.
+        const replacingEntries = entries.filter(
+            (e) => e.ReplacesAppLayerRoleFilter && !this.isTrivialAllowAllSqlPredicate(e.SQL),
+        );
+        if (replacingEntries.length > 0 && !nativeRlsRolloutEnabled) {
+            return this.allUserReadFiltersCoveredByEntries(entityInfo, user, replacingEntries);
         }
-        for (const filter of activeUserFilters) {
-            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
-                return false;
-            }
-        }
-        return true;
+
+        return false;
     }
 
     /** Records an enforced entity as needing RLS reconciliation after a permission/filter mutation (W5). */

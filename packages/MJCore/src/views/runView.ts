@@ -1131,9 +1131,25 @@ export interface ServerSecurityPredicateOptions {
      */
     readonly SubsumesRoleFilter?: boolean;
     /**
-     * Allow-list of `MJ: Row Level Security Filters.ID` UUIDs subsumed by this predicate.
-     * Required whenever {@link SubsumesRoleFilter} is `true`: if a caller holds any custom role
-     * whose `ReadRLSFilterID` is not in this list, the app-layer role filter is always kept.
+     * When `true`, declares that this trusted server-authored `PreRunView` predicate replaces
+     * the app-layer role-level `ReadRLSFilter`(s) listed in {@link SubsumedRoleFilterIDs} when
+     * native DB RLS is NOT enabled for the entity (e.g., a host multi-tenant/entitlement hook
+     * replacing stock `[__mj].[GraphPermission]` filters).
+     *
+     * `GenericDatabaseProvider` enforces all of the following before skipping the app-layer role
+     * clause (and NEVER skips API-key row filters or materialized-target filters):
+     * - The attached SQL predicate must be non-empty and non-trivial (rejects `'1 = 1'`, `'true'`, etc.).
+     * - {@link SubsumedRoleFilterIDs} must be non-empty and cover every active `ReadRLSFilter` on
+     *   the caller's granting roles (custom role filters always fail closed).
+     * - Native DB RLS must NOT be enabled on the entity (an app-layer predicate cannot override a
+     *   database `SECURITY POLICY`).
+     */
+    readonly ReplacesAppLayerRoleFilter?: boolean;
+    /**
+     * Allow-list of `MJ: Row Level Security Filters.ID` UUIDs subsumed or replaced by this predicate.
+     * Required whenever {@link SubsumesRoleFilter} or {@link ReplacesAppLayerRoleFilter} is `true`:
+     * if a caller holds any custom role whose `ReadRLSFilterID` is not in this list, the app-layer
+     * role filter is always kept.
      */
     readonly SubsumedRoleFilterIDs?: readonly string[];
 }
@@ -1142,6 +1158,7 @@ export interface ServerSecurityPredicateOptions {
 export interface ServerSecurityPredicateEntry {
     readonly SQL: string;
     readonly SubsumesRoleFilter: boolean;
+    readonly ReplacesAppLayerRoleFilter: boolean;
     readonly SubsumedRoleFilterIDs?: readonly string[];
 }
 
@@ -1177,6 +1194,7 @@ export function AttachServerSecurityPredicate(
     const entry: ServerSecurityPredicateEntry = {
         SQL: trimmed,
         SubsumesRoleFilter: Boolean(options?.SubsumesRoleFilter),
+        ReplacesAppLayerRoleFilter: Boolean(options?.ReplacesAppLayerRoleFilter),
         ...(options?.SubsumedRoleFilterIDs && options.SubsumedRoleFilterIDs.length > 0
             ? { SubsumedRoleFilterIDs: [...options.SubsumedRoleFilterIDs] }
             : {}),
@@ -1213,7 +1231,7 @@ export function GetServerSecurityPredicateEntries(
         return entries as readonly ServerSecurityPredicateEntry[];
     }
     const raw = GetServerSecurityPredicates(params);
-    return raw.map((SQL) => ({ SQL, SubsumesRoleFilter: false }));
+    return raw.map((SQL) => ({ SQL, SubsumesRoleFilter: false, ReplacesAppLayerRoleFilter: false }));
 }
 
 /**

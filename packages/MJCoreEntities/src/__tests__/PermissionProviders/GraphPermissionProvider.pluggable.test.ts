@@ -1,6 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+    GranteeType,
     IMetadataProvider,
+    NormalizedPermission,
     PermissionAction,
     PermissionCheckResult,
     PermissionProviderBase,
@@ -395,5 +400,74 @@ describe('GraphPermissionProvider pluggable ClassFactory seam', () => {
         expect(customEdgeReads.length).toBeGreaterThan(0);
         expect(customEdgeReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
         expect(customEdgeReads[0].UserID).toBe(analyst.ID);
+    });
+
+    it('throws a clear error from GetGraphPermissionProvider() if an unrelated PermissionProviderBase class is registered under GRAPH_PERMISSION_PROVIDER_KEY', () => {
+        class UnrelatedPermissionProvider extends PermissionProviderBase {
+            readonly DomainName = 'Unrelated';
+            readonly Description = 'Does not extend GraphPermissionProvider';
+            readonly SupportedGranteeTypes: GranteeType[] = ['User'];
+            readonly SupportedActions: PermissionAction[] = ['Read'];
+            readonly SupportsDeny = false;
+            public async CheckPermission(): Promise<PermissionCheckResult> {
+                return { Allowed: false, DomainName: this.DomainName, Reason: 'unrelated' };
+            }
+            public async GetUserResources(): Promise<NormalizedPermission[]> {
+                return [];
+            }
+            public async GetResourcePermissions(): Promise<NormalizedPermission[]> {
+                return [];
+            }
+            public async GetEffectivePermissions(): Promise<NormalizedPermission[]> {
+                return [];
+            }
+        }
+
+        removeGraphPermissionRegistrations();
+        MJGlobal.Instance.ClassFactory.Register(
+            PermissionProviderBase,
+            UnrelatedPermissionProvider,
+            GRAPH_PERMISSION_PROVIDER_KEY,
+        );
+
+        expect(() => GetGraphPermissionProvider()).toThrow(/does not extend GraphPermissionProvider/);
+    });
+
+    it('source guard: production packages never instantiate `new GraphPermissionProvider(` directly outside GraphPermissionProvider.ts', () => {
+        const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../');
+        const packagesRoot = path.join(repoRoot, 'packages');
+        const violations: string[] = [];
+
+        const scanDir = (dir: string): void => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (
+                    entry.name === 'node_modules' ||
+                    entry.name === 'dist' ||
+                    entry.name === '__tests__' ||
+                    entry.name === 'integration-test-suite'
+                ) {
+                    continue;
+                }
+                const fullPath = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                    scanDir(fullPath);
+                } else if (
+                    entry.isFile() &&
+                    entry.name.endsWith('.ts') &&
+                    !entry.name.endsWith('.test.ts') &&
+                    !entry.name.endsWith('.spec.ts') &&
+                    !entry.name.endsWith('.d.ts') &&
+                    entry.name !== 'GraphPermissionProvider.ts'
+                ) {
+                    const content = fs.readFileSync(fullPath, 'utf8');
+                    if (content.includes('new GraphPermissionProvider(')) {
+                        violations.push(path.relative(repoRoot, fullPath));
+                    }
+                }
+            }
+        };
+
+        scanDir(packagesRoot);
+        expect(violations).toEqual([]);
     });
 });

@@ -87,6 +87,15 @@ export function ReadDimensionGraphIds(
  * - Omitting `PrimaryScopeEntityID` matches *any* `ScopeEntityID` carrying the same
  *   `ScopeRecordID`. For strict multi-tenant isolation, always pass both `PrimaryScopeEntityID`
  *   and `PrimaryScopeRecordID` with `includeGlobalGraphs: false` (the default).
+ * - **Not a standalone isolation boundary:** `PrimaryScopeRecordID` / `PrimaryScopeEntityID` come
+ *   from `SearchContext` (caller-supplied unless bound server-side). Without governed
+ *   `MJ: Search Scope Graphs` rows, `tenantScopedGraphs` is a scoping/relevance filter bounded by
+ *   per-graph `Read` permissions; multi-tenant isolation still relies on per-graph `Read`
+ *   enforcement and/or tenant-scoped `MJ: Search Scope Permissions` / server-bound primary scope.
+ *   `SearchEngine` enforces that `ScopeConfig.graphIdDimension` is declared `trust: 'ServerDerived'`
+ *   (or `restricts: true`, non-advisory) in `SearchContextConfig` and fails closed otherwise.
+ * - **Non-global scopes only:** Dynamic graph scoping keys have no effect on scopes with
+ *   `IsGlobal = true`, which run unconstrained.
  *
  * Fails closed (`[]`) whenever `GraphEngine.Instance.Loaded` is false or neither a
  * `PrimaryScopeRecordID` nor `includeGlobalGraphs === true` is present.

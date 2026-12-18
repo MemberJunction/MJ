@@ -151,21 +151,23 @@ export const GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID = '7F2A9D41-3E85-4C12-9A6B-5D0
 export const GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID = '9BAAE736-9CA5-4170-BC8D-41AEABC95D1A';
 
 /**
- * Exact set of built-in `MJ: Row Level Security Filters.ID` UUIDs for graph data entities
+ * Exact, frozen set of built-in `MJ: Row Level Security Filters.ID` UUIDs for graph data entities
  * (`MJ: Graphs`, `MJ: Graph Links`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and
  * `MJ: Graph Contradiction Sweep Verdicts`) whose stock SQL filters query `[__mj].[GraphPermission]`
- * directly. Downstream `PreRunView` security hooks using
- * `AttachServerSecurityPredicate(..., { SubsumesRoleFilter: true, SubsumedRoleFilterIDs: GRAPH_SUBSUMED_READ_RLS_FILTER_IDS })`
- * can pass this allow-list so custom roles carrying non-stock filters still fail closed onto
- * app-layer role-filter enforcement.
+ * directly. Downstream `PreRunView` security hooks enforcing a custom tenant/entitlement graph
+ * boundary when native DB RLS is off can pass this allow-list via
+ * `AttachServerSecurityPredicate(..., { ReplacesAppLayerRoleFilter: true, SubsumedRoleFilterIDs: GRAPH_SUBSUMED_READ_RLS_FILTER_IDS })`
+ * (or `{ SubsumesRoleFilter: true, SubsumedRoleFilterIDs: GRAPH_SUBSUMED_READ_RLS_FILTER_IDS }`
+ * when verified native DB RLS enforces the boundary) so custom roles carrying non-stock filters
+ * still fail closed onto app-layer role-filter enforcement.
  */
-export const GRAPH_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = [
+export const GRAPH_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = Object.freeze([
     UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
     UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID,
     GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
     GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID,
-];
+]);
 
 /** True when `principal` is a non-null active user record with an ID. */
 export function IsActivePrincipal(principal: UserInfo | null | undefined): principal is UserInfo {

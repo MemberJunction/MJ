@@ -222,6 +222,7 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 },
             ] as const;
 
+            expect(Object.isFrozen(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS)).toBe(true);
             expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).toHaveLength(expectedReadFilters.length);
             for (const expected of expectedReadFilters) {
                 const filter = rlsFilters.find((f) => f.fields.Name === expected.name);
