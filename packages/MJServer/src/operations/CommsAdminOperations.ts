@@ -78,7 +78,7 @@ import {
   type ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { EscapeSQLString, GroupByUUID, IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { IsOwner } from '@memberjunction/actions-base';
 import { TemplateEngineServer } from '@memberjunction/templates';
 
@@ -107,6 +107,10 @@ export const COMMS_INSPECT_JURISDICTION_KEY = 'Communications.InspectJurisdictio
 const SIMULATION_MAX_SENDER_DEPTH = 16;
 /** Most of one recipient's active suppressions the simulator reads. */
 const SIMULATION_MAX_SUPPRESSIONS = 500;
+/** Maximum DNS records verified in a single live lookup call to prevent server worker stalls. */
+const MAX_LIVE_DNS_RECORDS = 25;
+/** Per-record live DNS lookup timeout in milliseconds to prevent hung resolvers from blocking workers. */
+const LIVE_DNS_LOOKUP_TIMEOUT_MS = 5_000;
 
 /**
  * An admin write that failed in a way the caller should be told about. Thrown inside a
@@ -200,13 +204,55 @@ function parseStoredDnsRecords(existingJson: string | null | undefined): DomainD
 
 /** Injectable DNS lookup primitives used by {@link VerifyDnsRecordsLive}. */
 export interface DnsLookupAdapter {
+  // case-violation-ok-legacy-back-compat: mirrors node:dns promises API
   resolveTxt: (hostname: string) => Promise<string[][]>;
+  // case-violation-ok-legacy-back-compat: mirrors node:dns promises API
   resolveCname: (hostname: string) => Promise<string[]>;
+  // case-violation-ok-legacy-back-compat: mirrors node:dns promises API
   resolveMx: (hostname: string) => Promise<Array<{ exchange: string; priority: number }>>;
 }
 
 function normalizeDnsName(name: string): string {
   return name.trim().replace(/\.$/, '').toLowerCase();
+}
+
+/** Validates RFC-compliant DNS hostname syntax (allows leading underscore labels for DKIM/DMARC). */
+function isValidDnsHostname(host: string): boolean {
+  const norm = normalizeDnsName(host);
+  if (!norm || norm.length > 253) return false;
+  const labels = norm.split('.');
+  if (labels.length < 2) return false;
+  return labels.every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9_-]+$/.test(label) && !label.startsWith('-') && !label.endsWith('-'));
+}
+
+/** Ensures a DNS record host is scoped to the sending domain itself or one of its subdomains. */
+function isHostWithinDomain(host: string, allowedDomain: string): boolean {
+  const normHost = normalizeDnsName(host);
+  const normDomain = normalizeDnsName(allowedDomain);
+  if (!normHost || !normDomain) return false;
+  return normHost === normDomain || normHost.endsWith(`.${normDomain}`);
+}
+
+/** Rejects CR/LF characters in email header fields to prevent header injection. */
+function containsHeaderNewline(value: string | undefined): boolean {
+  return typeof value === 'string' && /[\r\n]/.test(value);
+}
+
+/** Races a DNS lookup promise against a bounded timeout, clearing the timer on settlement. */
+async function withDnsTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`DNS lookup timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function normalizeMxExpectedExchange(value: string): string {
@@ -219,23 +265,48 @@ function normalizeMxExpectedExchange(value: string): string {
 /**
  * Verifies a list of `DomainDNSRecord` entries directly against live DNS (TXT, CNAME, MX).
  * Used when verifying manual/custom DNS records or providers without a native domain-auth API.
+ * When `allowedDomain` is supplied, every record's `Host` must be that domain or a subdomain of it.
  */
 export async function VerifyDnsRecordsLive(
   records: DomainDNSRecord[],
   adapter: DnsLookupAdapter = dns,
+  allowedDomain?: string,
 ): Promise<DomainDNSRecord[]> {
+  const boundedRecords = records.slice(0, MAX_LIVE_DNS_RECORDS);
   const results: DomainDNSRecord[] = [];
-  for (const rec of records) {
+  for (const rec of boundedRecords) {
     const host = rec.Host?.trim();
     const expected = rec.Value?.trim() ?? '';
     if (!host) {
       results.push({ ...rec, Validated: false, LastError: 'Missing DNS host name' });
       continue;
     }
+    if (!isValidDnsHostname(host)) {
+      results.push({
+        Type: rec.Type,
+        Purpose: rec.Purpose,
+        Host: host,
+        Value: expected,
+        Validated: false,
+        LastError: `Invalid DNS host name '${host}'`,
+      });
+      continue;
+    }
+    if (allowedDomain && !isHostWithinDomain(host, allowedDomain)) {
+      results.push({
+        Type: rec.Type,
+        Purpose: rec.Purpose,
+        Host: host,
+        Value: expected,
+        Validated: false,
+        LastError: `DNS host '${host}' is outside sending domain '${allowedDomain}'`,
+      });
+      continue;
+    }
 
     try {
       if (rec.Type === 'CNAME') {
-        const cnames = await adapter.resolveCname(host);
+        const cnames = await withDnsTimeout(adapter.resolveCname(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
         const expectedNorm = normalizeDnsName(expected);
         const matched = expectedNorm.length > 0 && cnames.some((c) => normalizeDnsName(c) === expectedNorm);
         results.push(
@@ -253,7 +324,7 @@ export async function VerifyDnsRecordsLive(
               },
         );
       } else if (rec.Type === 'MX') {
-        const mxRecords = await adapter.resolveMx(host);
+        const mxRecords = await withDnsTimeout(adapter.resolveMx(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
         const expectedExchange = normalizeMxExpectedExchange(expected);
         const matched =
           expectedExchange.length > 0 &&
@@ -273,7 +344,7 @@ export async function VerifyDnsRecordsLive(
               },
         );
       } else {
-        const txtChunks = await adapter.resolveTxt(host);
+        const txtChunks = await withDnsTimeout(adapter.resolveTxt(host), LIVE_DNS_LOOKUP_TIMEOUT_MS);
         const flattened = txtChunks.map((chunks) => chunks.join('').trim());
         const expectedLower = expected.toLowerCase();
         const matchedValue =
@@ -804,7 +875,7 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
         };
       }
 
-      const checked = await VerifyDnsRecordsLive(storedRecords);
+      const checked = await VerifyDnsRecordsLive(storedRecords, dns, domain.Domain);
       const allValid = checked.length > 0 && checked.every((r) => r.Validated);
       const now = new Date();
       domain.LastVerifiedAt = now;
@@ -1270,6 +1341,18 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
     if (!toAddress) {
       return { Success: false, Mode: mode, ErrorMessage: 'ToAddress is required' };
     }
+    if (
+      containsHeaderNewline(toAddress) ||
+      containsHeaderNewline(input.FromAddress) ||
+      containsHeaderNewline(input.FromName) ||
+      containsHeaderNewline(input.Subject)
+    ) {
+      return {
+        Success: false,
+        Mode: mode,
+        ErrorMessage: 'Header fields (ToAddress, FromAddress, FromName, Subject) must not contain newline characters',
+      };
+    }
 
     const parsedTemplateData = this.parseTemplateData(input.TemplateDataJSON);
     if (parsedTemplateData.Success === false) {
@@ -1443,11 +1526,7 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
         credentials,
         user,
       );
-      const complianceBlocked =
-        !sendResult.Success &&
-        Boolean(input.CheckComplianceGate) &&
-        !sendResult.ProviderMessageID &&
-        Boolean(sendResult.Error);
+      const complianceBlocked = sendResult.ComplianceBlocked === true;
 
       return {
         Success: sendResult.Success,
@@ -1542,7 +1621,6 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
       [
         { EntityName: 'MJ: Jurisdictions', ResultType: 'entity_object' },
         { EntityName: 'MJ: Jurisdiction Members', ResultType: 'entity_object' },
-        { EntityName: 'MJ: Communication Compliance Rule Types', ResultType: 'entity_object' },
         { EntityName: 'MJ: Communication Compliance Regimes', ResultType: 'entity_object' },
         { EntityName: 'MJ: Communication Compliance Regime Jurisdictions', ResultType: 'entity_object' },
         { EntityName: 'MJ: Communication Compliance Regime Rules', ResultType: 'entity_object' },
@@ -1556,15 +1634,14 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
 
     const jurisdictions = results[0].Results as MJJurisdictionEntity[];
     const members = results[1].Results as MJJurisdictionMemberEntity[];
-    const ruleTypes = results[2].Results as MJCommunicationComplianceRuleTypeEntity[];
-    const regimes = results[3].Results as MJCommunicationComplianceRegimeEntity[];
-    const regimeJurisdictions = results[4].Results as MJCommunicationComplianceRegimeJurisdictionEntity[];
-    const regimeRules = results[5].Results as MJCommunicationComplianceRegimeRuleEntity[];
+    const regimes = results[2].Results as MJCommunicationComplianceRegimeEntity[];
+    const regimeJurisdictions = results[3].Results as MJCommunicationComplianceRegimeJurisdictionEntity[];
+    const regimeRules = results[4].Results as MJCommunicationComplianceRegimeRuleEntity[];
 
     const resolver = new JurisdictionResolver({
       Jurisdictions: jurisdictions,
       JurisdictionMembers: members,
-      ComplianceRuleTypes: ruleTypes,
+      ComplianceRuleTypes: [],
       ComplianceRegimes: regimes,
       ComplianceRegimeJurisdictions: regimeJurisdictions,
       ComplianceRegimeRules: regimeRules,
@@ -1583,8 +1660,8 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
 
     const mappingsByRegime = GroupByUUID(regimeJurisdictions, (rj) => rj.CommunicationComplianceRegimeID);
     const rulesByRegime = GroupByUUID(regimeRules, (rr) => rr.CommunicationComplianceRegimeID);
-    const expandedRank = new Map<string, number>();
-    expandedIds.forEach((id, idx) => expandedRank.set(id.toLowerCase(), idx));
+    const expandedRank = new UUIDMap<number>();
+    expandedIds.forEach((id, idx) => expandedRank.Set(id, idx));
 
     const effectiveRegimes: CommsJurisdictionEffectiveRegime[] = [];
     for (const regime of regimes) {
@@ -1592,7 +1669,7 @@ export class CommsInspectJurisdictionServerOperation extends CommunicationsInspe
       let bestMatchId: string | null = null;
       let bestRank = Number.POSITIVE_INFINITY;
       for (const mapping of mappings) {
-        const rank = expandedRank.get(mapping.JurisdictionID.toLowerCase());
+        const rank = expandedRank.Get(mapping.JurisdictionID);
         if (rank !== undefined && rank < bestRank) {
           bestRank = rank;
           bestMatchId = mapping.JurisdictionID;

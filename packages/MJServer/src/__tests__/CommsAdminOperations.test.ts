@@ -319,6 +319,28 @@ describe('CommsAdminOperations', () => {
     expect(checked[2]).toMatchObject({ Purpose: 'ReturnPath', Validated: true });
     expect(checked[3]).toMatchObject({ Purpose: 'SPF', Validated: false });
     expect(checked[3].LastError).toContain('ENOTFOUND');
+
+    // Out-of-domain and invalid hostnames must be rejected without invoking DNS lookups
+    const ssrfAdapter = {
+      resolveTxt: vi.fn(async () => [['secret']]),
+      resolveCname: vi.fn(async () => ['internal.local']),
+      resolveMx: vi.fn(async () => [{ exchange: 'internal.local', priority: 10 }]),
+    };
+    const rejected = await VerifyDnsRecordsLive(
+      [
+        { Type: 'TXT', Purpose: 'DMARC', Host: 'secrets.internal.corp', Value: '', Validated: false },
+        { Type: 'CNAME', Purpose: 'DKIM', Host: 'bad host!name', Value: 'x.example.com', Validated: false },
+      ],
+      ssrfAdapter,
+      'example.com',
+    );
+    expect(rejected[0]).toMatchObject({ Validated: false });
+    expect(rejected[0].LastError).toContain('outside sending domain');
+    expect(rejected[1]).toMatchObject({ Validated: false });
+    expect(rejected[1].LastError).toContain('Invalid DNS host name');
+    expect(ssrfAdapter.resolveTxt).not.toHaveBeenCalled();
+    expect(ssrfAdapter.resolveCname).not.toHaveBeenCalled();
+    expect(ssrfAdapter.resolveMx).not.toHaveBeenCalled();
   });
 
   it('CommsSendTestMessage rejects unauthorized users, invalid JSON, and supports Preview, DryRun, and Send', async () => {
@@ -345,6 +367,15 @@ describe('CommsAdminOperations', () => {
     expect(badJson.Success).toBe(true);
     expect(badJson.Output?.Success).toBe(false);
     expect(badJson.Output?.ErrorMessage).toContain('Invalid TemplateDataJSON');
+
+    // 2b. Header newline injection rejected
+    const badHeader = await op.ExecuteServer(
+      { Mode: 'Preview', ToAddress: 'a@example.com', Subject: 'Hi\r\nBcc: evil@example.com', Body: 'Hello' },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(badHeader.Success).toBe(true);
+    expect(badHeader.Output?.Success).toBe(false);
+    expect(badHeader.Output?.ErrorMessage).toContain('newline');
 
     // 3. Preview with HTML-only template
     const mockMessageType = { ID: 'mt-email', Name: 'Email', Status: 'Active', CommunicationBaseMessageTypeID: 'chan-email' };
@@ -424,11 +455,12 @@ describe('CommsAdminOperations', () => {
     expect(sendSingleSpy.mock.calls[1][2].DryRun).toBe(true);
     expect(sendSingleSpy.mock.calls[1][4]).toBe(false);
 
-    // 5. Compliance block surfaced cleanly when CheckComplianceGate=true
+    // 5. Compliance block surfaced cleanly when CheckComplianceGate=true and engine sets ComplianceBlocked
     sendSingleSpy.mockResolvedValueOnce({
       Success: false,
       Error: 'Recipient is suppressed (User Unsubscribe)',
       CommunicationLogID: 'log-blocked-1',
+      ComplianceBlocked: true,
       Message: { ProcessedSubject: 'Promo', ProcessedBody: 'Hi', ProcessedHTMLBody: '' } as never,
     });
     const blockedRes = await op.ExecuteServer(
@@ -449,6 +481,29 @@ describe('CommsAdminOperations', () => {
       ComplianceReason: 'Recipient is suppressed (User Unsubscribe)',
       CommunicationLogID: 'log-blocked-1',
     });
+
+    // 6. Provider error with CheckComplianceGate=true must NOT be misattributed as ComplianceBlocked
+    sendSingleSpy.mockResolvedValueOnce({
+      Success: false,
+      Error: 'SendGrid 401 Unauthorized',
+      CommunicationLogID: 'log-err-1',
+      Message: { ProcessedSubject: 'Promo', ProcessedBody: 'Hi', ProcessedHTMLBody: '' } as never,
+    });
+    const providerErrRes = await op.ExecuteServer(
+      {
+        Mode: 'Send',
+        ToAddress: 'ok@example.com',
+        FromAddress: 'noreply@example.com',
+        ProviderID: 'prov-sg',
+        Subject: 'Promo',
+        Body: 'Hi',
+        CheckComplianceGate: true,
+      },
+      { provider, user: owner, emitProgress: vi.fn() },
+    );
+    expect(providerErrRes.Output?.Success).toBe(false);
+    expect(providerErrRes.Output?.ComplianceBlocked).toBeUndefined();
+    expect(providerErrRes.Output?.ErrorMessage).toBe('SendGrid 401 Unauthorized');
   });
 
   it('CommsInspectJurisdiction expands transitive parents, effective regimes, active rule counts, and timezones', async () => {
@@ -477,7 +532,6 @@ describe('CommsAdminOperations', () => {
         Success: true,
         Results: [{ ID: 'jm-1', GroupJurisdictionID: 'jur-us', MemberJurisdictionID: 'jur-ca' }],
       },
-      { Success: true, Results: [] },
       {
         Success: true,
         Results: [

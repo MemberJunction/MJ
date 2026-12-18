@@ -523,7 +523,13 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                             if (!(await log.Save())) {
                                 LogError(`Failed to save blocked CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                             }
-                            return { Success: false, Error: blockMsg, Message: processedMessage, CommunicationLogID: log.ID };
+                            return {
+                                Success: false,
+                                Error: blockMsg,
+                                Message: processedMessage,
+                                CommunicationLogID: log.ID,
+                                ComplianceBlocked: true,
+                            };
                         }
                     }
 
