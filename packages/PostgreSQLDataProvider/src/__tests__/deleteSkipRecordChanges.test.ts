@@ -72,4 +72,19 @@ describe('GenerateDeleteSQL — Record Change snapshot', () => {
 
         expect(snapshotValues).toEqual({ ID: 42, Name: 'old' });
     });
+
+    it('with a captured snapshot, the delete Record Change uses the captured values', () => {
+        const host = makeHost() as Host & Record<string, unknown>;
+        let snapshotValues: unknown = null;
+        host.BuildRecordChangePayload = (_n: unknown, oldData: unknown) => {
+            snapshotValues = oldData;
+            return { entityID: 'e-1', recordID: 'ID|42', userID: 'u-1', source: null, fullRecordJSON: '{}', restoredFromID: null, restoreReason: null };
+        };
+        const captured = { ID: 42, Name: 'captured' };
+        host._deleteSnapshots = new WeakMap([[entity, captured]]);
+
+        host.GenerateDeleteSQL(entity, user);
+
+        expect(snapshotValues).toEqual(captured);
+    });
 });

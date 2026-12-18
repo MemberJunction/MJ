@@ -198,6 +198,32 @@ describe('ProjectEntityValueRowsForUser encrypted-field masking', () => {
         expect(out['cipher value']).toBe(ENCRYPTED_SENTINEL);
         expect(out.CIPHERVALUE).toBe(ENCRYPTED_SENTINEL);
     });
+
+    it('masks an encrypted field of an IS-A parent entity', () => {
+        const childID = 'entity-encrypted-projection-child';
+        const child = new EntityInfo({
+            ID: childID,
+            Name: 'ServiceConnectionDetails',
+            SchemaName: 'dbo',
+            BaseTable: 'ServiceConnectionDetail',
+            BaseView: 'vwServiceConnectionDetails',
+            ParentID: ENTITY_ID,
+            IncludeInAPI: true,
+            EnableFieldLevelSecurity: false,
+            Permissions: [],
+            Fields: [
+                { ID: 'c-id', EntityID: childID, Sequence: 1, Name: 'ID', Entity: 'ServiceConnectionDetails', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'c-note', EntityID: childID, Sequence: 2, Name: 'Note', Entity: 'ServiceConnectionDetails', Type: 'nvarchar' },
+            ],
+        });
+        // The parent chain normally comes from the global metadata; pin it to the parent here.
+        Object.defineProperty(child, 'ParentChain', { value: [entity] });
+
+        const out = ProjectEntityValuesForUser(provider, child, { ID: 'row-1', Note: 'note', SecretValue: 'sample-plain-secret' }, user)!;
+
+        expect(out.SecretValue).toBe(ENCRYPTED_SENTINEL);
+        expect(out.Note).toBe('note');
+    });
 });
 
 describe('ProjectEntityValuesForUser on MJ: Record Changes', () => {

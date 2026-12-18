@@ -122,6 +122,18 @@ describe('REST endpoints and encrypted fields', () => {
         expect(updated.entity.SecretValue).toBe(ENCRYPTED_SENTINEL);
     });
 
+    it('update returns the sentinel after a save', async () => {
+        const record = { ...makeRecord(state.entity as EntityInfo), Dirty: true, Save: vi.fn(async () => true) };
+        state.record = record;
+
+        const updated = await EntityCRUDHandler.updateEntity(ENTITY_NAME, 'row-1', { Name: 'Changed' }, makeUser());
+
+        expect(record.Save).toHaveBeenCalledTimes(1);
+        expect(updated.success).toBe(true);
+        expect(updated.entity.SecretValue).toBe(ENCRYPTED_SENTINEL);
+        expect(updated.entity.Name).toBe('Primary');
+    });
+
     it('view endpoints return the sentinel for a field with AllowDecryptInAPI off', async () => {
         const single = await ViewOperationsHandler.runView({ EntityName: ENTITY_NAME }, makeUser());
         const batch = await ViewOperationsHandler.runViews([{ EntityName: ENTITY_NAME }], makeUser());
@@ -151,6 +163,19 @@ describe('REST endpoints and encrypted fields', () => {
         expect(single.error).toContain('does not match');
         expect(batch.success).toBe(false);
         await expect(ViewOperationsHandler.listEntities({ EntityName: ENTITY_NAME, ViewName: 'Saved' }, makeUser())).rejects.toThrow('does not match');
+    });
+
+    it('a saved view that is not found is refused', async () => {
+        state.viewEntityName = '';
+
+        const single = await ViewOperationsHandler.runView({ EntityName: ENTITY_NAME, ViewName: 'Missing' }, makeUser());
+        const batch = await ViewOperationsHandler.runViews([{ EntityName: ENTITY_NAME, ViewName: 'Missing' }], makeUser());
+
+        expect(single.success).toBe(false);
+        expect(single.error).toContain('was not found');
+        expect(batch.success).toBe(false);
+        expect(batch.error).toContain('was not found');
+        await expect(ViewOperationsHandler.listEntities({ EntityName: ENTITY_NAME, ViewName: 'Missing' }, makeUser())).rejects.toThrow('was not found');
     });
 
     it('a saved view of the named entity runs and is projected', async () => {
