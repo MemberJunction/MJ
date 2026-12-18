@@ -8,10 +8,11 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CompositeKey, LogError, LogStatus } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine, MJFileEntity } from '@memberjunction/core-entities';
+import { CountPdfPages, DEFAULT_MAX_PDF_SOURCE_BYTES, IsPdfMagicBytes, PdfPageWindowError } from '@memberjunction/document-parsing';
 import { RegisterClass } from '@memberjunction/global';
 import { HttpError, IsHttpError } from '@memberjunction/network-utils';
 import { FileStorageEngine, IsSafeStorageObjectKey } from '@memberjunction/storage';
@@ -94,22 +95,28 @@ export class ExtractStage extends BasePipelineStage {
             throw new FatalStageError('Extract was handed a record with no URL to fetch');
         }
         const source = await this.resolveSource(record, context);
-        // Kept bytes are read back, not refetched: an archive member's URL points at the archive.
+        // Kept bytes are read back for uploads and archive members whose URL cannot be refetched.
+        // Remote top-level multimodal PDFs with an ObjectKeyTemplate refetch from their URL so
+        // updated or OCR'd PDFs are picked up without stranding items whose template was unset.
         const keptFileID = record.GetExtension<string>('Pipeline', 'fileID');
-        const fetched = keptFileID
+        const isRemoteMultimodalPdf =
+            Boolean(keptFileID) &&
+            Boolean(source.ObjectKeyTemplate) &&
+            (await this.isRemoteMultimodalPdfReextract(record, url, context));
+        const fetched = keptFileID && !isRemoteMultimodalPdf
             ? await this.readKeptFile(keptFileID, url, context)
             : (this.prefetched(record, url) ?? (await this.fetch(url, source, context)));
         const archiveState: ArchiveTreeState = {};
         const read = await this.detectAndRead(record, fetched.Content, fetched.ResolvedURL ?? url, source, context, archiveState, 0, fetched.ContentType);
         switch (read.Kind) {
             case 'NonText':
-                return this.handleNonText(record, read.FileType, source, fetched, context);
+                return this.handleNonText(record, read.FileType, source, fetched, context, isRemoteMultimodalPdf);
             case 'NoExtractor':
-                return this.fallbackText(record, fetched.Content, source, context)
+                return this.fallbackText(record, fetched.Content, source, context, isRemoteMultimodalPdf)
                     ? Outcome.Complete(`read as plain text (no extractor for '${read.FileType || 'unknown'}')`)
                     : Outcome.Fatal(`No extractor handles '${read.FileType || 'unknown'}' and a plain-text read is unreadable`);
             case 'Read':
-                return this.applyResult(record, read, url, source, context, archiveState, 0, fetched.Content);
+                return this.applyResult(record, read, url, source, context, archiveState, 0, fetched.Content, isRemoteMultimodalPdf);
         }
     }
 
@@ -298,18 +305,34 @@ export class ExtractStage extends BasePipelineStage {
         archiveState: ArchiveTreeState,
         archiveDepth: number,
         fetchedContent: Uint8Array,
+        isRemoteMultimodalPdf = false,
     ): Promise<StageOutcome> {
         const blocks = read.Result.Blocks;
         if (blocks.length === 0) {
+            if (read.FileType.toLowerCase() === 'pdf' && source.MultiModalEnabled) {
+                return this.handleMultimodalPdf(record, fetchedContent, source, context, isRemoteMultimodalPdf);
+            }
             return Outcome.Skipped(`${read.Key} found no content in this ${read.FileType || 'file'}`);
         }
         record.SetExtension(EXTRACT_STAGE, 'isFallback', read.Result.IsFallback === true);
         this.applyExtractExtensions(record, read.Result.Columns, read.Result.Request);
         if (blocks.length === 1 && !blocks[0].Content && !read.Result.IsContainer) {
-            this.applyBlock(record, blocks[0], read.Result.IsFallback === true, source.Confidence);
+            this.applyBlock(record, blocks[0], read.Result.IsFallback === true, source.Confidence, read.FileType, isRemoteMultimodalPdf);
             return Outcome.Complete(`read with ${read.Key}`);
         }
         record.SetExtension('Pipeline', 'checksum', this.sha256Bytes(fetchedContent));
+        if (isRemoteMultimodalPdf && record.Get('Modality') === 'multimodal') {
+            record.Propose(
+                'Modality',
+                'text',
+                this.modalityOverrideConfidence(record, source.Confidence.Modality),
+                `${EXTRACT_STAGE}.Text`,
+            );
+            if (!IsUploadItemURL(record.Identity.EphemeralID)) {
+                this.clearOnCompletion(record, 'FileID');
+                record.SetExtension('Pipeline', 'deleteSupersededFile', true);
+            }
+        }
         record.MarkComplete();
         const memberDepth = read.IsArchive ? archiveDepth + 1 : archiveDepth;
         // The container keeps its own identity; writing the first block onto it would mislabel a member as the whole.
@@ -340,10 +363,19 @@ export class ExtractStage extends BasePipelineStage {
     ): Promise<void> {
         const read = await this.detectAndRead(child, bytes, name, source, context, archiveState, archiveDepth);
         if (read.Kind === 'NonText') {
-            return this.keepOrComplete(child, bytes, source, context);
+            const versionTag = this.buildVersionTag(this.sha256Bytes(bytes));
+            if (await this.keepOrComplete(child, bytes, source, context, undefined, versionTag)) {
+                this.clearOnCompletion(child, 'Text');
+                child.SetExtension('Pipeline', 'deleteSupersededFile', true);
+            }
+            return;
         }
         if (read.Kind === 'NoExtractor') {
-            if (!this.fallbackText(child, bytes, source, context)) {
+            if (this.fallbackText(child, bytes, source, context)) {
+                child.Propose('Modality', 'text', source.Confidence.Modality, `${EXTRACT_STAGE}.Text`);
+                this.clearOnCompletion(child, 'FileID');
+                child.SetExtension('Pipeline', 'deleteSupersededFile', true);
+            } else {
                 child.MarkComplete();
             }
             return;
@@ -351,12 +383,18 @@ export class ExtractStage extends BasePipelineStage {
         this.applyExtractExtensions(child, read.Result.Columns, read.Result.Request);
         const blocks = read.Result.Blocks;
         if (blocks.length === 1 && !blocks[0].Content && !read.Result.IsContainer) {
-            if (blocks[0].Text) {
-                this.applyBlock(child, blocks[0], read.Result.IsFallback === true, source.Confidence);
+            if (blocks[0].Text.trim().length > 0) {
+                this.applyBlock(child, blocks[0], read.Result.IsFallback === true, source.Confidence, read.FileType);
+                // Explicitly assert 'text' modality and schedule FileID cleanup so any previously
+                // scanned PDF archive member replaced by text (PDF, HTML, DOCX, MD, etc.) resets cleanly.
+                child.Propose('Modality', 'text', source.Confidence.Modality, `${EXTRACT_STAGE}.Text`);
+                this.clearOnCompletion(child, 'FileID');
+                child.SetExtension('Pipeline', 'deleteSupersededFile', true);
             } else {
                 child.MarkComplete();
             }
         } else if (blocks.length > 0) {
+            child.SetExtension('Pipeline', 'checksum', this.sha256Bytes(bytes));
             const nextDepth = read.IsArchive ? archiveDepth + 1 : archiveDepth;
             const childUrl = child.Identity.EphemeralID;
             for (const [index, block] of blocks.entries()) {
@@ -366,32 +404,91 @@ export class ExtractStage extends BasePipelineStage {
                 }
                 child.AddChild(grandChild);
             }
+            child.Propose('Modality', 'text', source.Confidence.Modality, `${EXTRACT_STAGE}.Text`);
+            this.clearOnCompletion(child, 'FileID');
+            child.SetExtension('Pipeline', 'deleteSupersededFile', true);
             child.MarkComplete();
+        } else if (read.FileType.toLowerCase() === 'pdf' && source.MultiModalEnabled) {
+            await this.keepOrCompleteMultimodalPdfMember(child, bytes, source, context);
         } else {
             child.MarkComplete();
         }
     }
 
     /** Keep a member's bytes for its own turn; when they cannot be kept, close it out. One bad member must not fail the archive. */
-    private async keepOrComplete(child: WorkingRecord, content: Uint8Array, source: ResolvedSource, context: StageContext): Promise<void> {
+    private async keepOrComplete(
+        child: WorkingRecord,
+        content: Uint8Array,
+        source: ResolvedSource,
+        context: StageContext,
+        contentType?: string,
+        versionTag?: string,
+    ): Promise<boolean> {
         if (!source.MultiModalEnabled) {
             child.MarkComplete();
-            return;
+            return false;
         }
         try {
-            if (await this.persistDurableCopy(child, source, content, undefined, context)) {
+            if (await this.persistDurableCopy(child, source, content, contentType, context, false, versionTag)) {
                 child.SetExtension('Pipeline', 'checksum', this.sha256Bytes(content));
-                return;
+                return true;
             }
             LogStatus(`ExtractStage: '${child.Identity.EphemeralID}' is recorded but not read: this source keeps no durable copies`);
         } catch (error) {
             LogError(`ExtractStage: could not keep bytes for '${child.Identity.EphemeralID}': ${messageOf(error)}`);
         }
         child.MarkComplete();
+        return false;
+    }
+
+    /** Route a scanned/zero-text PDF archive member to multimodal handling when valid; close it out if invalid. */
+    private async keepOrCompleteMultimodalPdfMember(
+        child: WorkingRecord,
+        content: Uint8Array,
+        source: ResolvedSource,
+        context: StageContext,
+    ): Promise<void> {
+        if (!IsPdfMagicBytes(content) || content.byteLength > DEFAULT_MAX_PDF_SOURCE_BYTES) {
+            if (content.byteLength > DEFAULT_MAX_PDF_SOURCE_BYTES) {
+                LogError(
+                    `ExtractStage: archive member PDF '${child.Identity.EphemeralID}' (${content.byteLength} bytes) ` +
+                        `exceeds max multimodal PDF size (${DEFAULT_MAX_PDF_SOURCE_BYTES} bytes)`,
+                );
+            }
+            child.MarkComplete();
+            return;
+        }
+        try {
+            const pageCount = await CountPdfPages(content);
+            if (pageCount <= 0) {
+                child.MarkComplete();
+                return;
+            }
+        } catch (error: unknown) {
+            LogError(`ExtractStage: archive member PDF '${child.Identity.EphemeralID}' has no text and cannot be processed visually: ${messageOf(error)}`);
+            child.MarkComplete();
+            return;
+        }
+        // Use a unique version tag so archive re-extraction never aliases ProviderKey with an existing
+        // MJ: Files row; WorkingRecordCommitter cleans up whichever copy is unused/superseded on commit.
+        const versionTag = this.buildVersionTag(this.sha256Bytes(content));
+        if (await this.keepOrComplete(child, content, source, context, 'application/pdf', versionTag)) {
+            child.Propose('Modality', 'multimodal', source.Confidence.Modality, `${EXTRACT_STAGE}.MultimodalPdf`);
+            // Clear stale prose via completionClears (runs only when checksum changed in CommitChild,
+            // so unchanged archive re-extractions stay a pure no-op without touching Text or EmbeddingStatus).
+            this.clearOnCompletion(child, 'Text');
+            child.SetExtension('Pipeline', 'deleteSupersededFile', true);
+        }
     }
 
     /** The last-resort plain-text read, sanity-checked so mojibake never reaches tags, chunks and vectors. */
-    private fallbackText(record: WorkingRecord, content: Uint8Array, source: ResolvedSource, context: StageContext): boolean {
+    private fallbackText(
+        record: WorkingRecord,
+        content: Uint8Array,
+        source: ResolvedSource,
+        context: StageContext,
+        isRemoteMultimodalPdf = false,
+    ): boolean {
         const text = new TextDecoder('utf-8', { fatal: false }).decode(content);
         const tuning = TuningFor(source.Layers);
         if (!IsPlausibleText(text, tuning.MinimumPrintableRatio)) {
@@ -400,7 +497,92 @@ export class ExtractStage extends BasePipelineStage {
         record.Propose('Text', text, source.Confidence.FallbackText, `${EXTRACT_STAGE}.PlainTextFallback`);
         record.SetExtension(EXTRACT_STAGE, 'isFallback', true);
         record.SetExtension('Pipeline', 'checksum', this.sha256Text(text));
+        if (isRemoteMultimodalPdf && record.Get('Modality') === 'multimodal') {
+            record.Propose(
+                'Modality',
+                'text',
+                this.modalityOverrideConfidence(record, source.Confidence.Modality),
+                `${EXTRACT_STAGE}.Text`,
+            );
+            if (!IsUploadItemURL(record.Identity.EphemeralID)) {
+                this.clearOnCompletion(record, 'FileID');
+                record.SetExtension('Pipeline', 'deleteSupersededFile', true);
+            }
+        }
         return true;
+    }
+
+    /** Zero-text / scanned PDF with multi-modal handling enabled: validate pages, mark multimodal, and keep bytes. */
+    private async handleMultimodalPdf(
+        record: WorkingRecord,
+        content: Uint8Array,
+        source: ResolvedSource,
+        context: StageContext,
+        allowReplaceDurableCopy = false,
+    ): Promise<StageOutcome> {
+        if (!IsPdfMagicBytes(content)) {
+            return Outcome.Skipped('Pdf found no content and bytes are not a valid PDF');
+        }
+        if (content.byteLength > DEFAULT_MAX_PDF_SOURCE_BYTES) {
+            return Outcome.Fatal(
+                `Zero-text PDF (${content.byteLength} bytes) exceeds maximum multimodal PDF size of ${DEFAULT_MAX_PDF_SOURCE_BYTES} bytes`,
+            );
+        }
+        if (
+            !context.IsTest &&
+            !source.ObjectKeyTemplate &&
+            (!record.GetExtension<string>('Pipeline', 'fileID') || allowReplaceDurableCopy)
+        ) {
+            // Without an ObjectKeyTemplate (or an immutable kept FileID for uploads/archive members),
+            // no durable PDF copy can be kept/updated for downstream multimodal stages; skip without
+            // wiping any prior prose or vectors.
+            return Outcome.Skipped(
+                'zero-text PDF cannot be routed to multi-modal handling because this source has no ObjectKeyTemplate to keep durable copies',
+            );
+        }
+        let pageCount: number;
+        try {
+            pageCount = await CountPdfPages(content);
+        } catch (error: unknown) {
+            if (error instanceof PdfPageWindowError) {
+                return Outcome.Fatal(`PDF has no extractable text and cannot be processed visually: ${error.message}`);
+            }
+            throw error;
+        }
+        if (pageCount <= 0) {
+            return Outcome.Skipped('Pdf found no extractable text and contains 0 pages');
+        }
+        record.Propose(
+            'Modality',
+            'multimodal',
+            this.modalityOverrideConfidence(record, source.Confidence.Modality),
+            `${EXTRACT_STAGE}.MultimodalPdf`,
+        );
+        const existingText = record.Get('Text');
+        if (typeof existingText === 'string' && existingText.trim().length > 0) {
+            // Clear stale prose (even if originally proposed by another stage) when replaced by a scanned PDF.
+            const clearConfidence = Math.max(source.Confidence.ExtractorText, record.GetConfidence('Text') + 1);
+            record.Propose('Text', '', clearConfidence, EXTRACT_STAGE);
+        }
+        const checksum = this.sha256Bytes(content);
+        const storedChecksum = record.GetExtension<string>('Pipeline', 'storedChecksum');
+        const needsReplaceUpload = allowReplaceDurableCopy && (!storedChecksum || checksum !== storedChecksum);
+        record.SetExtension('Pipeline', 'checksum', checksum);
+        const copied = await this.persistDurableCopy(
+            record,
+            source,
+            content,
+            'application/pdf',
+            context,
+            needsReplaceUpload,
+            needsReplaceUpload ? this.buildVersionTag(checksum) : undefined,
+        );
+        if (needsReplaceUpload && copied) {
+            record.SetExtension('Pipeline', 'deleteSupersededFile', true);
+        }
+        return Outcome.Complete(
+            `zero-text PDF (${pageCount} page(s)) routed to multi-modal handling${copied ? `, bytes kept at ${copied}` : ''}`,
+        );
     }
 
     /** Non-text content: keep it for multi-modal handling, or — with that off for the source — finish it. */
@@ -410,13 +592,38 @@ export class ExtractStage extends BasePipelineStage {
         source: ResolvedSource,
         fetched: FetchResponse,
         context: StageContext,
+        allowReplaceDurableCopy = false,
     ): Promise<StageOutcome> {
         if (!source.MultiModalEnabled) {
             record.MarkComplete();
             return Outcome.Skipped(`'${fileType}' is not text and multi-modal handling is disabled for this source`);
         }
-        record.SetExtension('Pipeline', 'checksum', this.sha256Bytes(fetched.Content));
-        const copied = await this.persistDurableCopy(record, source, fetched.Content, fetched.ContentType, context);
+        const checksum = this.sha256Bytes(fetched.Content);
+        const storedChecksum = record.GetExtension<string>('Pipeline', 'storedChecksum');
+        const needsReplaceUpload = allowReplaceDurableCopy && (!storedChecksum || checksum !== storedChecksum);
+        if (allowReplaceDurableCopy) {
+            // Override prior multimodal PDF modality when the remote URL now serves image/audio/video.
+            const nextModality = this.modalityFor(fileType);
+            record.Propose(
+                'Modality',
+                nextModality,
+                this.modalityOverrideConfidence(record, source.Confidence.Modality),
+                `${EXTRACT_STAGE}.NonText`,
+            );
+        }
+        record.SetExtension('Pipeline', 'checksum', checksum);
+        const copied = await this.persistDurableCopy(
+            record,
+            source,
+            fetched.Content,
+            fetched.ContentType,
+            context,
+            needsReplaceUpload,
+            needsReplaceUpload ? this.buildVersionTag(checksum) : undefined,
+        );
+        if (needsReplaceUpload && copied) {
+            record.SetExtension('Pipeline', 'deleteSupersededFile', true);
+        }
         return Outcome.Complete(`'${fileType}' routed to multi-modal handling${copied ? `, bytes kept at ${copied}` : ''}`);
     }
 
@@ -563,15 +770,25 @@ export class ExtractStage extends BasePipelineStage {
         content: Uint8Array,
         contentType: string | undefined,
         context: StageContext,
+        allowReplace = false,
+        versionTag?: string,
     ): Promise<string | null> {
-        if (!source.ObjectKeyTemplate || context.IsTest || record.GetExtension<string>('Pipeline', 'fileID')) {
+        if (!source.ObjectKeyTemplate || context.IsTest || (!allowReplace && record.GetExtension<string>('Pipeline', 'fileID'))) {
             return null;
         }
-        const objectKey = this.objectKeyFor(record, source, source.ObjectKeyTemplate);
+        let objectKey = this.objectKeyFor(record, source, source.ObjectKeyTemplate);
+        if (versionTag) {
+            // Content-address replacement copies so new and superseded MJ: Files rows never alias the same ProviderKey.
+            const dir = path.posix.dirname(objectKey);
+            const ext = path.posix.extname(objectKey);
+            const stem = path.posix.basename(objectKey, ext);
+            const versionedName = `${stem}-${versionTag}${ext}`;
+            objectKey = dir === '.' ? versionedName : `${dir}/${versionedName}`;
+        }
         const prefix = path.posix.dirname(objectKey);
         // UploadFile sanitises the path, refuses to overwrite an object the user cannot read, and writes the MJ: Files row.
         const uploaded = await FileStorageEngine.Instance.UploadFile({
-            content: Buffer.from(content),
+            content: Buffer.from(content.buffer, content.byteOffset, content.byteLength),
             fileName: path.posix.basename(objectKey),
             pathPrefix: prefix === '.' ? '' : prefix,
             mimeType: contentType ?? 'application/octet-stream',
@@ -616,10 +833,42 @@ export class ExtractStage extends BasePipelineStage {
     }
 
     /** Put a block's findings on the record, each competing on confidence. */
-    private applyBlock(record: WorkingRecord, block: ContentBlock, isFallback: boolean, confidence: ResolvedConfidenceScale): void {
+    private applyBlock(
+        record: WorkingRecord,
+        block: ContentBlock,
+        isFallback: boolean,
+        confidence: ResolvedConfidenceScale,
+        fileType = '',
+        isRemoteMultimodalPdf = false,
+    ): void {
         const setBy = `${EXTRACT_STAGE}${isFallback ? '.Fallback' : ''}`;
         record.Propose('Text', block.Text, isFallback ? confidence.FallbackText : confidence.ExtractorText, setBy);
         record.SetExtension('Pipeline', 'checksum', this.sha256Text(block.Text));
+        // Only reset Modality when a PDF previously marked 'multimodal' by Extract (or a remote
+        // multimodal PDF URL that now serves searchable HTML/DOCX/etc.) is re-extracted with prose;
+        // never clobber unrelated non-PDF extractors or Discover/custom-driver multimodal items.
+        const modalityField = record.GetField('Modality');
+        const modalityOwnedByExtract =
+            !modalityField?.SetBy ||
+            modalityField.SetBy === 'Hydrate' ||
+            modalityField.SetBy.split('.')[0] === EXTRACT_STAGE;
+        if (
+            (fileType.toLowerCase() === 'pdf' || isRemoteMultimodalPdf) &&
+            record.Get('Modality') === 'multimodal' &&
+            modalityOwnedByExtract &&
+            block.Text.trim().length > 0
+        ) {
+            record.Propose(
+                'Modality',
+                'text',
+                this.modalityOverrideConfidence(record, confidence.Modality),
+                `${EXTRACT_STAGE}.Text`,
+            );
+            if (!IsUploadItemURL(record.Identity.EphemeralID)) {
+                this.clearOnCompletion(record, 'FileID');
+                record.SetExtension('Pipeline', 'deleteSupersededFile', true);
+            }
+        }
         if (block.Title) {
             record.Propose('Title', block.Title, block.TitleConfidence ?? confidence.ExtractorTitle, setBy);
         }
@@ -724,6 +973,69 @@ export class ExtractStage extends BasePipelineStage {
     private setColumns(record: WorkingRecord, columns: Record<string, unknown>): void {
         const existing = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
         record.SetExtension('Pipeline', 'columns', { ...existing, ...columns });
+    }
+
+    /** Schedule a column to be cleared to `null` by the committer when extraction succeeds. */
+    private clearOnCompletion(record: WorkingRecord, column: string): void {
+        const existing = record.GetExtension<string[]>('Pipeline', 'completionClears') ?? [];
+        if (!existing.includes(column)) {
+            record.SetExtension('Pipeline', 'completionClears', [...existing, column]);
+        }
+    }
+
+    /** Generates a unique version suffix (`<sha8>-<nonce8>`) so replacement uploads never alias `ProviderKey`. */
+    private buildVersionTag(checksum: string): string {
+        return `${checksum.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
+    }
+
+    /**
+     * Computes confidence for a Modality proposal without monotonically ratcheting on repeated
+     * Extract re-runs: `Extract.*` already supersedes hydrated `Extract.*` at `baseConfidence`,
+     * while non-`Extract` owners (e.g. `Discover` / `Hydrate`) are explicitly outscored.
+     */
+    private modalityOverrideConfidence(record: WorkingRecord, baseConfidence: number): number {
+        const existing = record.GetField('Modality');
+        if (!existing || existing.SetBy.split('.')[0] === EXTRACT_STAGE) {
+            return baseConfidence;
+        }
+        return Math.max(baseConfidence, record.GetConfidence('Modality') + 1);
+    }
+
+    /** True when `record` is a remote (non-upload, non-archive-member) multimodal PDF that should refetch from its URL. */
+    private async isRemoteMultimodalPdfReextract(
+        record: WorkingRecord,
+        url: string,
+        context: StageContext,
+    ): Promise<boolean> {
+        if (IsUploadItemURL(url) || url.includes('#') || record.Get('Modality') !== 'multimodal') {
+            return false;
+        }
+        const fileType = record.Get('FileType');
+        if (typeof fileType === 'string' && fileType.trim().length > 0) {
+            const normalized = fileType.trim().toLowerCase();
+            if (normalized === 'pdf') {
+                return true;
+            }
+            if (normalized !== 'other') {
+                const knowledge = KnowledgeHubMetadataEngine.Instance;
+                if (knowledge.ContentFileTypes.length === 0) {
+                    await knowledge.Config(false, context.ContextUser, context.Provider).catch((error: unknown) => {
+                        LogError(`ExtractStage: failed to load ContentFileTypes metadata: ${messageOf(error)}`);
+                    });
+                }
+                const matched = knowledge.ContentFileTypes.find(
+                    (ft) =>
+                        ft.Name?.trim().toLowerCase() === normalized ||
+                        ft.FileExtension?.replace(/^\./, '').trim().toLowerCase() === normalized,
+                );
+                if (matched) {
+                    const ext = matched.FileExtension?.replace(/^\./, '').trim().toLowerCase();
+                    return ext === 'pdf' || (!ext && matched.Name?.trim().toLowerCase() === 'pdf');
+                }
+                return false;
+            }
+        }
+        return /\.pdf(?:[?#]|$)/i.test(url);
     }
 
     /** This run's detection rules, loaded once. */

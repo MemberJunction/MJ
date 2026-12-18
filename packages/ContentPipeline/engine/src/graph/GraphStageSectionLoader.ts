@@ -13,7 +13,17 @@
  */
 
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { LogError, LogStatus, RunView } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import {
+    DEFAULT_MAX_PDF_SOURCE_BYTES,
+    DEFAULT_MAX_PDF_WINDOW_BYTES,
+    OpenPdfDocument,
+    ParsePdfPageRange,
+    PdfPageWindowError,
+    type ParsedPdfDocument,
+} from '@memberjunction/document-parsing';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
@@ -39,9 +49,12 @@ import {
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import {
+    BuildMediaBlockFromBytes,
+    BuildOversizedMediaContentTag,
     CANON_MEDIA_SETTING_KEYS,
     ContentMediaLoadError,
     ContentMediaLoader,
+    type DownloadedTempMediaFile,
     HasLoggedMediaLimitFallback,
     IsNonTextModality,
     MarkMediaLimitFallbackLogged,
@@ -52,8 +65,15 @@ import {
 } from '../ContentMediaLoader.js';
 import { WhereEqual } from '../Filters.js';
 import { SelectPrimaryPromptModelCandidate } from '../ManagedPromptConceptSynthesizer.js';
+import { HasPdfMagicHeader, MULTIMODAL_PDF_SEGMENTER_KEY } from '../MediaClipHelper.js';
 import { ResolvePipelineRunScope } from '../PipelineProcessor.js';
 import { TAG_STAGE } from '../stages/TagStage.js';
+
+/** Internal per-chunk provenance used to slice only genuine `MultimodalPdf` chunks from raw `SegmentTitle`. */
+interface PdfChunkSliceHint {
+    readonly SegmenterKey: string | null;
+    readonly RawSegmentTitle: string | null;
+}
 
 /** Authority tier resolved for a content source (`null` when unranked). */
 export interface SourceAuthorityTierRef {
@@ -86,6 +106,30 @@ function readStringField(record: WorkingRecord, field: WellKnownField): string |
 
 function readOptionalNumber(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Synthesizes a `MultimodalPdf` slice hint for custom `GraphSectionLoaderStore.LoadItemChunks`
+ * results (which do not carry `SegmenterKey`) only when a textless `multimodal` chunk has an exact
+ * `Page N` / `Pages N–M` `HeadingPath` whose start page matches `PageNumber`.
+ */
+function inferStorePdfSliceHint(chunk: ContentChunkSeedInput): PdfChunkSliceHint {
+    const rawHeading = chunk.HeadingPath?.trim() ?? null;
+    if (
+        chunk.Modality === 'multimodal' &&
+        chunk.Text.trim().length === 0 &&
+        chunk.StartMs == null &&
+        chunk.EndMs == null &&
+        typeof chunk.PageNumber === 'number' &&
+        rawHeading != null &&
+        /^Pages?\s+\d{1,6}(?:\s*[\u2013-]\s*\d{1,6})?$/i.test(rawHeading)
+    ) {
+        const parsed = ParsePdfPageRange(rawHeading);
+        if (parsed && parsed.StartPage === chunk.PageNumber) {
+            return { SegmenterKey: MULTIMODAL_PDF_SEGMENTER_KEY, RawSegmentTitle: rawHeading };
+        }
+    }
+    return { SegmenterKey: null, RawSegmentTitle: rawHeading };
 }
 
 /** Loads section/chunk inputs for a `WorkingRecord`, falling back through store, `RunView`, and raw `Text`, and resolves non-text media payloads via {@link ContentMediaLoader}. */
@@ -127,9 +171,18 @@ export async function LoadChunksForGraphRecord(
                 const modality = NormalizeGraphModality(readStringField(child, 'Modality')) ?? itemModality;
                 const startMs = readOptionalNumber(child.GetExtension<number>('Pipeline', 'startMs')) ?? readOptionalNumber(cols?.StartMs);
                 const endMs = readOptionalNumber(child.GetExtension<number>('Pipeline', 'endMs')) ?? readOptionalNumber(cols?.EndMs);
+                const segmenterFromCols =
+                    typeof cols?.SegmenterKey === 'string' && cols.SegmenterKey.trim().length > 0
+                        ? cols.SegmenterKey.trim()
+                        : null;
+                const segmenterFromExt = child.GetExtension<string>('Pipeline', 'segmenterKey');
+                const segmenterKey =
+                    segmenterFromCols ??
+                    (typeof segmenterFromExt === 'string' && segmenterFromExt.trim().length > 0 ? segmenterFromExt.trim() : null);
                 const pageNumber = readOptionalNumber(child.GetExtension<number>('Pipeline', 'pageNumber')) ?? readOptionalNumber(cols?.PageNumber);
                 return {
                     Child: child,
+                    Hint: { SegmenterKey: segmenterKey, RawSegmentTitle: segmentTitle } satisfies PdfChunkSliceHint,
                     Chunk: {
                         ChunkID: child.Identity.RecordID ?? child.Identity.EphemeralID,
                         ContentItemID: itemID,
@@ -151,7 +204,13 @@ export async function LoadChunksForGraphRecord(
             .filter(({ Chunk: c }) => c.Text.trim().length > 0 || IsNonTextModality(c.Modality));
 
         const pathed = ApplyFullHeadingPaths(mapped.map((m) => m.Chunk), inMemoryOutlineRows(childChunks));
-        return hydrateChunksWithMedia(record, pathed, context, mapped.map((m) => m.Child));
+        return hydrateChunksWithMedia(
+            record,
+            pathed,
+            context,
+            mapped.map((m) => m.Child),
+            mapped.map((m) => m.Hint),
+        );
     }
 
     if (store?.LoadItemChunks && record.Identity.RecordID) {
@@ -164,7 +223,8 @@ export async function LoadChunksForGraphRecord(
             context.ContextUser,
             context.Provider,
         );
-        return hydrateChunksWithMedia(record, fromStore, context);
+        const storeHints: PdfChunkSliceHint[] = fromStore.map((chunk) => inferStorePdfSliceHint(chunk));
+        return hydrateChunksWithMedia(record, fromStore, context, undefined, storeHints);
     }
 
     if (record.Identity.RecordID) {
@@ -185,27 +245,38 @@ export async function LoadChunksForGraphRecord(
             throw new Error(message);
         }
         if (Array.isArray(res.Results) && res.Results.length > 0) {
-            const mapped: ContentChunkSeedInput[] = res.Results.map((row, idx) => {
+            const paired = res.Results.map((row, idx) => {
                 const modality = NormalizeGraphModality(row.Modality) ?? itemModality;
+                const rawSegmentTitle = row.SegmentTitle && row.SegmentTitle.trim().length > 0 ? row.SegmentTitle.trim() : null;
+                const segmenterKey = row.SegmenterKey && row.SegmenterKey.trim().length > 0 ? row.SegmenterKey.trim() : null;
                 return {
-                    ChunkID: row.ID,
-                    ContentItemID: row.ContentItemID,
-                    ContentSourceID: contentSourceID,
-                    ContentItemTitle: itemTitle,
-                    Text: row.Text ?? '',
-                    HeadingPath: (row.SegmentTitle && row.SegmentTitle.trim().length > 0 ? row.SegmentTitle.trim() : null) ?? itemDecorator,
-                    Sequence: typeof row.Sequence === 'number' ? row.Sequence : idx,
-                    Tags: tags,
-                    VectorRecordID: row.VectorRecordID ?? null,
-                    ...(modality ? { Modality: modality } : {}),
-                    ...(row.StartMs != null ? { StartMs: row.StartMs } : {}),
-                    ...(row.EndMs != null ? { EndMs: row.EndMs } : {}),
-                    ...(row.PageNumber != null ? { PageNumber: row.PageNumber } : {}),
-                    ...tierFields,
+                    Hint: { SegmenterKey: segmenterKey, RawSegmentTitle: rawSegmentTitle } satisfies PdfChunkSliceHint,
+                    Chunk: {
+                        ChunkID: row.ID,
+                        ContentItemID: row.ContentItemID,
+                        ContentSourceID: contentSourceID,
+                        ContentItemTitle: itemTitle,
+                        Text: row.Text ?? '',
+                        HeadingPath: rawSegmentTitle ?? itemDecorator,
+                        Sequence: typeof row.Sequence === 'number' ? row.Sequence : idx,
+                        Tags: tags,
+                        VectorRecordID: row.VectorRecordID ?? null,
+                        ...(modality ? { Modality: modality } : {}),
+                        ...(row.StartMs != null ? { StartMs: row.StartMs } : {}),
+                        ...(row.EndMs != null ? { EndMs: row.EndMs } : {}),
+                        ...(row.PageNumber != null ? { PageNumber: row.PageNumber } : {}),
+                        ...tierFields,
+                    } satisfies ContentChunkSeedInput,
                 };
-            }).filter((c) => c.Text.trim().length > 0 || IsNonTextModality(c.Modality));
+            }).filter(({ Chunk: c }) => c.Text.trim().length > 0 || IsNonTextModality(c.Modality));
 
-            return hydrateChunksWithMedia(record, ApplyFullHeadingPaths(mapped, res.Results.map(storedOutlineRow)), context);
+            return hydrateChunksWithMedia(
+                record,
+                ApplyFullHeadingPaths(paired.map((p) => p.Chunk), res.Results.map(storedOutlineRow)),
+                context,
+                undefined,
+                paired.map((p) => p.Hint),
+            );
         }
     }
 
@@ -424,6 +495,7 @@ async function hydrateChunksWithMedia(
     chunks: readonly ContentChunkSeedInput[],
     context: StageContext,
     childRecords?: readonly WorkingRecord[],
+    pdfSliceHints?: readonly PdfChunkSliceHint[],
 ): Promise<ContentChunkSeedInput[]> {
     const needsMedia = chunks.some((c) => IsNonTextModality(c.Modality) || (c.MediaBlocks?.length ?? 0) > 0);
     if (!needsMedia) {
@@ -480,6 +552,100 @@ async function hydrateChunksWithMedia(
     };
 
     const hydrated: ContentChunkSeedInput[] = [];
+    // Cache one downloaded/parsed PDF across sibling MultimodalPdf chunks of the same item so a
+    // 20-window scanned PDF downloads and parses once instead of 20 times; release temp file immediately.
+    let cachedPdfFileID: string | null = null;
+    let cachedPdfFileName: string | undefined;
+    let cachedPdfDoc: ParsedPdfDocument | null = null;
+    let cachedPdfError: unknown = null;
+
+    const loadSlicedPdfChunk = async (
+        fileID: string,
+        startPage: number,
+        endPage: number,
+        timing: Omit<LoadMediaOptions, 'FileID'>,
+    ): Promise<GraphExtractionMediaBlock[] | null> => {
+        if (!cachedPdfFileID || !UUIDsEqual(cachedPdfFileID, fileID)) {
+            cachedPdfFileName = undefined;
+            cachedPdfDoc = null;
+            cachedPdfError = null;
+            cachedPdfFileID = fileID;
+            let downloaded: DownloadedTempMediaFile | null = null;
+            try {
+                downloaded = await loader.DownloadFileToTempFile(
+                    fileID,
+                    context.Provider,
+                    context.ContextUser,
+                    DEFAULT_MAX_PDF_SOURCE_BYTES,
+                );
+                const normalizedMime = downloaded.MimeType.split(';')[0].trim().toLowerCase();
+                const isPdf =
+                    normalizedMime === 'application/pdf' ||
+                    (await HasPdfMagicHeader(downloaded.FilePath));
+                if (!isPdf) {
+                    throw new ContentMediaLoadError(
+                        `MultimodalPdf file '${fileID}' ('${normalizedMime || 'unknown'}') does not contain valid PDF bytes`,
+                        'UNSUPPORTED_MIME',
+                    );
+                }
+                cachedPdfFileName = downloaded.FileName;
+                cachedPdfDoc = await OpenPdfDocument(await readFile(downloaded.FilePath));
+            } catch (err: unknown) {
+                const enriched =
+                    err instanceof ContentMediaLoadError && err.Code === 'OVERSIZED_MEDIA' && !err.MediaContentTag
+                        ? new ContentMediaLoadError(err.message, 'OVERSIZED_MEDIA', {
+                              MediaSizeBytes: err.MediaSizeBytes,
+                              MaxAllowedBytes: err.MaxAllowedBytes,
+                              MediaContentTag: BuildOversizedMediaContentTag({
+                                  FileID: fileID,
+                                  FileName: cachedPdfFileName ?? fileID,
+                                  SizeBytes: err.MediaSizeBytes ?? DEFAULT_MAX_PDF_SOURCE_BYTES,
+                              }),
+                          })
+                        : err;
+                cachedPdfError = enriched;
+                throw enriched;
+            } finally {
+                if (downloaded) {
+                    await downloaded.Cleanup().catch(() => undefined);
+                }
+            }
+        }
+        if (cachedPdfError != null) {
+            throw cachedPdfError;
+        }
+        if (!cachedPdfDoc) {
+            return null;
+        }
+        const maxSliceBytes = Math.min(limits.MaxBytesPerBlock, limits.MaxTotalBytesPerCall, DEFAULT_MAX_PDF_WINDOW_BYTES);
+        let slicedBytes: Uint8Array;
+        try {
+            slicedBytes = await cachedPdfDoc.SlicePages(startPage, endPage, { MaxBytes: maxSliceBytes });
+        } catch (err: unknown) {
+            if (err instanceof PdfPageWindowError && (err.Code === 'OVERSIZED_SLICE' || err.Code === 'OVERSIZED_PAGE')) {
+                const sliceSize = err.ByteLength ?? cachedPdfDoc.ByteLength;
+                const tag = BuildOversizedMediaContentTag({
+                    FileID: fileID,
+                    FileName: `${cachedPdfFileName ?? fileID}#pages-${startPage}-${endPage}`,
+                    SizeBytes: sliceSize,
+                });
+                throw new ContentMediaLoadError(err.message, 'OVERSIZED_MEDIA', {
+                    MediaSizeBytes: sliceSize,
+                    MediaContentTag: tag,
+                    MaxAllowedBytes: maxSliceBytes,
+                });
+            }
+            throw err;
+        }
+        const block = BuildMediaBlockFromBytes(slicedBytes, 'application/pdf', {
+            FileName: cachedPdfFileName,
+            PageNumber: startPage,
+            MaxBytes: maxSliceBytes,
+            SourceMediaKey: `file:${fileID}:pages-${startPage}-${endPage}`,
+        });
+        return loader.ValidateSectionMediaBlocks([block], timing);
+    };
+
     for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
         const hasExplicitBlocks = (chunk.MediaBlocks?.length ?? 0) > 0;
@@ -500,8 +666,34 @@ async function hydrateChunksWithMedia(
             if (hasExplicitBlocks) {
                 mediaBlocks = await loader.ValidateExplicitBlocks(chunk.MediaBlocks!, timing);
             } else {
+                const hint = pdfSliceHints?.[i];
+                const isMultimodalPdfChunk =
+                    hint?.SegmenterKey === MULTIMODAL_PDF_SEGMENTER_KEY &&
+                    chunk.Modality === 'multimodal' &&
+                    chunk.Text.trim().length === 0 &&
+                    chunk.StartMs == null &&
+                    chunk.EndMs == null;
                 const childRecord = childRecords?.[i];
-                if (childRecord) {
+                if (isMultimodalPdfChunk) {
+                    const pdfPageRange = ParsePdfPageRange(hint.RawSegmentTitle);
+                    if (!pdfPageRange || (chunk.PageNumber != null && pdfPageRange.StartPage !== chunk.PageNumber)) {
+                        throw new ContentMediaLoadError(
+                            `MultimodalPdf chunk '${chunk.ChunkID}' has invalid or mismatched page range '${hint.RawSegmentTitle ?? ''}' (PageNumber=${String(chunk.PageNumber ?? 'null')})`,
+                            'UNSUPPORTED_MIME',
+                        );
+                    }
+                    const childFileID = childRecord?.GetExtension<string>('Pipeline', 'fileID');
+                    const pdfFileID =
+                        (typeof childFileID === 'string' && childFileID.trim().length > 0 ? childFileID.trim() : null) ??
+                        (await resolveFallbackFileID());
+                    if (pdfFileID) {
+                        const sliced = await loadSlicedPdfChunk(pdfFileID, pdfPageRange.StartPage, pdfPageRange.EndPage, timing);
+                        if (sliced) {
+                            mediaBlocks = sliced;
+                        }
+                    }
+                }
+                if (mediaBlocks.length === 0 && childRecord) {
                     mediaBlocks = await loader.LoadForWorkingRecord(childRecord, context, timing);
                 }
                 if (mediaBlocks.length === 0) {
