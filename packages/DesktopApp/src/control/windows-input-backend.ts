@@ -229,7 +229,7 @@ export class WindowsDesktopInputBackend implements INativeDesktopInputBackend {
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            WINDOWS_UIA_TREE_PS.replace('__MAX_DEPTH__', String(boundedDepth)),
+            WINDOWS_UIA_TREE_PS.replace('__MAX_DEPTH__', () => String(boundedDepth)),
         ]);
         if (res.ExitCode !== 0 || !res.Stdout.trim()) {
             return null;

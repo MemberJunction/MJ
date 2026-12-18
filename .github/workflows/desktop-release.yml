@@ -46,6 +46,11 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     strategy:
       fail-fast: false
       matrix:
@@ -75,11 +80,6 @@ jobs:
           create-explorer-env: 'false'
 
       - name: Build DesktopApp workspace dependencies
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-          TURBO_API: ${{ vars.TURBO_API }}
-          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: npx turbo run build --filter=@memberjunction/desktop-app^...
 
       - name: Build, typecheck, and unit-test DesktopApp

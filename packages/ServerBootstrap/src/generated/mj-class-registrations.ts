@@ -2319,7 +2319,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (36 classes)
+// @memberjunction/server (34 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2354,8 +2354,6 @@ import {
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
@@ -4225,15 +4223,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     WorkflowEnrollmentWorkHandler,
+    DiagnosticRetentionScheduledJobDriver,
+    DiagnosticsBuildBundleServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
-    DiagnosticRetentionScheduledJobDriver,
-    DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
@@ -4268,7 +4264,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1816;
+export const CLASS_REGISTRATIONS_COUNT = 1814;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

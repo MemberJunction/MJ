@@ -48,6 +48,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     if: github.event_name != 'pull_request' || github.event.action != 'labeled'
+    env:
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -58,11 +63,6 @@ jobs:
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies
-        env:
-          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-          TURBO_API: ${{ vars.TURBO_API }}
-          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
         run: npx turbo run build --filter=@memberjunction/mobile-app^...
 
       - name: Typecheck MobileApp
@@ -131,6 +131,10 @@ jobs:
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mobile-ios-sim'))
     env:
       CI: 'true'
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -141,11 +145,6 @@ jobs:
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies
-        env:
-          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-          TURBO_API: ${{ vars.TURBO_API }}
-          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
         run: npx turbo run build --filter=@memberjunction/mobile-app^...
 
       - name: Expo CNG prebuild (iOS)

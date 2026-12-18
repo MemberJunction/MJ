@@ -1414,10 +1414,10 @@ async function registerCompanionSurfaceHtmlDocuments(
 function injectDesktopSurfaceMeta(baseHtml: string, surfaceName: string, title: string): string {
     const metaTag = `<meta name="mj-desktop-surface" content="${surfaceName}" />`;
     const withTitle = /<title>[\s\S]*?<\/title>/i.test(baseHtml)
-        ? baseHtml.replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`)
+        ? baseHtml.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
         : baseHtml;
     if (/<\/head>/i.test(withTitle)) {
-        return withTitle.replace(/<\/head>/i, `  ${metaTag}\n</head>`);
+        return withTitle.replace(/<\/head>/i, () => `  ${metaTag}\n</head>`);
     }
     return `${metaTag}\n${withTitle}`;
 }
