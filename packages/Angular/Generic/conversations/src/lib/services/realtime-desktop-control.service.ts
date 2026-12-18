@@ -5,12 +5,16 @@ import { RealtimeSessionService } from './realtime-session.service';
 
 const DESKTOP_CONTROL_NOTE =
   'This user is running inside the MemberJunction Desktop app, which supports opt-in OS desktop control. ' +
-  'Use ContextTool with action "ControlDesktop" and params { operation: ... }. ' +
+  'Always invoke ContextTool with action "ControlDesktop" (no target field — never target "ScreenShare#1") and always include params.operation ' +
+  '(never pass empty params {}). Never call action "request_accessibility" directly; always pass { action: "ControlDesktop", params: { operation: "request_accessibility" } }. ' +
   'Never say you cannot control the desktop before calling ControlDesktop with { operation: "status" }. ' +
-  'To operate the computer: (1) call status, (2) if screenShareActive is false, open the ScreenShare channel so the user can share, ' +
-  '(3) if accessibilityGranted is false, call request_accessibility, (4) call request_control with level, durationMinutes, and a short reason ' +
-  'to open the consent dialog (only the user can approve it), and (5) once the lease is active, use click, double_click, drag, scroll, ' +
-  'move_mouse, type_text, key_press, get_active_window, get_accessibility_tree, or snapshot.';
+  'To operate the computer: (1) call status, (2) if screenShareActive is false, open channel "ScreenShare" so the user can share, ' +
+  '(3) if accessibilityGranted is false, call ControlDesktop { operation: "request_accessibility" }, (4) when requesting control to act directly, ' +
+  'call ControlDesktop { operation: "request_control", level: "ActSupervised", durationMinutes: 5, reason: "..." } ' +
+  '(do NOT pick ActWithApproval — there is no per-click approval modal, so clicks fail in that mode; only the user can approve the consent dialog), ' +
+  '(5) once the lease is active, strongly prefer keyboard shortcuts (e.g. Meta+space for Spotlight, type_text, Return, Tab, Escape), ' +
+  'get_active_window, and get_accessibility_tree over guessing (x, y) click coordinates — especially across multiple monitors where raw coordinates may hit the wrong display. ' +
+  'If an action reports the lease is paused, tell the user their mouse move paused control and wait for them to resume.';
 
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
@@ -69,9 +73,11 @@ const INPUT_OPERATIONS: ReadonlySet<string> = new Set([
 
 const TOOL_DESCRIPTION =
   'Inspect and, only after explicit user consent via the Desktop Control modal, operate the user’s desktop OS while running inside the MemberJunction Desktop app. ' +
-  'Always call operation "status" first to inspect screenShareActive, accessibilityGranted, and activeLease. ' +
-  'If accessibilityGranted is false, call "request_accessibility". ' +
-  'To request control, call "request_control" with level ("ActSupervised" | "ActWithApproval" | "SeeOnly"), durationMinutes (1–30, default 5), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
+  'Always include params.operation (never empty {}), never set target, and call operation "status" first to inspect screenShareActive, accessibilityGranted, and activeLease. ' +
+  'If accessibilityGranted is false, call operation "request_accessibility" inside ControlDesktop (not as a separate ContextTool action). ' +
+  'When the user wants you to make changes directly, call operation "request_control" with level "ActSupervised" (ActWithApproval has no per-click prompt). ' +
+  'Prefer keyboard shortcuts, get_active_window, and get_accessibility_tree over blind (x, y) guesses across multi-monitor setups. ' +
+  'To request control, call "request_control" with level ("ActSupervised" | "SeeOnly"), durationMinutes (1–30, default 5), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
   'Input operations (move_mouse, click, double_click, drag, scroll, type_text, key_press) require BOTH screenShareActive and an active approved lease, and are blocked on sensitive apps (password managers, OS auth prompts, keychains). ' +
   'Coordinates are logical display pixels matching the primary screen.';
 
@@ -577,6 +583,8 @@ function sanitizeOutcome(op: string, outcome: Record<string, unknown>): Record<s
   if (op === 'snapshot' && typeof outcome['ScreenshotBase64'] === 'string') {
     base['HasScreenshot'] = true;
     base['ScreenshotBytes'] = outcome['ScreenshotBase64'].length;
+    base['Note'] =
+      'Raw screenshot bytes are omitted from this tool reply; use the live screen-share video stream, get_active_window, and get_accessibility_tree instead of guessing (x, y) coordinates.';
   }
   return base;
 }

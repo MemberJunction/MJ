@@ -25,8 +25,8 @@ import type { DesktopControlStateSnapshot } from '../control/desktop-control-con
 import { SerializeControlLease } from '../control/desktop-control-serializers.js';
 import { IsBundledDesktopShellTarget } from './desktop-standalone-screen-picker.js';
 
-const DEFAULT_CONSENT_WIDTH = 560; // Dialog width fitting permission tiers and action buttons comfortably
-const DEFAULT_CONSENT_HEIGHT = 640; // Dialog height keeping header, tier list, duration, and Allow/Deny visible together
+const DEFAULT_CONSENT_WIDTH = 620; // Comfortable width for 2-column tier cards, duration pills, safeguards, and footer buttons without clipping
+const DEFAULT_CONSENT_HEIGHT = 600; // Fits header, tier cards, duration pills, safeguards, and footer without vertical overflow
 const BUNDLED_SHELL_ORIGIN = 'app://mj-shell';
 const CONSENT_PATH = '/control-consent.html';
 

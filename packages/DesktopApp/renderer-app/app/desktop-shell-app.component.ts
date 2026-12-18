@@ -90,14 +90,17 @@ export type DesktopWindowSurfaceMode =
       }
       @case ('control-consent') {
         @if (PendingControlConsent$ | async; as pendingLease) {
-          <mj-desktop-control-consent-modal
-            [Lease]="pendingLease"
-            [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
-            [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
-            [Platform]="ControlBridge.CurrentState.Platform"
-            (Approved)="OnControlConsentApproved($event)"
-            (Denied)="OnControlConsentDenied($event)"
-          ></mj-desktop-control-consent-modal>
+          <div class="mj-desk-standalone-consent" [attr.data-theme]="StandaloneTheme">
+            <mj-desktop-control-consent-modal
+              [Lease]="pendingLease"
+              [Standalone]="true"
+              [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+              [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+              [Platform]="ControlBridge.CurrentState.Platform"
+              (Approved)="OnControlConsentApproved($event)"
+              (Denied)="OnControlConsentDenied($event)"
+            ></mj-desktop-control-consent-modal>
+          </div>
         }
       }
       @default {
@@ -400,9 +403,21 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
   public UpdateBannerDismissed = false;
   public LastControlAuditId: string | null = null;
 
+  /** Theme applied to the standalone desktop-control consent window so it matches the app shell theme. */
+  public get StandaloneTheme(): 'light' | 'dark' {
+    const queryTheme = new URLSearchParams(globalThis.location?.search ?? '').get('theme');
+    if (queryTheme === 'light' || queryTheme === 'dark') {
+      return queryTheme;
+    }
+    return 'light';
+  }
+
   public ngOnInit(): void {
     applySurfaceAttribute(this.SurfaceMode);
     if (this.SurfaceMode === 'control-consent') {
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-theme', this.StandaloneTheme);
+      }
       void this.ControlBridge.RefreshState();
       return;
     }

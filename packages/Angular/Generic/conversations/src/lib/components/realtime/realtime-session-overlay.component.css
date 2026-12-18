@@ -75,6 +75,16 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
+.floating-share .desktop-control {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--mj-space-2);
+  padding: var(--mj-space-2) 0;
+}
+.floating-share .desktop-control button {
+  align-self: flex-end;
+  white-space: nowrap;
+}
 .floating-share-ask {
   display: flex;
   flex-direction: column;

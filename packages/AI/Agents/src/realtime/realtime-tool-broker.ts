@@ -48,8 +48,9 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
     `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
     `If the user asks you to control or change something on their computer outside MemberJunction, check surfaceSnapshot.SessionActions ` +
     `(via ContextTool get_workspace_state) for 'ControlDesktop' before saying you cannot. Only use 'ControlDesktop' when it is listed there: ` +
-    `start with { operation: "status" }, ask to share their screen if needed, request Accessibility permission if not granted, and call ` +
-    `request_control to show the user's consent dialog. ` +
+    `always pass params.operation (never empty {}), never set target, start with { operation: "status" }, open channel 'ScreenShare' if needed, ` +
+    `call { operation: "request_accessibility" } inside ControlDesktop if not granted, and call { operation: "request_control", level: "ActSupervised" } ` +
+    `to show the user's consent dialog when acting directly. Prefer keyboard shortcuts, get_active_window, and get_accessibility_tree over blind (x, y) clicks across multiple monitors. ` +
     `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
     `through another route. If the outcome is uncertain, check the current state before retrying. `;
 
