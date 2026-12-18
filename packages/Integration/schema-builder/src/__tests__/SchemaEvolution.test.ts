@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
 import { STANDARD_COLUMN_DESCRIPTIONS } from '../DDLGenerator.js';
 import { SchemaBuilder } from '../SchemaBuilder.js';
 import { SchemaEvolution } from '../SchemaEvolution.js';
@@ -342,7 +343,7 @@ describe('SchemaEvolution', () => {
             expect(sql).toContain('OldField');
         });
 
-        it('should drop dependent SQL Server indexes before ALTER COLUMN with unique batch variables', () => {
+        it('should emit single-statement EXEC sp_executesql for SQL Server owned index drops before ALTER COLUMN', () => {
             const diff = {
                 AddedColumns: [],
                 ModifiedColumns: [
@@ -366,36 +367,117 @@ describe('SchemaEvolution', () => {
             };
             const sql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'sqlserver');
 
-            // Each ALTER COLUMN must be preceded by a dynamic drop of dependent non-PK indexes
-            const firstDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N'versionnumber')");
+            // Each ALTER COLUMN must be preceded by an atomic single-statement EXEC sp_executesql
+            const firstDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N''versionnumber'')");
             const firstAlterIdx = sql.indexOf('ALTER COLUMN [versionnumber] NVARCHAR(MAX) NULL');
             expect(firstDropIdx).toBeGreaterThan(-1);
             expect(firstAlterIdx).toBeGreaterThan(firstDropIdx);
 
-            const secondDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N'address1_addressid')");
+            const secondDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N''address1_addressid'')");
             const secondAlterIdx = sql.indexOf('ALTER COLUMN [address1_addressid] NVARCHAR(812) NULL');
             expect(secondDropIdx).toBeGreaterThan(firstAlterIdx);
             expect(secondAlterIdx).toBeGreaterThan(secondDropIdx);
 
-            // Unique T-SQL variable names scoped by table+column so multi-table batches never collide
-            expect(sql).toContain('DECLARE @dropIdx_account_versionnumber NVARCHAR(MAX)');
-            expect(sql).toContain('DECLARE @dropIdx_account_address1_addressid NVARCHAR(MAX)');
+            // Must be wrapped in EXEC sp_executesql (no top-level DECLARE that can collide or split across batches)
+            expect(sql).not.toMatch(/^DECLARE\s+@/m);
+            expect(sql).toContain("EXEC sp_executesql N'");
+            expect(sql).toContain('i.is_primary_key = 0');
+            expect(sql).toContain('i.is_unique_constraint = 0');
+            expect(sql).toContain('i.type > 0');
+            expect(sql).toContain('IF LEN(@sql) > 0 EXEC sp_executesql @sql;');
 
-            const contactSql = evo.GenerateEvolutionMigration({
+            // Scoped strictly to builder/CodeGen-owned index prefixes with escaped LIKE wildcards
+            expect(sql).toContain("LOWER(i.name) LIKE LOWER(N''IX\\_protech\\_account\\_%'') ESCAPE N''\\''");
+            expect(sql).toContain("LOWER(i.name) LIKE LOWER(N''IDX\\_AUTO\\_MJ\\_%'') ESCAPE N''\\''");
+
+            // PostgreSQL with modified columns must never emit SQL Server sys.indexes / sp_executesql
+            const pgSql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'postgresql');
+            expect(pgSql).not.toContain('sys.indexes');
+            expect(pgSql).not.toContain('sp_executesql');
+        });
+
+        it('does not emit SQL Server index drop block for in-place bounded string widening with unchanged nullability', () => {
+            const diff = {
                 AddedColumns: [],
                 ModifiedColumns: [
                     {
-                        ColumnName: 'versionnumber',
-                        OldType: 'NVARCHAR(450)',
-                        NewType: 'NVARCHAR(MAX)',
-                        OldNullable: false,
+                        ColumnName: 'email',
+                        OldType: 'NVARCHAR(100)',
+                        NewType: 'NVARCHAR(255)',
+                        OldNullable: true,
                         NewNullable: true,
+                    },
+                    {
+                        ColumnName: 'code',
+                        OldType: 'VARCHAR(50)',
+                        NewType: 'VARCHAR(200)',
+                        OldNullable: false,
+                        NewNullable: false,
                     },
                 ],
                 RemovedColumns: [],
                 Warnings: [],
-            }, 'protech', 'contact', 'sqlserver');
-            expect(contactSql).toContain('DECLARE @dropIdx_contact_versionnumber NVARCHAR(MAX)');
+            };
+            const sql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'sqlserver');
+            expect(sql).not.toContain('sys.indexes');
+            expect(sql).not.toContain('sp_executesql');
+            expect(sql).toContain('ALTER COLUMN [email] NVARCHAR(255) NULL');
+            expect(sql).toContain('ALTER COLUMN [code] VARCHAR(200) NOT NULL');
+        });
+
+        it('survives RuntimeSchemaManager.SplitMigrationBatches chunking on a >32 KB SQL Server migration without splitting blocks or colliding variables', () => {
+            const mods = Array.from({ length: 60 }, (_, idx) => ({
+                ColumnName: `col_${idx}`,
+                OldType: 'NVARCHAR(100)',
+                NewType: 'NVARCHAR(MAX)',
+                OldNullable: false,
+                NewNullable: true,
+            }));
+            const migration1 = evo.GenerateEvolutionMigration(
+                { AddedColumns: [], ModifiedColumns: mods, RemovedColumns: [], Warnings: [] },
+                'protech',
+                'account',
+                'sqlserver'
+            );
+            // Include the colliding table+column pair account.contact_id2 and account_contact.id2
+            const migration2 = evo.GenerateEvolutionMigration(
+                {
+                    AddedColumns: [],
+                    ModifiedColumns: [{ ColumnName: 'contact_id2', OldType: 'NVARCHAR(450)', NewType: 'NVARCHAR(MAX)', OldNullable: false, NewNullable: true }],
+                    RemovedColumns: [],
+                    Warnings: [],
+                },
+                'protech',
+                'account',
+                'sqlserver'
+            );
+            const migration3 = evo.GenerateEvolutionMigration(
+                {
+                    AddedColumns: [],
+                    ModifiedColumns: [{ ColumnName: 'id2', OldType: 'NVARCHAR(450)', NewType: 'NVARCHAR(MAX)', OldNullable: false, NewNullable: true }],
+                    RemovedColumns: [],
+                    Warnings: [],
+                },
+                'protech',
+                'account_contact',
+                'sqlserver'
+            );
+            const fullSql = [migration1, migration2, migration3].join('\n\n');
+            expect(fullSql.length).toBeGreaterThan(32 * 1024);
+
+            const batches = RuntimeSchemaManager.SplitMigrationBatches(fullSql, 'sqlserver');
+            expect(batches.length).toBeGreaterThan(1);
+            for (const batch of batches) {
+                // No chunk may start mid-block or contain a bare top-level DECLARE/SELECT/IF LEN
+                expect(batch.trimStart()).not.toMatch(/^(SELECT|IF LEN)/);
+                expect(batch).not.toMatch(/^DECLARE\s+@/m);
+                const execCount = (batch.match(/EXEC sp_executesql N'/g) ?? []).length;
+                const alterCount = (batch.match(/ALTER TABLE /g) ?? []).length;
+                // Every EXEC block in a chunk is complete (has its closing quote + semicolon)
+                const completeExecCount = (batch.match(/EXEC sp_executesql N'[\s\S]*?IF LEN\(@sql\) > 0 EXEC sp_executesql @sql;';/g) ?? []).length;
+                expect(completeExecCount).toBe(execCount);
+                expect(execCount + alterCount).toBeGreaterThan(0);
+            }
         });
 
         it('should drop and recreate soft-PK indexes when a table is re-keyed even with no column changes', () => {
@@ -405,7 +487,7 @@ describe('SchemaEvolution', () => {
                     { SourceFieldName: 'pa_name', TargetColumnName: 'pa_name', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
                 ]),
                 SchemaName: 'protech',
-                TableName: 'pa_chapter',
+                TableName: 'AccountContact',
                 PrimaryKeyFields: ['pa_chapterid'],
             };
             const existing: ExistingTableInfo = {
@@ -414,33 +496,97 @@ describe('SchemaEvolution', () => {
                     { Name: 'pa_name', SqlType: 'NVARCHAR(255)', IsNullable: true },
                 ]),
                 SchemaName: 'protech',
-                TableName: 'pa_chapter',
+                TableName: 'AccountContact',
                 PrimaryKeyFields: ['pa_name'],
+                Indexes: ['IX_protech_AccountContact_PK'],
             };
 
-            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
-            expect(diff.DroppedIndexes).toEqual(expect.arrayContaining([
-                'IX_protech_pa_chapter_PK',
-                'IDX_AUTO_MJ_SOFTPK_pa_chapter',
+            const ssDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(ssDiff.DroppedIndexes).toEqual(expect.arrayContaining([
+                'IX_protech_AccountContact_PK',
+                'IDX_AUTO_MJ_SOFTPK_AccountContact',
             ]));
-            expect(diff.AddedIndexes).toEqual(expect.arrayContaining([
-                { IndexName: 'IX_protech_pa_chapter_PK', Columns: ['pa_chapterid'] },
+            // Must recreate PK index even though existing.Indexes already had the old IX_*_PK name
+            expect(ssDiff.AddedIndexes).toEqual(expect.arrayContaining([
+                { IndexName: 'IX_protech_AccountContact_PK', Columns: ['pa_chapterid'] },
             ]));
 
-            const ssSql = evo.GenerateEvolutionMigration(diff, 'protech', 'pa_chapter', 'sqlserver');
-            const dropPkPos = ssSql.indexOf('IX_protech_pa_chapter_PK');
-            const dropSoftPkPos = ssSql.indexOf('IDX_AUTO_MJ_SOFTPK_pa_chapter');
-            const createPkPos = ssSql.indexOf('CREATE INDEX [IX_protech_pa_chapter_PK]');
+            const ssSql = evo.GenerateEvolutionMigration(ssDiff, 'protech', 'AccountContact', 'sqlserver');
+            const dropPkPos = ssSql.indexOf('IX_protech_AccountContact_PK');
+            const dropSoftPkPos = ssSql.indexOf('IDX_AUTO_MJ_SOFTPK_AccountContact');
+            const createPkPos = ssSql.indexOf('CREATE INDEX [IX_protech_AccountContact_PK]');
             expect(dropPkPos).toBeGreaterThan(-1);
             expect(dropSoftPkPos).toBeGreaterThan(-1);
             expect(createPkPos).toBeGreaterThan(dropPkPos);
             expect(ssSql).toContain('([pa_chapterid])');
 
-            // PostgreSQL should emit PG DROP INDEX IF EXISTS, not T-SQL sys.indexes
-            const pgSql = evo.GenerateEvolutionMigration(diff, 'protech', 'pa_chapter', 'postgresql');
+            // PostgreSQL uses snake_case idx_auto_mj_softpk_<snake_case> and table-scoped DO $$ drops
+            const pgDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'postgresql');
+            expect(pgDiff.DroppedIndexes).toEqual(expect.arrayContaining([
+                'IX_protech_AccountContact_PK',
+                'idx_auto_mj_softpk_account_contact',
+            ]));
+            const pgSql = evo.GenerateEvolutionMigration(pgDiff, 'protech', 'AccountContact', 'postgresql');
             expect(pgSql).not.toContain('sys.indexes');
-            expect(pgSql).toContain('DROP INDEX IF EXISTS "protech"."IX_protech_pa_chapter_PK"');
-            expect(pgSql).toContain('DROP INDEX IF EXISTS "protech"."IDX_AUTO_MJ_SOFTPK_pa_chapter"');
+            expect(pgSql).toContain('DO $$');
+            expect(pgSql).toContain("t.relname = 'AccountContact'");
+            expect(pgSql).toContain("'IX_protech_AccountContact_PK'");
+            expect(pgSql).toContain("'idx_auto_mj_softpk_account_contact'");
+            // PostgreSQL table-scoped DO $$ block survives SplitMigrationBatches
+            const pgBatches = RuntimeSchemaManager.SplitMigrationBatches(pgSql, 'postgresql');
+            expect(pgBatches.length).toBeGreaterThanOrEqual(1);
+        });
+
+        it('validates schemaName and tableName on the drop-only path', () => {
+            const diff = {
+                AddedColumns: [],
+                ModifiedColumns: [],
+                RemovedColumns: [],
+                Warnings: [],
+                DroppedIndexes: ['IX_protech_account_PK'],
+            };
+            expect(() => evo.GenerateEvolutionMigration(diff, 'protech', 'has space', 'sqlserver')).toThrow();
+            expect(() => evo.GenerateEvolutionMigration(diff, 'bad schema', 'account', 'sqlserver')).toThrow();
+            expect(() => evo.GenerateEvolutionMigration(diff, 'protech', 'has space', 'postgresql')).toThrow();
+        });
+
+        it('handles PK change edge cases: empty existing PKs, case-insensitive match, length growth, and order-insensitive composite set convergence', () => {
+            const makeTarget = (pks: string[]): TargetTableConfig => ({
+                ...MakeTargetConfig([
+                    { SourceFieldName: 'code', TargetColumnName: 'code', TargetSqlType: 'NVARCHAR(100)', IsNullable: false, MaxLength: 100, Precision: null, Scale: null, DefaultValue: null },
+                    { SourceFieldName: 'eventCode', TargetColumnName: 'eventCode', TargetSqlType: 'NVARCHAR(100)', IsNullable: false, MaxLength: 100, Precision: null, Scale: null, DefaultValue: null },
+                ]),
+                SchemaName: 'pheedloop',
+                TableName: 'Attendee',
+                PrimaryKeyFields: pks,
+            });
+            const makeExisting = (pks: string[] | undefined): ExistingTableInfo => ({
+                ...MakeExistingTable([
+                    { Name: 'code', SqlType: 'NVARCHAR(100)', IsNullable: false },
+                    { Name: 'eventCode', SqlType: 'NVARCHAR(100)', IsNullable: false },
+                ]),
+                SchemaName: 'pheedloop',
+                TableName: 'Attendee',
+                PrimaryKeyFields: pks,
+                Indexes: ['IX_pheedloop_Attendee_PK'],
+            });
+
+            // Empty existing PrimaryKeyFields -> no drop
+            expect(evo.DiffSchema(MakeSourceObject(), makeTarget(['code']), makeExisting([]), 'sqlserver').DroppedIndexes).toBeUndefined();
+            expect(evo.DiffSchema(MakeSourceObject(), makeTarget(['code']), makeExisting(undefined), 'sqlserver').DroppedIndexes).toBeUndefined();
+
+            // Case-insensitive match -> no drop
+            expect(evo.DiffSchema(MakeSourceObject(), makeTarget(['code']), makeExisting(['CODE']), 'sqlserver').DroppedIndexes).toBeUndefined();
+
+            // Key gains a column -> drop + recreate
+            const grownDiff = evo.DiffSchema(MakeSourceObject(), makeTarget(['code', 'eventCode']), makeExisting(['code']), 'sqlserver');
+            expect(grownDiff.DroppedIndexes).toEqual(expect.arrayContaining(['IX_pheedloop_Attendee_PK']));
+            expect(grownDiff.AddedIndexes).toEqual(expect.arrayContaining([{ IndexName: 'IX_pheedloop_Attendee_PK', Columns: ['code', 'eventCode'] }]));
+
+            // Same composite PK columns in different load order -> converges (no drop loop)
+            const reorderedDiff = evo.DiffSchema(MakeSourceObject(), makeTarget(['eventCode', 'code']), makeExisting(['code', 'eventCode']), 'sqlserver');
+            expect(reorderedDiff.DroppedIndexes).toBeUndefined();
+            expect(reorderedDiff.AddedIndexes).toEqual([]);
         });
 
         it('does not treat reordered __mj_integration_InstanceCode composite PK as a re-key', () => {

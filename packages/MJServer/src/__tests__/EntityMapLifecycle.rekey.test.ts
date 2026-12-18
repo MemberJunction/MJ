@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RunView, type DatabaseProviderBase, type UserInfo } from '@memberjunction/core';
 import { CatalogIdentityKey, ClearRekeyedObjectData, DecideFieldMapReconcile, DecideRekeyed, IdentityKeyFields } from '../integration/EntityMapLifecycle.js';
@@ -299,17 +301,19 @@ describe('ClearRekeyedObjectData', () => {
 });
 
 describe('DecideFieldMapReconcile (re-key IsKeyField sync)', () => {
-    it('returns UpdateKeyFlags when a re-key changes which active field maps are key fields', () => {
+    it('promotes new catalog key fields and demotes only previous built key fields when rekeySync is provided', () => {
         const plan = DecideFieldMapReconcile(
-            ['accountid', 'versionnumber', 'name'],
+            ['accountid', 'versionnumber', 'email', 'name'],
             [
                 { SourceFieldName: 'accountid', Status: 'Active', IsKeyField: false },
                 { SourceFieldName: 'versionnumber', Status: 'Active', IsKeyField: true },
+                // User-chosen custom match key must survive a re-key
+                { SourceFieldName: 'email', Status: 'Active', IsKeyField: true },
                 { SourceFieldName: 'name', Status: 'Active', IsKeyField: false },
             ],
             true,
             false,
-            ['accountid'],
+            { PreviousKeyFields: ['versionnumber'], NewKeyFields: ['accountid'] },
         );
 
         expect(plan.UpdateKeyFlags).toEqual([
@@ -318,17 +322,40 @@ describe('DecideFieldMapReconcile (re-key IsKeyField sync)', () => {
         ]);
     });
 
-    it('returns empty UpdateKeyFlags when primaryKeyFieldNames is omitted or already matches', () => {
-        const omitted = DecideFieldMapReconcile(
-            ['accountid', 'name'],
+    it('preserves user-chosen match keys when rekeySync is omitted (non-rekey refresh)', () => {
+        const plan = DecideFieldMapReconcile(
+            ['id', 'email', 'name'],
             [
-                { SourceFieldName: 'accountid', Status: 'Active', IsKeyField: false },
+                { SourceFieldName: 'id', Status: 'Active', IsKeyField: false },
+                { SourceFieldName: 'email', Status: 'Active', IsKeyField: true },
                 { SourceFieldName: 'name', Status: 'Active', IsKeyField: false },
             ],
             true,
         );
-        expect(omitted.UpdateKeyFlags).toEqual([]);
+        expect(plan.UpdateKeyFlags).toEqual([]);
+    });
 
+    it('demotes a previous built key field even when it vanished from active source fields', () => {
+        const plan = DecideFieldMapReconcile(
+            ['accountid', 'name'],
+            [
+                { SourceFieldName: 'accountid', Status: 'Active', IsKeyField: false },
+                { SourceFieldName: 'legacy_pk', Status: 'Active', IsKeyField: true },
+                { SourceFieldName: 'name', Status: 'Active', IsKeyField: false },
+            ],
+            true,
+            false,
+            { PreviousKeyFields: ['legacy_pk'], NewKeyFields: ['accountid'] },
+        );
+
+        expect(plan.Disable).toEqual(['legacy_pk']);
+        expect(plan.UpdateKeyFlags).toEqual([
+            { SourceFieldName: 'accountid', IsKeyField: true },
+            { SourceFieldName: 'legacy_pk', IsKeyField: false },
+        ]);
+    });
+
+    it('returns empty UpdateKeyFlags when key flags already match case-insensitively', () => {
         const matching = DecideFieldMapReconcile(
             ['accountid', 'name'],
             [
@@ -337,8 +364,19 @@ describe('DecideFieldMapReconcile (re-key IsKeyField sync)', () => {
             ],
             true,
             false,
-            ['AccountID'],
+            { PreviousKeyFields: ['old_pk'], NewKeyFields: ['AccountID'] },
         );
         expect(matching.UpdateKeyFlags).toEqual([]);
+    });
+
+    it('IntegrationDiscoveryResolver wires rekeySync only from DecideRekeyed and sorts catalog PrimaryKeyFields via IdentityKeyFields', () => {
+        const resolverSrc = readFileSync(
+            resolve(__dirname, '../resolvers/IntegrationDiscoveryResolver.ts'),
+            'utf8'
+        );
+        expect(resolverSrc).toContain('PrimaryKeyFields: IdentityKeyFields(iofs)');
+        expect(resolverSrc).toContain('rekeySyncByMapID.set(em.ID');
+        expect(resolverSrc).toContain('rekeySyncByMapID.get(em.ID)');
+        expect(resolverSrc).toMatch(/DecideFieldMapReconcile\([\s\S]*?rekeySync,?\s*\)/);
     });
 });

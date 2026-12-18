@@ -61,7 +61,7 @@ import type { RunArtifactAuthorizationResult } from "../integration/RunArtifactA
 import type { IntegrationRunSnapshot, IntegrationRunKind } from "@memberjunction/integration-progress-artifacts";
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnPromoter.js";
-import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled } from "../integration/EntityMapLifecycle.js";
+import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled, type FieldMapRekeySync } from "../integration/EntityMapLifecycle.js";
 import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, CheckNullInstanceCodeCompositePKConflict, ClassifyLegacySiblingMaps, DeriveConnectionSchemaName, IsTypeFamilyConflict, ShouldSkipReconciledFieldMap } from "../integration/MultiInstanceResolverHelpers.js";
 import { CollectInactiveRowWarnings } from "../integration/InactiveRowWarnings.js";
 import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
@@ -2859,7 +2859,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 ExternalLabel: io.DisplayName ?? io.Name,
                 Description: io.Description ?? undefined,
                 Fields: fields,
-                PrimaryKeyFields: fields.filter(f => f.IsPrimaryKey).map(f => f.Name),
+                PrimaryKeyFields: IdentityKeyFields(iofs),
                 Relationships: fields
                     .filter(f => f.IsForeignKey && f.ForeignKeyTarget)
                     .map(f => ({
@@ -7658,44 +7658,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 LogStatus(`[SchemaEvolution] IncrementalWatermarkField changed on ${watermarkFieldChanged.length} object(s) — resetting their Pull watermarks: ${watermarkFieldChanged.join(', ')}`);
             }
 
-            // ── Phase 6 — reconcile CONTINUING maps' field maps to the resolution ──
-            // Added source fields get field maps (Active on enabled maps, Disabled on disabled
-            // maps); field maps whose source field vanished from the resolution are disabled.
-            // Field maps carry no entity FK, so this is restart-safe done here, pre-RSU.
+            // Compute re-keyed continuing maps once so both field-map key-flag sync (Phase 6)
+            // and stored-row clearing (Phase 6b) operate on the exact same DecideRekeyed set.
             const iosByLowerName = new Map(activeIOs.map(io => [io.Name.toLowerCase(), io] as const));
-            for (const em of continuingMaps) {
-                const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
-                if (!io) continue;
-                const deferredCols = deferredColsByObjectLower.get((em.ExternalObjectName ?? '').toLowerCase());
-                const fmChanges = await this.reconcileFieldMapsForEntityMap(em, io.ID, user, md, autoEnableNewColumns, scopedFields, deferredCols);
-                if ((fmChanges.Added > 0 || fmChanges.Disabled > 0) && em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
-                    changedObjects.push(em.ExternalObjectName);
-                }
-            }
-
-            // ── Phase 6b — RE-KEYED objects: the identity of every stored row just changed ──
-            //
-            // A connector upgrade can change an object's primary key (PheedLoop 1.4.6 makes
-            // Attendees `code + eventCode`, because it is fetched once per event and an attendee at
-            // two events returns twice with the same `code`). `ToExternalRecord` joins every
-            // IsPrimaryKey field with '|' in Sequence order, so changing the key — its members OR
-            // their order — re-identifies every record the source will send from now on. Nothing can
-            // match a stored row again: the RecordMap is keyed `EntityID|ExternalID`, and
-            // `MatchEngine.FindByKeyFields` queries the destination table by key fields that are
-            // NULL on rows written before the change. Left alone, the next sync inserts the entire
-            // source ALONGSIDE what is there.
-            //
-            // Compared against the key the TABLES were built with (the entity's registered fields),
-            // not against the previous catalog — the built key is what the stored rows were actually
-            // written under, and it is the only side that cannot drift from them.
-            //
-            // The catalog side reads the same field rows as the build and Phase 6. A cold
-            // per-connection object answers `[]` from the engine, and an empty key against a real
-            // built key reads as a re-key, which deletes the object's record maps and rows.
             const rekeyTargets: Array<{
                 ExternalObjectName: string; EntityMapID: string; EntityID: string;
                 SchemaName: string; BaseTable: string;
             }> = [];
+            const rekeySyncByMapID = new Map<string, FieldMapRekeySync>();
             for (const em of continuingMaps) {
                 const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
                 if (!io || !em.EntityID) continue;
@@ -7715,12 +7685,39 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     SchemaName: entity.SchemaName,
                     BaseTable: entity.BaseTable,
                 });
-                // A re-key is a change even when no column moved — a pure reorder alters no DDL,
-                // and without this the object would not reach the watermark reset below.
+                rekeySyncByMapID.set(em.ID, {
+                    PreviousKeyFields: builtKey,
+                    NewKeyFields: catalogKey ?? [],
+                });
                 if (em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
                     changedObjects.push(em.ExternalObjectName);
                 }
             }
+
+            // ── Phase 6 — reconcile CONTINUING maps' field maps to the resolution ──
+            // Added source fields get field maps (Active on enabled maps, Disabled on disabled
+            // maps); field maps whose source field vanished from the resolution are disabled.
+            // Field maps carry no entity FK, so this is restart-safe done here, pre-RSU.
+            for (const em of continuingMaps) {
+                const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
+                if (!io) continue;
+                const deferredCols = deferredColsByObjectLower.get((em.ExternalObjectName ?? '').toLowerCase());
+                const fmChanges = await this.reconcileFieldMapsForEntityMap(
+                    em,
+                    io.ID,
+                    user,
+                    md,
+                    autoEnableNewColumns,
+                    scopedFields,
+                    deferredCols,
+                    rekeySyncByMapID.get(em.ID),
+                );
+                if ((fmChanges.Added > 0 || fmChanges.Disabled > 0) && em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
+                    changedObjects.push(em.ExternalObjectName);
+                }
+            }
+
+            // ── Phase 6b — RE-KEYED objects: clear stored rows whose identity changed ──
             const rekeyedObjects = await ClearRekeyedObjectData(
                 rekeyTargets, companyIntegrationID, user, provider, undefined, companyIntegration.InstanceCode
             );
@@ -7971,6 +7968,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         autoEnableNewColumns = false,
         scopedFields?: ScopedBuildFields | null,
         deferredColumns?: ReadonlySet<string>,
+        rekeySync?: FieldMapRekeySync,
     ): Promise<{ Added: number; Disabled: number }> {
         const result = { Added: 0, Disabled: 0 };
         const activeFields = FieldsForBuild(integrationObjectID, scopedFields, IntegrationEngineBase.Instance)
@@ -7993,10 +7991,15 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         // schema-builder and schema-engine, so it cannot be loaded in a unit test at all.
         const plan = DecideFieldMapReconcile(
             activeFields.map(f => f.Name),
-            existingRows.map(fm => ({ SourceFieldName: fm.SourceFieldName, Status: fm.Status, IsKeyField: fm.IsKeyField })),
+            existingRows.map(fm => ({
+                SourceFieldName: fm.SourceFieldName,
+                DestinationFieldName: fm.DestinationFieldName,
+                Status: fm.Status,
+                IsKeyField: fm.IsKeyField,
+            })),
             mapEnabled,
             autoEnableNewColumns,
-            activeFields.filter(f => f.IsPrimaryKey === true).map(f => f.Name),
+            rekeySync,
         );
         const fieldByLower = new Map(activeFields.map(f => [f.Name.toLowerCase(), f] as const));
 
