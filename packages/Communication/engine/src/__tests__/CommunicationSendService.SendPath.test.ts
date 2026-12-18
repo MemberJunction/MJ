@@ -549,6 +549,15 @@ describe('CommunicationSendService.Send — deferral and scheduling', () => {
       expect([logFor(alice)?.Status, logFor(bob)?.Status]).toEqual(['Pending', 'Pending']);
     });
 
+    it('claims nothing when the reload leaves the old principals in memory', async () => {
+      // A failed engine load is logged, not thrown: Config(true) returns as if it had worked.
+      const { alice, bob } = await twoDueMessages();
+      writePrincipalRow('NotDeployedHereYet');
+      reload.mockResolvedValue(undefined);
+      await expect(sweep()).rejects.toThrow(/principals/i);
+      expect([logFor(alice)?.Status, logFor(bob)?.Status]).toEqual(['Pending', 'Pending']);
+    });
+
     it('does not reload the metadata while the principals are unchanged', async () => {
       await twoDueMessages();
       await sweep();

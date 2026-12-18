@@ -368,6 +368,9 @@ function createEmptySenderCaches(): ProviderScopedSenderCaches {
   };
 }
 
+/** The columns of a principal that decide which driver handles its messages. */
+type PrincipalDriverRow = Pick<MJCommunicationPrincipalEntity, 'ID' | 'EntityID' | 'Status' | 'DriverClass'>;
+
 /**
  * The compliance-gated send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
  * `ResolveEndpoints()`: resolves endpoints, runs the compliance gate, writes the log, adds the
@@ -3873,10 +3876,10 @@ export class CommunicationSendService {
    * Reloads the engine's metadata when its principals differ from the database. A migration or an Open
    * App install writes them without a cache event, and a server that still has the old rows would send a
    * new principal's messages through the default driver (#7922).
-   * @throws when the rows cannot be read, so that the sweep claims nothing on a guess.
+   * @throws when the rows cannot be read or reloaded, so that the sweep claims nothing on a guess.
    */
   private async refreshStalePrincipals(contextUser: UserInfo): Promise<void> {
-    const live = await this.getRunView().RunView<Pick<MJCommunicationPrincipalEntity, 'ID' | 'EntityID' | 'Status' | 'DriverClass'>>(
+    const live = await this.getRunView().RunView<PrincipalDriverRow>(
       {
         EntityName: 'MJ: Communication Principals',
         Fields: ['ID', 'EntityID', 'Status', 'DriverClass'],
@@ -3889,14 +3892,30 @@ export class CommunicationSendService {
     if (!live.Success) {
       throw new Error(`Reading the communication principals failed, so no deferred message was claimed: ${live.ErrorMessage}`);
     }
-    const cached = IndexByUUID(CommunicationEngineBase.Instance.Principals, (p) => p.ID);
-    const isCurrent = live.Results.every((row) => {
-      const known = cached.Get(row.ID);
-      return known && known.Status === row.Status && UUIDsEqual(known.EntityID, row.EntityID) && PrincipalDriverClass(known) === PrincipalDriverClass(row);
-    });
-    if (!isCurrent || live.Results.length !== CommunicationEngineBase.Instance.Principals.length) {
-      await CommunicationEngineBase.Instance.Config(true, contextUser);
+    if (this.principalsMatch(live.Results)) return;
+    await CommunicationEngineBase.Instance.Config(true, contextUser);
+    // Compared again because a failed engine load is logged, not thrown, and leaves the old rows in memory.
+    if (!this.principalsMatch(live.Results)) {
+      throw new Error('Reloading the communication principals did not bring in the rows in the database, so no deferred message was claimed');
     }
+  }
+
+  /** Whether the engine's principals in memory are the given rows, in everything that selects a driver. */
+  private principalsMatch(rows: PrincipalDriverRow[]): boolean {
+    const principals = CommunicationEngineBase.Instance.Principals;
+    const cached = IndexByUUID(principals, (p) => p.ID);
+    return (
+      rows.length === principals.length &&
+      rows.every((row) => {
+        const known = cached.Get(row.ID);
+        return (
+          known !== undefined &&
+          known.Status === row.Status &&
+          UUIDsEqual(known.EntityID, row.EntityID) &&
+          PrincipalDriverClass(known) === PrincipalDriverClass(row)
+        );
+      })
+    );
   }
 
   private async claimDueDeferredLogs(
