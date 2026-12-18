@@ -1517,3 +1517,28 @@ describe('SQLServerDataProvider failed writes: what a caller with no denials see
     expect(message).not.toContain('spUpdateWidget');
   });
 });
+
+describe('SQLServerDataProvider update of an encrypted field that holds the masked placeholder', () => {
+  beforeEach(() => {
+    mssqlState.Reset();
+  });
+
+  it('passes the primary key to spUpdate when the only update parameter holds the masked placeholder', async () => {
+    const provider = makeProvider();
+    const entityInfo = makeWidgetEntityInfo();
+    const descField = entityInfo.Fields.find((f) => f.Name === 'Description')!;
+    Object.defineProperty(descField, 'Encrypt', { value: true, configurable: true });
+    Object.defineProperty(descField, 'EncryptionKeyID', { value: 'K0000000-0000-0000-0000-000000000001', configurable: true });
+    for (const f of entityInfo.Fields) {
+      if (!f.IsPrimaryKey && f !== descField) Object.defineProperty(f, 'AllowUpdateAPI', { value: false, configurable: true });
+    }
+
+    const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
+    entity.Set('Description', '[!ENCRYPTED$]');
+
+    const { fullSQL } = await provider.SaveSQLForTest(entity, false, TEST_USER, new EntitySaveOptions());
+    expect(fullSQL).toMatch(/EXEC \[dbo\]\.\[?spUpdateWidget\]?\s+@ID=@ID/);
+    expect(fullSQL).not.toContain('[!ENCRYPTED$]');
+    expect(fullSQL).not.toContain('@Description=');
+  });
+});
