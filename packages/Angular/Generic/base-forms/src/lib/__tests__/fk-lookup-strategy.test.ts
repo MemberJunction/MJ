@@ -3,7 +3,7 @@
  * host entity / field / related entity, and the base class's own defaults.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { MJGlobal } from '@memberjunction/global';
+import { GetClassName, MJGlobal } from '@memberjunction/global';
 import {
   FKLookupStrategy,
   ResolveFKLookupStrategy,
@@ -56,6 +56,30 @@ describe('ResolveFKLookupStrategy', () => {
   it('is case- and whitespace-insensitive on both keys', () => {
     const resolved = ResolveFKLookupStrategy('  test hosts ', 'PARTYID', 'test parties');
     expect(resolved).toBeInstanceOf(FieldScopedStrategy);
+  });
+
+  it('stamps FKLookupStrategy so GetClassName survives minification', () => {
+    const originalName = FKLookupStrategy.name;
+    Object.defineProperty(FKLookupStrategy, 'name', { value: 'e', configurable: true });
+    try {
+      expect(GetClassName(FKLookupStrategy)).toBe('FKLookupStrategy');
+    } finally {
+      Object.defineProperty(FKLookupStrategy, 'name', { value: originalName, configurable: true });
+    }
+  });
+
+  it('returns null instead of throwing when a registered strategy constructor fails', () => {
+    class BrokenStrategy extends FKLookupStrategy {
+      constructor() {
+        super();
+        throw new Error('constructor exploded');
+      }
+      public async Lookup(): Promise<FKLookupGroup[]> {
+        return [];
+      }
+    }
+    MJGlobal.Instance.ClassFactory.Register(FKLookupStrategy, BrokenStrategy, 'Broken Entity');
+    expect(ResolveFKLookupStrategy('Host', 'FieldID', 'Broken Entity')).toBeNull();
   });
 });
 

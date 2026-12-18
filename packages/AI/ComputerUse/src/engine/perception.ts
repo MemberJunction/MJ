@@ -132,7 +132,11 @@ export function FormatDiagnosticsDigest(
         const label = e.type === 'console' ? 'console.error' : e.type;
         const line = `${label}: ${e.message}`;
         if (used + line.length + 1 > maxChars) {
-            lines.push('…');
+            if (lines.length === 0 && maxChars > 1) {
+                lines.push(`${line.slice(0, maxChars - 1)}…`);
+            } else {
+                lines.push('…');
+            }
             break;
         }
         lines.push(line);

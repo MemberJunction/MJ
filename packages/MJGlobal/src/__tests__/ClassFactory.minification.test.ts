@@ -254,5 +254,38 @@ describe('ClassFactory Minification Safety', () => {
             expect(reg).not.toBeNull();
             expect(reg?.SubClass).toBe(DecoratorSub);
         });
+
+        it('isolates distinct unstamped base classes whose minified names collide in a mangled build', () => {
+            const originalFactoryName = ClassFactory.name;
+            Object.defineProperty(ClassFactory, 'name', { value: 'Q', configurable: true });
+            try {
+                const mangledFactory = new ClassFactory();
+
+                class FormBase {}
+                class PageForm extends FormBase {
+                    constructor() {
+                        super();
+                        throw new Error('NG0203: inject() must be called from an injection context');
+                    }
+                }
+                class LookupStrategyBase {}
+
+                // Simulate esbuild minifying two unrelated unstamped base classes in different chunks to 'e'
+                Object.defineProperty(FormBase, 'name', { value: 'e', configurable: true });
+                Object.defineProperty(LookupStrategyBase, 'name', { value: 'e', configurable: true });
+
+                mangledFactory.Register(FormBase, PageForm, 'MJ: Pages', 0, true);
+
+                expect(mangledFactory.GetRegistration(FormBase, 'MJ: Pages')?.SubClass).toBe(PageForm);
+                expect(mangledFactory.GetRegistration(LookupStrategyBase, 'MJ: Pages')).toBeNull();
+                expect(mangledFactory.GetAllRegistrations(LookupStrategyBase)).toEqual([]);
+                expect(mangledFactory.GetAllRegistrationsByKeyPrefix(LookupStrategyBase, 'MJ:')).toEqual([]);
+                expect(mangledFactory.GetAllRegistrationsByKeyPattern(LookupStrategyBase, /^MJ:/)).toEqual([]);
+                expect(mangledFactory.GetAllRegistrationsByMetadata(LookupStrategyBase, () => true)).toEqual([]);
+                expect(mangledFactory.GetRegistrationsByRootClass(LookupStrategyBase)).toEqual([]);
+            } finally {
+                Object.defineProperty(ClassFactory, 'name', { value: originalFactoryName, configurable: true });
+            }
+        });
     });
 });

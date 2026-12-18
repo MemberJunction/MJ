@@ -23,7 +23,7 @@
  */
 
 import type { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJGlobal, OptionalKeyedSpecialization } from '@memberjunction/global';
+import { MJGlobal, OptionalKeyedSpecialization, StampClassName } from '@memberjunction/global';
 
 /** A small marker rendered beside a row's name, e.g. "4 orders". */
 export interface FKLookupChip {
@@ -154,6 +154,8 @@ export abstract class FKLookupStrategy {
   }
 }
 
+StampClassName(FKLookupStrategy, 'FKLookupStrategy');
+
 /** Trim + lowercase, so a registration can use whatever casing reads naturally. */
 function normalizeKeyPart(value: string): string {
   return (value ?? '').trim().toLowerCase();
@@ -161,8 +163,8 @@ function normalizeKeyPart(value: string): string {
 
 /**
  * Resolve the strategy for one foreign key: a `<HostEntity>.<FieldName>` registration wins over a
- * `<RelatedEntity>` one. Returns null when neither exists, so the caller can fall back to
- * `DefaultFKLookupStrategy` rather than this module depending on it.
+ * `<RelatedEntity>` one. Returns null when neither exists or when instantiating a registered
+ * strategy fails, so the caller can fall back to `DefaultFKLookupStrategy`.
  */
 export function ResolveFKLookupStrategy(
   hostEntityName: string,
@@ -178,9 +180,16 @@ export function ResolveFKLookupStrategy(
     if (!factory.GetRegistration(FKLookupStrategy, key)) {
       continue;
     }
-    const resolution = factory.TryCreateInstance<FKLookupStrategy>(FKLookupStrategy, key);
-    if (resolution.Resolved && resolution.Instance) {
-      return resolution.Instance;
+    try {
+      const resolution = factory.TryCreateInstance<FKLookupStrategy>(FKLookupStrategy, key);
+      if (resolution.Resolved && resolution.Instance instanceof FKLookupStrategy) {
+        return resolution.Instance;
+      }
+    } catch (err) {
+      console.error(
+        `Failed to instantiate FKLookupStrategy for key '${key}': ` +
+          `${err instanceof Error ? err.message : String(err)}`
+      );
     }
   }
   return null;

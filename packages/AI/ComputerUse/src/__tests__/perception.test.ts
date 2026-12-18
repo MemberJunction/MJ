@@ -130,6 +130,15 @@ describe('formatDiagnosticsDigest', () => {
         expect(out.endsWith('…')).toBe(true);
     });
 
+    it('truncates an oversized first diagnostic message instead of emitting only an ellipsis', () => {
+        const longMessage = 'NG0203: inject() must be called from an injection context such as a constructor, a factory function, a field initializer, or a function used with runInInjectionContext. '.repeat(3);
+        const out = FormatDiagnosticsDigest([ev({ type: 'pageerror', message: longMessage })], 120);
+        expect(out).not.toBe('…');
+        expect(out.startsWith('pageerror: NG0203: inject()')).toBe(true);
+        expect(out.endsWith('…')).toBe(true);
+        expect(out.length).toBeLessThanOrEqual(120);
+    });
+
     it('preserves capture order (oldest first)', () => {
         const out = FormatDiagnosticsDigest([
             ev({ type: 'pageerror', message: 'first' }),
