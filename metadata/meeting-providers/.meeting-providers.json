@@ -87,6 +87,10 @@
     },
     "primaryKey": {
       "ID": "712FBDAC-8F21-4AE8-98D8-4A5510418037"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:26.101Z",
+      "checksum": "76425f277ab587a4820c70f7eb045e9ac4a2e25b2bd99f02277ea46fa6e81c6d"
     }
   }
 ]
