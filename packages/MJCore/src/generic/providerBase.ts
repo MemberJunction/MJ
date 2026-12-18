@@ -3908,18 +3908,27 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * (`ChangesJSON`, `FullRecordJSON`, `ChangesDescription`) without `EntityID`, so the query must
      * fetch `EntityID` for per-row payload projection and then strip it back out.
      */
-    private static needsRecordChangeEntityIDForProjection(
+    private async needsRecordChangeEntityIDForProjection(
         entity: EntityInfo | null | undefined,
-        fields: string[] | null | undefined
-    ): boolean {
-        if (!fields || fields.length === 0 || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entity)) {
+        params: RunViewParams,
+        contextUser?: UserInfo
+    ): Promise<boolean> {
+        const fields = params.Fields;
+        if (!fields || fields.length === 0) {
             return false;
         }
         const lower = new Set(fields.map(f => f.trim().toLowerCase()));
-        if (lower.has(RecordChangeEntityIDField.toLowerCase())) {
+        if (lower.has(RecordChangeEntityIDField.toLowerCase()) || !RecordChangePayloadFields.some(f => lower.has(f.toLowerCase()))) {
             return false;
         }
-        return RecordChangePayloadFields.some(f => lower.has(f.toLowerCase()));
+        const target = entity ?? this.ResolveRunViewEntitySync(params);
+        if (target || (!params.ViewID && !params.ViewName)) {
+            return RecordChangeFieldSecurityProjector.IsRecordChangesEntity(target);
+        }
+        // A ViewID- or ViewName-only request: look up the stored view's entity, as
+        // EntityStatusCheck already did for this run. Only a narrow payload read gets here.
+        const viewEntityName = await RunView.GetEntityNameFromRunViewParams(params, this, contextUser);
+        return RecordChangeFieldSecurityProjector.IsRecordChangesEntity(this.EntityByName(viewEntityName));
     }
 
     /**
@@ -4105,7 +4114,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         } else if (
             cacheStatus !== 'hit'
             && params.ResultType !== 'entity_object'
-            && ProviderBase.needsRecordChangeEntityIDForProjection(entity ?? this.ResolveRunViewEntitySync(params), params.Fields)
+            && await this.needsRecordChangeEntityIDForProjection(entity, params, contextUser)
         ) {
             params.Fields = [...params.Fields!, RecordChangeEntityIDField];
             if (projectedCallerFields) {
@@ -4365,7 +4374,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 }
             } else if (
                 param.ResultType !== 'entity_object'
-                && ProviderBase.needsRecordChangeEntityIDForProjection(batchEntity ?? this.ResolveRunViewEntitySync(param), param.Fields)
+                && await this.needsRecordChangeEntityIDForProjection(batchEntity, param, contextUser)
             ) {
                 param.Fields = [...param.Fields!, RecordChangeEntityIDField];
                 if (projectedCallerFields) {

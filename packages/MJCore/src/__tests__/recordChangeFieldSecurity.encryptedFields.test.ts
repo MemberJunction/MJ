@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { EntityInfo, FieldPermissionAccess } from '../generic/entityInfo';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
@@ -24,7 +24,7 @@ import {
 import { CompositeKey } from '../generic/compositeKey';
 import { QueryExecutionSpec } from '../generic/queryExecutionSpec';
 import { TransactionGroupBase } from '../generic/transactionGroup';
-import { RunViewParams } from '../views/runView';
+import { RunView, RunViewParams } from '../views/runView';
 import {
     RecordChangeFieldSecurityProjector,
     RecordChangesEntityName,
@@ -726,6 +726,32 @@ describe('ProviderBase RunView on MJ: Record Changes with narrow Fields omitting
             Name: { field: 'Name', oldValue: 'A', newValue: 'B' },
         });
         expect('EntityID' in secretRow).toBe(false);
+    });
+
+    it.each([
+        ['batch (BypassCache)', { BypassCache: true }],
+        ['single (CacheLocal: false)', { CacheLocal: false }],
+    ])('keeps the payload on a ViewID-only narrow Fields read (%s)', async (_label, cacheParams) => {
+        const provider = new NarrowFieldsRunViewProvider(
+            [integrationsEntity(false), projectsEntity(), recordChangesEntity()],
+            sampleRows,
+        );
+        const viewID = 'V1000000-0000-0000-0000-000000000001';
+        // The stored view's lookup, which a ViewID-only run makes through RunView.
+        const lookup = vi.spyOn(RunView, 'GetEntityNameFromRunViewParams')
+            .mockImplementation(async (p: RunViewParams) => (p.ViewID === viewID ? RecordChangesEntityName : p.EntityName ?? ''));
+        onTestFinished(() => lookup.mockRestore());
+        const result = await provider.RunView<Record<string, unknown>>(
+            { ViewID: viewID, Fields: ['ID', 'ChangesJSON'], ResultType: 'simple', ...cacheParams },
+            makeUser(),
+        );
+
+        expect(result.Success).toBe(true);
+        const projRow = result.Results[0];
+        expect(projRow.ChangesJSON).toBe(projectChangesJSON);
+        expect('EntityID' in projRow).toBe(false);
+        expect(JSON.parse(result.Results[1].ChangesJSON as string).AccessToken.newValue).toBe(ENCRYPTED_SENTINEL);
+        expect('EntityID' in result.Results[1]).toBe(false);
     });
 
     it('does not inject EntityID when narrow Fields omits all payload columns', async () => {
