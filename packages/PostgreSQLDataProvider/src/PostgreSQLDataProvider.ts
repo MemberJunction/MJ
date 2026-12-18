@@ -20,7 +20,7 @@ import {
     RestoreContext,
     RecordChangePayload,
 } from '@memberjunction/core';
-
+import { EscapeSQLString } from '@memberjunction/global';
 
 import { GenericDatabaseProvider, SaveCoercedValue, SaveCallBinding, SaveSQLFragment, type TransactionMembership } from '@memberjunction/generic-database-provider';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
@@ -150,7 +150,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const relatedEntityInfo = this.Entities.find(e => e.Name.trim().toLowerCase() === dep.RelatedEntityName?.trim().toLowerCase());
             if (!entityInfo || !relatedEntityInfo) continue;
 
-            const quotes = entityInfo.FirstPrimaryKey.NeedsQuotes ? "'" : '';
+            const pkLiteral = this.RenderPrimaryKeyLiteral(entityInfo.FirstPrimaryKey, compositeKey.GetValueByIndex(0), entityInfo.Name);
             const pkParts: string[] = [];
             for (const pk of entityInfo.PrimaryKeys) {
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
@@ -164,12 +164,17 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 + primaryKeySelectString + ' AS "PrimaryKeyValue", '
                 + "'" + dep.FieldName + '\' AS "FieldName" '
                 + 'FROM ' + pgDialect.QuoteSchema(relatedEntityInfo.SchemaName, relatedEntityInfo.BaseView) + ' '
-                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + quotes + compositeKey.GetValueByIndex(0) + quotes;
+                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral;
         }
         return sSQL;
     }
 
     protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
+        // The record key is written once as an escaped string. The soft-link column holds keys of any
+        // entity as text, so the key type of each entity holding a soft link does not apply to it.
+        // Only the first primary key value is used: composite keys aren't supported here yet.
+        const recordKeyLiteral = "'" + EscapeSQLString(String(compositeKey.GetValueByIndex(0))) + "'";
+
         let sSQL = '';
         this.Entities.forEach(entity => {
             const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
@@ -188,7 +193,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     + "'" + f.Name + '\' AS "FieldName" '
                     + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, entity.BaseView) + ' '
                     + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + ' = ' + quotes + entity.ID + quotes
-                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + quotes + compositeKey.GetValueByIndex(0) + quotes;
+                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + recordKeyLiteral;
             });
         });
         return sSQL;
