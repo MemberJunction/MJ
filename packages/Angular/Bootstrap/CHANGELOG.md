@@ -1,5 +1,277 @@
 # @memberjunction/ng-bootstrap
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 8c2b191: Record what a connector did during each sync run and store it on the run row.
+  - `ConnectorRunRecorder` and `ClassifyFailureCause` collect the HTTP calls, the result of each object and the schema drift of one run, and give each failure one cause (credential, vendor, configuration, platform, connector or unknown), so that a failure rate can show the part that the connector is responsible for.
+  - The integration engine makes one recorder for each sync run. It records each object and direction, including an object whose sync throws, and returns the summary as `SyncResult.Analytics`.
+  - `BaseRESTIntegrationConnector.AttachRunRecorder` records each HTTP call of a REST connector: status, response time, retries and `Retry-After` headers.
+  - New column `CompanyIntegrationRun.AnalyticsJSON` (typed as `IConnectorRunAnalytics`) holds the summary. The engine writes it when the run ends, and when the run fails, with the cause of the failure. It holds no URL, no record ID, no query text and no record data. The summary itself stays on the install. With consent, the share layer sends rows made from it (one row for each run), as `docs/telemetry-shareable-schema.md` describes in "Connector runs".
+  - New package `@memberjunction/ng-integration-analytics`: functions that turn `AnalyticsJSON` into table rows and totals, the access rule, and two widgets (`mj-connector-run-table`, `mj-connector-run-detail`).
+  - New "Connector analytics" page in the Integrations app. It shows the runs that have a summary, with filters for integration and date range, the connector success rate, and the detail of one run (HTTP status counts, retries, response times, one row for each object, undeclared fields and objects). Only Owner users and users with the `Diagnostics: Run Sessions` or `System Administrator` authorization see the runs.
+  - Shared telemetry can carry the metadata IDs of integrations, integration objects and integration object fields, and the new `Integration` telemetry category.
+  - New tables `TelemetryConfig`, `TelemetryWatermark`, `TelemetryOutboundQueue` and `TelemetryAuditLog` hold the telemetry consent tier, the last window sent for each section, the signed packages waiting to be sent and one audit row for each delivery attempt. New credential type `Telemetry Signing Key`, authorization `Telemetry: Manage Consent` and API scopes `telemetry` and `telemetry:manage`.
+  - Run records also hold the connector version and the trigger of the run (`Scheduled`, `Manual` or `Webhook`).
+  - The share layer has payload providers. Each provider adds one section of tables to the package. The first provider adds the `ConnectorRuns` section: tables `Runs`, `Objects` and `MissingFields`.
+  - New Blue Cypress product sink. It sends signed packages to the Blue Cypress receiver.
+  - New hourly scheduled job `Telemetry Share`. It builds, queues and sends the packages. It ships `Disabled`. Selecting a consent tier other than `Off` turns it on. When the environment variables `MJ_TELEMETRY_SHARE_TIER`, `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` are set, they give the consent and it cannot be set on the install. At server start, the server applies that consent and sets the job status to match.
+  - New consent store and two remote operations, `Telemetry.GetConsent` and `Telemetry.SetConsent`, that read and set the consent tier. After the caller is authorized, they read and write as the system user. A tier change saves the tier and the job status in one transaction.
+  - Only the server's own telemetry code writes the telemetry tables, as the system user. Server entity classes in `@memberjunction/core-entities-server` refuse other writers, audit rows cannot be updated or deleted, and only one config row can exist. The `UI` role does not read the config, queue or audit log rows.
+  - The send job checks each queued package against its stored SHA-256 and its schemas before it signs it, and does not send a package that fails. The receiver address must be https (http only for localhost, 127.0.0.1 and ::1). `MJ_TELEMETRY_ENDPOINT_URL` sets the address in place of the config row.
+  - Sending starts at consent time: when the tier rises, each section that the new tier includes starts at the time of the change, so nothing recorded before consent is sent. Connector versions are sent as major.minor.patch only.
+  - New "Telemetry sharing" page in Admin > Monitoring. It shows the consent tier and lets an administrator change it.
+  - New "Preview what sharing sends" button on the Connector analytics page. It shows the connector rows that sharing would send.
+
+- 23a7a6c: Prefer Gemini Live 1 for automatic realtime voice calls when a Google credential is available. Keep existing agent preferences and avatar routing, and offer Gemini Live Duplex 1 in the voice model picker. Live 1 supports typed and spoken turns. Duplex 1 lets both speakers talk at once and supports camera or screen input, overlapping captions and asynchronous tool calls.
+
+  Share realtime transcript and usage handling in AI Core. Keep Gemini Duplex and GPT Live event processing in separate browser-safe provider packages used by the browser and server drivers.
+
+  Keep an active voice call accessible outside Chat with a movable timer. Expand opens the floating controls. Minimize preserves the call, and ending it restores the usual chat button. Users can also minimize the screen share preview while continuing to share.
+
+  During guided tours, check the current MJ view at each stop and offer screen sharing once when the call supports it. The user chooses what to share.
+
+  Let agents find and open saved views directly from Data Explorer Home, including pinned views. Ask for a choice when multiple accessible views share a name.
+
+  While sharing the current Explorer tab in a supported browser, users can separately allow agent navigation, typing in search and filter fields, and scrolling. Control ends when revoked, when the tab is hidden, or when the share changes or ends.
+
+- 5f53d0e: Add generic signed LiveKit webhook route (`ApiRoute('/livekit/webhook')`), idempotent `egress_ended` recording registration, Redis and LiveKit Egress Docker Compose stack parity, dual-DB `LiveKitRoomRegistry` optimistic CAS coordination across MJAPI instances, compact `mj.turn` participant attribute pushes, and cross-instance `StopLiveKitAgentRoomSession` authorization enforcement.
+- 434a681: Add Wave 1 Marketing Core Primitives & MJ Pages schema, declarative metadata, PostgreSQL parity migration, and generated ORM/GraphQL/Explorer artifacts covering Brand Core (`Brand`, `BrandKitVersion`, additive `BrandKit`/`BrandKitAsset`/`CommunicationSender`/`Theme`/`Graph` links), Shared Public Layer (`PublicEndpoint`, `MagicLinkInvite.RedirectPathTemplate`), Anonymous Visitors & High-Throughput Engagement Events (`Visitor`, `EngagementEvent`), Core Split Tests (`SplitTestGroup`, `SplitTest`, `SplitTestVariant`, `SplitTestAssignment`, `SplitTestGoal`, `SplitTestSnapshot`, `vwSplitTestExposures`), Communications V2 Additions (`CommunicationSuppressionList`, additive `CommunicationSuppression` and `CommunicationEndpoint` AI Agent Endpoint columns), Workflows Enrollment (`WorkflowEnrollment` with `CurrentTaskID`), and MJ Pages in Core (`PageDomain`, `Page`, `PageVersion`).
+- 976e255: Add normalized external messaging app hosting (`MJ: Messaging Apps`, `MJ: Messaging App Agents`) and scoped channel notification routing (`MJ: Scoped Notification Targets`), plus the `Messaging` direct-message channel across user notification types, preferences, and scoped notification configs.
+  - **Normalized schema:** `MessagingApp` links to `CommunicationProvider` (seeded with `Microsoft Teams` and `Slack` under the `Messaging` base message type) and stores encrypted secrets in `Credential`. `MessagingAppAgent` maps N:M agent assignments for `Assigned Agents` apps. `ScopedNotificationTarget` routes notification types and scoped entity records (such as failed scheduled job runs) to external chat channels without adding platform-specific columns to `ScheduledJob`.
+  - **Unified runtime & notifications:** `NotificationEngine` loads `MJ: Scoped Notification Targets` and dispatches both personal DMs and scoped channel alerts through a unified `MessagingNotificationSender` for Teams and Slack. `ScheduledJobEngine` and `NotificationManager` pass job scope and run status to `NotificationEngine`.
+  - **4 Remote Operations:** `MessagingApps.GetStatus`, `MessagingApps.VerifyCredentials`, `MessagingApps.Save`, and `MessagingApps.BuildManifest`. Deleting an app uses standard entity `Delete()` with cascade cleanup of child assignments, targets, and unreferenced credentials.
+  - **Explorer UI & CLI:** `@memberjunction/ng-messaging-apps` powers the Agent Relay Microsoft Teams and Slack pages and the AI Agent publish buttons. `mj teams manifest` builds Teams app packages from `MJ: Messaging Apps` records.
+
+- f0507b7: Add persistent public/DM/reply/file meeting chat (`MeetingChatMessage` with strict DB DM row-level security and `Meeting.ChatPolicy`), chronological FIFO raise-hand queues (`mj.handRaised`), floating emoji burst reactions (`mj.reaction`), opt-in server `BaseSpeechToText` live captions (`lk.transcription`) persisted to `MJ: Transcripts` and a WebVTT sidecar (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`), and chunk-free `mj.whiteboard` Text Streams with late-joiner sync (`mj.whiteboard.syncReq`) and Save to MJ Artifact persistence.
+- 303c70b: Add instant Meet Now rooms, unauthenticated standalone `/meet/:code` and Magic Link external guest routes backed by `GuestMeetingResolver` with fail-closed pre-JWT Waiting Room admission, dual-key passcode rate limiting, Host/Co-Host moderation controls, blocking Recording Consent modal and chime, and native SQL Server + PostgreSQL Row-Level Security filters across Meeting, MeetingParticipant, and MeetingWaitingRoomEntry.
+- 94409e7: Add native `MJMeetProvider` and `MJMeetTranscriptSource` (`RequiresProviderCredentials = false`), seed `MJMeet` provider metadata and `MEETING_PROVIDER_IDS.MJ_MEET`, and ship the layered L0/L1/L2 MJ Meet scheduling, RFC-5545 `.ics`, dial-in (`tel:+1...,,PIN#`), embed card, quick-meet, and `BaseDashboardPart` dashboard widgets (`MeetQuickLaunchWidget`, `MeetUpcomingMeetingsWidget`).
+- 7335284: Add MJ Meet Slice 9 (P4-A, P4-B, P4-C): multi-segment cloud recording (`__mj.MeetingRecordingSegment` across SQL Server and PostgreSQL with Native RLS), Pause/Resume and `AudioOnly` LiveKit egress with E2EE refusal (`E2EE_RECORDING_UNSUPPORTED`), storage account config check, idempotent `egress_ended` segment registration, synchronized `<mj-meeting-replay>` post-meeting replay workspace (multi-segment playlist, clickable transcript seek, WebVTT captions, Chat Archive, Saved Whiteboards), and unified **Meet Home** hub with nav disambiguation, zero-compile-dep runtime BizApps Meetings merge/deduplication, and mobile `< 768px` 44px touch targets.
+- bcdf4ca: Add the `MJ: Page Widget Types` (`PageWidgetType`) registry entity (SQL Server + PostgreSQL migrations), declarative external widget registration, same-origin island `frame-src` CSP support, and island conversion beacon helpers in `@memberjunction/public-pages-core`, provider-scoped TTL-cached DB hydration across `PagesDataAccess`, `PagesEdgeRouter`, and MJ Pages actions in `@memberjunction/server`, and `BasePageWidgetConfigComponent` dynamic inspector + palette/preview/direct-publish wiring in `@memberjunction/ng-pages` and Web Studio (`PagesResourceComponent`).
+- 1d34911: Web Studio app. New `metadata/applications/.web-studio-application.json` and `metadata/application-roles/.web-studio-application-roles.json` declare the `Web Studio` application with strictly four tabs — Pages, Brand Kits, Split Tests and Visitors — accessible to UI, Developer and Integration roles. The new `WebStudioDashboardsModule` (`@memberjunction/ng-dashboards/web-studio-dashboards.module`) adds three Explorer surfaces over keyset-paginated real data: `BrandKitsResource` (live WCAG 2.1 AA palette audit via `CompileBrandKitCssVariables`, typography scale, logo assets, NeverInvent guardrails, effective GenerationPolicy, version history, CSS token export and a confirmed `PublishBrandKitVersion`), `SplitTestsResource` (KPI cards, variants table with Beta-Binomial 95% credible intervals, P(best) and z-test p-values computed from latest `MJ: Split Test Snapshots` or live from assignments + human engagement events, cumulative conversion and posterior SVG charts, guardrail evaluation, confirmed Pause/Resume and Promote) and `VisitorsResource` (live engagement stream with identity, page, variant and machine-traffic classification, search + filters, KPI cards and a profile & consent inspector). Explorer lazy config and Angular bootstrap manifests register the module, `@memberjunction/ng-pages` fixes block-list label truncation beside move/delete actions, and `packages/IntegrationTests/world/web-studio-seed.mjs` seeds the synthetic `Northstar Labs / Summit 2027` world.
+- b1f263f: Web Studio Home widgets, responsive split-test charts and persisted layout preferences.
+  - `@memberjunction/ng-dashboard-viewer`: `ComponentConfigPanelComponent` now implements `OnInit` to invoke `loadComponents()` when adding a new part with `config === null` (previously `BaseConfigPanel.set config` skipped `initFromConfig` when `null === null`, leaving the Component picker empty until edited).
+  - `@memberjunction/ng-pages`: `BuildLineChart` / `BuildIntervalChart` accept optional `LineChartOptions` / `IntervalChartOptions` (measured `Width`, `Height`/`RowHeight`, `MaxHeight`) and keep chart height bounded at any width; `<mj-split-test-analytics>` measures its chart containers with `ResizeObserver` and renders SVGs 1:1 with CSS pixels, so the charts no longer balloon on wide and ultrawide screens. It also adds a `ChartLayout` (`split` / `stacked`) toggle, collapsible `CollapsedPanels`, and tighter variants-table container queries. `<mj-brand-kit-overview>` gains collapsible `CollapsedSections`; `PagesWorkspaceComponent` gains a resizable/collapsible page rail and a resizable/collapsible composer-preview split, persisted via `UserInfoEngine`.
+  - `@memberjunction/ng-dashboards`: four compiled `BaseDashboardPart` widgets (`WebStudioPagesWidget`, `WebStudioBrandKitsWidget`, `WebStudioSplitTestsWidget`, `WebStudioVisitorsWidget`), plus `LoadWebStudioDashboardsWidgets()`. Brand Kits, Split Tests and Visitors persist per-user preferences (last selection, collapsed sections and panels, chart layout, inspector width and collapse, pause state, filters) via `MJ: User Settings`, and Visitors gains a keyboard-accessible inspector splitter.
+  - Metadata: four `MJ: Components` rows (`ExecutionMode: Compiled`, `Category: Web Studio`) in `metadata/applications/.web-studio-application.json`.
+
+### Patch Changes
+
+- 77e695f: Core MJ Pages. The new zero-dependency `@memberjunction/public-pages-core` holds the typed page-spec AST, `ValidatePageSpec` / `SanitizePageSpec` (XSS-safe rich text, URL, CSS-token and JSON-LD handling), an extensible `BlockRegistry` with 12 core blocks and plugin/alias support, `CompileBrandKitCssVariables` with a WCAG contrast audit and automatic on-colors, and a nonce-protected SSR renderer with lazy web-component islands and a strict CSP builder. `@memberjunction/ng-public-host` now reuses its path, slug and URL helpers. MJServer mounts `PagesEdgeRouter` at `ApiRoute('/pages')` (custom domains, safe redirects and headers, `PublicEdgeGuard`, split-test assignment before render, pinned BrandKit styling, consent-aware `Page View` engagement events, a client beacon) and adds the `Pages: Create Page From Brief`, `Pages: Clone Page As Split Variant`, `Pages: Publish Page` and `Pages: Get Page Metrics` actions. The new `@memberjunction/ng-pages` widgets (`<mj-pages-workspace>`, `<mj-page-block-editor>`, `<mj-page-domains-panel>`) power the `PagesResource` Explorer dashboard. Server and Angular bootstrap manifests register the new classes, and Explorer core lazy-loads the Pages dashboard module.
+- 2799136: Extract the Web Studio Brand Kit preview and Split Test analytics into reusable L2 widgets in `@memberjunction/ng-pages` — `<mj-brand-kit-overview>` (live WCAG 2.1 AA palette audit, typography, logos, NeverInvent, GenerationPolicy, optional usage summary, live `RefreshToken` recompute, malformed-JSON tolerant) and `<mj-split-test-analytics>` (KPIs, variants table, line + credible-interval charts, guardrails; 8 design-token series colors, de-collided end labels with leader lines and taller charts for 6+ arms, optional `AutoLoad` through `ProviderToUse`) — together with their L0 view-model, analytics, chart geometry and the shared keyset-paginated `LoadSplitTestAnalyticsData` loader. The Web Studio Brand Kits and Split Tests dashboards now render these widgets (Split Tests gains an "Open test" header action), and new custom `MJ: Brand Kits` and `MJ: Split Tests` entity forms lead with them. The moved helpers are no longer exported from `@memberjunction/ng-dashboards`; import them from `@memberjunction/ng-pages`. `MjEntityFormHostComponent` now forwards its bound `Provider` to every dynamically mounted form and form section, so their `ProviderToUse` honors the host's provider instead of falling back to the global `Metadata.Provider`.
+- Updated dependencies [12e668d]
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [1131671]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [849fbd7]
+- Updated dependencies [9bbe710]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b214135]
+- Updated dependencies [3a4d6b2]
+- Updated dependencies [b338259]
+- Updated dependencies [f074499]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [bcbb4ed]
+- Updated dependencies [88aa27f]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [59fd3ff]
+- Updated dependencies [f0507b7]
+- Updated dependencies [e3eb91a]
+- Updated dependencies [2b49e09]
+- Updated dependencies [303c70b]
+- Updated dependencies [a049ffd]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [0a6bfe6]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [77e695f]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [77c7987]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [516f94f]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+- Updated dependencies [2799136]
+- Updated dependencies [eae3313]
+  - @memberjunction/ng-conversations@6.3.0-edge.6
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ng-artifacts@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ng-dashboards@6.3.0-edge.6
+  - @memberjunction/ng-explorer-core@6.3.0-edge.6
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.6
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.6
+  - @memberjunction/ng-base-forms@6.3.0-edge.6
+  - @memberjunction/ai-realtime-client@6.3.0-edge.6
+  - @memberjunction/ng-mj-livekit-room@6.3.0-edge.6
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.6
+  - @memberjunction/ng-shared@6.3.0-edge.6
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.6
+  - @memberjunction/feature-pipelines@6.3.0-edge.6
+  - @memberjunction/tag-engine-base@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/ng-auth-services@6.3.0-edge.6
+  - @memberjunction/ng-clustering@6.3.0-edge.6
+  - @memberjunction/ng-entity-action-ux@6.3.0-edge.6
+  - @memberjunction/ng-file-storage@6.3.0-edge.6
+  - @memberjunction/ng-shared-generic@6.3.0-edge.6
+  - @memberjunction/entity-communications-base@6.3.0-edge.6
+  - @memberjunction/rubrics-base@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 8d98e72: Implement the Data Explorer Command Studio (Option A) top-level experience, Home in-place multi-dashboard switching & editing, and dashboard rendering performance fixes:
+  - Persistent collapsible/resizable left Entity & Schema Explorer rail (`<mj-split-pane>`) across Data Explorer Home and entity views, with instant filtering, `By App` / `Favs` / `A–Z` grouping, pinned views, and workspace shortcuts persisted via `UserInfoEngine`.
+  - Redesigned Command Studio Home overview with KPI summary tiles, "Jump Back In — Saved Views" cards with scope filtering and pin persistence, Day-0 onboarding cards, workbench activity, and entity directory, with a consolidated single-row context strip above `<mj-view-workspace>`.
+  - New cross-entity Saved Views Library (`UserViewsLibraryResource`) with scope tabs, entity/category/view-type filtering, gallery card and compact table views, preview drawer, `+ New View` entity picker, duplicate/delete actions, URL query-param round-trip, and agent context/tools.
+  - Aligned `QueryBrowserResource` with Command Studio page chrome (`<mj-page-layout>`/`<mj-page-header>`/`<mj-page-body>` when standalone; suppressed when embedded in Admin) and wired `Data`, `Views`, `Queries`, and `Lists` into Data Explorer's default application navigation.
+  - Consolidated the standalone `Lists` application (`Status: "Deprecated"`) into Data Explorer's `Lists` tab via the new Unified Lists Hub (`ListsHubResource`) with a resizable/collapsible Command Studio left rail persisted via `UserInfoEngine`, URL `?section=...` round-trip, and embedded Command Studio polish across All Lists, Shared With Me, View Refreshes, Set Operations, and Categories.
+  - Unified Home dashboard switching & in-place editing: quiet single-gear menu (`Switch Dashboard ▸` 2-column visual icon-tile gallery on desktop / inline drill-in on mobile) listing Default Home, Pinned, and all accessible dashboards; swaps the active Home canvas in-place and persists `HomeApp.ActiveDashboardID` in `UserInfoEngine`; enables inline `Edit Dashboard` (`+ Add Part`, `Properties`, `Cancel`, `Save`) directly on Home for any editable Card Grid or Golden Layout dashboard.
+  - Fixed dashboard multi-panel loading bottlenecks & stuck spinners: wrapped `QueryViewerComponent` and `BaseDashboardPart`/`ComponentPartComponent` post-`await` updates in `NgZone.run()` for ES2022 `async/await` + `OnPush`, stopped blocking `RunQuery` on parameter save, added `UserViewEngine`/`QueryEngine` cache-first lookup in `ViewPartComponent`/`QueryPartComponent`, and eliminated the Chart/Pivot initial double-fetch waterfall via `RequiresAllRecords`.
+  - Fixed cross-app lazy loading for all 8 built-in compiled `BaseDashboardPart` dashboard widgets (`ActionsSummaryWidget`, `AIAgentActivityWidget`, `DataExplorerEntitiesWidget`, `SchedulingHealthWidget`, `SystemHealthWidget`, `HomeQuickAccessWidget`, `HomePinnedShortcutsWidget`, `HomeNotificationsSummaryWidget`) by passing string-literal keys to `@RegisterClass(BaseDashboardPart, '...')` and regenerating `LAZY_FEATURE_CONFIG` with their `BaseDashboardPart::*` lazy chunk entries.
+- 8bd7a1d: Deliver the platform-wide User Views, Data Explorer, cross-stack viewing, and Explorer consolidation capabilities (with zero SQL migrations and declarative `metadata/` additions for view types, viewing components, User Views actions, Query Builder agent integration, and consolidated Explorer applications):
+  - Extract the framework-agnostic L0 `@memberjunction/viewing-core` runtime (`ViewerQueryPlanner`, `FilterPillAdapter`, `GridEditSessionCore`, `WorkspaceDraftState`, `DataExplorerLayoutPrefsV1`, `ViewTypeRegistryCore`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`, and field/column/card formatters).
+  - Upgrade `<mj-view-workspace>`, `DataExplorerDashboardComponent`, `UserViewResource`, and `<mj-entity-data-grid>` with `<mj-split-pane>`, `UserInfoEngine` preference persistence, FLS/RLS/concurrency-gated inline editing, FK lookup editor, context menus, `TransactionGroup` bulk edits, visual filter pills, `<mj-ai-filter-bar>` + `SmartFilterPreviewResolver` (`PreviewSmartFilter`), Alternate Base View selector, and the zero-cycle tabbed `RichRecordInspectorDrawerComponent`.
+  - Add pluggable Kanban, Chart, and Pivot view types, `<mj-view-sharing-panel>` (`MJ: Resource Permissions` + `IsShared` sync), User View Categories, Pin to Home, Add to Dashboard, and columnar/keyset (`AfterKey`) query planning.
+  - Support pure-TS utility parts (`language: "ts"`, `type: "utility"`), host `utilities.views` + `callbacks.OpenUserView` with default-deny `dataRequirements.views` allowlist and host FLS scrubbing, reusable viewing TSX/TS `ComponentSpec`s (`UserViewViewer`, `EntityDataGrid`, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid`, `ViewingQueryHelpers`, `ViewingFilterHelpers`), Query Builder `Create User View` / `Update User View` / `List User Views` actions, and consolidated Explorer application routing (`MOVED_NAV_ITEMS`).
+
+- deac234: Consolidate Explorer applications and standardize state persistence, deep-linking, layering, and design tokens:
+  - Eliminate runtime browser storage across Explorer and Generic UI packages via `UserInfoEngine.Instance` settings and `BroadcastChannel`-backed cross-tab notification sync, adding typed persistent preferences and `<mj-split-pane>` support plus query-parameter deep-linking across built-in applications.
+  - Enforce `RunView.FromMetadataProvider(...)` isolation in Explorer resources, relocate `FileBrowserResource` to `@memberjunction/ng-explorer-core`, relocate `RubricDriftResourceComponent` and `Communication/compliance/`, wire `SetAgentContext`/`SetAgentClientTools` on `UserViewResource`, Meet, Library/File Browser, Feedback, Credentials, Version History, and Rubrics resources, and align hotspot templates/styles with `mjButton` and `--mj-*` tokens.
+  - Declaratively consolidate stock Explorer applications in `metadata/applications/` (folding `Agent Feedback` into `AI`, `File Browser` into `Library`, `Realtime Recordings` into `Notetaker`, `Login Studio` and `Theme Studio` into `Appearance Studio`, `Permissions` and `Credentials` into `Admin`, and relocating `Field Notes (Sample)` to `metadata-optional/mobile-app-sample/`) with full URL, Home pin, and saved-tab redirect compatibility via `MOVED_NAV_ITEMS`.
+- 3d22d7c: Admin → Identity & Access gains a Security Center that replaces the Permissions section: an entity browser with field-level security status, the field × role matrix for Allow/Deny/No Access rules with an atomic Save All, the enable-and-snapshot flow for turning field-level security on, entity-level permissions as a second tab, and an effective-access simulator that previews unsaved edits for a user or a set of roles. The Admin containers also stop mounting two sections at once when a `?section=` link opens a tab that had a different section restored.
+
+  The old Entity Permissions page is retired: its dashboard now points to the Security Center, and its PermissionDialog is removed. Four components that nothing rendered are removed too: `EntityPermissionsSelectorWithGridComponent`, `AgentPermissionsSlideoverComponent`, the conversations `ShareModalComponent` (conversation sharing uses the resource share dialog) and the Actions `SecurityPermissionsComponent` placeholder (`ActionsSecurityResource`).
+
+  A browser tab that the shared worker dropped while the machine slept (or the tab was throttled) no longer hangs every data load until a reload: when the worker stops answering, the tab runs its own queries. A Save All that gives a role its first entity permission and sets field rules for it now saves in one batch.
+
+- 8894a30: World-class User Views v2 across all 10 built-in ViewTypes, unified L0/L1 Kanban, Next-Gen Pivot & Chart Studio, Universal Live/Frozen Embeds in MJ Docs/Sheets/Slides, strongly-typed Agent Actions, Just Ask multi-view intelligence, and general-purpose ComponentSpec API documentation:
+  - **L0 `@memberjunction/viewing-core`**: Added strongly-typed `ViewDisplayState` config contracts (`*ViewConfigSpec`), `VIEW_TYPE_CONFIG_SCHEMAS`, `ValidateTypedViewConfig()`, `EmbedContractSpec`, Kanban swimlanes/summaries/optimistic move state machine, Pivot multi-level hierarchies/subtotals/`% of Row|Col|Total`/heatmap bounds/matrix export, Chart dual-axis Combo Bar+Line + Scatter OLS trendlines, Calendar continuous multi-day span-bar lane packing & Agenda mode, Timeline Gantt engine, Grid conditional formatting & footer summaries, TagCloud aggregator, Cluster 2D convex hull & k-NN geometry, and Map spatial lasso utilities.
+  - **Unified Kanban (`@memberjunction/ng-kanban` + `KanbanViewRenderer`)**: Upgraded `<mj-kanban-board>` with `ng-template` slots, calm-surface stage dots, WIP limits, column summaries, 44px collapsed rails, horizontal collapsible swimlanes, hover multi-select + Shift+click range, keyboard moves, inline quick-add, and cancelable `BeforeCardMove`/`AfterCardMove` (paired with `bizapps-tasks` migration).
+  - **Next-Gen Pivot & Chart Studio (`@memberjunction/ng-charts` + `ng-entity-viewer`)**: Added L1 `<mj-combo-chart>` and `<mj-scatter-chart>`, 9-type visual Chart Gallery, floating Studio popover, interactive legend series toggling, PNG/SVG export, Pivot multi-level collapsible hierarchies, Heatmap/Data Bars, Excel/CSV matrix export, collapsible Field Wells drawer, and compact Home Dashboard card mode.
+  - **Universal Live & Frozen Embeds (`DocumentLiveBlockEngine` + `@memberjunction/ng-artifacts`)**: Built `<mj-artifact-embed-frame>` and `<mj-universal-embed-picker>` wired into MJ Docs (`/embed` + live blocks), MJ Sheets (floating widgets + Saved View live tables), and MJ Slides (16:9 canvas + auto-freeze in Presentation Mode) with HMAC-signed `ViewTypeID + DisplayState` snapshots, viewer-scoped FLS scrubbing, and cycle protection.
+  - **All 7 Remaining ViewTypes (10/10 Registry Coverage) & Unified Gantt**: Registered new `TagCloudViewType` (`<mj-word-cloud>` + drill-down), enabled `Cards` configuration (`SupportsConfiguration: 1`, Magazine/Masonry/Compact + field-role mapping), upgraded Map (floating mode bar, spatial lasso drill-down, geocoding health), Grid (sticky totals footer, conditional formatting, inline quick-add, column pinning, TSV copy), Timeline (unified onto `@memberjunction/ng-gantt` `<mj-gantt-chart>` shared with `bizapps-tasks`, DST-safe drag reschedule, `cursor: pointer`), Calendar (Agenda mode, multi-day spanning bars, `+N more` popover, mini-month, DST-safe drag), and Cluster (convex hulls, semantic labels, 2-sigma outliers, Save Cluster as List).
+  - **Metadata-Driven `MJ: View Types.Configuration` Studio & Overview Previews**: Added `ViewType.Configuration` (`NVARCHAR(MAX) NULL`, `JSONType: ViewTypeConfiguration`, SQL Server + PostgreSQL migrations), upgraded `<mj-view-config-panel>` to support unified metadata-driven tab lists, per-tab pluggable `DriverClass` components, full custom prop-sheet takeover (`PropertySheetMode: 'custom'`), non-destructive ViewType switching, and `RequiresVisibleColumns` validation, and replaced hardcoded Data Explorer Overview card motifs with metadata-driven tokenized SVGs sanitized via strict allowlist `SanitizePreviewSvg`.
+  - **Actions, Just Ask, Query Builder & Docs**: Added `ViewTypeConfigJson` validation to `Create/Update User View`, added `Get View Type Schema` action, extended `PreviewSmartFilter` Just Ask + Query Builder prompts across all 10 ViewTypes, and published `guides/VIEWING_COMPONENTS_API_GUIDE.md` + updated `guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`.
+
+### Patch Changes
+
+- 66f2ee0: Regenerate the `ng-bootstrap` class-registration manifest: `TagEngineBase` moved from chunk 3 to chunk 4, so the committed manifest failed CI's freshness gate on `next`.
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [62ddb9d]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [eab6c5c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [583550d]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [aa5876b]
+- Updated dependencies [ae85973]
+- Updated dependencies [4138979]
+- Updated dependencies [8032d59]
+- Updated dependencies [dfbd950]
+- Updated dependencies [c6adc78]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [deac234]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [e566359]
+- Updated dependencies [f06203a]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [706e28f]
+- Updated dependencies [fa3c8ef]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [0d6674c]
+- Updated dependencies [69ab07b]
+- Updated dependencies [35aefc0]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [5158cc2]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.5
+  - @memberjunction/ng-clustering@6.3.0-edge.5
+  - @memberjunction/communication-types@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/entity-communications-base@6.3.0-edge.5
+  - @memberjunction/ng-dashboards@6.3.0-edge.5
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.5
+  - @memberjunction/ng-explorer-core@6.3.0-edge.5
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.5
+  - @memberjunction/ng-base-forms@6.3.0-edge.5
+  - @memberjunction/ng-shared@6.3.0-edge.5
+  - @memberjunction/ng-conversations@6.3.0-edge.5
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.5
+  - @memberjunction/ng-file-storage@6.3.0-edge.5
+  - @memberjunction/ng-artifacts@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/ng-auth-services@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+  - @memberjunction/feature-pipelines@6.3.0-edge.5
+  - @memberjunction/tag-engine-base@6.3.0-edge.5
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.5
+  - @memberjunction/ng-entity-action-ux@6.3.0-edge.5
+  - @memberjunction/ng-shared-generic@6.3.0-edge.5
+  - @memberjunction/rubrics-base@6.3.0-edge.5
+  - @memberjunction/ai-realtime-client@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

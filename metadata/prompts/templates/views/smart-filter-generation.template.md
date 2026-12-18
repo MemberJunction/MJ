@@ -40,7 +40,7 @@ Return a single valid JSON object matching this schema. ONLY populate fields tha
 3. **Exact field names only** — Every field name in `whereClause`, `orderBy`, `columns`, `addColumns`, `removeColumns`, and `groupByField` MUST match an exact column name from **Available Fields** below. Never invent or guess columns that are not listed.
 4. **Safe `orderBy` syntax** — Return ONLY comma-separated `<FieldName> ASC|DESC` using exact field names (e.g. `"__mj_UpdatedAt DESC"` or `"Name ASC"`). For `"newest first"` / `"most recent"`, prefer `__mj_UpdatedAt DESC`, then `__mj_CreatedAt DESC`, then the most relevant date field in Available Fields.
 5. **Contextual Refine by Default & Cumulative `smartFilterPrompt`**:
-   - **No JOINs allowed** — Use sub-queries only for related tables.
+   - **No JOINs; do not use UNION, INTERSECT, or EXCEPT** — Use sub-queries only for related tables. A clause containing `UNION` is rejected; combine alternatives with `OR`.
    - **No WHERE prefix** — Return just the SQL condition, not `WHERE condition`.
    - When a **Current Active Filter** is present below:
      - **Different dimension → Refine (`AND`) by default**: e.g., current filter `Status = 'Active'` and user asks `"created in 2026"` → `whereClause: "(Status = 'Active') AND (YEAR(__mj_CreatedAt) = 2026)"`, `smartFilterPrompt: "Active records created in 2026"`.
@@ -112,7 +112,7 @@ You are an expert SQL developer. Your task is to generate a valid WHERE clause b
 
 ## Critical Rules
 
-1. **No JOINs allowed** - Use sub-queries only for related tables
+1. **No JOINs; do not use UNION, INTERSECT, or EXCEPT** - Use sub-queries only for related tables. A clause containing `UNION` is rejected; combine alternatives with `OR`
 2. **No WHERE prefix** - Return just the condition, not `WHERE condition`
 {% endif %}
 ---
@@ -139,6 +139,10 @@ The view `{{ baseView }}` has these columns:
 ## Related Views (for Sub-queries)
 
 The following related views can be used in sub-queries. If multiple filters reference the same related view, combine them into a single sub-query for efficiency.
+{%- if '[IS-A ' in relatedViewsDescription %}
+
+Views marked `[IS-A subtype of ...; shares the same ID]` or `[IS-A parent of ...; shares the same ID]` share the exact same primary key `ID` with the current entity. Any foreign key annotated with `same ID as {{ baseView }}` can be matched directly against `ID` in a sub-query (for example, `ID IN (SELECT ForeignKeyCol FROM schema.vwRelated WHERE ...)`).
+{%- endif %}
 
 ```
 {{ relatedViewsDescription }}

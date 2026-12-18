@@ -124,6 +124,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Needs a database login with VIEW DEFINITION (db_owner/sa) to read catalog definitions; a least-privilege login cannot.'
     },
     {
+        CheckId: 'layered-base-views.LBV7',
+        Gate: 'not-applicable',
+        Reason: 'spRebindLayeredOuterView is PostgreSQL-only; SQL Server refreshes layered views via sp_refreshview.'
+    },
+    {
         CheckId: 'ai-vendor-effort.AVE1',
         Gate: 'credentials',
         Reason: 'Calls real models: needs a credential for an effort-capable model (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>).'
@@ -252,6 +257,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Gate: 'credentials',
         Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the process that writes MJ: Credentials.Values — '
             + 'MJAPI for the client bundle, the test process for the server bundle; a lane without one cannot create the encrypted fixture.'
+    },
+    {
+        CheckId: 'messaging-apps.MA2',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA4',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA5',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA6',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA-Slack',
+        Gate: 'credentials',
+        Reason: 'Saves a Slack app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
     },
     {
         CheckId: 'record-change-snapshot.RCS4',

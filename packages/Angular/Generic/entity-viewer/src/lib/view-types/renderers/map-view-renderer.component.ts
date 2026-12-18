@@ -133,7 +133,8 @@ export interface MapViewConfig extends Omit<MapViewConfigSpec, 'renderMode' | 'd
                   (CloseAllRequested)="ResetDrilldownTabs()"
                   (OpenAsGridFilterRequested)="OnOpenAsGridFilter($event)"
                   (RowClicked)="OnDrilldownRowClicked($event)"
-                  (RowDoubleClicked)="OnDrilldownRowDoubleClicked($event)">
+                  (RowDoubleClicked)="OnDrilldownRowDoubleClicked($event)"
+                  (OpenRelatedRecordRequested)="OpenRelatedRecordRequested.emit($event)">
                 </mj-drilldown-tabs-pane>
               </div>
             </mj-split-pane>
@@ -650,6 +651,8 @@ export class MapViewRendererComponent
   @Output() configChanged = new EventEmitter<MapViewConfig>();
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
+  /** NAVIGATION: a drill-down grid foreign-key click asks the outer app to open the related record. */
+  @Output() OpenRelatedRecordRequested: NonNullable<IViewRenderer['OpenRelatedRecordRequested']> = new EventEmitter();
 
   // ---- Render state ----
   public ActiveRenderMode: MapRenderMode = 'point';

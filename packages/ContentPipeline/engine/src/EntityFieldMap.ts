@@ -60,11 +60,23 @@ export function GetEntityFieldMap(entity: WorkingRecordEntity): EntityFieldMap {
 const StatusFields: Record<WorkingRecordEntity, readonly string[]> = {
     'Content Item': ['ExtractionStatus', 'TaggingStatus', 'SegmentationStatus', 'EmbeddingStatus'],
     'Content Source': [],
-    'Content Item Chunk': ['TaggingStatus', 'EmbeddingStatus'],
+    'Content Item Chunk': ['TaggingStatus', 'EmbeddingStatus', 'SummaryStatus'],
 };
+
+/**
+ * Status columns belonging to opt-in stages. `null` means the stage was not requested for the
+ * record, so downstream resets and completion signals leave `null` untouched instead of queuing
+ * or marking the stage `Skipped`.
+ */
+const OPTIONAL_STATUS_FIELDS: ReadonlySet<string> = new Set(['SummaryStatus']);
 
 export function GetStatusFields(entity: WorkingRecordEntity): readonly string[] {
     return StatusFields[entity];
+}
+
+/** True when `statusField` belongs to an opt-in stage whose `null` value means "not opted in". */
+export function IsOptionalStatusField(statusField: string): boolean {
+    return OPTIONAL_STATUS_FIELDS.has(statusField);
 }
 
 /** The entities the pipeline operates on — all MJ core entities with a single-column `ID` key. */

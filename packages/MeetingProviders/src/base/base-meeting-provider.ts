@@ -1,6 +1,7 @@
 import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
 import {
     MEETING_PROVIDER_ENTITY_NAME,
+    type MJMeetingEntity,
     MJMeetingProviderEntity,
     ResolveRequiredScopesForMeetingProvider,
 } from '@memberjunction/core-entities';
@@ -91,6 +92,26 @@ export interface PlatformMeetingInput {
     HostEmail?: string | null;
     /** Optional attendee list. */
     Attendees?: readonly PlatformMeetingAttendee[];
+    /** Optional polymorphic source entity ID for provenance linking (e.g. CRM or Task record). */
+    SourceEntityID?: string | null;
+    /** Optional polymorphic source record ID paired with `SourceEntityID`. */
+    SourceRecordID?: string | null;
+    /** Optional meeting access policy (native MJ Meet provider). */
+    AccessPolicy?: MJMeetingEntity['AccessPolicy'] | null;
+    /** Optional waiting-room enforcement flag (native MJ Meet provider). */
+    WaitingRoomEnabled?: boolean | null;
+    /** Optional recording policy (native MJ Meet provider). */
+    RecordingPolicy?: MJMeetingEntity['RecordingPolicy'] | null;
+    /** Optional phone dial-in toggle (native MJ Meet provider). */
+    AllowPhoneDialIn?: boolean | null;
+    /** Optional `MJ: Phone Numbers.ID` for dial-in (native MJ Meet provider). */
+    DialInPhoneNumberID?: string | null;
+    /** Optional E.164 phone number string for formatting one-tap `tel:` dial-in details. */
+    DialInPhoneNumber?: string | null;
+    /** Optional numeric dial-in PIN code (6–20 digits). */
+    DialInCode?: string | null;
+    /** Optional public base URL prefix for formatting `/meet/<JoinCode>` links. */
+    BaseUrl?: string | null;
 }
 
 /** Validated and normalized meeting input passed by {@link BaseMeetingProvider} to driver subclasses. */
@@ -102,6 +123,37 @@ export interface NormalizedPlatformMeetingInput {
     TimeZone: string;
     Description: string;
     Attendees: readonly PlatformMeetingAttendee[];
+    SourceEntityID: string | null;
+    SourceRecordID: string | null;
+    AccessPolicy: MJMeetingEntity['AccessPolicy'] | null;
+    WaitingRoomEnabled: boolean | null;
+    RecordingPolicy: MJMeetingEntity['RecordingPolicy'] | null;
+    AllowPhoneDialIn: boolean | null;
+    DialInPhoneNumberID: string | null;
+    DialInPhoneNumber: string | null;
+    DialInCode: string | null;
+    BaseUrl: string | null;
+}
+
+/** Detailed meeting projection returned by {@link BaseMeetingProvider.GetMeeting}. */
+export interface PlatformMeetingDetails {
+    ProviderMeetingID: string;
+    MeetingProviderID: string;
+    Title: string;
+    Description: string | null;
+    Status: MJMeetingEntity['Status'];
+    JoinURL: string;
+    JoinCode: string | null;
+    DialInDetails: string | null;
+    DialInTelUri: string | null;
+    StartsAt: Date | null;
+    EndsAt: Date | null;
+    HostUserID: string | null;
+    SourceEntityID: string | null;
+    SourceRecordID: string | null;
+    AccessPolicy: MJMeetingEntity['AccessPolicy'] | null;
+    WaitingRoomEnabled: boolean;
+    RecordingPolicy: MJMeetingEntity['RecordingPolicy'] | null;
 }
 
 /** Narrow provider-specific ownership lookup result returned by {@link BaseMeetingProvider.DoGetMeetingOwner}. */
@@ -209,6 +261,14 @@ export abstract class BaseMeetingProvider {
     public abstract get ProviderDisplayName(): string;
 
     /**
+     * Whether this meeting provider requires external OAuth or organization credentials
+     * (defaults to `true`; native providers such as `MJMeetProvider` override to `false`).
+     */
+    public get RequiresProviderCredentials(): boolean {
+        return true;
+    }
+
+    /**
      * Subclass check verifying that the resolved credential contains the fields required to call
      * the platform API (e.g. `UserAccessToken` for `UserOAuth`, or `client_id` / `client_secret` /
      * `account_id` for `OrgCredential`).
@@ -224,8 +284,23 @@ export abstract class BaseMeetingProvider {
         input: NormalizedPlatformMeetingInput,
         credential: ResolvedMeetingCredential,
         hostEmail: string | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<ProviderCreateMeetingOutput>;
+
+    /**
+     * Optional platform-specific read call returning normalized details for an existing meeting.
+     * Defaults to returning `null` for providers that do not support direct meeting lookup.
+     */
+    protected async DoGetMeeting(
+        _provider: MJMeetingProviderEntity,
+        _providerMeetingId: string,
+        _credential: ResolvedMeetingCredential,
+        _contextUser: UserInfo,
+        _metadataProvider?: IMetadataProvider
+    ): Promise<PlatformMeetingDetails | null> {
+        return null;
+    }
 
     /**
      * Platform-specific lookup returning the meeting's authoritative host email for base-class
@@ -235,7 +310,8 @@ export abstract class BaseMeetingProvider {
         provider: MJMeetingProviderEntity,
         providerMeetingId: string,
         credential: ResolvedMeetingCredential,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<ProviderMeetingOwnerLookup>;
 
     /** Platform-specific update call. */
@@ -244,7 +320,8 @@ export abstract class BaseMeetingProvider {
         providerMeetingId: string,
         input: NormalizedPlatformMeetingInput,
         credential: ResolvedMeetingCredential,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<void>;
 
     /** Platform-specific delete/cancel call (implementations should treat 404 as idempotent success). */
@@ -252,12 +329,14 @@ export abstract class BaseMeetingProvider {
         provider: MJMeetingProviderEntity,
         providerMeetingId: string,
         credential: ResolvedMeetingCredential,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<void>;
 
     /**
-     * Returns `true` when either a valid per-user OAuth connection or a valid organization-wide
-     * credential is available for `provider` and `contextUser`.
+     * Returns `true` when this provider is ready for `contextUser` — immediately `true` for
+     * active native providers with `RequiresProviderCredentials === false`, or when either a
+     * valid per-user OAuth connection or organization-wide credential resolves.
      */
     public async IsConfigured(
         provider: MJMeetingProviderEntity,
@@ -266,6 +345,9 @@ export abstract class BaseMeetingProvider {
     ): Promise<boolean> {
         if (!contextUser || !contextUser.ID?.trim() || !provider.IsActive) {
             return false;
+        }
+        if (!this.RequiresProviderCredentials) {
+            return true;
         }
         const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
         const credential = await resolver.ResolveForProvider(provider, contextUser, {
@@ -304,7 +386,15 @@ export abstract class BaseMeetingProvider {
         const hostEmail = this.resolveAuthorizedHostEmail(input, credential, contextUser);
 
         const created = await this.executeWithRetry(
-            () => this.DoCreateMeeting(provider, normalized, credential, hostEmail, contextUser),
+            () =>
+                this.DoCreateMeeting(
+                    provider,
+                    normalized,
+                    credential,
+                    hostEmail,
+                    contextUser,
+                    options?.MetadataProvider
+                ),
             options?.Retry
         );
 
@@ -322,6 +412,7 @@ export abstract class BaseMeetingProvider {
         const effectiveHostLower = normalizeEmail(effectiveHostEmail);
         // F26: Never return host-start secret StartURL when an Owner creates a meeting for another host.
         const isCallerTheHost =
+            credential.Mode === 'Native' ||
             credential.Mode === 'UserOAuth' ||
             (effectiveHostLower !== null && verifiedCallerEmails.has(effectiveHostLower));
 
@@ -334,6 +425,25 @@ export abstract class BaseMeetingProvider {
             CredentialMode: credential.Mode,
             HostEmail: effectiveHostEmail,
         };
+    }
+
+    /**
+     * Retrieves an existing meeting from the platform when supported by the provider driver.
+     */
+    public async GetMeeting(
+        provider: MJMeetingProviderEntity,
+        providerMeetingId: string,
+        contextUser: UserInfo,
+        options?: PlatformMeetingOperationOptions
+    ): Promise<PlatformMeetingDetails | null> {
+        this.assertAuthenticatedUser(contextUser);
+        this.assertActiveProvider(provider);
+        const cleanId = this.normalizeProviderMeetingId(providerMeetingId);
+        const credential = await this.resolveRequiredCredential(provider, contextUser, options);
+        return this.executeWithRetry(
+            () => this.DoGetMeeting(provider, cleanId, credential, contextUser, options?.MetadataProvider),
+            options?.Retry
+        );
     }
 
     /**
@@ -357,11 +467,20 @@ export abstract class BaseMeetingProvider {
             credential,
             contextUser,
             'update',
-            options?.Retry
+            options?.Retry,
+            options?.MetadataProvider
         );
 
         await this.executeWithRetry(
-            () => this.DoUpdateMeeting(provider, cleanId, normalized, credential, contextUser),
+            () =>
+                this.DoUpdateMeeting(
+                    provider,
+                    cleanId,
+                    normalized,
+                    credential,
+                    contextUser,
+                    options?.MetadataProvider
+                ),
             options?.Retry
         );
     }
@@ -385,14 +504,22 @@ export abstract class BaseMeetingProvider {
             credential,
             contextUser,
             'delete',
-            options?.Retry
+            options?.Retry,
+            options?.MetadataProvider
         );
         if (!stillExists) {
             return;
         }
 
         await this.executeWithRetry(
-            () => this.DoDeleteMeeting(provider, cleanId, credential, contextUser),
+            () =>
+                this.DoDeleteMeeting(
+                    provider,
+                    cleanId,
+                    credential,
+                    contextUser,
+                    options?.MetadataProvider
+                ),
             options?.Retry
         );
     }
@@ -623,6 +750,16 @@ export abstract class BaseMeetingProvider {
             TimeZone: timeZone,
             Description: description,
             Attendees: attendees,
+            SourceEntityID: input.SourceEntityID?.trim() || null,
+            SourceRecordID: input.SourceRecordID?.trim() || null,
+            AccessPolicy: input.AccessPolicy ?? null,
+            WaitingRoomEnabled: typeof input.WaitingRoomEnabled === 'boolean' ? input.WaitingRoomEnabled : null,
+            RecordingPolicy: input.RecordingPolicy ?? null,
+            AllowPhoneDialIn: typeof input.AllowPhoneDialIn === 'boolean' ? input.AllowPhoneDialIn : null,
+            DialInPhoneNumberID: input.DialInPhoneNumberID?.trim() || null,
+            DialInPhoneNumber: input.DialInPhoneNumber?.trim() || null,
+            DialInCode: input.DialInCode?.trim() || null,
+            BaseUrl: input.BaseUrl?.trim() || null,
         };
     }
 
@@ -631,6 +768,12 @@ export abstract class BaseMeetingProvider {
         contextUser: UserInfo,
         options?: PlatformMeetingOperationOptions
     ): Promise<ResolvedMeetingCredential> {
+        if (!this.RequiresProviderCredentials) {
+            return {
+                Mode: 'Native',
+                Provider: provider,
+            };
+        }
         const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
         const credential = await resolver.ResolveForProvider(provider, contextUser, {
             AgentId: options?.AgentId,
@@ -676,7 +819,8 @@ export abstract class BaseMeetingProvider {
         credential: ResolvedMeetingCredential,
         contextUser: UserInfo,
         operation: 'update' | 'delete',
-        retryOptions?: PlatformMeetingRetryOptions
+        retryOptions?: PlatformMeetingRetryOptions,
+        metadataProvider?: IMetadataProvider
     ): Promise<boolean> {
         if (credential.Mode !== 'OrgCredential' || contextUser.Type?.trim() === 'Owner') {
             return true;
@@ -691,7 +835,14 @@ export abstract class BaseMeetingProvider {
         }
 
         const ownerLookup = await this.executeWithRetry(
-            () => this.DoGetMeetingOwner(provider, providerMeetingId, credential, contextUser),
+            () =>
+                this.DoGetMeetingOwner(
+                    provider,
+                    providerMeetingId,
+                    credential,
+                    contextUser,
+                    metadataProvider
+                ),
             retryOptions
         );
 
@@ -728,7 +879,7 @@ export abstract class BaseMeetingProvider {
         const requestedHost = normalizeEmail(input.HostEmail);
         const callerEmail = normalizeEmail(contextUser.Email);
 
-        if (credential.Mode === 'UserOAuth') {
+        if (credential.Mode === 'Native' || credential.Mode === 'UserOAuth') {
             return callerEmail ?? requestedHost;
         }
 
@@ -912,6 +1063,19 @@ export async function CreatePlatformMeeting(
 ): Promise<PlatformMeetingResult> {
     const { provider, driver } = await resolveProviderAndDriver(selector, contextUser);
     return driver.CreateMeeting(provider, input, contextUser, options);
+}
+
+/**
+ * Direct server entrypoint for retrieving details of an existing platform meeting.
+ */
+export async function GetPlatformMeeting(
+    selector: MeetingProviderSelector,
+    providerMeetingId: string,
+    contextUser: UserInfo,
+    options?: PlatformMeetingOperationOptions
+): Promise<PlatformMeetingDetails | null> {
+    const { provider, driver } = await resolveProviderAndDriver(selector, contextUser);
+    return driver.GetMeeting(provider, providerMeetingId, contextUser, options);
 }
 
 /**

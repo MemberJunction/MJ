@@ -1,7 +1,8 @@
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import type { CapturedAttachment } from '@/data/services/attachments';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * A compact preview of a pending {@link CapturedAttachment} shown above a
@@ -17,6 +18,8 @@ export type AttachmentChipProps = {
 
 /** Preview chip for a pending attachment. See {@link AttachmentChipProps}. */
 export function AttachmentChip({ Attachment: attachment, OnRemove: onRemove }: AttachmentChipProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const isImage = attachment.kind === 'image';
     return (
         <View style={styles.chip}>
@@ -37,7 +40,7 @@ export function AttachmentChip({ Attachment: attachment, OnRemove: onRemove }: A
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     chip: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', maxWidth: '100%', paddingLeft: 6, paddingRight: 8, paddingVertical: 6, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.md },
     thumb: { width: 30, height: 30, borderRadius: Radius.sm, backgroundColor: Colors.surface2 },
     docIcon: { width: 30, height: 30, borderRadius: Radius.sm, backgroundColor: Colors.brandSoft, alignItems: 'center', justifyContent: 'center' },

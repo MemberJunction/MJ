@@ -176,7 +176,7 @@ runs:
           echo "::warning::Snapshot restore failed — dropping the database and provisioning cold."
           echo "DB provisioning (${VARIANT}): **cold (restore FAILED)** — fell back to clean provisioning" >> "$GITHUB_STEP_SUMMARY"
           docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
             -Q "IF DB_ID('test') IS NOT NULL BEGIN ALTER DATABASE [test] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [test]; END; CREATE DATABASE [test];"
           echo "warm=0" >> "$GITHUB_OUTPUT"
         fi
@@ -194,45 +194,32 @@ runs:
         MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
         WARM: ${{ steps.dbload.outputs.warm }}
       run: |
-        provision_codegen_login() {
-          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
-            -Q "
-              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
-                CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
-              USE [test];
-              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
-                CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
-              ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
-              IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
-                ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
-            "
-        }
-        provision_codegen_login
+        bash "$GITHUB_ACTION_PATH/provision-login.sh" mj_rls_codegen
         if DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
            node packages/MJCLI/bin/run.js migrate; then
           # Re-run after migrate so a cold DB (where mj_rls_bypass was just created by
           # migrations) also adds mj_rls_codegen to mj_rls_bypass before mj sync push.
-          provision_codegen_login
+          bash "$GITHUB_ACTION_PATH/provision-login.sh" mj_rls_codegen
           echo "retried=0" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         if [ "$WARM" != "1" ]; then
           echo "::error::migrate failed against a cold database — this is a real migration failure, not a snapshot-cache artifact."
+          echo "SQL Server migration failed on a fresh database." >> "$GITHUB_STEP_SUMMARY"
           exit 1
         fi
         echo "::warning::migrate failed against the restored snapshot — rebuilding the database cold and retrying once. The usual cause is a migration numbered below the snapshot's ceiling (out-of-order)."
         echo 'DB provisioning: **cold (retried)** — migrate failed against the snapshot, rebuilt from scratch' >> "$GITHUB_STEP_SUMMARY"
         echo "retried=1" >> "$GITHUB_OUTPUT"
         docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-          /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' \
+          /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
           -Q "IF DB_ID('test') IS NOT NULL BEGIN ALTER DATABASE [test] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [test]; END; CREATE DATABASE [test];"
-        provision_codegen_login
+        bash "$GITHUB_ACTION_PATH/provision-login.sh" mj_rls_codegen
         DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
           CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
           node packages/MJCLI/bin/run.js migrate
-        provision_codegen_login
+        bash "$GITHUB_ACTION_PATH/provision-login.sh" mj_rls_codegen
 
     - name: Determine whether metadata sync push is required
       id: syncflag

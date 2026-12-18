@@ -1,5 +1,66 @@
 # @memberjunction/ng-explorer-modules
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [9bbe710]
+- Updated dependencies [8c2b191]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [59fd3ff]
+- Updated dependencies [f0507b7]
+- Updated dependencies [e3eb91a]
+- Updated dependencies [303c70b]
+- Updated dependencies [a049ffd]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [77e695f]
+- Updated dependencies [77c7987]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+- Updated dependencies [2799136]
+  - @memberjunction/ng-explorer-core@6.3.0-edge.6
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.6
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.6
+  - @memberjunction/ng-shared@6.3.0-edge.6
+  - @memberjunction/ng-link-directives@6.3.0-edge.6
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.6
+  - @memberjunction/ng-container-directives@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [8d98e72]
+- Updated dependencies [583550d]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [ae85973]
+- Updated dependencies [4138979]
+- Updated dependencies [dfbd950]
+- Updated dependencies [deac234]
+- Updated dependencies [1ec9030]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [e566359]
+- Updated dependencies [f06203a]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [20fe755]
+- Updated dependencies [8894a30]
+  - @memberjunction/ng-explorer-core@6.3.0-edge.5
+  - @memberjunction/ng-shared@6.3.0-edge.5
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.5
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.5
+  - @memberjunction/ng-link-directives@6.3.0-edge.5
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.5
+  - @memberjunction/ng-container-directives@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

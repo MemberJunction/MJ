@@ -35,6 +35,7 @@
  * @author MemberJunction.com
  */
 
+import type { BridgeConfiguration, BridgeConfigurationValue } from '@memberjunction/ai-bridge-base';
 import { LogError } from '@memberjunction/core';
 import { ImportFromHost } from '@memberjunction/dynamic-packages';
 import { GetGlobalObjectStore } from '@memberjunction/global';
@@ -47,6 +48,9 @@ import {
     LiveKitConnectResult,
     LiveKitParticipant,
     LiveKitParticipantRole,
+    LiveKitSdkDataMessage,
+    LiveKitSdkRpcHandler,
+    LiveKitSdkTextStreamMessage,
     LiveKitVideoFrame,
     LiveKitVideoSourceEnd,
 } from './livekit-sdk';
@@ -205,6 +209,49 @@ export interface NativeConnectResult {
  * the native SDK's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native LiveKit Node SDK wrapper.
  */
+/** Inbound data-channel message reported by a {@link NativeRoomClient}. */
+export interface NativeDataReceivedEvent {
+    /** Decoded UTF-8 message text. */
+    text: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Raw payload bytes when forwarded natively. */
+    bytes?: Uint8Array;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Data-channel topic (for example `'mj.chat'`, `'mj.handRaised'`, `'lk-chat'`). */
+    topic?: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Sender participant identity, if known. */
+    senderIdentity?: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+}
+
+/** Inbound text stream reported by a {@link NativeRoomClient}. */
+export interface NativeTextStreamEvent {
+    /** LiveKit stream identifier. */
+    streamId: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Stream topic (for example `'mj.chat'`, `'lk.transcription'`). */
+    topic: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Assembled UTF-8 text payload. */
+    text: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Sender participant identity, if known. */
+    senderIdentity?: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Stream metadata attributes, if supplied. */
+    attributes?: Readonly<Record<string, string>>;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+}
+
+/** Inbound RPC invocation forwarded from a {@link NativeRoomClient}. */
+export interface NativeRpcRequest {
+    /** Unique LiveKit RPC request identifier. */
+    requestId: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Identity of the calling remote participant. */
+    callerIdentity: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Registered RPC method name. */
+    method: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** UTF-8 string payload supplied by the caller. */
+    payload: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Caller response timeout budget in milliseconds. */
+    responseTimeoutMs: number;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+}
+
+/** Handler invoked for inbound RPC requests on a {@link NativeRoomClient}. */
+export type NativeRpcHandler = (request: NativeRpcRequest) => Promise<string>;
+
 export interface NativeRoomClient {
     /** Connects to the room (async — the native connect handshake is network-bound). */
     connect(args: NativeConnectArgs): Promise<NativeConnectResult>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -222,8 +269,22 @@ export interface NativeRoomClient {
     onParticipantDisconnected(cb: (participantIdentity: string) => void): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Returns the current participant roster (including the bot). */
     getParticipants(): Promise<NativeRoomParticipant[]>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-    /** Publishes a reliable message on the room data channel (the room-native "chat"). */
-    publishData(text: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    /** Publishes a reliable message on the room data channel (the room-native "chat" or control topic). */
+    publishData(text: string, topic?: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    /** Publishes a one-shot text stream (`sendText`). Optional. */
+    sendText?(text: string, topic?: string, attributes?: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Updates the local participant's attributes (`lk.agent.state`, etc.). Optional. */
+    setAttributes?(attributes: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Subscribes inbound data-channel messages. Optional. "Latest handler wins." */
+    onDataReceived?(cb: (message: NativeDataReceivedEvent) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Subscribes inbound completed text streams. Optional. "Latest handler wins." */
+    onTextStream?(cb: (stream: NativeTextStreamEvent) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Registers an incoming RPC method handler. Optional. */
+    registerRpcMethod?(method: string, handler: NativeRpcHandler): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Unregisters an incoming RPC method handler. Optional. */
+    unregisterRpcMethod?(method: string): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Invokes an RPC method on a remote participant. Optional. */
+    performRpc?(destinationIdentity: string, method: string, payload: string, responseTimeoutMs?: number): Promise<string>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
     /** Registers the room-disconnected callback (SFU closed / the bot was removed); `reason` is the disconnect reason when known. */
     onDisconnected(cb: (reason?: string) => void): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /**
@@ -330,6 +391,8 @@ export interface LiveKitNativeSdkConfig {
     VideoSpeakerOnsetMs?: number;
     /** Override of how long (ms) a camera stays in view, from its first frame, before another camera may replace it. */
     VideoSpeakerHoldMs?: number;
+    /** Optional server-backed mute actuator (`RoomServiceClient.mutePublishedTrack`) supplied by `LiveKitRoomServer`. */
+    MuteParticipant?: (participantId: string) => Promise<void>;
 }
 
 /**
@@ -465,19 +528,24 @@ export function MapNativeVideoSourceEnd(source: NativeRoomVideoSourceEnd): LiveK
  */
 export type NativeModuleLoader = (specifier: string) => Promise<NativeRoomModule>;
 
+interface NativeModuleInterop {
+    default?: NativeRoomModule;
+    createRoomClient?: NativeRoomModule['createRoomClient'];
+}
+
 /** Structural guard: a value is a {@link NativeRoomModule} when it exposes a `createRoomClient` function. */
-function isNativeModule(value: unknown): value is NativeRoomModule {
+function isNativeModule(value: object | null | undefined): value is NativeRoomModule {
     return (
         value != null &&
         typeof value === 'object' &&
-        typeof (value as { createRoomClient?: unknown }).createRoomClient === 'function'
+        typeof (value as NativeModuleInterop).createRoomClient === 'function'
     );
 }
 
 /** Unwraps a `{ default }` interop wrapper (CJS-with-default), returning the inner value or the input. */
-function unwrapDefault(mod: unknown): unknown {
+function unwrapDefault(mod: object | null | undefined): object | null | undefined {
     if (mod && typeof mod === 'object' && 'default' in mod) {
-        const inner = (mod as { default: unknown }).default;
+        const inner = (mod as NativeModuleInterop).default;
         if (isNativeModule(inner)) {
             return inner;
         }
@@ -497,7 +565,7 @@ function nativeModuleRegistry(): Map<string, NativeRoomModule> {
     if (!store) {
         return fallbackRegistry;
     }
-    const existing: unknown = store[NATIVE_MODULE_REGISTRY_KEY];
+    const existing = store[NATIVE_MODULE_REGISTRY_KEY];
     if (existing instanceof Map) {
         return existing as Map<string, NativeRoomModule>;
     }
@@ -547,7 +615,7 @@ export const DefaultNativeLoader: NativeModuleLoader = async (specifier: string)
     try {
         // A bare package name is installed by the host application, not by this package, so it loads
         // through ImportFromHost (#3741); a path specifier imports as before.
-        const mod: unknown = await ImportFromHost(specifier);
+        const mod = (await ImportFromHost(specifier)) as NativeModuleInterop;
         const resolved = unwrapDefault(mod);
         if (!isNativeModule(resolved)) {
             throw new Error('resolved module has no createRoomClient() factory');
@@ -604,6 +672,15 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
 
     /** The handler for a change in what the room client shows of the avatar. */
     private avatarStatusHandler?: (status: LiveKitAvatarStatus) => void;
+
+    /** The inbound data-channel handler registered by the bridge. */
+    private dataReceivedHandler?: (message: LiveKitSdkDataMessage) => void;
+
+    /** The inbound text-stream handler registered by the bridge. */
+    private textStreamHandler?: (stream: LiveKitSdkTextStreamMessage) => void;
+
+    /** RPC handlers registered before or during the active room session. */
+    private readonly rpcHandlers = new Map<string, LiveKitSdkRpcHandler>();
 
     /**
      * @param config Resolved credentials + the native module specifier.
@@ -683,12 +760,12 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
      *
      * @param pcm The PCM audio bytes to publish into the room.
      */
-    public publishAudioFrame(pcm: ArrayBuffer): void {
+    public publishAudioFrame(pcm: ArrayBuffer): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.client?.publishAudio(pcm);
     }
 
     /** Flushes the agent's queued outbound audio (barge-in). No-ops before connect. */
-    public flushOutboundAudio(): void {
+    public flushOutboundAudio(): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.client?.flushOutbound();
     }
 
@@ -708,12 +785,12 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
     }
 
     /** Registers the inbound per-participant audio handler (the diarized hearing path). */
-    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void {
+    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.audioHandler = cb;
     }
 
     /** Registers the inbound video handler: sampled frames from people who let agents see them (the seeing path). */
-    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void {
+    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.videoHandler = cb;
     }
 
@@ -756,8 +833,71 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
      *
      * @param text The data/chat message text.
      */
-    public async sendDataMessage(text: string): Promise<void> {
-        await this.client?.publishData(text);
+    public async sendDataMessage(text: string, topic?: string): Promise<void> { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
+        await this.client?.publishData(text, topic);
+    }
+
+    /** Sends a one-shot text stream via the native client (`sendText`). No-ops when disconnected or unsupported. */
+    public async sendText(text: string, topic?: string, attributes?: Record<string, string>): Promise<void> {
+        await this.client?.sendText?.(text, topic, attributes);
+    }
+
+    /** Updates the bot participant's own attributes (`lk.agent.state`, etc.). No-ops when disconnected or unsupported. */
+    public async setAttributes(attributes: Record<string, string>): Promise<void> {
+        await this.client?.setAttributes?.(attributes);
+    }
+
+    /** Actuates server-backed audio mute through the configured server handler (`RoomServiceClient.mutePublishedTrack`). */
+    public async muteParticipant(participantId: string): Promise<void> {
+        if (!this.config.MuteParticipant) {
+            throw new Error(
+                `LiveKitNativeMeetingSdk.muteParticipant(${participantId}): no server MuteParticipant handler is configured.`,
+            );
+        }
+        await this.config.MuteParticipant(participantId);
+    }
+
+    /** Subscribes inbound data-channel packets from the room. */
+    public onDataReceived(cb: (message: LiveKitSdkDataMessage) => void): void {
+        this.dataReceivedHandler = cb;
+    }
+
+    /** Subscribes inbound text streams from the room. */
+    public onTextStream(cb: (stream: LiveKitSdkTextStreamMessage) => void): void {
+        this.textStreamHandler = cb;
+    }
+
+    /** Registers an incoming LiveKit RPC handler on the bot participant. */
+    public registerRpcMethod(method: string, handler: LiveKitSdkRpcHandler): void {
+        this.rpcHandlers.set(method, handler);
+        this.client?.registerRpcMethod?.(method, (req) =>
+            handler({
+                RequestId: req.requestId,
+                CallerIdentity: req.callerIdentity,
+                Method: req.method,
+                Payload: req.payload,
+                ResponseTimeoutMs: req.responseTimeoutMs,
+            }),
+        );
+    }
+
+    /** Unregisters an incoming LiveKit RPC handler from the bot participant. */
+    public unregisterRpcMethod(method: string): void {
+        this.rpcHandlers.delete(method);
+        this.client?.unregisterRpcMethod?.(method);
+    }
+
+    /** Invokes a remote participant's RPC method through the native room client. */
+    public async performRpc(
+        destinationIdentity: string,
+        method: string,
+        payload: string,
+        responseTimeoutMs?: number,
+    ): Promise<string> {
+        if (!this.client?.performRpc) {
+            throw new Error('LiveKitNativeMeetingSdk.performRpc: native room client does not implement performRpc.');
+        }
+        return this.client.performRpc(destinationIdentity, method, payload, responseTimeoutMs);
     }
 
     // ── internals ────────────────────────────────────────────────────────────────────
@@ -772,6 +912,34 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
         client.onVideoFrame?.((frame) => this.videoHandler?.(MapNativeVideoFrame(frame)));
         client.onVideoSourceEnded?.((source) => this.videoSourceEndedHandler?.(MapNativeVideoSourceEnd(source)));
         client.onAvatarStatus?.((status) => this.avatarStatusHandler?.(MapNativeAvatarStatus(status)));
+        client.onDataReceived?.((msg) =>
+            this.dataReceivedHandler?.({
+                Text: msg.text,
+                Bytes: msg.bytes,
+                Topic: msg.topic,
+                SenderIdentity: msg.senderIdentity,
+            }),
+        );
+        client.onTextStream?.((stream) =>
+            this.textStreamHandler?.({
+                StreamId: stream.streamId,
+                Topic: stream.topic,
+                Text: stream.text,
+                SenderIdentity: stream.senderIdentity,
+                Attributes: stream.attributes,
+            }),
+        );
+        for (const [method, handler] of this.rpcHandlers) {
+            client.registerRpcMethod?.(method, (req) =>
+                handler({
+                    RequestId: req.requestId,
+                    CallerIdentity: req.callerIdentity,
+                    Method: req.method,
+                    Payload: req.payload,
+                    ResponseTimeoutMs: req.responseTimeoutMs,
+                }),
+            );
+        }
     }
 }
 
@@ -793,8 +961,8 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
  */
 export function BindLiveKitNative(
     loadModule: NativeModuleLoader = DefaultNativeLoader,
-): (config?: Record<string, unknown>) => LiveKitNativeMeetingSdk {
-    return (config?: Record<string, unknown>) => new LiveKitNativeMeetingSdk(ReadNativeConfig(config), loadModule);
+): (config?: BridgeConfiguration) => LiveKitNativeMeetingSdk {
+    return (config?: BridgeConfiguration) => new LiveKitNativeMeetingSdk(ReadNativeConfig(config), loadModule);
 }
 
 /**
@@ -803,7 +971,7 @@ export function BindLiveKitNative(
  * clean, partially-resolved object (and {@link LiveKitNativeMeetingSdk.connect} then throws a precise
  * error if the required specifier is absent) rather than a half-typed blob.
  */
-export function ReadNativeConfig(config?: Record<string, unknown>): LiveKitNativeSdkConfig {
+export function ReadNativeConfig(config?: BridgeConfiguration): LiveKitNativeSdkConfig {
     const cfg = config ?? {};
     return {
         Url: readString(cfg.Url),
@@ -824,25 +992,30 @@ export function ReadNativeConfig(config?: Record<string, unknown>): LiveKitNativ
         VideoJpegQuality: readNumber(cfg.VideoJpegQuality),
         VideoSpeakerOnsetMs: readNumber(cfg.VideoSpeakerOnsetMs),
         VideoSpeakerHoldMs: readNumber(cfg.VideoSpeakerHoldMs),
+        MuteParticipant: readMuteParticipant(cfg.MuteParticipant),
     };
 }
 
 /** @deprecated Use {@link ReadNativeConfig}. */
-export function readNativeConfig(config?: Record<string, unknown>): LiveKitNativeSdkConfig {
+export function readNativeConfig(config?: BridgeConfiguration): LiveKitNativeSdkConfig {
     return ReadNativeConfig(config);
 }
 
 /** Reads a value as a non-empty string, or `undefined`. */
-function readString(value: unknown): string | undefined {
+function readString(value: BridgeConfigurationValue): string | undefined {
     return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 /** Reads a positive finite number from a free-form config value, or `undefined`. */
-function readNumber(value: unknown): number | undefined {
+function readNumber(value: BridgeConfigurationValue): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /** Reads a boolean from a free-form config value, or `undefined` (only real booleans count, never `'true'`). */
-function readBoolean(value: unknown): boolean | undefined {
+function readBoolean(value: BridgeConfigurationValue): boolean | undefined {
     return typeof value === 'boolean' ? value : undefined;
+}
+
+function readMuteParticipant(value: BridgeConfigurationValue): ((participantId: string) => Promise<void>) | undefined {
+    return typeof value === 'function' ? (value as (participantId: string) => Promise<void>) : undefined;
 }

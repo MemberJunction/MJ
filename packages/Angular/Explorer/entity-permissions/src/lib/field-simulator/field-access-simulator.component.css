@@ -54,14 +54,34 @@
     color: var(--mj-brand-on-primary);
 }
 
+.sim-select-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+}
+
 .sim-user-select {
+    appearance: none;
+    -webkit-appearance: none;
     width: 100%;
     font: inherit;
     color: var(--mj-text-primary);
     background: var(--mj-bg-surface);
     border: 1px solid var(--mj-border-default);
     border-radius: var(--mj-radius-md, 8px);
-    padding: var(--mj-space-1-5, 0.375rem) var(--mj-space-2, 0.5rem);
+    padding: var(--mj-space-1-5, 0.375rem) 32px var(--mj-space-1-5, 0.375rem) var(--mj-space-2-5, 0.625rem);
+    cursor: pointer;
+}
+
+.sim-select-caret {
+    position: absolute;
+    right: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 11px;
+    color: var(--mj-text-muted);
+    pointer-events: none;
 }
 
 .sim-user-roles {

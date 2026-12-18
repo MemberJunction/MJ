@@ -409,6 +409,62 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         expect(failedProp.Save).toHaveBeenCalledTimes(1);
     });
 
+    it('highlights the extraction evidence for the proposal edge inside its cited chunk, read as the proposer and within the graph', async () => {
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        const chunkEntityId = 'eeeeeeee-0000-4000-8000-000000000001';
+        const provider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Content Item Chunks'
+                    ? { ID: chunkEntityId, Name: name }
+                    : name === 'MJ: Users' || name === 'MJ: User Roles'
+                      ? undefined
+                      : { ID: `ent-${name}`, Name: name },
+            Entities: [{ ID: chunkEntityId, Name: 'MJ: Content Item Chunks' }],
+        } as unknown as IMetadataProvider;
+        const chunkText = 'Renewals are processed monthly. Members may renew up to 60 days after expiry. Late fees apply after that.';
+        const passage = 'Members may renew up to 60 days after expiry.';
+        const start = chunkText.indexOf(passage);
+        const edgeFilters: string[] = [];
+        const edgeReaders: string[] = [];
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string; ExtraFilter?: string }, u?: { ID?: string }) => {
+                if (p.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return { Success: true, Results: [{ ID: 's1', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-tg', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null, Role: 'Other' }], TotalRowCount: 1 };
+                }
+                if (p.EntityName === 'MJ: Content Item Chunks') return { Success: true, Results: [{ ID: 'chunk-tg', ContentItemID: 'item-tg', Text: chunkText }] };
+                if (p.EntityName === 'MJ: Content Items') return { Success: true, Results: [{ ID: 'item-tg', ContentSourceID: 'cs-tg' }] };
+                if (p.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [{ ID: 'cs-tg', GraphID: GRAPH_A, Configuration: null }] };
+                }
+                if (p.EntityName === 'MJ: Graph Edges') {
+                    edgeFilters.push(p.ExtraFilter ?? '');
+                    edgeReaders.push(u?.ID ?? '');
+                    const evidence = { Status: 'Exact', Quote: passage, SourceText: passage, StartOffset: start, EndOffset: start + passage.length, Coverage: 1 };
+                    return { Success: true, Results: [{ ID: 'edge-1', GraphID: GRAPH_A, TargetRecordID: 'chunk-tg', Attributes: JSON.stringify({ Evidence: evidence }) }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const proposerId = '77777777-7777-4777-8777-777777777777';
+        const result = await LoadProposalEvidenceLinksForReview('p-hl', 25, USER, provider, {
+            TargetGraphID: GRAPH_A,
+            ProposerUserID: proposerId,
+            Focus: { GraphEdgeID: 'edge-1' },
+        });
+        expect(result.Links[0].Highlight?.Match).toBe(passage);
+        expect(result.Links[0].Highlight?.Before).toBe('Renewals are processed monthly. ');
+        expect(edgeReaders).toEqual([proposerId]);
+        expect(edgeFilters[0]).toContain(GRAPH_A);
+        expect(edgeFilters[0]).toContain("[ID] = 'edge-1'");
+
+        // Without a focus, no edge evidence is read and no highlight appears.
+        edgeFilters.length = 0;
+        const unfocused = await LoadProposalEvidenceLinksForReview('p-hl', 25, USER, provider, { TargetGraphID: GRAPH_A, ProposerUserID: proposerId });
+        expect(unfocused.Links[0].Highlight).toBeUndefined();
+        expect(edgeFilters).toHaveLength(0);
+    });
+
     it('Findings 759, 779, 837 & 866: enforces ContentSource.GraphID override, GraphOverlay.TargetGraphs, JSON-other-graph & unconfigured-source refusal, proposer-scoped excerpt reads, cross-graph canonical note block, missing-UserID refusal, and ExcerptsWithheld flag', async () => {
         vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
         const chunkEntityId = 'eeeeeeee-0000-4000-8000-000000000001';

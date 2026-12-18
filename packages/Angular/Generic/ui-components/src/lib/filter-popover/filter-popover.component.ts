@@ -206,7 +206,7 @@ import { OverlayModule, ConnectedPosition } from '@angular/cdk/overlay';
       gap: var(--mj-space-2-5);
     }
 
-    /* ── Mobile bottom sheet (≤700px) ─────────────────────────────────────
+    /* ── Mobile bottom sheet (≤768px) ─────────────────────────────────────
        The trigger button stays inline; tapping it docks the panel body as a
        sheet at the bottom of the viewport over a scrim — same body, different
        wrapper. Mirrors the mj-left-nav drawer treatment. */
@@ -248,7 +248,7 @@ import { OverlayModule, ConnectedPosition } from '@angular/cdk/overlay';
       min-height: 0;
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
-      padding-bottom: var(--mj-space-6);
+      padding-bottom: calc(var(--mj-space-6) + env(safe-area-inset-bottom, 0px));
     }
     @keyframes mj-fp-fade {
       from { opacity: 0; }
@@ -268,7 +268,7 @@ import { OverlayModule, ConnectedPosition } from '@angular/cdk/overlay';
     /* On mobile the trigger collapses to icon-only (the count badge still
        conveys active state) so the control bar — search · Filter · view —
        stays on one line. */
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       .mj-filter-popover-label,
       .mj-filter-popover-chevron {
         display: none;
@@ -300,7 +300,7 @@ export class MJFilterPopoverComponent implements OnDestroy {
 
   private readonly mediaQuery: MediaQueryList | null =
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 700px)')
+      ? window.matchMedia('(max-width: 768px)')
       : null;
 
   // matchMedia 'change' fires OUTSIDE Angular's zone, so the flip must be

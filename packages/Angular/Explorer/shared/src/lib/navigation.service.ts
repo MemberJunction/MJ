@@ -96,6 +96,25 @@ const NEUTRAL_APP_COLOR = '#9E9E9E'; // Material Design Gray 500
 const DASHBOARD_EDIT_MODE_REQUEST_KEY = 'openInEditMode';
 
 /**
+ * Nav item labels an application renamed, kept so saved references (Home pins, dashboard widgets, bookmarks) that
+ * still carry the old label land on its successor. Keyed by the retired label; the value is the current label.
+ */
+export const LEGACY_NAV_ITEM_LABEL_ALIASES: Readonly<Record<string, string>> = {
+  // MJ Meet 2.0 replaced the single "Meet Home" nav item with "Meetings" (+ "Library").
+  'Meet Home': 'Meetings',
+};
+
+/** Finds a nav item by its label, falling back to {@link LEGACY_NAV_ITEM_LABEL_ALIASES} for renamed items. */
+export function FindNavItemByLabel<T extends { Label: string }>(navItems: readonly T[], label: string): T | undefined {
+  const exact = navItems.find(item => item.Label === label);
+  if (exact) {
+    return exact;
+  }
+  const successor = LEGACY_NAV_ITEM_LABEL_ALIASES[label];
+  return successor ? navItems.find(item => item.Label === successor) : undefined;
+}
+
+/**
  * Centralized navigation service that handles all navigation operations
  * with automatic shift-key detection for power user workflows
  */
@@ -1381,7 +1400,7 @@ export class NavigationService implements OnDestroy {
 
     // Find the nav item by name
     const navItems = await app.GetNavItems();
-    const navItem = navItems.find(item => item.Label === navItemName);
+    const navItem = FindNavItemByLabel(navItems, navItemName);
     if (!navItem) {
       return null;
     }
@@ -1415,8 +1434,12 @@ export class NavigationService implements OnDestroy {
    */
   async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<void> {
     // Resolved before SetActiveApp, so the app the nav item moved from never activates.
-    const moved = await this.resolveMovedNavItem(appId, navItemName);
+    const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
+    const moved = await this.resolveMovedNavItem(appId, navItemName, undefined, incomingSection);
     if (moved) {
+      if (!moved.TargetNavItem) {
+        return;
+      }
       const mergedParams = moved.ToQueryParams
         ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
         : queryParams;
@@ -1445,7 +1468,7 @@ export class NavigationService implements OnDestroy {
     // If a specific nav item is requested
     if (navItemName) {
       const navItems = await app.GetNavItems();
-      const navItem = navItems.find(item => item.Label === navItemName);
+      const navItem = FindNavItemByLabel(navItems, navItemName);
       if (navItem) {
         // Check if there's already a tab for this nav item. Identity check
         // uses configuration.navItemName when the tab carries it — TITLES
@@ -1515,7 +1538,12 @@ export class NavigationService implements OnDestroy {
    * The new app and nav item for a nav item the app no longer has ({@link ResolveMovedNavItem}); null when the nav
    * item did not move, the app still has it, or the user lacks the new app.
    */
-  private async resolveMovedNavItem(appId: string, navItemName?: string, fallbackAppName?: string): Promise<MovedNavItemTarget | null> {
+  private async resolveMovedNavItem(
+    appId: string,
+    navItemName?: string,
+    fallbackAppName?: string,
+    section?: string
+  ): Promise<MovedNavItemTarget | null> {
     const apps = this.appManager.GetAllApps();
     const activeApp = apps.find(a => UUIDsEqual(a.ID, appId));
     const appName = activeApp?.Name ?? fallbackAppName ?? this.findMetadataAppNameById(appId);
@@ -1523,16 +1551,26 @@ export class NavigationService implements OnDestroy {
       return null;
     }
     const resolved = navItemName
-      ? await ResolveMovedNavItem(appName, navItemName, apps)
+      ? await ResolveMovedNavItem(appName, navItemName, apps, undefined, section)
       : ResolveRetiredApplication(appName, apps);
-    return resolved
-      ? {
-          AppId: resolved.App.ID,
-          AppName: resolved.App.Name,
-          NavItemName: resolved.Move.ToNavItem,
-          ToQueryParams: resolved.Move.ToQueryParams,
-        }
-      : null;
+    if (!resolved) {
+      return null;
+    }
+    let targetNavItem: NavItem | undefined;
+    try {
+      const targetNavItems = await resolved.App.GetNavItems();
+      const targetLabel = resolved.Move.ToNavItem.trim().toLowerCase();
+      targetNavItem = targetNavItems.find(item => item.Label.trim().toLowerCase() === targetLabel);
+    } catch {
+      targetNavItem = undefined;
+    }
+    return {
+      AppId: resolved.App.ID,
+      AppName: resolved.App.Name,
+      NavItemName: resolved.Move.ToNavItem,
+      ToQueryParams: resolved.Move.ToQueryParams,
+      TargetNavItem: targetNavItem,
+    };
   }
 
   /** Resolves an application's Name from metadata (including retired Status='Deprecated' rows) by ID. */
@@ -1617,7 +1655,9 @@ export class NavigationService implements OnDestroy {
         continue;
       }
       const fallbackAppName = typeof tab.configuration?.['appName'] === 'string' ? tab.configuration['appName'] : undefined;
-      const target = await this.resolveMovedNavItem(tab.applicationId, navItemName, fallbackAppName);
+      const savedQp = tab.configuration?.['queryParams'] as Record<string, string> | undefined;
+      const savedSection = typeof savedQp?.['section'] === 'string' ? savedQp['section'] : undefined;
+      const target = await this.resolveMovedNavItem(tab.applicationId, navItemName, fallbackAppName, savedSection);
       if (target) {
         movedTabs.set(tab.id, { ApplicationId: tab.applicationId, NavItemName: navItemName, Target: target });
       }
@@ -1642,6 +1682,16 @@ export class NavigationService implements OnDestroy {
       if (!tab || !this.isTabOfNavItem(tab, moved.ApplicationId, moved.NavItemName)) {
         continue;
       }
+      if (!moved.Target.TargetNavItem) {
+        // Destination nav item is unavailable to this user (e.g., filtered out by authorization):
+        // drop the stale saved tab instead of keeping its former driver class.
+        tabs = tabs.filter(t => t.id !== tabId);
+        if (activeTabId === tabId) {
+          activeTabId = tabs[0]?.id ?? null;
+        }
+        changed++;
+        continue;
+      }
       const existing = tabs.find(t => t.id !== tabId && this.isTabOfNavItem(t, moved.Target.AppId, moved.Target.NavItemName));
       if (existing) {
         tabs = tabs.filter(t => t.id !== tabId);
@@ -1662,23 +1712,44 @@ export class NavigationService implements OnDestroy {
     return UUIDsEqual(tab.applicationId, appId) && tab.configuration?.['navItemName'] === navItemName;
   }
 
-  /** The tab as a tab of the target's app and nav item. Its id, driver class, query params and other fields stay. */
+  /**
+   * Rewrites a saved tab to target its moved application and nav item, updating
+   * resourceType, resourceRecordId, and driverClass from the target nav item when available.
+   */
   private retargetTab(tab: WorkspaceTab, target: MovedNavItemTarget): WorkspaceTab {
     const existingQp = (tab.configuration?.['queryParams'] as Record<string, string> | undefined) ?? undefined;
     const mergedQp = target.ToQueryParams
       ? { ...target.ToQueryParams, ...(existingQp ?? {}) }
       : existingQp;
+    const nextConfig: Record<string, unknown> = {
+      ...tab.configuration,
+      appId: target.AppId,
+      appName: target.AppName,
+      navItemName: target.NavItemName,
+      ...(mergedQp ? { queryParams: mergedQp } : {}),
+    };
+    let nextRecordId = tab.resourceRecordId;
+    if (target.TargetNavItem) {
+      if (target.TargetNavItem.ResourceType) {
+        nextConfig['resourceType'] = target.TargetNavItem.ResourceType;
+      }
+      if (target.TargetNavItem.RecordID) {
+        nextRecordId = target.TargetNavItem.RecordID;
+        delete nextConfig['driverClass'];
+      } else if (target.TargetNavItem.DriverClass) {
+        nextRecordId = '';
+        nextConfig['driverClass'] = target.TargetNavItem.DriverClass;
+      }
+      if (target.TargetNavItem.Configuration) {
+        Object.assign(nextConfig, target.TargetNavItem.Configuration);
+      }
+    }
     return {
       ...tab,
       applicationId: target.AppId,
       title: target.NavItemName,
-      configuration: {
-        ...tab.configuration,
-        appId: target.AppId,
-        appName: target.AppName,
-        navItemName: target.NavItemName,
-        ...(mergedQp ? { queryParams: mergedQp } : {}),
-      },
+      resourceRecordId: nextRecordId,
+      configuration: nextConfig,
     };
   }
 
@@ -1793,6 +1864,19 @@ export class NavigationService implements OnDestroy {
       distinctUntilChanged((a, b) => this.shallowParamsEqual(a.params, b.params)),
       filter(({ tab }) => !owner || (!!tab && this.tabShowsResource(tab, owner))),
       map(({ params }) => params)
+    );
+  }
+
+  /**
+   * Emits whether `tabId` is the workspace's active (foreground) tab: the current value on subscribe, then on every
+   * change. Plain RxJS over the workspace configuration, so it reaches cached/detached resource components too. A
+   * resource that keeps live media mounted (e.g. a minimized meeting) uses it to stop acting on keyboard input while
+   * another tab is in front.
+   */
+  public ObserveTabActive(tabId: string): Observable<boolean> {
+    return this.workspaceManager.Configuration.pipe(
+      map(config => !!tabId && config?.activeTabId === tabId),
+      distinctUntilChanged()
     );
   }
 
@@ -1938,6 +2022,7 @@ interface MovedNavItemTarget {
   AppName: string;
   NavItemName: string;
   ToQueryParams?: Record<string, string>;
+  TargetNavItem?: NavItem;
 }
 
 /** A saved tab of a nav item that moved: the app and nav item it was read with, and where the nav item moved. */

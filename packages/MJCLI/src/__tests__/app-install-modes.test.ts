@@ -14,6 +14,7 @@ const engine = vi.hoisted(() => ({
 const contexts = vi.hoisted(() => ({
     BuildOrchestratorContext: vi.fn(async () => ({ Kind: 'full', RepoRoot: '/repo' })),
     BuildPackageStepContext: vi.fn(() => ({ Kind: 'packages', RepoRoot: '/repo' })),
+    CloseConnectionPool: vi.fn(async () => undefined),
 }));
 const postInstall = vi.hoisted(() => ({
     ClearSharedCacheAfterWrite: vi.fn(async () => undefined),

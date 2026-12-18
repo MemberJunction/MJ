@@ -3,10 +3,26 @@ import { LiveKitTokenService } from '../livekit-token-service';
 
 const CONFIG = { ServerUrl: 'wss://test.livekit.cloud', ApiKey: 'devkey', ApiSecret: 'devsecretdevsecretdevsecret123456' };
 
+interface DecodedJwtVideoGrant {
+  room?: string;
+  roomJoin?: boolean;
+  canPublish?: boolean;
+  canPublishData?: boolean;
+  canSubscribe?: boolean;
+  canUpdateOwnMetadata?: boolean;
+}
+
+interface DecodedJwtPayload {
+  sub?: string;
+  metadata?: string;
+  attributes?: Record<string, string>;
+  video?: DecodedJwtVideoGrant;
+}
+
 /** Decodes a JWT payload segment without verifying the signature (test-only inspection). */
-function decodePayload(jwt: string): Record<string, unknown> {
+function decodePayload(jwt: string): DecodedJwtPayload {
   const [, payload] = jwt.split('.');
-  return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as DecodedJwtPayload;
 }
 
 describe('LiveKitTokenService', () => {
@@ -26,8 +42,8 @@ describe('LiveKitTokenService', () => {
 
     const payload = decodePayload(minted.Token);
     expect(payload.sub).toBe('user-1');
-    expect((payload.video as Record<string, unknown>).room).toBe('room-42');
-    expect((payload.video as Record<string, unknown>).roomJoin).toBe(true);
+    expect(payload.video?.room).toBe('room-42');
+    expect(payload.video?.roomJoin).toBe(true);
     const metadata = JSON.parse(payload.metadata as string);
     expect(metadata.mjRole).toBe('participant');
   });
@@ -40,13 +56,13 @@ describe('LiveKitTokenService', () => {
     expect(metadata.mjRole).toBe('agent');
   });
 
-  it('grants no one, agent bots included, the right to update their own name, metadata or attributes', async () => {
+  it('selectively grants canUpdateOwnMetadata:true to agent bots (D7) while locking down humans and hosts', async () => {
     const svc = new LiveKitTokenService(CONFIG);
     const bot = decodePayload((await svc.MintBotToken('room-42', 'agent-x', 'Sage', { 'mj.agentAvatar': 'on' })).Token);
-    expect((bot.video as Record<string, unknown>).canUpdateOwnMetadata).toBeUndefined();
+    expect(bot.video?.canUpdateOwnMetadata).toBe(true);
     expect(bot.attributes).toEqual({ 'mj.agentAvatar': 'on' });
     const person = decodePayload((await svc.MintClientToken('room-42', 'user-1', 'Ada')).Token);
-    expect((person.video as Record<string, unknown>).canUpdateOwnMetadata).toBeUndefined();
+    expect(person.video?.canUpdateOwnMetadata).toBeUndefined();
   });
 
   it('throws a clear error when minting without configuration', async () => {
@@ -57,7 +73,7 @@ describe('LiveKitTokenService', () => {
   it('honors restricted grants (subscribe-only viewer)', async () => {
     const svc = new LiveKitTokenService(CONFIG);
     const minted = await svc.MintToken({ RoomName: 'r', Identity: 'viewer', CanPublish: false, CanPublishData: false });
-    const video = decodePayload(minted.Token).video as Record<string, unknown>;
+    const video = decodePayload(minted.Token).video ?? {};
     expect(video.canPublish).toBe(false);
     expect(video.canPublishData).toBe(false);
     expect(video.canSubscribe).toBe(true); // default

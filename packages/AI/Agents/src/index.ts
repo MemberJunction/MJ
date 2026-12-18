@@ -142,6 +142,7 @@ export * from './canon/CanonContextFormatting';
 export * from './canon/CanonContextTelemetry';
 export { CanonContextResolver } from './canon/CanonContextResolver';
 export * from './canon/CanonReviewBriefBuilder';
+export * from './canon/CanonEvidenceHighlight';
 export * from './canon/CanonProposalAIReviewer';
 export * from './canon/CanonProposalReviewBatchHelpers';
 export * from './canon/CanonProposalReviewBatchRunner';

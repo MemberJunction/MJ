@@ -2311,6 +2311,35 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (candidates.length === 0) {
             return { Next: [], Capped: false };
         }
+        if (stopAtKey != null && !discovered.has(stopAtKey) && discovered.size < maxNodes) {
+            const directTarget = candidates.find((c) => c.NeighborKey === stopAtKey);
+            if (directTarget) {
+                const targetVisible = await this.resolveVisibleNodes(
+                    [directTarget.Neighbor],
+                    principals,
+                    provider,
+                    includeProposed,
+                    stalePolicy,
+                    asOfDate,
+                    activeEntitiesOnly,
+                    auditCollector,
+                );
+                const targetView = targetVisible.get(stopAtKey);
+                if (targetView) {
+                    const targetNode: DiscoveredNode = {
+                        Node: directTarget.Neighbor,
+                        Key: directTarget.NeighborKey,
+                        PathWeight: directTarget.Score,
+                        Hop: hop,
+                        ParentKey: directTarget.Parent.Key,
+                        ViaEdge: directTarget.Edge,
+                    };
+                    discovered.set(directTarget.NeighborKey, targetNode);
+                    visibleByKey.set(directTarget.NeighborKey, targetView);
+                    return { Next: [targetNode], Capped: false };
+                }
+            }
+        }
         const uniqueRefs = this.uniqueNeighborRefs(candidates);
         const remaining = Math.max(0, maxNodes - discovered.size);
         let batchSize = Math.max((remaining + 1) * 2, GRAPH_MIN_VISIBILITY_BATCH_SIZE);

@@ -37,6 +37,12 @@
               <span class="mj-agent-props-start-badge">Start</span>
             }
           </span>
+          @if (StepPreset; as preset) {
+            <span class="mj-agent-props-preset-pill" [title]="preset.Description || preset.Label">
+              <i class="fa-solid" [ngClass]="preset.Icon"></i>
+              {{ preset.Domain }} · {{ preset.Label }}
+            </span>
+          }
         </div>
       </div>
     </div>

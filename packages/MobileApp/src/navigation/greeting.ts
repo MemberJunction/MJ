@@ -10,7 +10,7 @@
  * Greets by time of day, naming the user only when there is a name worth using.
  *
  * Deliberately says nothing rather than saying the wrong thing. `Name` is frequently the login
- * address on MJ accounts, and "Good evening, da-robot-tester@bluecypress.io" is worse than a plain
+ * address on MJ accounts, and "Good evening, alex.rivera@northstar-demo.example" is worse than a plain
  * "Good evening": long enough to wrap the heading onto two lines, and it reads as a system reciting
  * a database column rather than greeting anyone.
  *
