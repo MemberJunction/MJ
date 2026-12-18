@@ -1335,12 +1335,11 @@ const MAX_PREVIEW_SAMPLE_ROWS = 10; // UI table cap for displaying sample masked
       margin-top: 10px;
     }
     .single-test-html {
-      padding: 12px;
+      display: block;
+      width: 100%;
+      min-height: 220px;
+      border: none;
       background: var(--mj-bg-surface);
-      color: var(--mj-text-primary);
-      font-size: 13px;
-      max-height: 240px;
-      overflow-y: auto;
     }
   `],
 })

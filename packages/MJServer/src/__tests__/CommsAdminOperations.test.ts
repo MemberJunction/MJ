@@ -341,6 +341,27 @@ describe('CommsAdminOperations', () => {
     expect(ssrfAdapter.resolveTxt).not.toHaveBeenCalled();
     expect(ssrfAdapter.resolveCname).not.toHaveBeenCalled();
     expect(ssrfAdapter.resolveMx).not.toHaveBeenCalled();
+
+    // Overflow records beyond MAX_LIVE_DNS_RECORDS (25) are preserved as unvalidated rather than silently dropped
+    const manyRecords = Array.from({ length: 27 }, (_, idx) => ({
+      Type: 'TXT' as const,
+      Purpose: 'SPF' as const,
+      Host: `r${idx}.example.com`,
+      Value: 'v=spf1 ~all',
+      Validated: false,
+    }));
+    const overflowAdapter = {
+      resolveTxt: vi.fn(async () => [['v=spf1 ~all']]),
+      resolveCname: vi.fn(async () => []),
+      resolveMx: vi.fn(async () => []),
+    };
+    const overflowChecked = await VerifyDnsRecordsLive(manyRecords, overflowAdapter, 'example.com');
+    expect(overflowChecked).toHaveLength(27);
+    expect(overflowAdapter.resolveTxt).toHaveBeenCalledTimes(25);
+    expect(overflowChecked[24].Validated).toBe(true);
+    expect(overflowChecked[25]).toMatchObject({ Host: 'r25.example.com', Validated: false });
+    expect(overflowChecked[25].LastError).toContain('exceeded maximum');
+    expect(overflowChecked[26]).toMatchObject({ Host: 'r26.example.com', Validated: false });
   });
 
   it('CommsSendTestMessage rejects unauthorized users, invalid JSON, and supports Preview, DryRun, and Send', async () => {

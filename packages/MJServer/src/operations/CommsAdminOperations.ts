@@ -273,6 +273,7 @@ export async function VerifyDnsRecordsLive(
   allowedDomain?: string,
 ): Promise<DomainDNSRecord[]> {
   const boundedRecords = records.slice(0, MAX_LIVE_DNS_RECORDS);
+  const overflowRecords = records.slice(MAX_LIVE_DNS_RECORDS);
   const results: DomainDNSRecord[] = [];
   for (const rec of boundedRecords) {
     const host = rec.Host?.trim();
@@ -384,6 +385,13 @@ export async function VerifyDnsRecordsLive(
         LastError: msg,
       });
     }
+  }
+  for (const overflow of overflowRecords) {
+    results.push({
+      ...overflow,
+      Validated: false,
+      LastError: `Skipped live lookup: exceeded maximum of ${MAX_LIVE_DNS_RECORDS} DNS records per verification`,
+    });
   }
   return results;
 }

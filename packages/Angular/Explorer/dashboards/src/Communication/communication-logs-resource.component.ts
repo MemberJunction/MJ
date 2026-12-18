@@ -1728,7 +1728,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
             }
             if (result.Success) {
                 this.mergeLoadedLogs(result.Results ?? [], append, result.TotalRowCount);
-                this.applyFilter();
+                this.applyFilter(false);
             }
         } catch (error) {
             console.error('Error loading logs:', error);
@@ -1762,8 +1762,15 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public OnStatusFilter(status: string): void {
+        const previousFilter = this.buildServerFilter();
         this.StatusFilter = this.parseStatusFilter(status);
-        this.applyFilter();
+        this.persistPrefs();
+        this.syncQueryParams();
+        if (this.buildServerFilter() !== previousFilter) {
+            void this.LoadData(false);
+        } else {
+            this.applyFilter(false);
+        }
     }
 
     /** @deprecated Use {@link OnStatusFilter}. */
