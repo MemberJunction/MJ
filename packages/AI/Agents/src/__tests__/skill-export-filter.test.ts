@@ -44,3 +44,20 @@ describe('ExportSkill', () => {
         expect(filters).toEqual([`SkillID='${SKILL_ID}'`, `SkillID='${SKILL_ID}'`]);
     });
 });
+
+describe('skill import re-sync', () => {
+    it('escapes the skill ID in the filter that reads the existing junction rows', async () => {
+        const filters: string[] = [];
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            filters.push(params.ExtraFilter ?? '');
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        });
+        const resync = (SkillImportExportService as unknown as {
+            resyncJunction(skillId: string, entityName: string, ids: string[], field: string, user: UserInfo, provider: IMetadataProvider): Promise<void>;
+        }).resyncJunction;
+
+        await resync.call(SkillImportExportService, "O'Brien", 'MJ: AI Skill Actions', [], 'ActionID', USER, providerWithSkill());
+
+        expect(filters).toEqual(["SkillID='O''Brien'"]);
+    });
+});

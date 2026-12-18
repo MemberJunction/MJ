@@ -1,6 +1,5 @@
 ---
 "@memberjunction/core": patch
-"@memberjunction/generic-database-provider": patch
 "@memberjunction/core-entities": patch
 "@memberjunction/lists": patch
 "@memberjunction/core-actions": patch
@@ -17,7 +16,7 @@
 
 Security fix in key and ID value checks (#6787).
 
-- Caller-supplied keys and IDs are validated before they are used in server-built filters. A record load refuses a value for a UUID key that is not a well-formed UUID.
+- Caller-supplied keys and IDs are validated before they are used in server-built filters.
 - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
 - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
 - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions and record comparison refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
