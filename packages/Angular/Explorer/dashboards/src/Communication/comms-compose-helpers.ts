@@ -46,15 +46,21 @@ export async function LoadComposeEngines(provider: IMetadataProvider): Promise<C
     provider,
     CommunicationEngineBase,
   ) as CommunicationEngineBase;
+  const [, templates] = await Promise.all([
+    comms.Config(false, provider.CurrentUser, provider),
+    LoadTemplateEngine(provider),
+  ]);
+  return { Comms: comms, Templates: templates };
+}
+
+/** Loads only the provider-scoped Template engine, for surfaces that need no Communications reference data. */
+export async function LoadTemplateEngine(provider: IMetadataProvider): Promise<TemplateEngineBase> {
   const templates = TemplateEngineBase.GetProviderInstance<TemplateEngineBase>(
     provider,
     TemplateEngineBase,
   ) as TemplateEngineBase;
-  await Promise.all([
-    comms.Config(false, provider.CurrentUser, provider),
-    templates.Config(false, provider.CurrentUser, provider),
-  ]);
-  return { Comms: comms, Templates: templates };
+  await templates.Config(false, provider.CurrentUser, provider);
+  return templates;
 }
 
 /** Sorts a copy of the rows by name, ignoring case. */

@@ -28,7 +28,7 @@ export interface PrincipalRecordSearchMatch {
             Evaluate Suppressions, Regimes, Preferences, and EnforcementMode before sending.
           </p>
         </div>
-        <button mjButton variant="primary" size="sm" [disabled]="IsSimulating || !SelectedSenderId" (click)="RunSimulation()">
+        <button type="button" mjButton variant="primary" size="sm" [disabled]="IsSimulating || !SelectedSenderId" (click)="RunSimulation()">
           <i class="fa-solid fa-play"></i>
           {{ IsSimulating ? 'Evaluating…' : 'Simulate Gate' }}
         </button>
@@ -75,7 +75,7 @@ export interface PrincipalRecordSearchMatch {
                     [attr.aria-label]="'Search ' + SelectedPrincipalEntityInfo.Name + ' records'"
                     (keyup.enter)="SearchPrincipalRecords()"
                   />
-                  <button
+                  <button type="button"
                     mjButton
                     variant="outline"
                     size="sm"

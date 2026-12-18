@@ -50,10 +50,10 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
               <p class="comms-card-subtitle">Status: {{ SelectedSender.Status }}</p>
             </div>
             <div class="comms-actions-row">
-              <button mjButton variant="outline" size="sm" (click)="OpenSenderForm(SelectedSender)">
+              <button type="button" mjButton variant="outline" size="sm" (click)="OpenSenderForm(SelectedSender)">
                 Edit in Form
               </button>
-              <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveSender()">
+              <button type="button" mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveSender()">
                 {{ IsSaving ? 'Saving…' : 'Save Sender' }}
               </button>
             </div>
@@ -224,8 +224,27 @@ export class CommsSendersPermissionsTabComponent extends BaseAngularComponent {
     };
     for (const r of roots) visit(r, 0);
     this.FlattenedTree = out;
-    if (!this.SelectedSender && out.length > 0) {
-      this.SelectSender(out[0].Sender);
+    this.rebindSelectedSender(senders);
+  }
+
+  /**
+   * Points the selection at the reloaded sender object, so the detail card and the next save act
+   * on current data. The edit fields and status messages are left alone: a reload must not wipe
+   * what the user is typing. A sender that no longer exists falls back to the first one.
+   */
+  private rebindSelectedSender(senders: MJCommunicationSenderEntity[]): void {
+    const selectedId = this.SelectedSender?.ID;
+    const reloaded = selectedId ? senders.find((s) => UUIDsEqual(s.ID, selectedId)) : undefined;
+    if (reloaded) {
+      this.SelectedSender = reloaded;
+      this.SelectedPermissions = (this._metadata?.SenderPermissions ?? []).filter((p) =>
+        UUIDsEqual(p.CommunicationSenderID, reloaded.ID),
+      );
+    } else if (this.FlattenedTree.length > 0) {
+      this.SelectSender(this.FlattenedTree[0].Sender);
+    } else {
+      this.SelectedSender = null;
+      this.SelectedPermissions = [];
     }
   }
 }

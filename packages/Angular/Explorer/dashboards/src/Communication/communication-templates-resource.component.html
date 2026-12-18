@@ -4,6 +4,13 @@
       <mj-loading text="Loading templates..."></mj-loading>
     </div>
   } @else {
+    @if (LoadError) {
+      <mj-alert Variant="error" Title="Couldn't load templates" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton variant="outline" size="sm" (click)="LoadData()">Try again</button>
+        </div>
+      </mj-alert>
+    }
     @if (SelectedPreviewCard) {
       <div class="preview-panel">
         <div class="preview-panel-header">

@@ -46,7 +46,7 @@ import {
           aria-label="Endpoint email address or phone number"
           (keyup.enter)="Search()"
         />
-        <button mjButton variant="primary" size="sm" [disabled]="IsLoading || !SearchAddress.trim()" (click)="Search()">
+        <button type="button" mjButton variant="primary" size="sm" [disabled]="IsLoading || !SearchAddress.trim()" (click)="Search()">
           <i class="fa-solid fa-magnifying-glass"></i>
           {{ IsLoading ? 'Searching…' : 'Search' }}
         </button>
@@ -69,13 +69,13 @@ import {
           <h3 class="comms-card-title">Endpoints ({{ Endpoints.length }})</h3>
           @if (SelectedEndpoint) {
             <div class="comms-actions-row">
-              <button mjButton variant="outline" size="sm" (click)="OpenEndpointForm(SelectedEndpoint)">
+              <button type="button" mjButton variant="outline" size="sm" (click)="OpenEndpointForm(SelectedEndpoint)">
                 Open Form
               </button>
-              <button mjButton variant="danger" size="sm" [disabled]="Busy" (click)="AddAdminBlock(SelectedEndpoint)">
+              <button type="button" mjButton variant="danger" size="sm" [disabled]="Busy" (click)="AddAdminBlock(SelectedEndpoint)">
                 Add Admin Block
               </button>
-              <button
+              <button type="button"
                 mjButton
                 variant="danger"
                 size="sm"
@@ -139,7 +139,7 @@ import {
           <h3 class="comms-card-title">Suppressions ({{ Suppressions.length }})</h3>
           @if (SelectedSuppression) {
             <div class="comms-actions-row">
-              <button mjButton variant="outline" size="sm" (click)="OpenSuppressionForm(SelectedSuppression)">
+              <button type="button" mjButton variant="outline" size="sm" (click)="OpenSuppressionForm(SelectedSuppression)">
                 Open Form
               </button>
               @if (SelectedSuppression.Status === 'Active') {
@@ -313,10 +313,14 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     OpenCommsEntityRecord('MJ: Communication Suppressions', supp.ID);
   }
 
+  /** Incremented per search so a slower, older search cannot overwrite a newer one's results. */
+  private searchSequence = 0;
+
   public async Search(): Promise<void> {
     const normalized = NormalizeSearchAddress(this.SearchAddress);
     if (!normalized) return;
 
+    const sequence = ++this.searchSequence;
     this.IsLoading = true;
     this.ErrorMessage = '';
     this.WarningMessage = '';
@@ -325,20 +329,28 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const selectedEndpointId = this.SelectedEndpoint?.ID ?? null;
-      this.Endpoints = await this.loadEndpoints(rv, normalized);
+      const endpoints = await this.loadEndpoints(rv, normalized);
+      const suppressions = await this.loadSuppressions(rv, endpoints);
+      const auditLogs = await this.loadAuditLogs(rv, suppressions);
+      if (sequence !== this.searchSequence) return;
+      this.Endpoints = endpoints;
       this.SelectedEndpoint = selectedEndpointId
-        ? (this.Endpoints.find((ep) => UUIDsEqual(ep.ID, selectedEndpointId)) ?? null)
-        : (this.Endpoints[0] ?? null);
-      this.Suppressions = await this.loadSuppressions(rv, this.Endpoints);
-      this.AuditLogs = await this.loadAuditLogs(rv, this.Suppressions);
+        ? (endpoints.find((ep) => UUIDsEqual(ep.ID, selectedEndpointId)) ?? null)
+        : (endpoints[0] ?? null);
+      this.Suppressions = suppressions;
+      this.AuditLogs = auditLogs;
     } catch (err) {
+      if (sequence !== this.searchSequence) return;
       this.Endpoints = [];
       this.Suppressions = [];
       this.AuditLogs = [];
       this.ErrorMessage = err instanceof Error ? err.message : 'Search failed.';
     } finally {
-      this.IsLoading = false;
-      this.cdr.markForCheck();
+      // A superseded search leaves the spinner to the newer one.
+      if (sequence === this.searchSequence) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -430,8 +442,13 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
   public async ConfirmRevokeSuppression(): Promise<void> {
     const supp = this.PendingRevokeSuppression;
     if (!supp) return;
-    this.PendingRevokeSuppression = null;
-    await this.RevokeSuppression(supp);
+    // The dialog stays open, showing its processing state, until the revoke has finished.
+    try {
+      await this.RevokeSuppression(supp);
+    } finally {
+      this.PendingRevokeSuppression = null;
+      this.cdr.markForCheck();
+    }
   }
 
   public async RevokeSuppression(supp: MJCommunicationSuppressionEntity): Promise<void> {

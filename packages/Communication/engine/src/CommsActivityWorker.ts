@@ -1693,7 +1693,9 @@ function isEndpointTheSender(
   endpointID: string,
   address: string | undefined,
 ): boolean {
-  if (!log.SenderAddress) {
+  // Only null means "nothing to clear": an empty string still matches the erasable filter
+  // (`SenderAddress IS NOT NULL`) and must be cleared, or the log is selected on every pass.
+  if (log.SenderAddress === null || log.SenderAddress === undefined) {
     return false;
   }
   if (address && log.SenderAddress.trim().toLowerCase() === address) {

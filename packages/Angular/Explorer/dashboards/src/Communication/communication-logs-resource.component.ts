@@ -456,9 +456,16 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
                 return;
             }
             this.applyListResult(result.Success, result.Results ?? [], append, result.TotalRowCount, result.ErrorMessage);
+            if (!result.Success && !append) {
+                // Nothing is loaded for this filter: the next filter check must load it again.
+                this.loadedServerFilter = null;
+            }
         } catch (error) {
             if (!this.isStaleListRequest(token)) {
                 console.error('Error loading logs:', error);
+                if (!append) {
+                    this.loadedServerFilter = null;
+                }
                 this.LoadError = error instanceof Error ? error.message : 'Failed to load communication logs.';
             }
         } finally {

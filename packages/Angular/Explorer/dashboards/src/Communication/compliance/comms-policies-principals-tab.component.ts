@@ -35,10 +35,10 @@ export interface PrincipalSlotMappingForm {
         </div>
         @if (SelectedPolicy) {
           <div class="comms-actions-row">
-            <button mjButton variant="outline" size="sm" (click)="OpenPolicyForm(SelectedPolicy)">
+            <button type="button" mjButton variant="outline" size="sm" (click)="OpenPolicyForm(SelectedPolicy)">
               Edit in Form
             </button>
-            <button mjButton variant="primary" size="sm" (click)="TogglePolicyStatus(SelectedPolicy)">
+            <button type="button" mjButton variant="primary" size="sm" (click)="TogglePolicyStatus(SelectedPolicy)">
               {{ SelectedPolicy.Status === 'Active' ? 'Disable' : 'Activate' }}
             </button>
           </div>
@@ -61,7 +61,7 @@ export interface PrincipalSlotMappingForm {
           <p class="comms-card-subtitle">Register EntityCommunicationMessageType rows as Principals.</p>
         </div>
         @if (SelectedEntityMessageType) {
-          <button
+          <button type="button"
             mjButton
             variant="primary"
             size="sm"
@@ -99,7 +99,7 @@ export interface PrincipalSlotMappingForm {
           <p class="comms-card-subtitle">Map entity fields to compliance principal attributes (FullName, Jurisdiction, Timezone, Language, Existing Customer).</p>
         </div>
         @if (HighlightedPrincipal) {
-          <button mjButton variant="outline" size="sm" (click)="EditSlots(HighlightedPrincipal)">
+          <button type="button" mjButton variant="outline" size="sm" (click)="EditSlots(HighlightedPrincipal)">
             Configure Slots
           </button>
         }
@@ -139,10 +139,10 @@ export interface PrincipalSlotMappingForm {
             </label>
           </div>
           <div class="comms-actions-row" style="margin-top: 12px;">
-            <button mjButton variant="primary" size="sm" [disabled]="IsBusy(SelectedPrincipal.ID)" (click)="SaveSlots()">
+            <button type="button" mjButton variant="primary" size="sm" [disabled]="IsBusy(SelectedPrincipal.ID)" (click)="SaveSlots()">
               {{ IsBusy(SelectedPrincipal.ID) ? 'Saving…' : 'Save Slot Mapping' }}
             </button>
-            <button mjButton variant="outline" size="sm" (click)="CancelSlotEdit()">
+            <button type="button" mjButton variant="outline" size="sm" (click)="CancelSlotEdit()">
               Cancel
             </button>
           </div>

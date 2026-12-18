@@ -231,7 +231,7 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
                   <td>
                     <div class="comms-actions-row">
                       @if (row.State === 'Pending') {
-                        <button
+                        <button type="button"
                           mjButton
                           variant="primary"
                           size="sm"
@@ -241,7 +241,7 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
                           <i class="fa-solid fa-check"></i>
                           Confirm
                         </button>
-                        <button
+                        <button type="button"
                           mjButton
                           variant="danger"
                           size="sm"
@@ -251,7 +251,7 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
                           Revoke
                         </button>
                       } @else if (row.State === 'Opted In') {
-                        <button
+                        <button type="button"
                           mjButton
                           variant="danger"
                           size="sm"
@@ -261,7 +261,7 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
                           Revoke
                         </button>
                       } @else {
-                        <button
+                        <button type="button"
                           mjButton
                           variant="primary"
                           size="sm"
@@ -271,7 +271,7 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
                           Opt In
                         </button>
                       }
-                      <button
+                      <button type="button"
                         mjButton
                         variant="outline"
                         size="sm"
@@ -335,7 +335,7 @@ export function BuildPrincipalPreferenceFilter(filters: PrincipalPreferenceFilte
         </div>
         @if (HasMore) {
           <div class="comms-load-more">
-            <button mjButton variant="outline" size="sm" [disabled]="IsLoading" (click)="LoadMore()">
+            <button type="button" mjButton variant="outline" size="sm" [disabled]="IsLoading" (click)="LoadMore()">
               {{ IsLoading ? 'Loading…' : 'Load more' }}
             </button>
           </div>
@@ -586,7 +586,11 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
     }
   }
 
+  /** Incremented per audit-log load so a slower answer for a row the user has left cannot replace the current one. */
+  private auditLoadSequence = 0;
+
   private async loadAuditLogsForPreference(preferenceId: string): Promise<void> {
+    const sequence = ++this.auditLoadSequence;
     this.IsLoadingAudit = true;
     this.AuditErrorMessage = '';
     this.ExpandedAuditLogs = [];
@@ -602,15 +606,21 @@ export class CommsPrincipalPreferencesTabComponent extends BaseAngularComponent 
         MaxRows: CommsPrincipalPreferencesTabComponent.MAX_AUDIT_LOG_ROWS,
         ResultType: 'simple',
       });
+      if (sequence !== this.auditLoadSequence) return;
       if (!res.Success) {
         throw new Error(res.ErrorMessage || 'Failed to load consent audit log.');
       }
       this.ExpandedAuditLogs = res.Results;
     } catch (err) {
-      this.AuditErrorMessage = err instanceof Error ? err.message : 'Failed to load consent audit log.';
+      if (sequence === this.auditLoadSequence) {
+        this.AuditErrorMessage = err instanceof Error ? err.message : 'Failed to load consent audit log.';
+      }
     } finally {
-      this.IsLoadingAudit = false;
-      this.cdr.markForCheck();
+      // A superseded load leaves the spinner to the newer one.
+      if (sequence === this.auditLoadSequence) {
+        this.IsLoadingAudit = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 }

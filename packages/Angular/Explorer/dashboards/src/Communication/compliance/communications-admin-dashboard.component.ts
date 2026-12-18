@@ -177,6 +177,8 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
   public LoadedMetadata: CommsAdminLoadedMetadata | null = null;
 
   public OnNavItemClicked(item: MJLeftNavItem): void {
+    // A jurisdiction handed to the simulator applies to that one jump, not to later manual visits.
+    this.SimulatorJurisdictionId = null;
     this.SelectTab(item.id as CommsAdminTabId);
   }
 

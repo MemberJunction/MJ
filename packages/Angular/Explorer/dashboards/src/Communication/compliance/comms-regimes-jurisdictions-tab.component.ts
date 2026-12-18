@@ -467,7 +467,11 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
     }
   }
 
+  /** Incremented per inspection so only the latest request's answer is applied. */
+  private inspectionSequence = 0;
+
   private async inspectSelectedJurisdiction(jurisdictionId: string): Promise<void> {
+    const sequence = ++this.inspectionSequence;
     const fallbackMessage = 'The server could not inspect this jurisdiction.';
     this.IsInspectingJurisdiction = true;
     this.InspectionErrorMessage = '';
@@ -490,12 +494,14 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
       failure = err instanceof Error ? err.message : fallbackMessage;
     }
 
+    // A newer inspection owns the result and the spinner.
+    if (sequence !== this.inspectionSequence) return;
     // Ignore an answer for a jurisdiction the user has already moved away from.
-    if (!this.SelectedJurisdiction) {
+    if (!this.SelectedJurisdiction || !UUIDsEqual(this.SelectedJurisdiction.ID, jurisdictionId)) {
       this.IsInspectingJurisdiction = false;
+      this.cdr.markForCheck();
       return;
     }
-    if (!UUIDsEqual(this.SelectedJurisdiction.ID, jurisdictionId)) return;
     this.ServerInspection = failure ? null : output;
     this.InspectionErrorMessage = failure;
     this.IsInspectingJurisdiction = false;

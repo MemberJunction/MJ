@@ -326,8 +326,13 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
   public async ConfirmRevokeDomain(): Promise<void> {
     if (!this.PendingRevokeDomain) return;
     const target = this.PendingRevokeDomain;
-    this.PendingRevokeDomain = null;
-    await this.DeleteDomain(target);
+    // The dialog stays open, showing its processing state, until the revoke has finished.
+    try {
+      await this.DeleteDomain(target);
+    } finally {
+      this.PendingRevokeDomain = null;
+      this.cdr.markForCheck();
+    }
   }
 
   public async DeleteDomain(domain: MJCommunicationSendingDomainEntity): Promise<void> {

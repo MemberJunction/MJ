@@ -23,7 +23,7 @@ import {
   IsComplianceMergeToken,
   RenderSafeSamplePreview,
 } from './comms-template-test.helpers';
-import { LoadComposeEngines, SortByName } from './comms-compose-helpers';
+import { LoadTemplateEngine, SortByName } from './comms-compose-helpers';
 
 type ComplianceFilterValue = '' | 'ready' | 'missing_unsubscribe';
 
@@ -134,16 +134,21 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
     this.applyFilter(false);
   }
 
+  /** Why the templates could not be loaded, shown above the list; empty when the last load worked. */
+  public LoadError = '';
+
   public async LoadData(): Promise<void> {
     try {
       this.IsLoading = true;
+      this.LoadError = '';
       this.cdr.detectChanges();
 
       // Templates, their contents and their params are all cached by the Template engine.
-      const engines = await LoadComposeEngines(this.ProviderToUse);
-      this.populateTemplateCards(SortByName(engines.Templates.Templates));
+      const engine = await LoadTemplateEngine(this.ProviderToUse);
+      this.populateTemplateCards(SortByName(engine.Templates));
     } catch (error) {
       console.error('Error loading templates:', error);
+      this.LoadError = error instanceof Error ? error.message : 'Failed to load templates.';
     } finally {
       this.IsLoading = false;
       this.cdr.detectChanges();

@@ -105,10 +105,7 @@ describe('CommsAdminOperations', () => {
       Success: true,
       Results: [domainEntity],
     } as never);
-    Object.defineProperty(CommunicationEngine.Instance, 'Providers', {
-      configurable: true,
-      get: () => [{ ID: 'prov-sg', Name: 'SendGrid' }],
-    });
+    vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([{ ID: 'prov-sg', Name: 'SendGrid' }] as never);
     vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({
       VerifyDomainAuthentication: vi.fn().mockResolvedValue({
         Success: true,
@@ -256,10 +253,7 @@ describe('CommsAdminOperations', () => {
       Success: true,
       Results: [domainEntity],
     } as never);
-    Object.defineProperty(CommunicationEngine.Instance, 'Providers', {
-      configurable: true,
-      get: () => [{ ID: 'prov-sg', Name: 'SendGrid' }],
-    });
+    vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([{ ID: 'prov-sg', Name: 'SendGrid' }] as never);
     const createDomainAuth = vi.fn().mockResolvedValue({
       Success: true,
       ProviderDomainID: 'sg-99',
@@ -406,26 +400,20 @@ describe('CommsAdminOperations', () => {
 
     // 3. Preview with HTML-only template
     const mockMessageType = { ID: 'mt-email', Name: 'Email', Status: 'Active', CommunicationBaseMessageTypeID: 'chan-email' };
-    Object.defineProperty(CommunicationEngine.Instance, 'Providers', {
-      configurable: true,
-      get: () => [{
+    vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([{
         ID: 'prov-sg',
         Name: 'SendGrid',
         Status: 'Active',
         SupportsSending: true,
         DefaultCredentialID: null,
         MessageTypes: [mockMessageType],
-      }],
-    });
+      }] as never);
     vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue();
-    Object.defineProperty(TemplateEngineServer.Instance, 'Templates', {
-      configurable: true,
-      get: () => [{
+    vi.spyOn(TemplateEngineServer.Instance, 'Templates', 'get').mockReturnValue([{
         ID: 'tpl-1',
         Name: 'Welcome Email',
         GetHighestPriorityContent: (type: string) => (type === 'HTML' ? { TemplateText: '<p>Hi {{FirstName}}</p>' } : undefined),
-      }],
-    });
+      }] as never);
     const sendSingleSpy = vi.spyOn(CommunicationEngine.Instance, 'SendSingleMessage').mockResolvedValue({
       Success: true,
       Error: '',
@@ -571,7 +559,7 @@ describe('CommsAdminOperations', () => {
       ],
     };
     for (const [property, rows] of Object.entries(cached)) {
-      Object.defineProperty(CommunicationEngineBase.Instance, property, { configurable: true, get: () => rows });
+      vi.spyOn(CommunicationEngineBase.Instance, property as 'Jurisdictions', 'get').mockReturnValue(rows as never);
     }
     // The operation refuses to answer from an engine cache that did not load.
     vi.spyOn(CommunicationEngineBase.Instance, 'Loaded', 'get').mockReturnValue(true);
@@ -1153,17 +1141,14 @@ describe('CommsAdminOperations', () => {
     ];
 
     function setUp(defaultCredentialID: string | null) {
-      Object.defineProperty(CommunicationEngine.Instance, 'Providers', {
-        configurable: true,
-        get: () => [{
+      vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([{
           ID: 'prov-sg',
           Name: 'SendGrid',
           Status: 'Active',
           SupportsSending: true,
           DefaultCredentialID: defaultCredentialID,
           MessageTypes: [{ ID: 'mt-email', Name: 'Email', Status: 'Active' }],
-        }],
-      });
+        }] as never);
       vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue();
       vi.spyOn(CredentialEngine.Instance, 'GetCredentialById').mockImplementation(
         (id: string) => credentials.find((c) => c.ID === id) as never,
