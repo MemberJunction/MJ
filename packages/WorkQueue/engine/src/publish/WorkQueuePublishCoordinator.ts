@@ -157,6 +157,10 @@ export class WorkQueuePublishCoordinator {
         const work = () => RunInWorkQueueTransaction(this.deps.Executor, async tx => {
             const ledger = this.deps.CreateLedger(tx);
             if (item.DedupKey) {
+                if (!options.CallerExecutor && IsPublishOrderLocker(driver)) {
+                    // Acquire the publish-order lock before the deduplication row so every Database publisher uses one lock order.
+                    await driver.AcquirePublishOrderLocks(resolved.Binding, [item.Message], resolved.Subscriptions, tx);
+                }
                 const refusal = ReservationRefusal(await ledger.Reserve(resolved.Topic.ID, item.DedupKey, messageID), messageID, item.DedupKey);
                 if (refusal) {
                     return { Commit: false, Value: refusal };
@@ -218,9 +222,15 @@ export class WorkQueuePublishCoordinator {
     private async reserveCloudKeys(resolved: ResolvedTopic, ledger: LedgerOperations, prepared: PreparedPublish[],
                                    results: PublishResult[]): Promise<PreparedPublish[]> {
         const toSend: PreparedPublish[] = [];
+        const reservedInBatch = new Map<string, string>();
         for (const item of prepared) {
             if (!item.DedupKey) {
                 toSend.push(item);
+                continue;
+            }
+            const batchOwner = reservedInBatch.get(item.DedupKey);
+            if (batchOwner !== undefined) {
+                results[item.Index] = PendingRefusal(item.Message.MessageID, item.DedupKey, batchOwner);
                 continue;
             }
             try {
@@ -229,6 +239,7 @@ export class WorkQueuePublishCoordinator {
                 if (refusal) {
                     results[item.Index] = refusal;
                 } else {
+                    reservedInBatch.set(item.DedupKey, item.Message.MessageID);
                     toSend.push(item);
                 }
             } catch (error) {
@@ -240,18 +251,35 @@ export class WorkQueuePublishCoordinator {
 
     private async settleCloudReservation(ledger: LedgerOperations, topicID: string, item: PreparedPublish, outcome: PublishResult): Promise<void> {
         const key = item.DedupKey ?? '';
+        const messageID = item.Message.MessageID;
         try {
             if (outcome.Status === 'Accepted') {
-                if (!(await ledger.Confirm(topicID, key, item.Message.MessageID, item.TTLSeconds))) {
-                    this.deps.Log.Warn(`Deduplication key '${key}' reservation expired before it was confirmed`);
+                if (!(await ledger.Confirm(topicID, key, messageID, item.TTLSeconds))) {
+                    this.deps.Log.Warn(
+                        `Deduplication key '${key}' for message ${messageID} could not be confirmed; reservation expired or was overtaken`,
+                        { TopicID: topicID, DeduplicationKey: key, MessageID: messageID },
+                    );
                 }
             } else {
-                await ledger.Release(topicID, key, item.Message.MessageID);
+                await ledger.Release(topicID, key, messageID);
             }
         } catch (error) {
-            this.deps.Log.Error(`Deduplication ledger update for key '${key}' failed`, error instanceof Error ? error : undefined);
+            this.deps.Log.Error(
+                `Deduplication ledger update for key '${key}' failed`,
+                error instanceof Error ? error : undefined,
+                { TopicID: topicID, DeduplicationKey: key, MessageID: messageID },
+            );
         }
     }
+}
+
+function PendingRefusal(messageID: string, key: string, ownerMessageID: string): PublishResult {
+    return Rejected(
+        messageID,
+        'DeduplicationPending',
+        `Deduplication key '${key}' is reserved by message ${ownerMessageID}, which has not been confirmed yet; retry`,
+        true,
+    );
 }
 
 /** 03 §2.1 (F1): only a Confirmed row is a duplicate; someone else's unconfirmed reservation is a retryable rejection. */
@@ -262,8 +290,7 @@ function ReservationRefusal(reservation: LedgerReservation, messageID: string, k
         case 'Duplicate':
             return Duplicate(reservation.OwnerMessageID);
         case 'Pending':
-            return Rejected(messageID, 'DeduplicationPending',
-                `Deduplication key '${key}' is reserved by message ${reservation.OwnerMessageID}, which has not been confirmed yet; retry`, true);
+            return PendingRefusal(messageID, key, reservation.OwnerMessageID);
     }
 }
 

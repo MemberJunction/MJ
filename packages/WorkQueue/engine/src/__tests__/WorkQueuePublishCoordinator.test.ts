@@ -10,28 +10,32 @@ import {
 } from '@memberjunction/work-queue-base/testing';
 import { WorkQueuePublishCoordinator } from '../publish/WorkQueuePublishCoordinator';
 import type { LedgerOperations, PublishCoordinatorDeps } from '../publish/WorkQueuePublishCoordinator';
+import { DeduplicationLedger } from '../dedup/DeduplicationLedger';
 import type { LedgerReservation } from '../dedup/DeduplicationLedger';
 import { Accepted, Rejected } from '../publish/publishResults';
 import { DATABASE_TRANSPORT_CAPABILITIES } from '../transports/database/databaseCapabilities';
-import { IsDatabaseTransportPublishOptions } from '../transports/database/DatabaseTransportDriver';
+import { DatabaseTransportDriver, IsDatabaseTransportPublishOptions } from '../transports/database/DatabaseTransportDriver';
 import type { WorkQueueSqlExecutor, WorkQueueTransactionalExecutor } from '../sql/WorkQueueSqlExecutor';
-import { RecordingExecutor, RecordingLogger } from './fakes';
+import { RecordingExecutor, RecordingLogger, TEST_USER, TestDeps } from './fakes';
 
 class FakeDriver implements ITransportDriver {
     public readonly Name = 'Fake';
     public readonly Capabilities = DATABASE_TRANSPORT_CAPABILITIES;
     public readonly Calls: { Messages: WorkMessage[]; Options?: DatabasePublishOptions }[] = [];
     public readonly LockCalls: { Keys: (string | undefined)[]; Executor: WorkQueueTransactionalExecutor }[] = [];
+    public readonly Timeline: string[] = [];
     public NextResults: PublishResult[] | Error | null = null;
 
     /** Satisfies PublishOrderLocker, like the Database driver. */
     public async AcquirePublishOrderLocks(_topic: TopicBinding, messages: WorkMessage[], _subscriptions: SubscriptionBinding[],
                                           executor: WorkQueueTransactionalExecutor): Promise<void> {
         this.LockCalls.push({ Keys: messages.map(m => m.PartitionKey), Executor: executor });
+        this.Timeline.push(`lock:${messages.map(m => m.PartitionKey ?? '').join(',')}`);
     }
 
     public async Publish(_topic: TopicBinding, messages: WorkMessage[], _subscriptions: SubscriptionBinding[], opts?: DatabasePublishOptions): Promise<PublishResult[]> {
         this.Calls.push({ Messages: messages, Options: opts });
+        this.Timeline.push('publish');
         const next = this.NextResults;
         this.NextResults = null;
         if (next instanceof Error) {
@@ -49,9 +53,12 @@ class FakeLedger implements LedgerOperations {
     public readonly Owners = new Map<string, string>();
     /** Keys another publish has Reserved but not Confirmed (F1). */
     public readonly PendingOwners = new Map<string, string>();
+    public ConfirmResult = true;
+    public Timeline: string[] | null = null;
 
     public async Reserve(_topicID: string, key: string, messageID: string): Promise<LedgerReservation> {
         this.Events.push(`reserve:${key}`);
+        this.Timeline?.push(`reserve:${key}`);
         const pending = this.PendingOwners.get(key);
         if (pending && pending !== messageID) {
             return { Kind: 'Pending', OwnerMessageID: pending };
@@ -59,8 +66,24 @@ class FakeLedger implements LedgerOperations {
         const owner = this.Owners.get(key);
         return owner && owner !== messageID ? { Kind: 'Duplicate', OwnerMessageID: owner } : { Kind: 'Reserved' };
     }
-    public async Confirm(_topicID: string, key: string): Promise<boolean> { this.Events.push(`confirm:${key}`); return true; }
-    public async Release(_topicID: string, key: string): Promise<boolean> { this.Events.push(`release:${key}`); return true; }
+    public async Confirm(_topicID: string, key: string): Promise<boolean> {
+        this.Events.push(`confirm:${key}`);
+        this.Timeline?.push(`confirm:${key}`);
+        return this.ConfirmResult;
+    }
+    public async Release(_topicID: string, key: string): Promise<boolean> {
+        this.Events.push(`release:${key}`);
+        this.Timeline?.push(`release:${key}`);
+        return true;
+    }
+}
+
+class CapturingLogger extends RecordingLogger {
+    public readonly Warnings: { Message: string; Data?: Record<string, WorkJson> }[] = [];
+    public override Warn(message: string, data?: Record<string, WorkJson>): void {
+        super.Warn(message);
+        this.Warnings.push({ Message: message, Data: data });
+    }
 }
 
 const AWS_TRANSPORT = { ...TRANSPORT_ROW, ID: 'A0000000-0000-0000-0000-000000000001', Name: 'AWS-dev', DriverClass: 'AWS' };
@@ -69,6 +92,8 @@ function Setup(topicOverrides: Partial<TopicRow> = {}, transport: TransportRow =
     const executor = new RecordingExecutor();
     const driver = new FakeDriver();
     const ledger = new FakeLedger();
+    ledger.Timeline = driver.Timeline;
+    const log = new CapturingLogger();
     const notified: string[] = [];
     const ledgerExecutors: WorkQueueSqlExecutor[] = [];
     let id = 0;
@@ -82,9 +107,9 @@ function Setup(topicOverrides: Partial<TopicRow> = {}, transport: TransportRow =
         NewID: () => `00000000-0000-0000-0000-00000000000${++id}`,
         Now: () => new Date('2026-01-01T00:00:00Z'),
         NotifyPublished: name => notified.push(name),
-        Log: new RecordingLogger(),
+        Log: log,
     };
-    return { coordinator: new WorkQueuePublishCoordinator(deps), driver, ledger, executor, notified, ledgerExecutors };
+    return { coordinator: new WorkQueuePublishCoordinator(deps), driver, ledger, executor, notified, ledgerExecutors, log };
 }
 
 const INTERNAL = { UserID: 'U1', External: false, CallerExecutor: null };
@@ -204,6 +229,64 @@ describe('WorkQueuePublishCoordinator on the Database transport', () => {
         expect(driver.LockCalls).toEqual([]);
     });
 
+    it('acquires the publish-order lock before reserving deduplication on non-enlisted Database publishes', async () => {
+        const { coordinator, driver, executor } = Setup();
+        const [result] = await coordinator.Publish(
+            'import.ready',
+            [{ PartitionKey: 'p1', DeduplicationKey: 'k1' }],
+            INTERNAL,
+        );
+        expect(result.Status).toBe('Accepted');
+        expect(driver.Timeline).toEqual(['lock:p1', 'reserve:k1', 'publish', 'confirm:k1']);
+        expect(driver.LockCalls).toHaveLength(1);
+        expect(driver.LockCalls[0].Keys).toEqual(['p1']);
+        const publishOpts = driver.Calls[0].Options;
+        expect(IsDatabaseTransportPublishOptions(publishOpts) && driver.LockCalls[0].Executor === publishOpts.Executor).toBe(true);
+        expect(driver.LockCalls[0].Executor).not.toBe(executor);
+    });
+
+    it('issues spWorkQueueAcquirePublishOrderLock before spWorkQueueReserveDeduplication with the real Database driver', async () => {
+        const messageID = '00000000-0000-0000-0000-000000000001';
+        const executor = new RecordingExecutor()
+            .QueueRows([{ LockResult: 0 }])                         // coordinator pre-dedup lock
+            .QueueRows([{ MessageID: messageID, Status: 'Reserved' }]) // ledger.Reserve
+            .QueueRows([{ LockResult: 0 }])                         // driver.Publish AcquirePublishOrderLocks
+            .QueueRows([{ LockResult: 0 }])                         // driver.writeMessage lockKey
+            .QueueRows([{ ID: messageID, PublishOrdinal: '1' }])    // InsertMessage
+            .QueueRows([{ AffectedRows: 1 }])                       // InsertDeliveries
+            .QueueRows([{ AffectedRows: 1 }]);                      // ledger.Confirm
+        const driver = new DatabaseTransportDriver(executor, TestDeps(executor));
+        const snapshot = {
+            Transports: [TRANSPORT_ROW],
+            Topics: [TOPIC_ROW],
+            Subscriptions: [{ ...SUBSCRIPTION_ROW, PartitionMode: 'Ordered' as const }],
+        };
+        const coordinator = new WorkQueuePublishCoordinator({
+            ResolveTopic: name => ResolveTopic(snapshot, name),
+            GetDriver: async () => driver,
+            Executor: executor,
+            CreateLedger: tx => new DeduplicationLedger(tx, TEST_USER),
+            NewID: () => messageID,
+            Now: () => new Date('2026-01-01T00:00:00Z'),
+            NotifyPublished: () => undefined,
+            Log: new RecordingLogger(),
+        });
+
+        const [result] = await coordinator.Publish(
+            'import.ready',
+            [{ PartitionKey: 'venue-42', DeduplicationKey: 'k1' }],
+            INTERNAL,
+        );
+        expect(result).toEqual({ MessageID: messageID, Status: 'Accepted' });
+        const sqls = executor.Calls.map(c => c.SQL);
+        const firstLockIdx = sqls.findIndex(s => s.includes('[spWorkQueueAcquirePublishOrderLock]'));
+        const reserveIdx = sqls.findIndex(s => s.includes('[spWorkQueueReserveDeduplication]'));
+        const insertIdx = sqls.findIndex(s => s.includes('[spWorkQueueInsertMessage]'));
+        expect(firstLockIdx).toBeGreaterThanOrEqual(0);
+        expect(reserveIdx).toBeGreaterThan(firstLockIdx);
+        expect(insertIdx).toBeGreaterThan(reserveIdx);
+    });
+
     it('lets database errors propagate to an enlisted caller instead of reporting TransportUnavailable', async () => {
         const { coordinator, driver } = Setup();
         const caller = new RecordingExecutor();
@@ -263,5 +346,59 @@ describe('WorkQueuePublishCoordinator on a cloud transport', () => {
         const results = await coordinator.Publish('import.ready', [{ DeduplicationKey: 'a' }], INTERNAL);
         expect(results[0].Error).toEqual({ Code: 'TransportUnavailable', Message: 'network down', Retryable: true });
         expect(ledger.Events).toEqual(['reserve:a', 'release:a']);
+    });
+
+    it('refuses a second entry with the same (DeduplicationKey, MessageID) in one cloud batch as DeduplicationPending', async () => {
+        const { coordinator, driver, ledger } = Setup({ BindingConfig: '{"SnsTopicArn":"arn"}' }, AWS_TRANSPORT);
+        const sameID = '11111111-1111-1111-1111-111111111111';
+        const otherID = '22222222-2222-2222-2222-222222222222';
+        const results = await coordinator.Publish('import.ready', [
+            { MessageID: sameID, DeduplicationKey: 'dup-key' },
+            { MessageID: sameID, DeduplicationKey: 'dup-key' },
+            { MessageID: otherID, DeduplicationKey: 'other-key' },
+        ], INTERNAL);
+        expect(results[0]).toEqual({ MessageID: sameID, Status: 'Accepted' });
+        expect(results[1].Status).toBe('Rejected');
+        expect(results[1].Error).toMatchObject({ Code: 'DeduplicationPending', Retryable: true });
+        expect(results[1].Error?.Message).toContain(sameID);
+        expect(results[2]).toEqual({ MessageID: otherID, Status: 'Accepted' });
+        expect(driver.Calls).toHaveLength(1);
+        expect(driver.Calls[0].Messages.map(m => m.MessageID)).toEqual([sameID, otherID]);
+        expect(ledger.Events).toEqual(['reserve:dup-key', 'reserve:other-key', 'confirm:dup-key', 'confirm:other-key']);
+    });
+
+    it('refuses a second entry with the same DeduplicationKey and a different MessageID in one cloud batch as DeduplicationPending', async () => {
+        const { coordinator, driver, ledger } = Setup({ BindingConfig: '{"SnsTopicArn":"arn"}' }, AWS_TRANSPORT);
+        const firstID = '11111111-1111-1111-1111-111111111111';
+        const secondID = '22222222-2222-2222-2222-222222222222';
+        const results = await coordinator.Publish('import.ready', [
+            { MessageID: firstID, DeduplicationKey: 'dup-key' },
+            { MessageID: secondID, DeduplicationKey: 'dup-key' },
+        ], INTERNAL);
+        expect(results[0]).toEqual({ MessageID: firstID, Status: 'Accepted' });
+        expect(results[1].Status).toBe('Rejected');
+        expect(results[1].Error).toMatchObject({ Code: 'DeduplicationPending', Retryable: true });
+        expect(results[1].Error?.Message).toContain(firstID);
+        expect(driver.Calls).toHaveLength(1);
+        expect(driver.Calls[0].Messages.map(m => m.MessageID)).toEqual([firstID]);
+        expect(ledger.Events).toEqual(['reserve:dup-key', 'confirm:dup-key']);
+    });
+
+    it('logs structured context when cloud deduplication confirm returns false', async () => {
+        const { coordinator, ledger, log } = Setup({ BindingConfig: '{"SnsTopicArn":"arn"}' }, AWS_TRANSPORT);
+        const msgID = '11111111-1111-1111-1111-111111111111';
+        ledger.ConfirmResult = false;
+        const [result] = await coordinator.Publish('import.ready', [
+            { MessageID: msgID, DeduplicationKey: 'k-expired' },
+        ], INTERNAL);
+        expect(result).toEqual({ MessageID: msgID, Status: 'Accepted' });
+        expect(log.Warnings).toHaveLength(1);
+        expect(log.Warnings[0].Message).toContain('k-expired');
+        expect(log.Warnings[0].Message).toContain(msgID);
+        expect(log.Warnings[0].Data).toEqual({
+            TopicID: TOPIC_ROW.ID,
+            DeduplicationKey: 'k-expired',
+            MessageID: msgID,
+        });
     });
 });
