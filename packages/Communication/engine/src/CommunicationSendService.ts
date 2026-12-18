@@ -377,6 +377,8 @@ export class CommunicationSendService {
   private config: CommunicationDispatchConfig = {};
   private providerCaches = new WeakMap<IMetadataProvider, ProviderScopedSenderCaches>();
   private defaultCaches: ProviderScopedSenderCaches = createEmptySenderCaches();
+  /** Entities already logged as having no principal driver here, so the sweep does not repeat it every minute. */
+  private readonly missingPrincipalDriverLogged = new UUIDSet();
 
   private getProviderCaches(provider: IMetadataProvider | undefined = this.getMetadataProvider()): ProviderScopedSenderCaches {
     if (!provider) {
@@ -3596,6 +3598,9 @@ export class CommunicationSendService {
    * Queries due `Pending` CommunicationLog rows (`ScheduledAt <= nowUtc`) created by
    * quiet-hours deferrals or future `Envelope.ScheduledAt`, re-evaluates compliance eligibility,
    * and dispatches each eligible message (or marks Failed / re-defers if still in quiet hours).
+   *
+   * A log for a principal whose driver this server does not have is not claimed: it stays `Pending`
+   * for a server that has the driver, or for this one after its next deploy.
    */
   public async ProcessDueScheduledLogs(
     contextUser: UserInfo,
@@ -3837,6 +3842,43 @@ export class CommunicationSendService {
     }
   }
 
+  /**
+   * The claim's condition that leaves out logs addressed to a principal of an unservable entity. Their
+   * IDs are the parameters after the batch size and the time. A log with no principal needs no driver.
+   */
+  private servableLogPredicate(unservableCount: number, isPostgres: boolean): string {
+    if (unservableCount === 0) return '';
+    const placeholders = Array.from({ length: unservableCount }, (_, i) => (isPostgres ? `$${i + 3}::uuid` : `@p${i + 2}`)).join(', ');
+    return isPostgres
+      ? ` AND ("EntityID" IS NULL OR "RecordID" IS NULL OR "EntityID" NOT IN (${placeholders}))`
+      : ` AND (EntityID IS NULL OR RecordID IS NULL OR EntityID NOT IN (${placeholders}))`;
+  }
+
+  /**
+   * Entities whose active principal names a driver this process does not have. Logged once per entity,
+   * and again only if the driver was there in between.
+   */
+  private entitiesWithoutPrincipalDriver(): string[] {
+    const factory = MJGlobal.Instance.ClassFactory;
+    const missing: string[] = [];
+    for (const principal of CommunicationEngineBase.Instance.Principals) {
+      if (principal.Status !== 'Active' || !principal.DriverClass) continue;
+      if (factory.GetRegistration(BaseCommunicationPrincipal, principal.DriverClass)) {
+        this.missingPrincipalDriverLogged.Delete(principal.EntityID);
+        continue;
+      }
+      missing.push(principal.EntityID);
+      if (!this.missingPrincipalDriverLogged.Has(principal.EntityID)) {
+        this.missingPrincipalDriverLogged.Add(principal.EntityID);
+        LogError(
+          `CommunicationSendService: deferred messages for entity ${principal.EntityID} stay Pending on this server. ` +
+            factory.DescribeMissingRegistration(BaseCommunicationPrincipal, principal.DriverClass),
+        );
+      }
+    }
+    return missing;
+  }
+
   private async claimDueDeferredLogs(
     batchSize: number,
     bookkeepingUser: UserInfo,
@@ -3848,11 +3890,14 @@ export class CommunicationSendService {
       const schema = provider.MJCoreSchemaName ?? '__mj';
       const isPostgres = provider.PlatformKey === 'postgresql';
       const nowUtcIso = (asOfUtc ?? new Date()).toISOString();
+      // Left out before the claim, not after it: a claimed log can only be sent or failed (#7922).
+      const unservable = this.entitiesWithoutPrincipalDriver();
+      const servable = this.servableLogPredicate(unservable.length, isPostgres);
       const claimDueSql = isPostgres
         ? `WITH "Due" AS (
              SELECT "ID"
              FROM "${schema}"."CommunicationLog"
-             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'
+             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'${servable}
              ORDER BY "ScheduledAt" ASC
              LIMIT $1
              FOR UPDATE SKIP LOCKED
@@ -3869,7 +3914,7 @@ export class CommunicationSendService {
            WITH Due AS (
              SELECT TOP (@p0) ID
              FROM [${schema}].[CommunicationLog] WITH (UPDLOCK, READPAST)
-             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'
+             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'${servable}
              ORDER BY ScheduledAt ASC
            )
            UPDATE target
@@ -3881,7 +3926,7 @@ export class CommunicationSendService {
            SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
         claimDueSql,
-        [batchSize, nowUtcIso],
+        [batchSize, nowUtcIso, ...unservable],
         { isMutation: true, description: 'CommunicationSendService.claimDueDeferredLogs' },
         bookkeepingUser,
       );

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MessagePayload, RecipientSendTarget, SendingEnvelope, SendRecipientOutcome, CommunicationSendResult } from '@memberjunction/communication-types';
+import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { CommunicationSendService, VerifyOpenPixelSignature, VerifyTrackingSignature } from '../CommunicationSendService';
 import {
@@ -495,6 +496,32 @@ describe('CommunicationSendService.Send — deferral and scheduling', () => {
     expect(provider.Attempts).toHaveLength(0);
     expect(logFor(alice)?.Status).toBe('Failed');
     expect(String(logFor(alice)?.ErrorMessage)).toContain('Spam Complaint');
+  });
+
+  it('leaves a due log Pending when its principal driver is not registered here, and sends it once it is', async () => {
+    // #7922's shape in this sweep: claiming first and resolving the driver second turned a message
+    // another server could send into a permanent failure.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T12:00:00Z'));
+    const alice = SeedPrincipal(db, 'contact-1', 'alice@example.com');
+    const bob = SeedEndpoint(db, 'bob@example.com');
+    const scheduled = envelope('Operational', { ScheduledAt: new Date('2026-06-01T13:00:00Z') });
+    await send([{ Principal: alice.Ref }, toAddress('bob@example.com')], scheduled);
+
+    const principals = CommunicationEngineBase.Instance.Principals;
+    const withDriver = vi.spyOn(CommunicationEngineBase.Instance, 'Principals', 'get');
+    withDriver.mockReturnValue([{ ...principals[0], DriverClass: 'NotDeployedHereYet' } as (typeof principals)[number]]);
+    vi.setSystemTime(new Date('2026-06-01T13:30:00Z'));
+
+    const behind = await service.ProcessDueScheduledLogs(users.CallerUser, () => provider.AsProvider());
+    expect(behind).toEqual({ Processed: 1, Sent: 1, Failed: 0, Redeferred: 0 });
+    expect(logFor(alice.Endpoint)?.Status).toBe('Pending');
+    expect(logFor(bob)?.Status).toBe('Complete');
+
+    withDriver.mockReturnValue(principals);
+    const upToDate = await service.ProcessDueScheduledLogs(users.CallerUser, () => provider.AsProvider());
+    expect(upToDate).toEqual({ Processed: 1, Sent: 1, Failed: 0, Redeferred: 0 });
+    expect(logFor(alice.Endpoint)?.Status).toBe('Complete');
   });
 
   it('does not report a recipient as Deferred when its Pending log could not be saved', async () => {

@@ -1347,17 +1347,17 @@ export class CommsActivityWorker {
     }
 
     for (const [entityID, entityEvents] of byEntity) {
-      const driver = this.getPrincipalDriver(entityID);
-      if (driver) {
-        try {
-          await driver.OnActivity(entityEvents, contextUser);
-        } catch (err) {
-          LogError(
-            `CommsActivityWorker principal driver hook failed (${entityID}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
+      try {
+        // Inside the try: a driver this server does not have throws. The events are already committed,
+        // so that must not fail the batch, and it must not go unreported either.
+        const driver = this.getPrincipalDriver(entityID);
+        await driver?.OnActivity(entityEvents, contextUser);
+      } catch (err) {
+        LogError(
+          `CommsActivityWorker principal driver hook failed (${entityID}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
 
