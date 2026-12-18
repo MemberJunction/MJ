@@ -15,7 +15,8 @@ import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Env } from '@/config/env';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Floating banner that reflects the MJ provider status. Tapping when
@@ -25,6 +26,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * Phase 2: probably becomes a login screen that gates the entire app.
  */
 export function MJStatusBanner() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status, error } = useMJ();
     const [modalOpen, setModalOpen] = useState(false);
 
@@ -76,6 +79,8 @@ type SignInTab = 'microsoft' | 'dev-token';
  * @param props.onClose Called to dismiss the sheet (also invoked on success).
  */
 function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { setDevToken, bootWithMsalTokens, status, error } = useMJ();
     const { signIn: signInMsal, ready: msalReady } = useMsalAuth();
 
@@ -143,9 +148,9 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                                     Sign in with your Microsoft work account against the MJ Explorer tenant.
                                 </Text>
                                 <View style={styles.kvBlock}>
-                                    <KV k="Tenant" v={Env.msalTenantId} />
-                                    <KV k="Client ID" v={Env.msalClientId} />
-                                    <KV k="Redirect" v="mjmobile://auth" />
+                                    <KV k="Tenant" v={Env.msalTenantId || '(not configured)'} />
+                                    <KV k="Client ID" v={Env.msalClientId || '(not configured)'} />
+                                    <KV k="Redirect" v="memberjunction://auth" />
                                 </View>
                                 <Pressable
                                     style={[styles.primary, !msalReady && styles.primaryDisabled]}
@@ -164,7 +169,7 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                                 ) : null}
                                 <Text style={styles.note}>
                                     One-time Azure AD setup: add a "Mobile and desktop applications" platform on the
-                                    app registration with redirect URI <Text style={styles.code}>mjmobile://auth</Text>,
+                                    app registration with redirect URI <Text style={styles.code}>memberjunction://auth</Text>,
                                     and enable "Allow public client flows" under Advanced settings.
                                 </Text>
                             </>
@@ -213,6 +218,7 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
 
 /** Read-only label/value row (monospace value) used to display config like tenant/client IDs. */
 function KV({ k, v }: { k: string; v: string }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.kvRow}>
             <Text style={styles.kvK}>{k}</Text>
@@ -221,7 +227,7 @@ function KV({ k, v }: { k: string; v: string }) {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     banner: {
         flexDirection: 'row', alignItems: 'center', gap: 8,
         paddingVertical: 8, paddingHorizontal: 16,

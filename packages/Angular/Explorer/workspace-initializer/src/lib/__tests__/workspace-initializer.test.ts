@@ -35,8 +35,20 @@ vi.mock('@angular/core', () => ({
 
 type RunViewStubResult = { Success: boolean; Results: unknown[]; ErrorMessage?: string };
 
-const { runViewImpl } = vi.hoisted(() => ({
+const { runViewImpl, brandKitConfigImpl, brandKitResolveImpl } = vi.hoisted(() => ({
   runViewImpl: vi.fn(async (_params: unknown): Promise<RunViewStubResult> => ({ Success: true, Results: [] })),
+  brandKitConfigImpl: vi.fn(async () => undefined),
+  brandKitResolveImpl: vi.fn(async () => null),
+}));
+
+vi.mock('@memberjunction/core-entities', () => ({
+  BrandKitEngine: {
+    Instance: {
+      Config: brandKitConfigImpl,
+      ResolveBrandKit: brandKitResolveImpl,
+    },
+  },
+  MJThemeEntity: class {},
 }));
 
 vi.mock('@memberjunction/core', async () => {
@@ -362,6 +374,7 @@ describe('WorkspaceInitializerService.applyDefaultBrandTheme', () => {
     GetSelectedBrandThemeId: ReturnType<typeof vi.fn>;
     ClearBrandOverlay: ReturnType<typeof vi.fn>;
     RegisterBrandTheme: ReturnType<typeof vi.fn>;
+    RegisterBrandThemeWithBrandKit: ReturnType<typeof vi.fn>;
     ApplyBrandOverlay: ReturnType<typeof vi.fn>;
   };
   let themeService: ThemeStub;
@@ -373,6 +386,7 @@ describe('WorkspaceInitializerService.applyDefaultBrandTheme', () => {
       GetSelectedBrandThemeId: vi.fn(() => null),
       ClearBrandOverlay: vi.fn(),
       RegisterBrandTheme: vi.fn(),
+      RegisterBrandThemeWithBrandKit: vi.fn(async () => ({})),
       ApplyBrandOverlay: vi.fn(async () => undefined),
     };
     const mod = await import('../services/workspace-initializer.service');
@@ -421,11 +435,88 @@ describe('WorkspaceInitializerService.applyDefaultBrandTheme', () => {
   });
 
   it('applies the brand it finds and never clears', async () => {
-    runViewImpl.mockResolvedValue({ Success: true, Results: [{ ID: 't1', Name: 'Acme', Seeds: '{}', Description: null, Overrides: null, CustomCSS: null, LightMarkURL: null, DarkMarkURL: null, WordmarkURL: null, MonochromeURL: null }] });
+    runViewImpl.mockResolvedValue({ Success: true, Results: [{ ID: 't1', Name: 'Acme', Seeds: '{}', Description: null, Overrides: null, CustomCSS: null, BrandKitID: null, LightMarkURL: null, DarkMarkURL: null, WordmarkURL: null, MonochromeURL: null }] });
     await run();
     expect(themeService.RegisterBrandTheme).toHaveBeenCalledTimes(1);
+    expect(themeService.RegisterBrandThemeWithBrandKit).not.toHaveBeenCalled();
+    expect(brandKitConfigImpl).not.toHaveBeenCalled();
     expect(themeService.ApplyBrandOverlay).toHaveBeenCalledWith('t1');
     expect(themeService.ClearBrandOverlay).not.toHaveBeenCalled();
+  });
+
+  it('loads BrandKitEngine and wires RegisterBrandThemeWithBrandKit when theme.BrandKitID is set', async () => {
+    runViewImpl.mockResolvedValue({
+      Success: true,
+      Results: [{
+        ID: 't-brandkit',
+        Name: 'NorthStar Brand Theme',
+        Seeds: '{"primary":"#0f2a44"}',
+        Description: 'Brand kit synced theme',
+        Overrides: '{"--mj-border-focus":"#14b8a6"}',
+        CustomCSS: '.hero { gap: 8px; }',
+        BrandKitID: 'bk-northstar',
+        LightMarkURL: 'https://cdn.northstar.example/light.svg',
+        DarkMarkURL: 'https://cdn.northstar.example/dark.svg',
+        WordmarkURL: null,
+        MonochromeURL: null,
+      }],
+    });
+
+    await run();
+
+    expect(brandKitConfigImpl).toHaveBeenCalledWith(false);
+    expect(themeService.RegisterBrandTheme).not.toHaveBeenCalled();
+    expect(themeService.RegisterBrandThemeWithBrandKit).toHaveBeenCalledTimes(1);
+    expect(themeService.RegisterBrandThemeWithBrandKit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        Id: 't-brandkit',
+        Name: 'NorthStar Brand Theme',
+        Seeds: '{"primary":"#0f2a44"}',
+        BrandKitId: 'bk-northstar',
+        Logos: expect.objectContaining({
+          lightMarkURL: 'https://cdn.northstar.example/light.svg',
+          darkMarkURL: 'https://cdn.northstar.example/dark.svg',
+        }),
+      }),
+    );
+    expect(themeService.ApplyBrandOverlay).toHaveBeenCalledWith('t-brandkit');
+    expect(themeService.ClearBrandOverlay).not.toHaveBeenCalled();
+  });
+
+  it('still registers and applies a BrandKit-linked theme when BrandKitEngine.Config fails transiently', async () => {
+    brandKitConfigImpl.mockRejectedValueOnce(new Error('brand kit table unavailable'));
+    runViewImpl.mockResolvedValue({
+      Success: true,
+      Results: [{
+        ID: 't-bk-fallback',
+        Name: 'Fallback Kit Theme',
+        Seeds: '{"primary":"#0f766e"}',
+        Description: null,
+        Overrides: null,
+        CustomCSS: null,
+        BrandKitID: 'bk-1',
+        LightMarkURL: null,
+        DarkMarkURL: null,
+        WordmarkURL: null,
+        MonochromeURL: null,
+      }],
+    });
+
+    await run();
+
+    expect(brandKitConfigImpl).toHaveBeenCalledWith(false);
+    expect(themeService.RegisterBrandThemeWithBrandKit).toHaveBeenCalledTimes(1);
+    expect(themeService.ApplyBrandOverlay).toHaveBeenCalledWith('t-bk-fallback');
+  });
+
+  it('escapes SQL quotes in a persisted selected brand theme id', async () => {
+    themeService.GetSelectedBrandThemeId.mockReturnValue("bad' OR '1'='1");
+    runViewImpl.mockResolvedValue({ Success: true, Results: [] });
+
+    await run();
+
+    const firstCall = runViewImpl.mock.calls[0]?.[0] as { ExtraFilter?: string };
+    expect(firstCall?.ExtraFilter).toBe("ID = 'bad'' OR ''1''=''1' AND Status = 'Active'");
   });
 });
 

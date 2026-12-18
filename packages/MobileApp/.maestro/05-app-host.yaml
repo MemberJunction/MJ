@@ -12,7 +12,12 @@ appId: org.memberjunction.mobile
 - extendedWaitUntil:
     visible: "Ask an agent anything, or pick up where you left off."
     timeout: 30000
-- openLink: "mjmobile://apps"
+- openLink: "memberjunction://apps"
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
 - assertVisible: "Apps"
 # Applications come from MJ: Applications metadata — no mobile code declares them. The list is
 # fetched from MJAPI, so wait for it rather than racing the request.
@@ -24,7 +29,12 @@ appId: org.memberjunction.mobile
     timeout: 20000
 
 # Open the sample application and confirm its registered surface mounted.
-- openLink: "mjmobile://apps/D4DF5208-17B7-4254-A740-D2653BB0D2CA"
+- openLink: "memberjunction://apps/D4DF5208-17B7-4254-A740-D2653BB0D2CA"
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
 - extendedWaitUntil:
     visible: "Capture a field note…"
     timeout: 20000

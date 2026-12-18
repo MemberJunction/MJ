@@ -38,6 +38,7 @@
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/ai": "6.3.0-edge.6",
+    "@memberjunction/ai-control-security-core": "6.3.0-edge.6",
     "pngjs": "^3.4.0"
   },
   "peerDependencies": {

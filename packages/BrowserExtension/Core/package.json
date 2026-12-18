@@ -23,6 +23,7 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "@memberjunction/ai": "6.3.0-edge.6",
+    "@memberjunction/ai-control-security-core": "6.3.0-edge.6",
     "@memberjunction/ai-core-plus": "6.3.0-edge.6",
     "@memberjunction/ai-realtime-client": "6.3.0-edge.6",
     "@memberjunction/computer-use": "6.3.0-edge.6",

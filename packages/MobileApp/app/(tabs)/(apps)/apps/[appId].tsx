@@ -3,7 +3,8 @@ import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Icons } from '@/components/Icon';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { LoadUserApplications, DefaultNavItem, type MobileApplication } from '@/host/applications';
 import { ResolveMobileResource, type MobileNavItem } from '@/host/BaseMobileResource';
 import { useMJ } from '@/providers/mj-provider';
@@ -26,6 +27,8 @@ import { useMJ } from '@/providers/mj-provider';
  * be on a phone, and saying so is better than shipping a degraded imitation.
  */
 export default function AppShellScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { appId } = useLocalSearchParams<{ appId: string }>();
     const router = useRouter();
     const { status } = useMJ();
@@ -70,9 +73,11 @@ export default function AppShellScreen() {
 
     if (loading) {
         return (
-            <View style={styles.centered}>
-                <Text style={styles.muted}>Loading…</Text>
-            </View>
+            <SafeAreaView style={styles.screen} edges={['top']}>
+                <View style={styles.centered}>
+                    <Text style={styles.muted}>Loading…</Text>
+                </View>
+            </SafeAreaView>
         );
     }
 
@@ -164,6 +169,8 @@ export default function AppShellScreen() {
  * work belongs, not an error.
  */
 function NotOnMobile({ label }: { label: string }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.centered}>
             <View style={styles.fallbackIcon}>
@@ -177,7 +184,7 @@ function NotOnMobile({ label }: { label: string }) {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: Colors.bg },
     centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.xxl, gap: Spacing.sm },
     header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.md, paddingTop: Spacing.md, paddingBottom: Spacing.sm, gap: Spacing.sm },

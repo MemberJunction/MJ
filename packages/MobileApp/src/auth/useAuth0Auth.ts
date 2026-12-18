@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useAuthRequest, ResponseType } from 'expo-auth-session';
-import { Env } from '@/config/env';
+import { AssertAuth0Configured, Env, IsAuth0Configured } from '@/config/env';
 import {
     GetAuth0Discovery,
     GetAuth0RedirectUri,
@@ -20,7 +20,8 @@ import {
  *  - `ready`: `true` once the underlying auth request has initialized.
  */
 export function UseAuth0Auth() {
-    const discovery = GetAuth0Discovery();
+    const configured = IsAuth0Configured();
+    const discovery = configured ? GetAuth0Discovery() : null;
     const [request, , promptAsync] = useAuthRequest(
         {
             clientId: Env.auth0ClientId,
@@ -33,6 +34,7 @@ export function UseAuth0Auth() {
     );
 
     const signIn = useCallback(async (): Promise<Auth0Tokens> => {
+        AssertAuth0Configured();
         if (!request) {
             throw new Error('Auth request is still initializing — try again in a moment.');
         }
@@ -48,7 +50,7 @@ export function UseAuth0Auth() {
         return ExchangeAuth0Code(code, verifier);
     }, [request, promptAsync]);
 
-    return { signIn, ready: !!request };
+    return { signIn, ready: configured && !!request, configured };
 }
 
 /** @deprecated Use {@link UseAuth0Auth}. */
