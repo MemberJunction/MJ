@@ -22,7 +22,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
+            "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
             "IsRequired": true
           },
           "primaryKey": {
@@ -69,6 +69,20 @@
           },
           "primaryKey": {
             "ID": "02083556-DB4F-4589-AFBE-8DB3F1801175"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UseAiSuggestions",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When 'true' (default), invokes the 'Flat File Column Mapping' MJ: AI Prompt via AIPromptRunner to propose semantic column mappings (falling back to deterministic heuristics if unavailable)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26344676-0706-4A0C-AA22-3F97C3C821AD"
           }
         },
         {
@@ -216,7 +230,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
+            "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
             "IsRequired": true
           },
           "primaryKey": {

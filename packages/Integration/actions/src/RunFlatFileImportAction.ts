@@ -14,6 +14,10 @@ import {
     ParseFilesJsonParam,
     ParseMappingSpecJsonParam,
 } from './FlatFileActionHelpers.js';
+import {
+    ResolveStoredFlatFileInputs,
+    type FlatFileStoredContentLoader,
+} from './FlatFileActionRuntimeAdapters.js';
 
 /**
  * MJ Action that executes (or dry-runs) a multi-entity flat-file import in topological FK order
@@ -42,10 +46,12 @@ export class RunFlatFileImportAction extends BaseAction {
     public static override readonly AuthorizesCaller: boolean = true;
 
     private readonly orchestrator?: FlatFileImportOrchestrator;
+    private readonly contentLoader?: FlatFileStoredContentLoader;
 
-    constructor(orchestrator?: FlatFileImportOrchestrator) {
+    constructor(orchestrator?: FlatFileImportOrchestrator, contentLoader?: FlatFileStoredContentLoader) {
         super();
         this.orchestrator = orchestrator;
+        this.contentLoader = contentLoader;
     }
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
@@ -98,11 +104,16 @@ export class RunFlatFileImportAction extends BaseAction {
             const dryRunOnly = GetActionBooleanParam(params, 'DryRunOnly');
             const retryOfRunID = GetActionStringParam(params, 'RetryOfRunID');
             const saveLayoutForReuse = GetActionBooleanParam(params, 'SaveLayoutForReuse');
+            const resolvedFiles = await ResolveStoredFlatFileInputs(
+                filesParsed.Files,
+                params.ContextUser,
+                this.contentLoader
+            );
 
             const orchestrator = this.CreateOrchestrator();
             const result = await orchestrator.ExecuteImport({
                 CompanyIntegrationID: companyIntegrationID,
-                Files: filesParsed.Files,
+                Files: resolvedFiles,
                 MappingSpec: mappingParsed.MappingSpec,
                 ContextUser: params.ContextUser,
                 DryRunOnly: dryRunOnly,

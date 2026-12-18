@@ -54,6 +54,10 @@ export interface FlatFileSourceDescriptor {
     ContentBytes?: Uint8Array;
     /** Opaque storage path/URI resolved via {@link FlatFileContentLoader} (e.g. MJ File Storage). */
     StoragePath?: string;
+    /** Optional MJ File Storage Account ID used when loading {@link StoragePath}. */
+    StorageAccountID?: string;
+    /** Optional MJ File Storage Account name used when loading {@link StoragePath}. */
+    StorageAccountName?: string;
 }
 
 /**

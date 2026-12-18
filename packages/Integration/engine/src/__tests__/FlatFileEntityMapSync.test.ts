@@ -1,0 +1,408 @@
+import { describe, it, expect, vi } from 'vitest';
+import type {
+    EntityInfo,
+    IMetadataProvider,
+    IRunViewProvider,
+    RunViewParams,
+    RunViewResult,
+    UserInfo,
+} from '@memberjunction/core';
+import type {
+    MJCompanyIntegrationEntityMapEntity,
+    MJCompanyIntegrationFieldMapEntity,
+} from '@memberjunction/core-entities';
+import type { FlatFileEntityDescriptor, FlatFileSavedLayout } from '@memberjunction/integration-engine-base';
+import {
+    FlatFileImportOrchestrator,
+    SyncFlatFileLayoutToEntityMaps,
+} from '../flat-file/index.js';
+
+function makeTestUser(): UserInfo {
+    const u: Pick<UserInfo, 'ID' | 'Name' | 'Email'> = {
+        ID: 'USER-1111-1111-4111-8111-111111111111',
+        Name: 'Sync Tester',
+        Email: 'sync@example.com',
+    };
+    return u as UserInfo;
+}
+
+interface FakeEntityMapRecord {
+    ID: string;
+    CompanyIntegrationID: string;
+    ExternalObjectName: string;
+    ExternalObjectLabel: string;
+    EntityID: string;
+    SyncDirection: string;
+    SyncEnabled: boolean;
+    ConflictResolution: string;
+    Priority: number;
+    DeleteBehavior: string;
+    Status: string;
+    Configuration: string | null;
+    Save: ReturnType<typeof vi.fn>;
+    LatestResult: { CompleteMessage: string } | null;
+}
+
+interface FakeFieldMapRecord {
+    ID: string;
+    EntityMapID: string;
+    SourceFieldName: string;
+    SourceFieldLabel: string;
+    DestinationFieldName: string;
+    DestinationFieldLabel: string;
+    Direction: string;
+    TransformPipeline: string | null;
+    IsKeyField: boolean;
+    IsRequired: boolean;
+    DefaultValue: string | null;
+    Priority: number;
+    Status: string;
+    Save: ReturnType<typeof vi.fn>;
+    LatestResult: { CompleteMessage: string } | null;
+}
+
+function createFakeMetadataAndRunView(options?: {
+    existingEntityMaps?: FakeEntityMapRecord[];
+    existingFieldMaps?: FakeFieldMapRecord[];
+    failEntityMapSave?: boolean;
+    failFieldMapSave?: boolean;
+}) {
+    const createdEntityMaps: FakeEntityMapRecord[] = [];
+    const createdFieldMaps: FakeFieldMapRecord[] = [];
+    const existingEntityMaps = options?.existingEntityMaps ?? [];
+    const existingFieldMaps = options?.existingFieldMaps ?? [];
+    let idCounter = 1;
+
+    const entities: EntityInfo[] = [
+        {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'Customers',
+            Fields: [
+                { Name: 'CustomerCode', DisplayNameOrName: 'Customer Code', AllowsNull: false, DefaultValue: null },
+                { Name: 'FullName', DisplayNameOrName: 'Full Name', AllowsNull: false, DefaultValue: null },
+                { Name: 'Email', DisplayNameOrName: 'Email Address', AllowsNull: true, DefaultValue: null },
+            ],
+        } as unknown as EntityInfo,
+    ];
+
+    const mdProvider: Pick<IMetadataProvider, 'Entities' | 'GetEntityObject'> = {
+        Entities: entities,
+        GetEntityObject: vi.fn(async <T>(entityName: string) => {
+            if (entityName === 'MJ: Company Integration Entity Maps') {
+                const record: FakeEntityMapRecord = {
+                    ID: `EM-${idCounter++}`,
+                    CompanyIntegrationID: '',
+                    ExternalObjectName: '',
+                    ExternalObjectLabel: '',
+                    EntityID: '',
+                    SyncDirection: '',
+                    SyncEnabled: false,
+                    ConflictResolution: '',
+                    Priority: 0,
+                    DeleteBehavior: '',
+                    Status: '',
+                    Configuration: null,
+                    Save: vi.fn(async () => !options?.failEntityMapSave),
+                    LatestResult: options?.failEntityMapSave ? { CompleteMessage: 'DB constraint error' } : null,
+                };
+                createdEntityMaps.push(record);
+                return record as unknown as T;
+            }
+            if (entityName === 'MJ: Company Integration Field Maps') {
+                const record: FakeFieldMapRecord = {
+                    ID: `FM-${idCounter++}`,
+                    EntityMapID: '',
+                    SourceFieldName: '',
+                    SourceFieldLabel: '',
+                    DestinationFieldName: '',
+                    DestinationFieldLabel: '',
+                    Direction: '',
+                    TransformPipeline: null,
+                    IsKeyField: false,
+                    IsRequired: false,
+                    DefaultValue: null,
+                    Priority: 0,
+                    Status: '',
+                    Save: vi.fn(async () => !options?.failFieldMapSave),
+                    LatestResult: options?.failFieldMapSave ? { CompleteMessage: 'Invalid field map' } : null,
+                };
+                createdFieldMaps.push(record);
+                return record as unknown as T;
+            }
+            throw new Error(`Unexpected entity '${entityName}'`);
+        }) as IMetadataProvider['GetEntityObject'],
+    };
+
+    const rvProvider: Pick<IRunViewProvider, 'RunView'> = {
+        RunView: vi.fn(async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+            if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                return {
+                    Success: true,
+                    Results: existingEntityMaps as unknown as T[],
+                    UserViewObject: null as unknown as RunViewResult<T>['UserViewObject'],
+                    RowCount: existingEntityMaps.length,
+                    TotalRowCount: existingEntityMaps.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Company Integration Field Maps') {
+                return {
+                    Success: true,
+                    Results: existingFieldMaps as unknown as T[],
+                    UserViewObject: null as unknown as RunViewResult<T>['UserViewObject'],
+                    RowCount: existingFieldMaps.length,
+                    TotalRowCount: existingFieldMaps.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            return {
+                Success: true,
+                Results: [],
+                UserViewObject: null as unknown as RunViewResult<T>['UserViewObject'],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            };
+        }),
+    };
+
+    return {
+        mdProvider: mdProvider as IMetadataProvider,
+        rvProvider: rvProvider as IRunViewProvider,
+        createdEntityMaps,
+        createdFieldMaps,
+    };
+}
+
+function createSampleLayout(): FlatFileSavedLayout {
+    return {
+        LayoutID: 'layout-customers-v1',
+        Name: 'Customers CSV',
+        CompanyIntegrationID: 'CI-99999999-9999-4999-8999-999999999999',
+        FingerprintHash: 'fp-cust-123',
+        NormalizedHeaders: ['cust_code', 'full_name', 'email'],
+        UpdatedAt: '2026-12-18T00:00:00Z',
+        UsageCount: 1,
+        MappingSpec: {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-cust-123',
+            Name: 'Customers CSV',
+            RejectOnValidationError: true,
+            SaveLayoutForReuse: true,
+            EntitySlices: [
+                {
+                    SliceID: 'slice-cust',
+                    SourceFileName: 'customers.csv',
+                    SourceSheetName: 'customers',
+                    TargetEntityName: 'Customers',
+                    TargetEntityID: '11111111-1111-4111-8111-111111111111',
+                    ExternalKeyColumns: ['CustCode'],
+                    FieldMappings: [
+                        {
+                            SourceColumn: 'CustCode',
+                            DestinationField: 'CustomerCode',
+                            IsKeyField: true,
+                        },
+                        {
+                            SourceColumn: 'FullName',
+                            DestinationField: 'FullName',
+                            TransformPipelineJson: JSON.stringify([
+                                { Type: 'custom', Config: { Expression: 'String(value).trim()' }, OnError: 'Fail' },
+                            ]),
+                        },
+                        {
+                            SourceColumn: 'Email',
+                            DestinationField: 'Email',
+                            DefaultValue: 'unknown@example.com',
+                        },
+                    ],
+                },
+            ],
+        },
+    };
+}
+
+describe('SyncFlatFileLayoutToEntityMaps', () => {
+    it('creates native EntityMap and FieldMap records for each mapped flat-file slice', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const result = await SyncFlatFileLayoutToEntityMaps(
+            'CI-99999999-9999-4999-8999-999999999999',
+            createSampleLayout(),
+            makeTestUser(),
+            harness.mdProvider,
+            harness.rvProvider
+        );
+
+        expect(result.SyncedEntityMapCount).toBe(1);
+        expect(result.SyncedFieldMapCount).toBe(3);
+
+        expect(harness.createdEntityMaps).toHaveLength(1);
+        const em = harness.createdEntityMaps[0];
+        expect(em.ExternalObjectName).toBe('customers.csv::customers');
+        expect(em.SyncDirection).toBe('Pull');
+        expect(em.ConflictResolution).toBe('SourceWins');
+        expect(em.DeleteBehavior).toBe('DoNothing');
+        expect(em.SyncEnabled).toBe(true);
+        expect(em.Status).toBe('Active');
+        expect(JSON.parse(em.Configuration ?? '{}')).toMatchObject({
+            FlatFileSliceID: 'slice-cust',
+            LayoutFingerprintHash: 'fp-cust-123',
+            ExternalKeyColumns: ['CustCode'],
+        });
+
+        expect(harness.createdFieldMaps).toHaveLength(3);
+        const codeField = harness.createdFieldMaps.find(f => f.DestinationFieldName === 'CustomerCode');
+        expect(codeField?.IsKeyField).toBe(true);
+        expect(codeField?.IsRequired).toBe(true);
+        expect(codeField?.Direction).toBe('SourceToDest');
+
+        const nameField = harness.createdFieldMaps.find(f => f.DestinationFieldName === 'FullName');
+        expect(nameField?.TransformPipeline).toBe(
+            JSON.stringify([{ Type: 'custom', Config: { Expression: 'String(value).trim()' }, OnError: 'Fail' }])
+        );
+        expect(nameField?.DestinationFieldLabel).toBe('Full Name');
+
+        const emailField = harness.createdFieldMaps.find(f => f.DestinationFieldName === 'Email');
+        expect(emailField?.IsRequired).toBe(false);
+        expect(emailField?.DefaultValue).toBe('unknown@example.com');
+    });
+
+    it('updates existing EntityMap and FieldMap rows in place (case-insensitive UUID matching)', async () => {
+        const existingEm: FakeEntityMapRecord = {
+            ID: 'EM-EXISTING-1',
+            CompanyIntegrationID: 'CI-99999999-9999-4999-8999-999999999999',
+            ExternalObjectName: 'customers.csv::customers',
+            ExternalObjectLabel: 'Old Label',
+            // Uppercase vs lowercase UUID check via UUIDsEqual
+            EntityID: '11111111-1111-4111-8111-111111111111'.toUpperCase(),
+            SyncDirection: 'Pull',
+            SyncEnabled: false,
+            ConflictResolution: 'SourceWins',
+            Priority: 99,
+            DeleteBehavior: 'DoNothing',
+            Status: 'Inactive',
+            Configuration: null,
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        };
+        const existingFm: FakeFieldMapRecord = {
+            ID: 'FM-EXISTING-1',
+            EntityMapID: 'EM-EXISTING-1',
+            SourceFieldName: 'CustCode',
+            SourceFieldLabel: 'CustCode',
+            DestinationFieldName: 'CustomerCode',
+            DestinationFieldLabel: 'CustomerCode',
+            Direction: 'SourceToDest',
+            TransformPipeline: null,
+            IsKeyField: false,
+            IsRequired: false,
+            DefaultValue: null,
+            Priority: 9,
+            Status: 'Inactive',
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        };
+
+        const harness = createFakeMetadataAndRunView({
+            existingEntityMaps: [existingEm],
+            existingFieldMaps: [existingFm],
+        });
+
+        const result = await SyncFlatFileLayoutToEntityMaps(
+            'CI-99999999-9999-4999-8999-999999999999',
+            createSampleLayout(),
+            makeTestUser(),
+            harness.mdProvider,
+            harness.rvProvider
+        );
+
+        expect(result.SyncedEntityMapCount).toBe(1);
+        expect(result.SyncedFieldMapCount).toBe(3);
+        expect(harness.createdEntityMaps).toHaveLength(0);
+        expect(existingEm.Save).toHaveBeenCalledTimes(1);
+        expect(existingEm.Status).toBe('Active');
+        expect(existingEm.SyncEnabled).toBe(true);
+
+        // 1 existing field updated, 2 new fields created
+        expect(existingFm.Save).toHaveBeenCalledTimes(1);
+        expect(existingFm.IsKeyField).toBe(true);
+        expect(existingFm.Status).toBe('Active');
+        expect(harness.createdFieldMaps).toHaveLength(2);
+    });
+
+    it('throws a descriptive error when EntityMap.Save() returns false', async () => {
+        const harness = createFakeMetadataAndRunView({ failEntityMapSave: true });
+        await expect(
+            SyncFlatFileLayoutToEntityMaps(
+                'CI-99999999-9999-4999-8999-999999999999',
+                createSampleLayout(),
+                makeTestUser(),
+                harness.mdProvider,
+                harness.rvProvider
+            )
+        ).rejects.toThrow(/DB constraint error/);
+    });
+
+    it('invokes EntityMapSyncer from FlatFileImportOrchestrator on SaveLayoutForReuse and tolerates sync errors', async () => {
+        const customersEntity: FlatFileEntityDescriptor = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'Customers',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+                { Name: 'CustomerCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'FullName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Email', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+
+        const entityMapSyncer = vi.fn(async () => {
+            throw new Error('simulated transient entity map sync failure');
+        });
+        const saveLayoutSpy = vi.fn(async () => undefined);
+
+        const orchestrator = new FlatFileImportOrchestrator({
+            RecordWriter: vi.fn(async () => ({
+                Success: true,
+                Action: 'Create' as const,
+                MJRecordID: 'MJ-CUST-1',
+            })),
+            RecordMapStore: {
+                LoadByEntity: vi.fn(async () => new Map()),
+                Upsert: vi.fn(async () => undefined),
+            },
+            LayoutStore: {
+                LoadLayouts: vi.fn(async () => []),
+                SaveLayout: saveLayoutSpy,
+            },
+            RunLogger: {
+                StartRun: vi.fn(async () => 'RUN-SYNC-1'),
+                LogRecordDetail: vi.fn(async () => undefined),
+                FinishRun: vi.fn(async () => undefined),
+            },
+            EntityMapSyncer: entityMapSyncer,
+        });
+
+        const result = await orchestrator.ExecuteImport({
+            CompanyIntegrationID: 'CI-99999999-9999-4999-8999-999999999999',
+            Files: [
+                {
+                    FileName: 'customers.csv',
+                    ContentText: 'CustCode,FullName,Email\nC1,Alice Smith,alice@example.com\n',
+                },
+            ],
+            MappingSpec: createSampleLayout().MappingSpec,
+            Entities: [customersEntity],
+            SaveLayoutForReuse: true,
+            ContextUser: makeTestUser(),
+        });
+
+        expect(result.Success).toBe(true);
+        expect(result.LayoutSaved).toBe(true);
+        expect(saveLayoutSpy).toHaveBeenCalledTimes(1);
+        expect(entityMapSyncer).toHaveBeenCalledTimes(1);
+        expect(entityMapSyncer.mock.calls[0][0]).toBe('CI-99999999-9999-4999-8999-999999999999');
+    });
+});

@@ -181,9 +181,22 @@ function parseSingleInputFile(
 
     const contentText = typeof obj['ContentText'] === 'string' ? obj['ContentText'] : undefined;
     const contentBase64 = typeof obj['ContentBase64'] === 'string' ? obj['ContentBase64'] : undefined;
-    if (contentText === undefined && contentBase64 === undefined) {
+    const storagePath =
+        typeof obj['StoragePath'] === 'string' && obj['StoragePath'].trim().length > 0
+            ? obj['StoragePath'].trim()
+            : undefined;
+    const storageAccountID =
+        typeof obj['StorageAccountID'] === 'string' && obj['StorageAccountID'].trim().length > 0
+            ? obj['StorageAccountID'].trim()
+            : undefined;
+    const storageAccountName =
+        typeof obj['StorageAccountName'] === 'string' && obj['StorageAccountName'].trim().length > 0
+            ? obj['StorageAccountName'].trim()
+            : undefined;
+
+    if (contentText === undefined && contentBase64 === undefined && storagePath === undefined) {
         return {
-            ErrorMessage: `FilesJSON[${index}] ('${fileName}') must provide either 'ContentText' or 'ContentBase64'.`,
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') must provide 'ContentText', 'ContentBase64', or 'StoragePath'.`,
         };
     }
 
@@ -196,6 +209,9 @@ function parseSingleInputFile(
             FileName: fileName,
             ContentText: contentText,
             ContentBase64: contentBase64,
+            StoragePath: storagePath,
+            StorageAccountID: storageAccountID,
+            StorageAccountName: storageAccountName,
             Format: format,
             Delimiter: typeof obj['Delimiter'] === 'string' ? obj['Delimiter'] : undefined,
             SheetName: typeof obj['SheetName'] === 'string' ? obj['SheetName'] : undefined,

@@ -24,9 +24,12 @@ import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import type { ActionParam } from '@memberjunction/actions-base';
 import {
   ParseFlatFileActionResult,
+  ParseFlatFilePreviewActionResult,
   type FlatFileImportExecutionOutcome,
+  type FlatFilePreviewActionOutcome,
+  type FlatFilePreviewActionRequest,
   type FlatFileRunActionRequest,
-} from '../components/flat-file-import/flat-file-import.helpers';
+} from '@memberjunction/ng-flat-file-import';
 import {
   GraphQLDataProvider,
   GraphQLIntegrationClient,
@@ -874,6 +877,42 @@ export class IntegrationDataService {
     ];
     const result = await actionClient.RunAction(actionID, params);
     return { Success: result.Success, Message: result.Message ?? '' };
+  }
+
+  /** Preview flat-file sheets and request AI/saved-layout column mappings via "Preview Flat File Import". */
+  async PreviewFlatFileImport(request: FlatFilePreviewActionRequest): Promise<FlatFilePreviewActionOutcome> {
+    const actionID = await this.lookupActionID('Preview Flat File Import');
+    if (!actionID) {
+      return {
+        Success: false,
+        Message: 'Action "Preview Flat File Import" not found. Ensure the action metadata is synced.',
+        MatchedSavedLayout: null,
+        Suggestions: [],
+      };
+    }
+    if (!(this.Provider instanceof GraphQLDataProvider)) {
+      return {
+        Success: false,
+        Message: 'Flat file preview requires an active GraphQLDataProvider session.',
+        MatchedSavedLayout: null,
+        Suggestions: [],
+      };
+    }
+
+    const actionClient = new GraphQLActionClient(this.Provider);
+    const params: ActionParam[] = [
+      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
+      { Name: 'UseAiSuggestions', Value: request.UseAiSuggestions === false ? 'false' : 'true', Type: 'Input' },
+    ];
+    if (request.CompanyIntegrationID) {
+      params.push({ Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' });
+    }
+    if (request.TargetEntityNames && request.TargetEntityNames.length > 0) {
+      params.push({ Name: 'TargetEntityNames', Value: JSON.stringify(request.TargetEntityNames), Type: 'Input' });
+    }
+
+    const result = await actionClient.RunAction(actionID, params);
+    return ParseFlatFilePreviewActionResult(result.Success, result.Message, result.Result);
   }
 
   /** Execute or dry-run a multi-entity flat-file import via the "Run Flat File Import" action. */

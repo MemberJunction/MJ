@@ -25,6 +25,7 @@ import { CredentialsModule } from '@memberjunction/ng-credentials';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
 import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent } from '@memberjunction/ng-integration-analytics';
+import { FlatFileImportWizardWidgetComponent } from '@memberjunction/ng-flat-file-import';
 
 import { OverviewComponent } from './components/overview/overview.component';
 import { PipelinesComponent } from './components/pipelines/pipelines.component';
@@ -79,7 +80,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     SchedulingModule,
     ConnectorRunTableComponent,
     ConnectorRunDetailComponent,
-    ConnectorSharePreviewComponent
+    ConnectorSharePreviewComponent,
+    FlatFileImportWizardWidgetComponent
   ],
   providers: [
     IntegrationDataService

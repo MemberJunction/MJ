@@ -50,6 +50,10 @@ import {
 } from '../ReferenceResolver.js';
 import type { ExternalRecord, MappedRecord } from '../types.js';
 import { DecodeBase64ToUint8Array } from './FlatFileConnector.js';
+import {
+    SyncFlatFileLayoutToEntityMaps,
+    type FlatFileEntityMapSyncer,
+} from './FlatFileEntityMapSync.js';
 
 /** Configuration JSON key on MJCompanyIntegrationEntity storing reusable flat-file layouts. */
 export const FLAT_FILE_SAVED_LAYOUTS_CONFIG_KEY = 'flatFileLayouts';
@@ -70,6 +74,12 @@ export interface FlatFileInputFile {
     ContentBase64?: string;
     /** Raw binary bytes (in-memory callers). */
     ContentBytes?: Uint8Array;
+    /** Optional MJ File Storage object path resolved server-side before parsing. */
+    StoragePath?: string;
+    /** Optional MJ File Storage Account ID used when resolving {@link StoragePath}. */
+    StorageAccountID?: string;
+    /** Optional MJ File Storage Account name used when resolving {@link StoragePath}. */
+    StorageAccountName?: string;
     /** Optional explicit format override. */
     Format?: FlatFileFormat;
     /** Optional delimiter override. */
@@ -236,6 +246,7 @@ export interface FlatFileOrchestratorDependencies {
     RecordMapStore?: FlatFileRecordMapStore;
     RunLogger?: FlatFileRunLogger;
     LayoutStore?: FlatFileLayoutStore;
+    EntityMapSyncer?: FlatFileEntityMapSyncer;
     AiSuggestionProvider?: FlatFileAiSuggestionProvider;
     MetadataProvider?: IMetadataProvider;
     RunViewProvider?: IRunViewProvider;
@@ -454,6 +465,7 @@ export class FlatFileImportOrchestrator {
     private readonly recordMapStore: FlatFileRecordMapStore;
     private readonly runLogger?: FlatFileRunLogger;
     private readonly layoutStore: FlatFileLayoutStore;
+    private readonly entityMapSyncer?: FlatFileEntityMapSyncer;
     private readonly aiSuggestionProvider?: FlatFileAiSuggestionProvider;
     private readonly metadataProvider?: IMetadataProvider;
     private readonly runViewProvider?: IRunViewProvider;
@@ -464,6 +476,7 @@ export class FlatFileImportOrchestrator {
         this.recordWriter = deps?.RecordWriter ?? ((input) => this.defaultWriteRecord(input));
         this.recordMapStore = deps?.RecordMapStore ?? this.createDefaultRecordMapStore();
         this.runLogger = deps?.RunLogger;
+        this.entityMapSyncer = deps?.EntityMapSyncer;
         this.layoutStore = deps?.LayoutStore ?? this.createDefaultLayoutStore();
         this.aiSuggestionProvider = deps?.AiSuggestionProvider;
     }
@@ -1091,6 +1104,17 @@ export class FlatFileImportOrchestrator {
             UsageCount: 1,
         };
         await this.layoutStore.SaveLayout(request.CompanyIntegrationID, layout, request.ContextUser);
+        if (this.entityMapSyncer) {
+            try {
+                await this.entityMapSyncer(request.CompanyIntegrationID, layout, request.ContextUser);
+            } catch (err) {
+                LogError(
+                    `[FlatFileImportOrchestrator] Failed to sync layout to EntityMaps/FieldMaps: ${
+                        err instanceof Error ? err.message : String(err)
+                    }`
+                );
+            }
+        }
         return true;
     }
 
@@ -1255,6 +1279,23 @@ export class FlatFileImportOrchestrator {
                     throw new Error(
                         `Failed to save flat-file layout on CompanyIntegration: ${ci.LatestResult?.CompleteMessage ?? 'unknown error'}`
                     );
+                }
+                if (!this.entityMapSyncer) {
+                    try {
+                        await SyncFlatFileLayoutToEntityMaps(
+                            companyIntegrationID,
+                            layout,
+                            contextUser,
+                            this.metadataProvider,
+                            this.runViewProvider
+                        );
+                    } catch (err) {
+                        LogError(
+                            `[FlatFileImportOrchestrator] Failed to mirror flat-file layout into EntityMaps/FieldMaps: ${
+                                err instanceof Error ? err.message : String(err)
+                            }`
+                        );
+                    }
                 }
             },
         };

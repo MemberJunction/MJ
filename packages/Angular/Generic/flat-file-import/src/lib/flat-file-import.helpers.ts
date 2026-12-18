@@ -42,7 +42,57 @@ export interface FlatFileUploadedSource {
   SizeBytes: number;
   ContentText?: string;
   ContentBase64?: string;
+  StoragePath?: string;
+  StorageAccountID?: string;
+  StorageAccountName?: string;
   Sheets: FlatFileParsedSheet[];
+}
+
+/** Storage upload result returned by a host-supplied MJ File Storage upload callback. */
+export interface FlatFileStorageUploadResult {
+  StoragePath: string;
+  StorageAccountID?: string;
+  StorageAccountName?: string;
+}
+
+/** Optional host callback uploading a browser File into MJ File Storage prior to import. */
+export type FlatFileStorageUploader = (file: File) => Promise<FlatFileStorageUploadResult>;
+
+/** Generic company integration option displayed in the wizard connection picker. */
+export interface FlatFileIntegrationOption {
+  ID: string;
+  Name: string;
+  IsActive: boolean;
+  Configuration?: string | null;
+}
+
+/** Status badge color category for recent flat-file import runs. */
+export type FlatFileRunStatusColor = 'success' | 'error' | 'warning' | 'info' | 'muted';
+
+/** Generic summary of a past flat-file import run displayed in Step 4 history. */
+export interface FlatFileRecentRunSummary {
+  RunID: string;
+  IntegrationName: string;
+  Status: string;
+  StatusColor: FlatFileRunStatusColor;
+  TotalRecords: number;
+  RelativeTime: string;
+  RunByUser: string;
+}
+
+/** Live wizard state snapshot emitted by `<mj-flat-file-import-wizard>` for host/agent integration. */
+export interface FlatFileWizardStateSnapshot {
+  IsLoading: boolean;
+  CurrentStep: FlatFileWizardStep;
+  SelectedIntegrationID: string | null;
+  SelectedIntegrationName: string | null;
+  UploadedFileNames: string[];
+  TargetEntityNames: string[];
+  MatchedSavedLayoutName: string | null;
+  PlannedRecordCount: number;
+  ValidationErrorCount: number;
+  ValidationWarningCount: number;
+  RecentRunCount: number;
 }
 
 /** Editable row in Step 2 binding one source sheet column to a destination entity field. */
@@ -81,16 +131,40 @@ export interface FlatFileEditableSlice {
   DeduplicateWithinFile?: boolean;
 }
 
-/** Browser-safe file entry serialized into the Run Flat File Import action FilesJSON parameter. */
+/** Browser-safe file entry serialized into the Flat File Import action FilesJSON parameter. */
 export interface FlatFileActionFilePayload {
   FileName: string;
   ContentText?: string;
   ContentBase64?: string;
+  StoragePath?: string;
+  StorageAccountID?: string;
+  StorageAccountName?: string;
   Format?: FlatFileFormat;
   Delimiter?: string;
   SheetName?: string;
   HasHeaderRow?: boolean;
 }
+
+/** Request payload sent to Preview Flat File Import (server-side AI mapping + saved layout lookup). */
+export interface FlatFilePreviewActionRequest {
+  CompanyIntegrationID?: string;
+  Files: FlatFileActionFilePayload[];
+  TargetEntityNames?: string[];
+  UseAiSuggestions?: boolean;
+}
+
+/** Outcome returned by Preview Flat File Import containing matched layout and AI/heuristic suggestions. */
+export interface FlatFilePreviewActionOutcome {
+  Success: boolean;
+  Message: string;
+  MatchedSavedLayout: FlatFileSavedLayout | null;
+  Suggestions: FlatFileColumnSuggestion[];
+}
+
+/** Injectable preview callback allowing server-side AI mapping suggestions or test doubles. */
+export type FlatFilePreviewExecutor = (
+  request: FlatFilePreviewActionRequest
+) => Promise<FlatFilePreviewActionOutcome>;
 
 /** Request payload sent to IntegrationDataService.RunFlatFileImport or an injected test executor. */
 export interface FlatFileRunActionRequest {
@@ -358,12 +432,72 @@ export function BuildMappingSpecFromEditableSlices(
 export function BuildActionFilesPayload(
   sources: readonly FlatFileUploadedSource[]
 ): FlatFileActionFilePayload[] {
-  return sources.map(src => ({
-    FileName: src.FileName,
-    ContentText: src.ContentText,
-    ContentBase64: src.ContentBase64,
-    Format: src.Format,
-  }));
+  return sources.map(src => {
+    if (src.StoragePath) {
+      return {
+        FileName: src.FileName,
+        Format: src.Format,
+        StoragePath: src.StoragePath,
+        StorageAccountID: src.StorageAccountID,
+        StorageAccountName: src.StorageAccountName,
+      };
+    }
+    return {
+      FileName: src.FileName,
+      ContentText: src.ContentText,
+      ContentBase64: src.ContentBase64,
+      Format: src.Format,
+    };
+  });
+}
+
+/** Parses the output payload returned by Preview Flat File Import into typed mapping suggestions. */
+export function ParseFlatFilePreviewActionResult(
+  success: boolean,
+  message: string | undefined,
+  rawResultData: unknown
+): FlatFilePreviewActionOutcome {
+  const outputParams = extractOutputParamMap(rawResultData);
+  const rawSuggestionsJson = outputParams.get('suggestionsjson');
+  const parsed = typeof rawSuggestionsJson === 'string' ? parseJsonRecord(rawSuggestionsJson) : null;
+  const matchedSavedLayout = parsed ? parseSavedLayout(parsed['MatchedSavedLayout']) : null;
+  const suggestions: FlatFileColumnSuggestion[] = [];
+  if (parsed && Array.isArray(parsed['Suggestions'])) {
+    for (const item of parsed['Suggestions']) {
+      if (!isPlainObject(item)) continue;
+      const sourceCol = readStringValue(item['SourceColumn']);
+      const targetEntity = readStringValue(item['SuggestedEntityName']);
+      const targetField = readStringValue(item['SuggestedFieldName']);
+      if (!sourceCol || !targetEntity || !targetField) continue;
+      const rawMatchedBy = readStringValue(item['MatchedBy']);
+      const matchedBy: FlatFileColumnSuggestion['MatchedBy'] =
+        rawMatchedBy === 'saved-layout' ||
+        rawMatchedBy === 'ai' ||
+        rawMatchedBy === 'exact' ||
+        rawMatchedBy === 'normalized' ||
+        rawMatchedBy === 'synonym' ||
+        rawMatchedBy === 'token' ||
+        rawMatchedBy === 'type-hint'
+          ? rawMatchedBy
+          : 'ai';
+      suggestions.push({
+        SourceFileName: readStringValue(item['SourceFileName']),
+        SourceSheetName: readStringValue(item['SourceSheetName']),
+        SourceColumn: sourceCol,
+        SuggestedEntityName: targetEntity,
+        SuggestedFieldName: targetField,
+        Confidence: readNumberValue(item['Confidence'], 0.75),
+        Rationale: readStringValue(item['Rationale']) || 'Suggested by AI prompt',
+        MatchedBy: matchedBy,
+      });
+    }
+  }
+  return {
+    Success: success,
+    Message: message ?? (success ? 'Preview completed.' : 'Preview failed.'),
+    MatchedSavedLayout: matchedSavedLayout,
+    Suggestions: suggestions,
+  };
 }
 
 /** Parses the output payload returned by GraphQLActionClient.RunAction into a typed import outcome. */
