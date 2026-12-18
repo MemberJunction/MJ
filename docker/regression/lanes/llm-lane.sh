@@ -8,6 +8,7 @@
 #   bash docker/regression/lanes/llm-lane.sh --from <script lane run id>
 #   bash docker/regression/lanes/llm-lane.sh --all
 #   bash docker/regression/lanes/llm-lane.sh --tests T025,T036
+#   bash docker/regression/lanes/llm-lane.sh --tests '["T171 - ..., ..."]'   # JSON array for full names with commas
 #
 # With --all or --tests, a test that has a script is replayed first, with the repair mode of the
 # script lane. When the replay fails, the model runs the test, and the second run records its new

@@ -13,5 +13,9 @@ build_test_name_args() {
     while IFS= read -r -d '' name; do
         TEST_ARGS+=(--test "$name")
     done < <(node "$lib_dir/test-names.cjs" --nul TEST_NAMES)
+    if [ "${#TEST_ARGS[@]}" -eq 0 ]; then
+        echo "ERROR: TEST_NAMES is set but parsed to zero test names: ${TEST_NAMES}" >&2
+        return 2
+    fi
     echo "  Selected tests: ${TEST_NAMES}"
 }

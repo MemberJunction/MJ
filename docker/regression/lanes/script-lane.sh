@@ -3,7 +3,7 @@
 # is up. A test that fails runs one more time. Writes test-results/lanes/<run-id>/script-lane.json.
 #
 # Usage (from the repo root):
-#   bash docker/regression/lanes/script-lane.sh [--tests T001,T002]
+#   bash docker/regression/lanes/script-lane.sh [--tests T001,T002 | --tests '["T171 - ..., ..."]']
 #
 # Environment:
 #   COMPOSE_PROJECT_NAME, COMPOSE_OVERLAYS   as for rerun-from-snapshot.sh

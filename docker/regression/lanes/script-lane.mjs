@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Steps of the script lane that need no stack. `script-lane.sh` calls them in this order:
- *   plan   --repo <root> --commit <sha> [--tests T001,T002] [--apps-status <file>] [--min-cover <share>]
+ *   plan   --repo <root> --commit <sha> [--tests T001,T002 | --tests '["T171 - ..."]'] [--apps-status <file>] [--min-cover <share>]
  *                                                              writes plan.json, prints the run id
  *   names  --repo <root> --run <id>                           prints the names to replay (JSON array)
  *   failed --repo <root> --run <id> --results <file>          prints the names that did not pass

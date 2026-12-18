@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Steps of the LLM lane that need no stack. `llm-lane.sh` calls them in this order:
- *   plan   --repo <root> --commit <sha> (--from <script lane run> | --all | --tests T001,T002)
+ *   plan   --repo <root> --commit <sha> (--from <script lane run> | --all | --tests T001,T002 | --tests '["T171 - ..."]')
  *          [--apps-status <file>] [--min-cover <share>]
  *                                           writes llm-plan.json, prints the run id
  *   names  --repo <root> --run <id>         prints the names to run (JSON array)
