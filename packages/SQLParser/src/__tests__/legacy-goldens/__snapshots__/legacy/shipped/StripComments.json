@@ -23,6 +23,7 @@
   "shipped/SQL/demos/recent-entity-changes.sql": {"$patch":{"keep":[0,322],"text":"\n"}},
   "shipped/SQL/demos/user-activity-summary.pg.sql": {"$patch":{"keep":[0,637],"text":"\n\n\n"}},
   "shipped/SQL/demos/user-activity-summary.sql": {"$patch":{"keep":[0,589],"text":"\n\n"}},
+  "shipped/SQL/entity-records-by-tag.pg.sql": {"$patch":{"keep":[0,304],"text":"\n\n"}},
   "shipped/SQL/entity-records-by-tag.sql": {"$patch":{"keep":[0,282],"text":"\n\n"}},
   "shipped/SQL/external-change-detection/detect-creations.pg.sql": {"$slice":[70,516]},
   "shipped/SQL/external-change-detection/detect-creations.sql": {"$slice":[65,507]},
@@ -82,6 +83,8 @@
   "shipped/SQL/server-installed-version-history.sql": {"$slice":[0,69]},
   "shipped/SQL/tag-aggregates.pg.sql": {"$patch":{"keep":[0,196],"text":"\n\n\n"}},
   "shipped/SQL/tag-aggregates.sql": {"$patch":{"keep":[0,182],"text":"\n\n"}},
+  "shipped/SQL/tag-distribution-for-entity.pg.sql": {"$patch":{"keep":[0,678],"text":"\n\n"}},
   "shipped/SQL/tag-distribution-for-entity.sql": {"$patch":{"keep":[0,616],"text":"\n\n"}},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[0,575],"text":"\n\n"}},
   "shipped/SQL/tags-for-entity-record.sql": {"$patch":{"keep":[0,523],"text":"\n\n"}}
 }
