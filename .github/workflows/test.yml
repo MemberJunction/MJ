@@ -156,6 +156,9 @@ jobs:
             .github/scripts/migration-validator-seeds-baseline.json
             # The dynamic-import gate runs in the Source guards job; an edit to it alone must run it and its suite.
             .github/scripts/check-dynamic-imports.mjs
+            # Same again for the ClassFactory base gate and its baseline.
+            .github/scripts/check-requires-subclass.mjs
+            .github/scripts/requires-subclass-baseline.json
             # The RunawayGuard limits-literals guard runs in Source guards; an edit to it alone must run it too.
             .github/scripts/sweep-limits-literals.mjs
             # Same again for the exact-pins guard: it runs in ci-exact-pins.yml, not here, but its
@@ -586,6 +589,13 @@ jobs:
       - name: Undeclared dynamic-import gate
         if: ${{ !cancelled() }}
         run: pnpm run check:dynamic-imports
+
+      # ClassFactory base gate (#7922). For an unregistered key the factory returns an instance of the base,
+      # and an abstract base has no members at runtime, so the caller fails later, after it has taken locks
+      # or written rows. A new abstract base must say what a missing key means. Source text only, no build.
+      - name: ClassFactory base marker gate
+        if: ${{ !cancelled() }}
+        run: pnpm run check:requires-subclass
 
       # Python dialect tests against the COMMITTED sqlglot pin (issue #3252 review): the
       # sqlglot-ts vitest suite auto-skips when Python/sqlglot is absent, so CI never

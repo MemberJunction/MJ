@@ -9,6 +9,7 @@
 #   check:manifest-registrations              (an entity subclass missing from the committed manifests)
 #   check-migration-validator-seeds           (two migrations seeding one validator with different text)
 #   check:dynamic-imports                     (import() of a package the importer does not declare)
+#   check:requires-subclass                   (an abstract ClassFactory base that does not say what a missing key means)
 #   check-isomorphic-node-imports           (Node built-in or server-only package in browser/isomorphic code)
 #   check-turbo-root-inputs                   (a test reads repo-root data its turbo.json does not declare)
 #   check-explorer-prebundle-exclude          (a joined workspace's scopes in a committed angular.json)
@@ -51,6 +52,10 @@ node .github/scripts/check-migration-validator-seeds.mjs || status=1
 # the TypeScript compiler from the root node_modules; no build.
 node .github/scripts/check-dynamic-imports.mjs || status=1
 
+# Abstract ClassFactory bases without @RequiresSubclass() (#7922). Parses source with the TypeScript
+# compiler from the root node_modules; no build.
+node .github/scripts/check-requires-subclass.mjs || status=1
+
 # Isomorphic / browser Node built-in & server-package import guard. Walks browser + core isomorphic
 # roots transitively and parses runtime source ASTs with TypeScript; no build.
 node .github/scripts/check-isomorphic-node-imports.mjs || status=1
@@ -88,6 +93,7 @@ if [ "$status" -ne 0 ]; then
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"
   echo "  competing validator seeds       -> use the earlier migration's wording (.github/scripts/check-migration-validator-seeds.mjs)"
   echo "  undeclared dynamic import       -> declare the package, or load a configured name with ImportFromHost (@memberjunction/dynamic-packages)"
+  echo "  unmarked ClassFactory base      -> add @RequiresSubclass() or @OptionalKeyedSpecialization() (.github/scripts/check-requires-subclass.mjs)"
   echo "  node built-in / server pkg leak -> remove Node built-in or server-only @memberjunction/* import/dep from browser/isomorphic package (.github/scripts/check-isomorphic-node-imports.mjs)"
   echo "  root data not a turbo input     -> add \$TURBO_ROOT\$/<dir>/** to the package turbo.json (see the script header)"
   echo "  angular.json prebundle exclude  -> run mj dev workspace clean, or revert the file's prebundle change"

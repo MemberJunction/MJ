@@ -32,7 +32,8 @@ export type DesktopWindowSurfaceMode =
   | 'mini-bar'
   | 'widget'
   | 'control-border'
-  | 'control-hud';
+  | 'control-hud'
+  | 'control-consent';
 
 /**
  * Root Angular 21 component for MemberJunction Native Desktop (`app://mj-shell/index.html`).
@@ -85,6 +86,21 @@ export type DesktopWindowSurfaceMode =
       @case ('control-hud') {
         @if (ControlBridge.CurrentState.MdmDesktopControlPermitted) {
           <mj-desktop-control-hud></mj-desktop-control-hud>
+        }
+      }
+      @case ('control-consent') {
+        @if (PendingControlConsent$ | async; as pendingLease) {
+          <div class="mj-desk-standalone-consent" [attr.data-theme]="StandaloneTheme">
+            <mj-desktop-control-consent-modal
+              [Lease]="pendingLease"
+              [Standalone]="true"
+              [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+              [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+              [Platform]="ControlBridge.CurrentState.Platform"
+              (Approved)="OnControlConsentApproved($event)"
+              (Denied)="OnControlConsentDenied($event)"
+            ></mj-desktop-control-consent-modal>
+          </div>
         }
       }
       @default {
@@ -387,8 +403,24 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
   public UpdateBannerDismissed = false;
   public LastControlAuditId: string | null = null;
 
+  /** Theme applied to the standalone desktop-control consent window so it matches the app shell theme. */
+  public get StandaloneTheme(): 'light' | 'dark' {
+    const queryTheme = new URLSearchParams(globalThis.location?.search ?? '').get('theme');
+    if (queryTheme === 'light' || queryTheme === 'dark') {
+      return queryTheme;
+    }
+    return 'light';
+  }
+
   public ngOnInit(): void {
     applySurfaceAttribute(this.SurfaceMode);
+    if (this.SurfaceMode === 'control-consent') {
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-theme', this.StandaloneTheme);
+      }
+      void this.ControlBridge.RefreshState();
+      return;
+    }
     if (this.SurfaceMode === 'main') {
       void this.StateService.Initialize();
       this.subscriptions.add(
@@ -643,7 +675,8 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
       content === 'mini-bar' ||
       content === 'widget' ||
       content === 'control-border' ||
-      content === 'control-hud'
+      content === 'control-hud' ||
+      content === 'control-consent'
     ) {
       return content;
     }
@@ -668,6 +701,9 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     if (path.endsWith('/control-hud.html')) {
       return 'control-hud';
     }
+    if (path.endsWith('/control-consent.html')) {
+      return 'control-consent';
+    }
     const hash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
     if (hash.startsWith('quick-summon')) {
       return 'quick-summon';
@@ -686,6 +722,9 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     }
     if (hash.startsWith('control-hud')) {
       return 'control-hud';
+    }
+    if (hash.startsWith('control-consent')) {
+      return 'control-consent';
     }
   }
   return 'main';

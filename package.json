@@ -113,6 +113,8 @@
     "check:dynamic-replace:all": "node .github/scripts/check-dynamic-replace.mjs --all",
     "check:dynamic-imports": "node .github/scripts/check-dynamic-imports.mjs",
     "check:dynamic-imports:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-dynamic-imports",
+    "check:requires-subclass": "node .github/scripts/check-requires-subclass.mjs",
+    "check:requires-subclass:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-requires-subclass",
     "check:peer-deps": "node .github/scripts/check-internal-peer-deps.mjs packages",
     "check:explorer-deps": "node .github/scripts/check-explorer-external-deps.mjs",
     "check:explorer-angular-compiler": "node .github/scripts/check-explorer-angular-compiler.mjs",
