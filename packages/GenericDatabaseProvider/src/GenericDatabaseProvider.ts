@@ -100,6 +100,7 @@ import {
     ResolveViewPropertyValues,
     BuildViewPropertyFilter,
     IsPostRunViewProtectedEntity,
+    RecordChangeFieldSecurityProjector,
 } from '@memberjunction/core';
 
 import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
@@ -3564,10 +3565,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * The refusal for an aggregate run on a PostRunView-protected entity by anyone but the system
      * user, or null. The hook filters rows, and an aggregate's value is computed in SQL from rows it
-     * never sees.
+     * never sees. Aggregates on `MJ: Record Changes` are refused the same way; read change history
+     * with RunView.
      */
     protected protectedAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo): string | null {
-        if (!params.Aggregates?.length || !IsPostRunViewProtectedEntity(entityInfo.Name) || IsSystemUser(user)) {
+        if (!params.Aggregates?.length || IsSystemUser(user)) {
+            return null;
+        }
+        if (RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo)) {
+            return `Access denied: aggregates are not available on entity '${entityInfo.Name}'; read it with RunView.`;
+        }
+        if (!IsPostRunViewProtectedEntity(entityInfo.Name)) {
             return null;
         }
         return `Access denied: aggregates are not available on entity '${entityInfo.Name}', whose row-level access is enforced by a server RunView hook.`;
