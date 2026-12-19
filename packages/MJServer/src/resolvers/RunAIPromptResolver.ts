@@ -560,7 +560,8 @@ export class RunAIPromptResolver extends ResolverBase {
     }
 
     /**
-     * This model's Active INFERENCE-PROVIDER vendors, highest `Priority` first — the rows that can
+     * This model's Active INFERENCE-PROVIDER vendors, lowest numeric `Priority` first (so direct
+     * vendors like priority `1` precede aggregators like priority `50`) — the rows that can
      * actually serve it.
      *
      * Uses `AIEngine.IsInferenceProvider`, the same memoized predicate `AIPromptRunner` selects with,
@@ -572,7 +573,7 @@ export class RunAIPromptResolver extends ResolverBase {
         const vendors = AIEngine.Instance.ModelVendorsByModelID.get(model.ID) ?? model.ModelVendors ?? [];
         return vendors
             .filter(v => v.Status === 'Active' && AIEngine.Instance.IsInferenceProvider(v) && !!v.DriverClass)
-            .sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
+            .sort((a, b) => (a.Priority ?? Number.MAX_SAFE_INTEGER) - (b.Priority ?? Number.MAX_SAFE_INTEGER));
     }
     
     /**
@@ -696,7 +697,8 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('preferredModels', () => [String], { nullable: true }) preferredModels?: string[],
         @Arg('modelPower', { nullable: true }) modelPower?: string,
-        @Arg('responseFormat', { nullable: true }) responseFormat?: string
+        @Arg('responseFormat', { nullable: true }) responseFormat?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<SimplePromptResult> {
         AssertNotImpersonationSession(userPayload, 'ExecuteSimplePrompt');
         // Check API key scope authorization for simple prompt execution
@@ -777,6 +779,10 @@ export class RunAIPromptResolver extends ResolverBase {
                 // Cast to valid response format type
                 chatParams.responseFormat = responseFormat as 'Any' | 'Text' | 'Markdown' | 'JSON' | 'ModelSpecific';
             }
+
+            if (effortLevel?.trim()) {
+                chatParams.effortLevel = effortLevel.trim();
+            }
             
             // Execute the chat completion
             const result = await llm.ChatCompletion(chatParams);
@@ -810,10 +816,11 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('preferredModels', () => [String], { nullable: true }) preferredModels?: string[],
         @Arg('modelPower', { nullable: true }) modelPower?: string,
-        @Arg('responseFormat', { nullable: true }) responseFormat?: string
+        @Arg('responseFormat', { nullable: true }) responseFormat?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<SimplePromptResult> {
         // Reuse the same logic as the regular mutation
-        return this.ExecuteSimplePrompt(systemPrompt, { userPayload }, messages, preferredModels, modelPower, responseFormat);
+        return this.ExecuteSimplePrompt(systemPrompt, { userPayload }, messages, preferredModels, modelPower, responseFormat, effortLevel);
     }
     
     /**

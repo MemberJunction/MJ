@@ -143,7 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
-    REALTIME_APP_CONTROL_GUIDANCE,
+    BuildRealtimeAppControlGuidance,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -458,6 +458,8 @@ export interface PrepareClientSessionInput {
     ToolPolicy?: RealtimeToolPolicy;
     /** Optional host surface narrowing constraints (`Channels`, `OutputMode`, `ToolPolicy`). Monotonic. */
     HostNarrowing?: RealtimeHostNarrowing;
+    /** `true` only when the host explicitly supports opt-in OS desktop control (default `false`). */
+    SupportsDesktopControl?: boolean;
 }
 
 /**
@@ -3830,12 +3832,9 @@ export class RealtimeClientSessionService {
         const target = this.resolveTargetAgent(input.TargetAgentID);
         const targetName = target?.Name ?? 'the configured target agent';
 
-        // Identity framing comes from the ONE shared producer (see BuildRealtimeAgentFraming) so the agent
-        // is the same agent on every host. The interactive-surface clause is host-specific (native chat's
-        // browser/whiteboard); bridges pass none. Colleagues come from the effective allowed-agent union
-        // (Move 4) so the lead knows who it can delegate to and how to narrate each handoff.
+        // Identity framing comes from BuildRealtimeAgentFraming; interactive-surface clause is host-specific.
         const colleagues = this.buildColleaguesFromConfig(effectiveConfig, input.TargetAgentID);
-        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools), colleagues, hasDirectTools);
+        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true), colleagues, hasDirectTools);
 
         const meetingFraming = this.buildMeetingFraming(input);
         const hostFraming = input.HostFraming?.trim() ?? '';
@@ -3941,21 +3940,8 @@ export class RealtimeClientSessionService {
         );
     }
 
-    /**
-     * Builds the "interactive-surface tools" exception clause appended to the co-agent framing when
-     * the client supplied channel tools (browser_*, Whiteboard_*, …) as ExtraTools. Without it the
-     * co-agent — told to route ALL work through invoke-target-agent — delegates browser/whiteboard
-     * requests to the target agent (which has no live channel of its own) instead of driving the
-     * surface itself, then hallucinates a "missing session id". The tools ARE already in its set
-     * ({@link buildStableToolSet} merges `[invokeTarget, ...extraTools]`); this clause tells the model
-     * to USE them directly. Returns empty for pure-voice sessions (no ExtraTools), keeping that
-     * framing untouched. Generic by design — it names browser_ and Whiteboard_ tools only as
-     * examples, so any future client channel is covered automatically.
-     *
-     * @param extraTools The client-supplied channel tools, when any.
-     * @returns The exception clause (leading space included), or '' when there are no extra tools.
-     */
-    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[]): string {
+    /** Appends interactive-surface tool guidance (omits empty clause for pure-voice sessions). */
+    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[], supportsDesktopControl = false): string {
         if (!extraTools || extraTools.length === 0) {
             return '';
         }
@@ -3981,7 +3967,7 @@ export class RealtimeClientSessionService {
                 `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
                 `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
                 `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
-                REALTIME_APP_CONTROL_GUIDANCE +
+                BuildRealtimeAppControlGuidance(supportsDesktopControl) +
                 `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
                 `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
                 `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +
