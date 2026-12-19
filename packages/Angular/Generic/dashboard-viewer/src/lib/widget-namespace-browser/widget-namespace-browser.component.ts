@@ -95,7 +95,7 @@ const KIND_OPTIONS: ReadonlyArray<{ Value: WidgetBrowserItemKind | 'all'; Label:
     selector: 'mj-widget-namespace-browser',
     imports: [FormsModule, MJButtonDirective],
     templateUrl: './widget-namespace-browser.component.html',
-    styleUrls: ['./widget-namespace-browser.component.scss'],
+    styleUrls: ['./widget-namespace-browser.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class WidgetNamespaceBrowserComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
