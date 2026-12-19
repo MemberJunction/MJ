@@ -22,6 +22,8 @@
 
 import { EscapeHtml } from '../auth/magicLink/redeemLanding.js';
 
+export { EscapeHtml };
+
 /** Inputs to {@link BuildVerificationEmail}. */
 export interface VerificationEmailInput {
     /** The person's sanitised name. */

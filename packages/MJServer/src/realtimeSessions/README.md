@@ -144,7 +144,9 @@ Other settings: `communicationProvider`, `fromAddress`, `publicBaseUrl` (default
   Keep read access to that entity restricted to administrators.
 
 - Rate limiters are per process. Across replicas the in-memory limits are best-effort; per-session send and
-  attempt counts are persisted and exact.
+  attempt counts are persisted and exact. Behind a reverse proxy or load balancer, configure Express
+  `trust proxy` appropriately (see `guides/PUBLIC_FACING_ARCHITECTURE_GUIDE.md`) so per-IP limiters key on
+  the client address rather than the proxy's address.
 - Single-use redemption is serialised per session in one process. Across replicas it is best-effort (there
   is no compare-and-swap on a JSON column without a schema change).
 - The session janitor enforces `maxSessionDeadlineIso`; it closes with its normal `Janitor` reason (there

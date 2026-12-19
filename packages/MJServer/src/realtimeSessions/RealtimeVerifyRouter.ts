@@ -30,8 +30,8 @@ export function CreateRealtimeVerifyRouter(
     return CreateVerifyLinkRouter({
         RedeemLink: (token, clientIp) => service.RedeemLink(token, clientIp),
         ActionPath: ApiRoute(REALTIME_VERIFY_MOUNT_PATH),
-        RateLimitWindowMs: limits?.redeemWindowMs ?? 60_000,
-        RateLimitMaxRequests: limits?.redeemPerIp ?? 30,
+        RateLimitWindowMs: limits?.redeemWindowMs,
+        RateLimitMaxRequests: limits?.redeemPerIp,
         LogPrefix: 'RealtimeVerifyRouter',
     });
 }

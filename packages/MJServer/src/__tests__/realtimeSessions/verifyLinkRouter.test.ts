@@ -12,6 +12,7 @@ import {
     BuildVerifyFailureHtml,
     BuildVerifySuccessHtml,
     CreateVerifyLinkRouter,
+    EscapeHtml,
     type VerifyLinkRedeemResult,
 } from '../../realtimeSessions/core.js';
 
@@ -22,9 +23,16 @@ interface TestServer {
     Close: () => Promise<void>;
 }
 
-async function startRouterServer(mountPath: string, router: express.Router): Promise<TestServer> {
+async function startRouterServer(
+    mountPath: string,
+    router: express.Router,
+    afterMiddleware?: Array<express.RequestHandler | express.ErrorRequestHandler>,
+): Promise<TestServer> {
     const app = express();
     app.use(mountPath, router);
+    for (const mw of afterMiddleware ?? []) {
+        app.use(mw);
+    }
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
@@ -129,34 +137,201 @@ describe('CreateVerifyLinkRouter', () => {
         expect(seenTokens).toEqual(['good-token', 'expired-token', 'persist-err-token', 'throw-token']);
     });
 
-    it('supports custom Pages overrides and enforces per-IP rate limiting with 429 failure page', async () => {
-        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: true }));
+    it('supports custom Pages overrides (using EscapeHtml) and enforces per-IP rate limiting with 429 failure page', async () => {
+        const outcomes: VerifyLinkRedeemResult[] = [
+            { Success: true },
+            { Success: false, ErrorCode: 'persist_failed' },
+        ];
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => outcomes.shift() ?? { Success: true });
         const srv = await startRouterServer(
             '/cc/verify',
             CreateVerifyLinkRouter({
                 RedeemLink: redeem,
                 ActionPath: '/cc/verify',
                 RateLimitWindowMs: 60_000,
-                RateLimitMaxRequests: 2,
+                RateLimitMaxRequests: 3,
                 Pages: {
-                    BuildConfirmHtml: (tok, act) => `<confirm tok="${tok}" act="${act}"/>`,
+                    BuildConfirmHtml: (tok, act) => `<confirm tok="${EscapeHtml(tok)}" act="${EscapeHtml(act)}"/>`,
+                    BuildSuccessHtml: () => '<custom-success/>',
                     BuildFailureHtml: () => '<custom-failure/>',
+                    BuildErrorHtml: () => '<custom-error/>',
                 },
             }),
         );
         servers.push(srv);
 
-        const r1 = await fetch(`${srv.BaseUrl}/cc/verify/t1`);
+        const r1 = await fetch(`${srv.BaseUrl}/cc/verify/${encodeURIComponent('<b>t1</b>')}`);
         expect(r1.status).toBe(200);
-        expect(await r1.text()).toBe('<confirm tok="t1" act="/cc/verify"/>');
+        assertSecurityHeaders(r1.headers);
+        expect(await r1.text()).toBe('<confirm tok="&lt;b&gt;t1&lt;/b&gt;" act="/cc/verify"/>');
 
-        const r2 = await fetch(`${srv.BaseUrl}/cc/verify/t2`);
+        const r2 = await fetch(`${srv.BaseUrl}/cc/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: 't1' }).toString(),
+        });
         expect(r2.status).toBe(200);
+        assertSecurityHeaders(r2.headers);
+        expect(await r2.text()).toBe('<custom-success/>');
 
-        const r3 = await fetch(`${srv.BaseUrl}/cc/verify/t3`);
-        expect(r3.status).toBe(429);
+        const r3 = await fetch(`${srv.BaseUrl}/cc/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: 't2' }).toString(),
+        });
+        expect(r3.status).toBe(500);
         assertSecurityHeaders(r3.headers);
-        expect(await r3.text()).toBe('<custom-failure/>');
+        expect(await r3.text()).toBe('<custom-error/>');
+
+        const r4 = await fetch(`${srv.BaseUrl}/cc/verify/t3`);
+        expect(r4.status).toBe(429);
+        assertSecurityHeaders(r4.headers);
+        expect(await r4.text()).toBe('<custom-failure/>');
+    });
+
+    it('catches throwing custom BuildConfirmHtml inside GET without reaching downstream error handlers', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const downstreamErrorHandler = vi.fn((_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+            res.status(500).json({ error: 'downstream-handler-reached' });
+        });
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                Pages: {
+                    BuildConfirmHtml: () => {
+                        throw new Error('template render fault');
+                    },
+                    BuildErrorHtml: () => '<custom-error-page/>',
+                },
+            }),
+            [downstreamErrorHandler],
+        );
+        servers.push(srv);
+
+        const res = await fetch(`${srv.BaseUrl}/custom/verify/tok_should_stay_contained`);
+        const body = await res.text();
+
+        expect(res.status).toBe(500);
+        assertSecurityHeaders(res.headers);
+        expect(body).toBe('<custom-error-page/>');
+        expect(downstreamErrorHandler).not.toHaveBeenCalled();
+        expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it('falls back to BuildVerifyErrorHtml when custom BuildErrorHtml also throws', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                Pages: {
+                    BuildConfirmHtml: () => {
+                        throw new Error('confirm threw');
+                    },
+                    BuildErrorHtml: () => {
+                        throw new Error('error builder threw');
+                    },
+                },
+            }),
+        );
+        servers.push(srv);
+
+        const res = await fetch(`${srv.BaseUrl}/custom/verify/tok_fallback`);
+        expect(res.status).toBe(500);
+        assertSecurityHeaders(res.headers);
+        expect(await res.text()).toBe(BuildVerifyErrorHtml());
+    });
+
+    it('rejects non-finite or non-positive rate-limit bounds at factory creation', () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+            expect(() =>
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    RateLimitMaxRequests: bad,
+                }),
+            ).toThrow(RangeError);
+            expect(() =>
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    RateLimitWindowMs: bad,
+                }),
+            ).toThrow(RangeError);
+        }
+    });
+
+    it('applies default rate limit of 30 requests per window when rate-limit options are omitted', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/default-limit',
+            CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/default-limit' }),
+        );
+        servers.push(srv);
+
+        for (let i = 0; i < 30; i++) {
+            const res = await fetch(`${srv.BaseUrl}/default-limit/tok_${i}`);
+            expect(res.status).toBe(200);
+        }
+        const throttled = await fetch(`${srv.BaseUrl}/default-limit/tok_30`);
+        expect(throttled.status).toBe(429);
+        assertSecurityHeaders(throttled.headers);
+        expect(await throttled.text()).toBe(BuildVerifyFailureHtml());
+    });
+
+    it('sends security headers on unmatched methods/paths, malformed percent-encoding, and oversized POST bodies without falling through', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const downstreamFallback = vi.fn((_req: express.Request, res: express.Response) => {
+            res.status(200).send('downstream-fallback-reached');
+        });
+        const downstreamError = vi.fn((_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+            res.status(500).send('downstream-error-reached');
+        });
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' }),
+            [downstreamFallback, downstreamError],
+        );
+        servers.push(srv);
+
+        const wrongMethod = await fetch(`${srv.BaseUrl}/custom/verify/tok_abc`, { method: 'PUT' });
+        expect(wrongMethod.status).toBe(404);
+        assertSecurityHeaders(wrongMethod.headers);
+        expect(await wrongMethod.text()).toBe(BuildVerifyFailureHtml());
+
+        const postToToken = await fetch(`${srv.BaseUrl}/custom/verify/tok_abc`, { method: 'POST' });
+        expect(postToToken.status).toBe(404);
+        assertSecurityHeaders(postToToken.headers);
+        expect(await postToToken.text()).toBe(BuildVerifyFailureHtml());
+
+        const badPercent = await fetch(`${srv.BaseUrl}/custom/verify/%E0%A4%A`);
+        expect(badPercent.status).toBe(400);
+        assertSecurityHeaders(badPercent.headers);
+        expect(await badPercent.text()).toBe(BuildVerifyFailureHtml());
+
+        const oversized = await fetch(`${srv.BaseUrl}/custom/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: `token=${'x'.repeat(5_000)}`,
+        });
+        expect(oversized.status).toBe(413);
+        assertSecurityHeaders(oversized.headers);
+        expect(await oversized.text()).toBe(BuildVerifyFailureHtml());
+
+        expect(downstreamFallback).not.toHaveBeenCalled();
+        expect(downstreamError).not.toHaveBeenCalled();
+        expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it('BuildVerifyConfirmHtml escapes HTML special characters in both token and actionPath', () => {
+        const html = BuildVerifyConfirmHtml('"><img src=x>', '/api/"quoted"<verify>');
+        expect(html).toContain('action="/api/&quot;quoted&quot;&lt;verify&gt;"');
+        expect(html).toContain('value="&quot;&gt;&lt;img src=x&gt;"');
+        expect(html).not.toContain('<img src=x>');
     });
 });
 
@@ -299,12 +474,8 @@ describe('email verification HTML byte-identical baseline', () => {
 });
 
 describe('@memberjunction/server/realtime-sessions subpath export', () => {
-    it('imports cleanly without DB_* env vars or config.js boot when dist is built', () => {
-        const builtCore = path.join(PACKAGE_ROOT, 'dist', 'realtimeSessions', 'core.js');
-        if (!existsSync(builtCore)) {
-            // Skip only when running tests against unbuilt source; CI & build-then-test always build first.
-            return;
-        }
+    const builtCore = path.join(PACKAGE_ROOT, 'dist', 'realtimeSessions', 'core.js');
+    it.skipIf(!existsSync(builtCore))('imports cleanly without DB_* env vars or config.js boot when dist is built', () => {
         const script = `
             const mod = await import('@memberjunction/server/realtime-sessions');
             const required = [
@@ -317,6 +488,7 @@ describe('@memberjunction/server/realtime-sessions subpath export', () => {
                 'HashVerificationCode',
                 'HashVerificationToken',
                 'HashesEqual',
+                'EscapeHtml',
                 'BuildVerificationEmail',
                 'BuildVerifyConfirmHtml',
                 'BuildVerifySuccessHtml',
@@ -337,6 +509,6 @@ describe('@memberjunction/server/realtime-sessions subpath export', () => {
             env: { PATH: process.env.PATH ?? '' },
             encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('SUBPATH_IMPORT_OK:16');
+        expect(stdout.trim()).toBe('SUBPATH_IMPORT_OK:17');
     });
 });
