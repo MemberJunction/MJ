@@ -143,7 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
-    REALTIME_APP_CONTROL_GUIDANCE,
+    BuildInteractiveSurfaceFraming,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -156,6 +156,7 @@ import {
     LEGACY_NARRATION_PROMPT_NAME,
     ResolveNarrationInstructionsTemplate
 } from './realtime-narration';
+import { ResolveDesktopControlNoteTemplate } from './realtime-prompts';
 import {
     BuildVoiceMannerSection,
     BuildAppRealtimeOverridesJson,
@@ -458,6 +459,8 @@ export interface PrepareClientSessionInput {
     ToolPolicy?: RealtimeToolPolicy;
     /** Optional host surface narrowing constraints (`Channels`, `OutputMode`, `ToolPolicy`). Monotonic. */
     HostNarrowing?: RealtimeHostNarrowing;
+    /** `true` only when the host explicitly supports opt-in OS desktop control (default `false`). */
+    SupportsDesktopControl?: boolean;
 }
 
 /**
@@ -530,6 +533,12 @@ export interface RealtimeClientSessionPrepResult {
      * built-in narration instruction text.
      */
     NarrationInstructionsTemplate?: string;
+    /**
+     * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`
+     * prompt's `TemplateText`). `undefined` when that prompt is not present in metadata —
+     * Electron desktop clients fall back to their concise built-in note.
+     */
+    DesktopControlNoteTemplate?: string;
     /**
      * The RESOLVED effective realtime configuration for this session (type defaults ← agent
      * config ← runtime overrides, deep-merged + normalized). Present on success — `{}` when no
@@ -1238,6 +1247,7 @@ export class RealtimeClientSessionService {
             ModelName: resolution.ModelName,
             DriverClass: resolution.DriverClass,
             NarrationInstructionsTemplate: this.resolveNarrationInstructionsTemplate() ?? undefined,
+            DesktopControlNoteTemplate: this.resolveDesktopControlNoteTemplate() ?? undefined,
             EffectiveConfig: effectiveConfig,
             ClientPolicy: clientPolicy,
             NarrationPaceMs: GetNarrationPaceMs(effectiveConfig) ?? undefined,
@@ -3616,6 +3626,14 @@ export class RealtimeClientSessionService {
     }
 
     /**
+     * Resolves the DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control
+     * Note`) from cached metadata. Overridable test seam mirroring {@link resolveNarrationInstructionsTemplate}.
+     */
+    protected resolveDesktopControlNoteTemplate(): string | null {
+        return ResolveDesktopControlNoteTemplate();
+    }
+
+    /**
      * Builds the {@link RealtimeSessionParams} for the client-direct session: the companion system
      * prompt plus the registered realtime tool set.
      *
@@ -3830,12 +3848,9 @@ export class RealtimeClientSessionService {
         const target = this.resolveTargetAgent(input.TargetAgentID);
         const targetName = target?.Name ?? 'the configured target agent';
 
-        // Identity framing comes from the ONE shared producer (see BuildRealtimeAgentFraming) so the agent
-        // is the same agent on every host. The interactive-surface clause is host-specific (native chat's
-        // browser/whiteboard); bridges pass none. Colleagues come from the effective allowed-agent union
-        // (Move 4) so the lead knows who it can delegate to and how to narrate each handoff.
+        // Identity framing comes from BuildRealtimeAgentFraming; interactive-surface clause is host-specific.
         const colleagues = this.buildColleaguesFromConfig(effectiveConfig, input.TargetAgentID);
-        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools), colleagues, hasDirectTools);
+        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true), colleagues, hasDirectTools);
 
         const meetingFraming = this.buildMeetingFraming(input);
         const hostFraming = input.HostFraming?.trim() ?? '';
@@ -3941,61 +3956,9 @@ export class RealtimeClientSessionService {
         );
     }
 
-    /**
-     * Builds the "interactive-surface tools" exception clause appended to the co-agent framing when
-     * the client supplied channel tools (browser_*, Whiteboard_*, …) as ExtraTools. Without it the
-     * co-agent — told to route ALL work through invoke-target-agent — delegates browser/whiteboard
-     * requests to the target agent (which has no live channel of its own) instead of driving the
-     * surface itself, then hallucinates a "missing session id". The tools ARE already in its set
-     * ({@link buildStableToolSet} merges `[invokeTarget, ...extraTools]`); this clause tells the model
-     * to USE them directly. Returns empty for pure-voice sessions (no ExtraTools), keeping that
-     * framing untouched. Generic by design — it names browser_ and Whiteboard_ tools only as
-     * examples, so any future client channel is covered automatically.
-     *
-     * @param extraTools The client-supplied channel tools, when any.
-     * @returns The exception clause (leading space included), or '' when there are no extra tools.
-     */
-    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[]): string {
-        if (!extraTools || extraTools.length === 0) {
-            return '';
-        }
-        const hasContextTool = extraTools.some(t => t.Name === 'ContextTool');
-        const otherSurfaces = extraTools.filter(t => t.Name !== 'ContextTool');
-        let clause = '';
-
-        if (otherSurfaces.length > 0) {
-            clause += ` ONE EXCEPTION: besides '${INVOKE_TARGET_AGENT_TOOL_NAME}' you have been given ` +
-                `interactive-surface tools (for example 'browser_*' to drive a LIVE web browser the user can ` +
-                `watch, or 'Whiteboard_*' to draw on a shared board). Those surfaces are operated by YOU, ` +
-                `directly — when the user asks to use one (e.g. "open/show a browser", "go to a site", "add ` +
-                `to the whiteboard"), call the matching tool yourself immediately and narrate what you're ` +
-                `doing. NEVER route an interactive-surface request through '${INVOKE_TARGET_AGENT_TOOL_NAME}', ` +
-                `and never claim you lack a session — calling the tool is all that's needed.`;
-        }
-
-        if (hasContextTool) {
-            clause += ` You ALSO have a 'ContextTool' that lets you ACT IN THE APPLICATION the user is currently ` +
-                `in — navigate to apps and records, switch tabs/views, and run the actions available on the ` +
-                `current screen. The set of actions available RIGHT NOW (their names + what they do) is given to you ` +
-                `in your CURRENT APP CONTEXT and updated as the user moves around. To use one, call 'ContextTool' ` +
-                `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
-                `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
-                `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
-                REALTIME_APP_CONTROL_GUIDANCE +
-                `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
-                `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
-                `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +
-                `When a channel note lists interactive channels you can use, 'ContextTool' also addresses ONE of ` +
-                `them: add "target": { "channel": "<channel name>" } and use that channel's action names (for example, ` +
-                `in 'ArtifactWorkspace' call ContextTool with action 'open' and params { "artifactId": "<id>" } or ` +
-                `{ "name": "<title>" }; call action 'navigate_to_anchor' with params { "artifactId"?: "<id>", ` +
-                `"sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<section>", "blockId"?: "<id>", ` +
-                `"slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> } to jump the user's viewer straight to a cell, section, slide, ` +
-                `or element; and call action 'set_view_mode' with params { "artifactId"?: "<id>", "mode": "edit" | "suggest" | "diff" | "present" } to ` +
-                `switch viewer mode. Watch 'selection_changed' context events to see what the user highlighted).`;
-        }
-
-        return clause;
+    /** Appends interactive-surface tool guidance (omits empty clause for pure-voice sessions). */
+    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[], supportsDesktopControl = false): string {
+        return BuildInteractiveSurfaceFraming(extraTools, supportsDesktopControl);
     }
 
     /**

@@ -178,7 +178,18 @@ export * from './realtime/realtime-moderator-decision';
 // DelegateToTargetRequest, DelegatedResult, ToolExecutionResult, loggers) is surfaced via the
 // runner's `export *` above, so only the broker-specific symbols are named here to avoid a
 // duplicate-export collision.
-export { RealtimeToolBroker, RealtimeToolBrokerDeps, ExecutedToolCall, DelegatedRunArtifact } from './realtime/realtime-tool-broker';
+export {
+    RealtimeToolBroker,
+    RealtimeToolBrokerDeps,
+    ExecutedToolCall,
+    DelegatedRunArtifact,
+    BuildRealtimeAgentFraming,
+    BuildInteractiveSurfaceFraming,
+    BuildRealtimeAppControlGuidance,
+    BuildColleaguesClause,
+    BuildTourGuidanceClause,
+} from './realtime/realtime-tool-broker';
+export * from './realtime/realtime-prompts';
 export * from './realtime/realtime-client-session-service';
 export * from './realtime/realtime-coagent-config';
 export * from './realtime/realtime-vendor-resolution';

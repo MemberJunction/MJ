@@ -762,7 +762,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'query-refresh': 16,
         'query-security': 11,
         'queue': 7,
-        'realtime-deterministic': 20,
+        'realtime-deterministic': 21,
         'realtime-session-guard': 2,
         'realtime-session-verification': 6,
         'record-change-snapshot': 4,
