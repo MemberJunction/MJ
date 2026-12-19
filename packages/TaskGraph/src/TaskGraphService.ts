@@ -15,6 +15,7 @@
  *
  * @module @memberjunction/task-graph
  */
+import { AssignmentRun } from './child-assignment';
 import {
     CODE_FALLBACK_LIMITS,
     IMetadataProvider,
@@ -834,7 +835,7 @@ export async function AuthorizeHumanAssignments(spec: TaskGraphSpec, context: Ta
         try {
             if (await authority.CanAssign({
                 Provider: context.Provider, ContextUser: context.ContextUser,
-                AgentRunID: context.AgentRunID, AssignedUserID: human.assignToUserID,
+                AgentRunID: AssignmentRun(context), AssignedUserID: human.assignToUserID,
             }) === true) authorized.add(node.tempId);
         } catch {
             return 'Could not verify the requested Human assignment.';

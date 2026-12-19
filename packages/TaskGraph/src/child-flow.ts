@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { CompileAndValidateFlowAgent, ComputeFlowDefinitionSha256, ResolvePinnedFlowDefinition } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
+import { ConfigOf } from '@memberjunction/ai-core-plus';
+import { BindChildAssignmentRun } from './child-assignment';
 import type { FlowSubGraphReference, TaskGraphSpec, TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
 import { AssertRunViewNotTruncated, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
@@ -74,6 +76,44 @@ function waiting(id: string): ChildFlowOutcome {
     return { Success: false, WaitingForChild: true, ChildGraphRootTaskID: id };
 }
 
+// Reconstruct on each dispatch, including after restart. The ancestor run authorizes
+// assignment only. Writing that ID to a child graph would alias its cost and lifecycle.
+export async function ResolveChildAssignmentRun(request: ChildFlowRequest, parent: MJTaskEntity): Promise<string | undefined> {
+    const seen = new Set<string>();
+    let stepID = request.Step.ID;
+    let agentID = request.Reference.flowAgentId;
+    if (!IsValidUUID(stepID) || !IsValidUUID(parent.ID) || !UUIDsEqual(request.Step.ParentID, parent.ID)) {
+        throw new Error('Invalid child assignment lineage.');
+    }
+    let [step] = await readTasks(request, `ID='${stepID}'`);
+    let graph = parent;
+    while (!seen.has(graph.ID.toLowerCase())) {
+        seen.add(graph.ID.toLowerCase());
+        const meta = ParseTaskGraphParentMetadata(graph.InputPayload);
+        if (graph.ParentID || !UUIDsEqual(graph.EnvironmentID, parent.EnvironmentID) || !UUIDsEqual(graph.TypeID, parent.TypeID) ||
+            !UUIDsEqual(meta.submittedByUserID, request.User.ID) || !step || !UUIDsEqual(step.ID, stepID) ||
+            !UUIDsEqual(step.EnvironmentID, graph.EnvironmentID) || !UUIDsEqual(step.ParentID, graph.ID) || !UUIDsEqual(step.AgentID, agentID)) break;
+        if (!graph.CorrelationKey?.startsWith('child:')) {
+            if (!graph.AgentRunID && !meta.submittedByAgentRunID) return undefined;
+            if (IsValidUUID(graph.AgentRunID) && UUIDsEqual(graph.AgentRunID, meta.submittedByAgentRunID)) return graph.AgentRunID!;
+            break;
+        }
+        const link = /^child:([a-f0-9-]+):(0|[1-9][0-9]*)$/.exec(graph.CorrelationKey);
+        if (!link || !IsValidUUID(link[1]) || !Number.isSafeInteger(Number(link[2])) ||
+            !UUIDsEqual(ChildFlowRootID(link[1], Number(link[2])), graph.ID) || graph.AgentRunID ||
+            meta.submittedByAgentRunID || !meta.templateRef?.flowAgentId) break;
+        stepID = link[1];
+        agentID = meta.templateRef.flowAgentId;
+        const [caller] = await readTasks(request, `ID='${stepID}'`);
+        if (!caller || !IsValidUUID(caller.ParentID)) break;
+        const [ancestor] = await readTasks(request, `ID='${caller.ParentID}'`);
+        if (!ancestor || !UUIDsEqual(ancestor.ID, caller.ParentID)) break;
+        step = caller;
+        graph = ancestor;
+    }
+    throw new Error('Could not verify the child assignment lineage.');
+}
+
 async function submitChild(request: ChildFlowRequest, parent: MJTaskEntity, id: string): Promise<ChildFlowOutcome> {
     const { Step, Reference, User, Provider, Iteration, Envelope, Input } = request;
     const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
@@ -106,6 +146,10 @@ async function submitChild(request: ChildFlowRequest, parent: MJTaskEntity, id: 
         ChildGraph: { RootID: id, StepID: Step.ID, Iteration }, WorkflowBudget: childBudget(request, spec),
         Isolation: meta.isolation, RoutineID: meta.routineID,
     };
+    if (spec.tasks.some(node => {
+        const assignee = ConfigOf(node, 'Human')?.assignToUserID;
+        return assignee && !UUIDsEqual(assignee, User.ID);
+    })) BindChildAssignmentRun(context.ChildGraph!, await ResolveChildAssignmentRun(request, parent));
     const service = new TaskGraphService();
     const result = await service.Submit(spec, context);
     if (!result.Success) {
