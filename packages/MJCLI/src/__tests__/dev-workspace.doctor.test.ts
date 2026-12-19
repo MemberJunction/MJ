@@ -12,6 +12,7 @@ import {
   CollectDoctorReport,
   CollectSingletonCensus,
   DoctorHasFailures,
+  FindWorkspaceGlobDrift,
   ParseStoreEntry,
   RenderDoctor,
   SINGLETON_PACKAGES,
@@ -223,8 +224,9 @@ describe('open app client packages check', () => {
     expect(check.Detail).toContain('bizapps-caliber');
     expect(DoctorHasFailures(report)).toBe(true);
     // the point of the fix: every other check still ran
-    expect(report.Checks).toHaveLength(12);
+    expect(report.Checks).toHaveLength(13);
     expect(checkNamed(report, 'member dirs').Severity).toBe('pass');
+    expect(checkNamed(report, 'workspace globs').Severity).toBe('pass');
     expect(checkNamed(report, 'sentinel').Severity).toBe('pass');
   });
 
@@ -556,8 +558,82 @@ describe('CollectDoctorReport', () => {
     expect(DoctorHasFailures(report)).toBe(false);
   });
 
+  it('FAILS when the parent pnpm-workspace.yaml is missing nested globs declared by a member', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/*'",
+          "  - 'packages/AI/RealtimeBridge/Providers/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - 'packages/OpenApp/*'",
+          '',
+        ].join('\n'),
+      },
+    });
+    // Simulate a stale pre-#3795 parent workspace that only emitted MJ/packages/*
+    writeGeneratedWorkspace(parent, ['MJ']);
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    const globsCheck = checkNamed(report, 'workspace globs');
+    expect(globsCheck.Severity).toBe('fail');
+    expect(globsCheck.Detail).toContain('MJ (missing 4:');
+    expect(globsCheck.Detail).toContain('MJ/packages/AI/*');
+    expect(globsCheck.Detail).toContain('MJ/packages/WorkQueue/*');
+    expect(globsCheck.Detail).toContain('mj dev workspace --force');
+    expect(DoctorHasFailures(report)).toBe(true);
+  });
+
+  it('PASSES workspace globs when all member nested globs and negations are present in the parent', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - '!**/dist/**'",
+          '',
+        ].join('\n'),
+      },
+    });
+    writeGeneratedWorkspace(parent, ['MJ']);
+    const fullYaml = BuildWorkspaceYaml([
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', 'packages/WorkQueue/*', '!**/dist/**'] },
+    ]);
+    writeFileSync(path.join(parent, 'pnpm-workspace.yaml'), fullYaml, 'utf8');
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    expect(checkNamed(report, 'workspace globs').Severity).toBe('pass');
+    expect(DoctorHasFailures(report)).toBe(false);
+  });
+
   it('rejects a relative parent path', () => {
     expect(() => CollectDoctorReport('relative/dir', null, 'default')).toThrow(/absolute/);
+  });
+});
+
+describe('FindWorkspaceGlobDrift', () => {
+  it('returns empty when every expected member glob and negation is present', () => {
+    const parentGlobs = ['MJ', 'MJ/packages/*', 'MJ/packages/AI/*', '!MJ/**/dist/**'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', '!**/dist/**'] },
+    ]);
+    expect(drift).toEqual([]);
+  });
+
+  it('reports every missing prefixed glob per member', () => {
+    const parentGlobs = ['MJ', 'MJ/packages/*', 'bizapps-x', 'bizapps-x/packages/*'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', 'packages/OpenApp/*'] },
+      { Name: 'bizapps-x', WorkspaceGlobs: ['packages/*'] },
+    ]);
+    expect(drift).toEqual([{ Member: 'MJ', Missing: ['MJ/packages/AI/*', 'MJ/packages/OpenApp/*'] }]);
   });
 });
 
