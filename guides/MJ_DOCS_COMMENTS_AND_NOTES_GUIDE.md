@@ -19,6 +19,17 @@ MemberJunction already ships the complete collaborative document and discussion 
 - **Polymorphic Record-to-Artifact Linking (`MJ: Record Artifacts`, `[__mj].[RecordArtifact]`)**: A single governed junction table attaching 1..N artifacts to any MJ entity record with semantic roles, ordering, optional version pinning, and hard polymorphic FK metadata (`EntityIDFieldName = 'EntityID'`).
 - **Delegated Artifact Permissions (`Artifact.DelegateEntityID` / `DelegateRecordID` + `ArtifactPermissionEngine`)**: Artifacts linked to a business record inherit access control directly from that host record — automatically via entity-level Read/Update fallback or via a custom `IArtifactPermissionDelegate`.
 
+### Live Experience Across Every MJ Surface
+
+| Surface | Live Capture |
+|---|---|
+| **MJ Docs** — inline `<ins>`/`<del>` track-changes & paired margin cards | ![MJ Docs inline WYSIWYG track-changes and margin cards](./images/docs-comments/docs-wysiwyg-margin.png) |
+| **MJ Docs (`@Agent` working)** — calm shimmer pill & paragraph ring | ![MJ Docs calm Sage is working shimmer pill](./images/docs-comments/docs-agent-working.png) |
+| **MJ Sheets** — in-cell `<del>`/`<ins>` diffs, delta badges & formula bar hint | ![MJ Sheets in-cell WYSIWYG suggestion diffs](./images/docs-comments/sheets-incell-suggestion.png) |
+| **MJ Slides** — 3-column 16:9 stage redline & clean hover-only toolbars | ![MJ Slides 16:9 stage inline redline](./images/docs-comments/slides-stage-redline.png) |
+| **Data Entity Records** — inline `MJ: Field Suggestions` & non-dimmed drawer | ![Data entity record inline field suggestion and Notes drawer](./images/docs-comments/record-inline-suggestion.png) |
+| **MJ Notifications** — dedicated `Comment Mention` deep-link popover | ![Notifications bell popover with Comment Mention badge](./images/docs-comments/notification-comment-mention.png) |
+
 ---
 
 ## 2. The 4-Way Decision Rubric
