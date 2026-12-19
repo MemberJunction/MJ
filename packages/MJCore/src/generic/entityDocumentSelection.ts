@@ -9,6 +9,16 @@ export interface EntityDocumentCandidate {
 }
 
 /**
+ * Whether an Entity Document names the vector store its vectors are read from: an index, or a vector
+ * database the reader can find the index in. One that names neither (a `Context` document, or a
+ * `Canon` one, whose index Canon holds in its own configuration) cannot be vectorized, queried or
+ * clustered through the document, so a list of documents to do that with leaves it out (#7923).
+ */
+export function HasVectorStore(document: { VectorIndexID: string | null; VectorDatabaseID: string | null }): boolean {
+    return !!(document.VectorIndexID || document.VectorDatabaseID);
+}
+
+/**
  * The Entity Document to use for an entity when the caller names none.
  *
  * An entity can have several Active documents, and only some of them have vectors: a `Context` or

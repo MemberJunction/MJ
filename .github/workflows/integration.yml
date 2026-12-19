@@ -920,6 +920,20 @@ jobs:
             fail "Pre-bake first-run scheduled jobs still pending (${PENDING}) after 420 s; skipping snapshot save." "timed out with ${PENDING} job(s) pending after 420 s"
           fi
 
+          # Finished is not succeeded: a Failed run has a CompletedAt too. Baked in, it would stand in
+          # for the job on every warm run, so nothing would run it again and show the failure (MJ#7923).
+          PHASE="checking that the first-run jobs succeeded"
+          FAILED=$(run_sql "SET NOCOUNT ON; SELECT COUNT(*) FROM [__mj].[ScheduledJob] j
+            WHERE j.[Status] = 'Active' AND j.[RunImmediatelyIfNeverRun] = 1
+              AND NOT EXISTS (SELECT 1 FROM [__mj].[ScheduledJobRun] r
+                              WHERE r.[ScheduledJobID] = j.[ID] AND r.[Status] = 'Completed');" | tr -d '[:space:]')
+          if [ "${FAILED:-1}" != "0" ]; then
+            run_sql "SET NOCOUNT ON; SELECT j.[Name], r.[Status], r.[ErrorMessage] FROM [__mj].[ScheduledJobRun] r
+              INNER JOIN [__mj].[ScheduledJob] j ON j.[ID] = r.[ScheduledJobID]
+              WHERE j.[RunImmediatelyIfNeverRun] = 1 AND r.[Status] <> 'Completed';"
+            fail "${FAILED} first-run scheduled job(s) did not succeed; skipping snapshot save." "${FAILED} first-run job(s) did not succeed"
+          fi
+
           # Stop MJAPI cleanly and restore paused jobs BEFORE verifying the snapshot state. No
           # `|| true` here: a failed restore must fail the step (the EXIT trap reports it).
           PHASE="stopping MJAPI"

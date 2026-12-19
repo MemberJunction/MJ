@@ -12,6 +12,8 @@ const REPO_METADATA = resolve(HERE, '..', '..', '..', 'metadata');
 const SEARCH_TYPE_ID = 'A0BB24BB-4C77-4C48-9EE5-4D873E6568B9';
 
 const TYPES = [{ file: '.search-type.json', record: { fields: { Name: 'Search' }, primaryKey: { ID: SEARCH_TYPE_ID } } }];
+const TYPE_IDS = { 'Record Duplicate': '22222222-2222-4222-8222-222222222222', Canon: '33333333-3333-4333-8333-333333333333', Context: '44444444-4444-4444-8444-444444444444' };
+TYPES.push(...Object.entries(TYPE_IDS).map(([Name, ID]) => ({ file: '.types.json', record: { fields: { Name }, primaryKey: { ID } } })));
 const INDEXED = { VectorIndexID: '@lookup:index', VectorDatabaseID: '@lookup:db', AIModelID: '@lookup:model' };
 const NO_INDEX = { VectorIndexID: null, VectorDatabaseID: null, AIModelID: null };
 
@@ -31,6 +33,19 @@ describe('findEntityDocumentViolations', () => {
         const found = problems([document('A', 'MJ: Entities', type, NO_INDEX)]);
         expect(found).toHaveLength(1);
         expect(found[0]).toContain('without VectorIndexID, VectorDatabaseID, AIModelID');
+    });
+
+    it.each(['Seach', 'Search?create', 'Search&Description=x'])('flags type "%s", which would otherwise switch the rules off', (type) => {
+        expect(problems([document('A', 'MJ: Entities', type, NO_INDEX)])).toEqual([expect.stringContaining('does not name a shipped Entity Document Type')]);
+    });
+
+    it('counts a blank value as missing', () => {
+        expect(problems([document('A', 'MJ: Entities', 'Search', { ...INDEXED, VectorIndexID: '  ' })])[0]).toMatch(/without VectorIndexID$/);
+    });
+
+    it('flags a document with no entity once, and not as a second document of "undefined"', () => {
+        const noEntity = { ...INDEXED, EntityID: undefined };
+        expect(problems([document('A', 'x', 'Search', noEntity), document('B', 'x', 'Search', noEntity)])).toEqual(['A: no EntityID', 'B: no EntityID']);
     });
 
     it('names only the fields that are missing', () => {
@@ -53,7 +68,7 @@ describe('findEntityDocumentViolations', () => {
     it('resolves a raw-UUID TypeID case-insensitively, and reports one it cannot resolve', () => {
         const byID = (ID) => document('A', 'MJ: Entities', 'Search', { ...NO_INDEX, TypeID: ID });
         expect(problems([byID(SEARCH_TYPE_ID.toLowerCase())])[0]).toContain('without VectorIndexID');
-        expect(problems([byID('00000000-0000-0000-0000-000000000000')])[0]).toContain('neither a Name lookup nor');
+        expect(problems([byID('00000000-0000-0000-0000-000000000000')])[0]).toContain('does not name a shipped Entity Document Type');
     });
 });
 

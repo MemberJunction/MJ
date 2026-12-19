@@ -32,6 +32,7 @@ import {
     PotentialDuplicate,
     DuplicateDetectionOptions,
     DuplicateDetectionProgress,
+    HasVectorStore,
     PickPreferredEntityDocument,
 } from "@memberjunction/core";
 import { BaseResponse, VectorDBBase, VectorDatabaseConfiguration } from "@memberjunction/ai-vectordb";
@@ -118,6 +119,9 @@ const SAVE_BATCH_SIZE = 20;
  * once stale vectors are removed from the index (#5201), the over-fetch should rarely matter.
  */
 const RECORD_FILTER_TOPK_FACTOR = 3;
+
+/** Entity Document Type name of documents built for duplicate detection. */
+const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
 
 /**
  * The entity-document ReasoningModes that turn on the entry-time check. Both carry a typed
@@ -563,9 +567,7 @@ export class DuplicateRecordDetector extends VectorBase {
         if (options?.EntityDocumentID) {
             entityDocument = await this.ValidateEntityDocument(options.EntityDocumentID);
         } else {
-            const docs = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
-                .filter((d) => d.Status === 'Active');
-            entityDocument = PickPreferredEntityDocument(docs);
+            entityDocument = this.findMatchingDocument(entityName);
         }
         if (!entityDocument) {
             return [];
@@ -600,6 +602,19 @@ export class DuplicateRecordDetector extends VectorBase {
         return query.Duplicates.Duplicates
             .filter((d) => readableNames.has(NormalizeUUID(d.ToCompactURLSegment())) && (d.ProbabilityScore ?? 0) >= minScore)
             .sort((a, b) => (b.ProbabilityScore ?? 0) - (a.ProbabilityScore ?? 0));
+    }
+
+    /**
+     * The document {@link FindCandidatesForValues} matches with when the caller names none: the
+     * entity's `Record Duplicate` document, else any other with a vector store. A `Record Duplicate`
+     * document without one is still returned, so that the check fails with the reason: finding no
+     * candidates would let the caller create a duplicate.
+     */
+    private findMatchingDocument(entityName: string): MJEntityDocumentEntity | null {
+        const active = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
+            .filter(d => d.Status === 'Active');
+        const recordDuplicate = active.filter(d => d.Type === RECORD_DUPLICATE_DOCUMENT_TYPE);
+        return PickPreferredEntityDocument(recordDuplicate.length > 0 ? recordDuplicate : active.filter(HasVectorStore));
     }
 
     /**

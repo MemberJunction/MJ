@@ -21,6 +21,10 @@
  * A document whose vectors another subsystem writes, or that needs none, belongs in its own type
  * (`Canon`, `Context`), not in one of these with the index left out.
  *
+ * And for every Active document, whatever its type: TypeID names a shipped type and EntityID is set.
+ * A name that matches no shipped type is reported, not skipped: a misspelled "Search" would
+ * otherwise turn both rules off for that document.
+ *
  * Usage (from any directory):
  *   node check-entity-documents.mjs          # metadata/ of this repository
  *   node check-entity-documents.mjs <dir>    # another metadata root (holds entity-documents/ and entity-document-types/)
@@ -51,11 +55,14 @@ export function loadRecords(dir) {
         });
 }
 
-/** The lower-cased type name a TypeID (a Name lookup or a raw UUID) points at, or null when it cannot be told. */
+const isBlank = (value) => value === null || value === undefined || String(value).trim() === '';
+
+/** The lower-cased name of the shipped type a TypeID (a Name lookup or a raw UUID) points at, or null when there is none. */
 function resolveTypeName(typeID, typeNameByID) {
     if (typeof typeID !== 'string') return null;
-    if (typeID.startsWith(TYPE_LOOKUP_PREFIX)) return typeID.slice(TYPE_LOOKUP_PREFIX.length).trim().toLowerCase();
-    return typeNameByID.get(typeID.toUpperCase()) ?? null;
+    if (!typeID.startsWith(TYPE_LOOKUP_PREFIX)) return typeNameByID.get(typeID.trim().toUpperCase()) ?? null;
+    const name = typeID.slice(TYPE_LOOKUP_PREFIX.length).trim().toLowerCase();
+    return [...typeNameByID.values()].includes(name) ? name : null;
 }
 
 /**
@@ -76,15 +83,16 @@ export function findEntityDocumentViolations(documents, types) {
 
         const type = resolveTypeName(f.TypeID, typeNameByID);
         if (!type) {
-            report(`TypeID ${String(f.TypeID)} is neither a Name lookup nor the ID of a shipped Entity Document Type`);
+            report(`TypeID ${String(f.TypeID)} does not name a shipped Entity Document Type, by a plain Name lookup or by ID`);
             continue;
         }
+        if (isBlank(f.EntityID)) report('no EntityID');
         if (!VECTORIZED_TYPES.has(type)) continue;
 
-        const missing = REQUIRED_FIELDS.filter((name) => !f[name]);
+        const missing = REQUIRED_FIELDS.filter((name) => isBlank(f[name]));
         if (missing.length > 0) report(`Active "${type}" document without ${missing.join(', ')}`);
 
-        if (type === SEARCH_TYPE) {
+        if (type === SEARCH_TYPE && !isBlank(f.EntityID)) {
             const entity = String(f.EntityID).trim().toLowerCase();
             const first = searchDocumentByEntity.get(entity);
             if (first) report(`a second Active "search" document for its entity; "${first}" is the first`);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PickPreferredEntityDocument, type EntityDocumentCandidate } from '../generic/entityDocumentSelection';
+import { HasVectorStore, PickPreferredEntityDocument, type EntityDocumentCandidate } from '../generic/entityDocumentSelection';
 
 const doc = (ID: string, created: Date | string, VectorIndexID: string | null = 'index-1'): EntityDocumentCandidate =>
     ({ ID, VectorIndexID, __mj_CreatedAt: created });
@@ -44,5 +44,16 @@ describe('PickPreferredEntityDocument', () => {
         const rows = [doc('b', NEW), doc('a', OLD)];
         PickPreferredEntityDocument(rows);
         expect(rows.map((r) => r.ID)).toEqual(['b', 'a']);
+    });
+});
+
+describe('HasVectorStore', () => {
+    it('is false for a document that names no index and no vector database, such as a Canon one', () => {
+        expect(HasVectorStore({ VectorIndexID: null, VectorDatabaseID: null })).toBe(false);
+    });
+
+    it('is true for an index, and for a database alone, which readers resolve an index from', () => {
+        expect(HasVectorStore({ VectorIndexID: 'index-1', VectorDatabaseID: null })).toBe(true);
+        expect(HasVectorStore({ VectorIndexID: null, VectorDatabaseID: 'db-1' })).toBe(true);
     });
 });
