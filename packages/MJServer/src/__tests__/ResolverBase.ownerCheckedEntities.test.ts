@@ -23,4 +23,8 @@ describe('ResolverBase.MustLoadTruthFromDatabase for entities with owner checks 
     it('always loads a user routine, so its owner rule compares against the stored row', () => {
         expect(new Probe().MustLoad('MJ: User Routines')).toBe(true);
     });
+
+    it('always loads a task, so its workflow rule compares against the stored row', () => {
+        expect(new Probe().MustLoad('MJ: Tasks')).toBe(true);
+    });
 });

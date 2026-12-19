@@ -3,6 +3,7 @@ import {
     BaseEntityResult,
     EntitySaveOptions,
     RunView,
+    TransactionVariable,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
@@ -40,6 +41,16 @@ export interface TaskSaveFacts {
     Next: TaskRowKind;
 }
 
+/** A save's facts, with the values they were read for. */
+interface CheckedTaskSave {
+    Facts: TaskSaveFacts;
+    ParentID: unknown;
+    TypeID: unknown;
+    StepType: unknown;
+    /** The one `Define` a transaction variable takes `ParentID` from, when it was checked as a plain task. */
+    ParentDefine: TransactionVariable | null;
+}
+
 /** A refused save: the first field concerned, and why. */
 export interface TaskSaveRefusalInfo {
     Field: string;
@@ -63,7 +74,7 @@ export function ClassifyTaskRow(
 ): TaskRowKind {
     const workflowType = workflowTypeID != null && typeof row.TypeID === 'string' && UUIDsEqual(row.TypeID, workflowTypeID);
     if (row.ParentID == null) {
-        return workflowType && row.StepType == null ? 'Workflow' : 'Other';
+        return workflowType ? 'Workflow' : 'Other';
     }
     return row.StepType != null || workflowType || parentIsWorkflow ? 'WorkflowStep' : 'Other';
 }
@@ -116,38 +127,45 @@ export function TaskSaveRefusal(facts: TaskSaveFacts, changedFields: readonly st
  */
 @RegisterClass(BaseEntity, 'MJ: Tasks')
 export class MJTaskEntityServer extends MJTaskEntity {
-    /** What the latest save outside the task graph was checked against; undefined inside it. */
-    private checkedFacts: TaskSaveFacts | undefined;
+    /** What the save in progress (or this row's pending transaction-group write) was checked against. */
+    private checked: CheckedTaskSave | undefined;
 
     public override get EnforceSyncValidateOnTransactionVariable(): boolean {
         return true;
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        this.checked = undefined;
         if (IsTaskGraphWriteActive()) {
-            this.checkedFacts = undefined;
             return super.Save(options);
         }
-        const facts = await this.resolveFacts();
-        if (!facts) {
+        const checked = await this.resolveChecked();
+        if (!checked) {
             return this.refuse('Could not read the task\'s workflow to check this save.');
         }
-        this.checkedFacts = facts;
-        // Also applied to ReplayOnly saves.
-        const refusal = options?.ReplayOnly ? this.refusal(facts) : null;
-        if (refusal) {
-            return this.refuse(refusal.Message);
+        this.checked = checked;
+        try {
+            // Also applied to ReplayOnly saves.
+            const refusal = options?.ReplayOnly ? this.refusal(checked) : null;
+            if (refusal) {
+                return this.refuse(refusal.Message);
+            }
+            return await super.Save(options);
+        } finally {
+            // Kept only while a transaction group still has to submit this row.
+            if (!this.TransactionGroup) {
+                this.checked = undefined;
+            }
         }
-        return super.Save(options);
     }
 
     public override Validate(): ValidationResult {
         const result = super.Validate();
-        const facts = this.checkedFacts;
-        if (!facts || IsTaskGraphWriteActive()) {
+        const checked = this.checked;
+        if (!checked || IsTaskGraphWriteActive()) {
             return result;
         }
-        const refusal = this.refusal(facts);
+        const refusal = this.refusal(checked);
         if (refusal) {
             result.Errors.push(new ValidationErrorInfo(refusal.Field, refusal.Message, null, ValidationErrorType.Failure));
             result.Success = false;
@@ -157,15 +175,36 @@ export class MJTaskEntityServer extends MJTaskEntity {
 
     /** Whether this row was checked, on its latest save, as a plain task that stays one. */
     public get IsCheckedPlainTask(): boolean {
-        const facts = this.checkedFacts;
+        const facts = this.checked?.Facts;
         return !!facts && facts.Next === 'Other' && (facts.Stored === null || facts.Stored === 'Other');
     }
 
-    private refusal(facts: TaskSaveFacts): TaskSaveRefusalInfo | null {
+    private refusal(checked: CheckedTaskSave): TaskSaveRefusalInfo | null {
         if (IsSetByTransactionVariable(this, SHAPE_VARIABLE_FIELDS)) {
             return { Field: 'TypeID', Message: 'A task\'s ID, TypeID and StepType cannot be set from a transaction variable.' };
         }
-        return TaskSaveRefusal(facts, this.changedFields());
+        if (!this.stillAsChecked(checked)) {
+            return { Field: 'ParentID', Message: 'The task\'s ParentID, TypeID or StepType changed after this save was checked.' };
+        }
+        return TaskSaveRefusal(checked.Facts, this.changedFields());
+    }
+
+    /**
+     * Whether ParentID, TypeID and StepType still hold what the save was checked for. A ParentID set by a
+     * transaction variable must come from the same single plain-task `Define` that was checked.
+     */
+    private stillAsChecked(checked: CheckedTaskSave): boolean {
+        const sameValue = (a: unknown, b: unknown) =>
+            a == null || b == null ? a == null && b == null : typeof a === 'string' && typeof b === 'string' ? UUIDsEqual(a, b) : a === b;
+        if (!sameValue(this.TypeID, checked.TypeID) || this.StepType !== checked.StepType) {
+            return false;
+        }
+        if (IsSetByTransactionVariable(this, ['ParentID'])) {
+            const define = this.provenParentDefine();
+            if (!define || define !== checked.ParentDefine) return false;
+            return !define.IsProcessed || sameValue(this.ParentID, define.ProcessedValue);
+        }
+        return sameValue(this.ParentID, checked.ParentID);
     }
 
     /** Fields this save changes, including any a transaction variable will set. */
@@ -177,6 +216,14 @@ export class MJTaskEntityServer extends MJTaskEntity {
             if (field !== 'Configuration' || !this.IsSaved) return true;
             return ProtectedConfigurationChanged(this.GetFieldByName('Configuration')?.OldValue as string | null, this.Configuration);
         });
+    }
+
+    /** The facts for this save, with the values they were read for, or null when they could not be read. */
+    private async resolveChecked(): Promise<CheckedTaskSave | null> {
+        const facts = await this.resolveFacts();
+        if (!facts) return null;
+        const parentDefine = IsSetByTransactionVariable(this, ['ParentID']) ? this.provenParentDefine() : null;
+        return { Facts: facts, ParentID: this.ParentID, TypeID: this.TypeID, StepType: this.StepType, ParentDefine: parentDefine };
     }
 
     /** What the row is as stored and as it will be written, or null when that could not be read. */
@@ -206,7 +253,7 @@ export class MJTaskEntityServer extends MJTaskEntity {
      */
     private async nextParentIsWorkflow(storedParent: unknown, storedParentIsWorkflow: boolean, workflowTypeID: string | null): Promise<boolean> {
         if (IsSetByTransactionVariable(this, ['ParentID'])) {
-            return !this.parentVariableIsPlainTask();
+            return this.provenParentDefine() === null;
         }
         const parent = this.ParentID;
         if (parent == null) return false;
@@ -214,13 +261,23 @@ export class MJTaskEntityServer extends MJTaskEntity {
         return this.isWorkflow(parent, workflowTypeID);
     }
 
-    private parentVariableIsPlainTask(): boolean {
+    /**
+     * The `Define` a transaction variable sets this row's ParentID from, when there is exactly one `Use` of
+     * ParentID on this row and exactly one `Define` of its name, taken from the ID of another task in the group
+     * that was checked as a plain task. Null otherwise.
+     */
+    private provenParentDefine(): TransactionVariable | null {
+        const key = (value: string) => value.trim().toLowerCase();
         const variables = this.TransactionGroup?.Variables ?? [];
-        const use = variables.find((v) => v.EntityObject === this && v.Type === 'Use' && v.FieldName.trim().toLowerCase() === 'parentid');
-        const name = use?.Name.trim().toLowerCase();
-        const define = variables.find((v) => v.Type === 'Define' && v.Name.trim().toLowerCase() === name);
-        const source = define?.EntityObject;
-        return define?.FieldName.trim().toLowerCase() === 'id' && source instanceof MJTaskEntityServer && source.IsCheckedPlainTask;
+        const uses = variables.filter((v) => v.EntityObject === this && v.Type === 'Use' && key(v.FieldName) === 'parentid');
+        const name = uses.length === 1 ? key(uses[0].Name) : '';
+        if (!name) return null;
+        const defines = variables.filter((v) => v.Type === 'Define' && key(v.Name) === name);
+        if (defines.length !== 1) return null;
+        const define = defines[0];
+        const source: unknown = define.EntityObject;
+        const plainSource = source !== this && source instanceof MJTaskEntityServer && source.IsCheckedPlainTask;
+        return plainSource && key(define.FieldName) === 'id' ? define : null;
     }
 
     /** Whether task `taskID` is a workflow. A row that cannot be read counts as one. */
