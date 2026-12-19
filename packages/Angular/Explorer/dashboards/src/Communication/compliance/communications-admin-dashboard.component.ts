@@ -32,10 +32,11 @@ import {
   COMMS_ADMIN_TABS,
   type CommsAdminLoadedMetadata,
   type CommsAdminTabId,
+  type CommsCredentialSummary,
 } from './communications-admin.types';
 
 /**
- * Communications Admin Dashboard (V2 Compliance, Senders, Regimes, Suppressions, Domains).
+ * Communications Admin Dashboard (Compliance, Senders, Regimes, Suppressions, Principal Preferences, Domains).
  *
  * 🚨 SAFETY BOUNDARY: Agent context & tools are strictly read-only / navigational
  * (SwitchCommsAdminTab, RefreshCommsAdminData). No mutations (Admin Block, Regime toggle,
@@ -47,72 +48,108 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
-    <mj-page-layout>
-      <mj-page-header
-        Title="Communications Admin"
-        Icon="fa-solid fa-shield-halved"
-        Subtitle="Compliance gate, senders, regimes, suppressions, and domain authentication"
-      >
-        <div actions>
-          <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadMetadata()" />
-        </div>
-      </mj-page-header>
-      <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
-        <mj-left-nav
-          MobileTitle="Communications Admin"
-          [Sections]="NavSections"
-          [ActiveId]="ActiveTab"
-          (ItemClicked)="OnNavItemClicked($event)"
-        ></mj-left-nav>
+    @if (Embedded) {
+      <div class="comms-embedded-shell">
+        <ng-container *ngTemplateOutlet="adminWorkspace"></ng-container>
+      </div>
+    } @else {
+      <mj-page-layout>
+        <mj-page-header
+          Title="Communications Admin"
+          Icon="fa-solid fa-shield-halved"
+          Subtitle="Compliance gate, senders, regimes, suppressions, preferences, and domain authentication"
+        >
+          <div actions>
+            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadMetadata()" />
+          </div>
+        </mj-page-header>
+        <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
+          <ng-container *ngTemplateOutlet="adminWorkspace"></ng-container>
+        </mj-page-body>
+      </mj-page-layout>
+    }
 
-        <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
-          @switch (ActiveTab) {
-            @case ('simulator') {
-              <mj-comms-gate-simulator-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
-            }
-            @case ('senders') {
-              <mj-comms-senders-permissions-tab
-                [Provider]="Provider"
-                [Metadata]="LoadedMetadata"
-                (RefreshRequested)="LoadMetadata()"
-              />
-            }
-            @case ('regimes') {
-              <mj-comms-regimes-jurisdictions-tab
-                [Provider]="Provider"
-                [Metadata]="LoadedMetadata"
-                (RefreshRequested)="LoadMetadata()"
-              />
-            }
-            @case ('endpoints') {
-              <mj-comms-endpoints-suppressions-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
-            }
-            @case ('policies') {
-              <mj-comms-policies-principals-tab
-                [Provider]="Provider"
-                [Metadata]="LoadedMetadata"
-                (RefreshRequested)="LoadMetadata()"
-              />
-            }
-            @case ('domains') {
-              <mj-comms-sending-domains-tab
-                [Provider]="Provider"
-                [Metadata]="LoadedMetadata"
-                (RefreshRequested)="LoadMetadata()"
-              />
-            }
+    <ng-template #adminWorkspace>
+      <mj-left-nav
+        MobileTitle="Communications Admin"
+        [Sections]="NavSections"
+        [ActiveId]="ActiveTab"
+        (ItemClicked)="OnNavItemClicked($event)"
+      ></mj-left-nav>
+
+      <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
+        @switch (ActiveTab) {
+          @case ('simulator') {
+            <mj-comms-gate-simulator-tab
+              [Provider]="Provider"
+              [Metadata]="LoadedMetadata"
+              [InitialRecipientJurisdictionId]="SimulatorJurisdictionId"
+            />
           }
-        </mj-left-nav-content>
-      </mj-page-body>
-    </mj-page-layout>
+          @case ('senders') {
+            <mj-comms-senders-permissions-tab
+              [Provider]="Provider"
+              [Metadata]="LoadedMetadata"
+              (RefreshRequested)="LoadMetadata()"
+            />
+          }
+          @case ('regimes') {
+            <mj-comms-regimes-jurisdictions-tab
+              [Provider]="Provider"
+              [Metadata]="LoadedMetadata"
+              (RefreshRequested)="LoadMetadata()"
+              (TestInSimulatorRequested)="OnTestJurisdictionInSimulator($event)"
+            />
+          }
+          @case ('endpoints') {
+            <mj-comms-endpoints-suppressions-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
+          }
+          @case ('principal-preferences') {
+            <mj-comms-principal-preferences-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
+          }
+          @case ('policies') {
+            <mj-comms-policies-principals-tab
+              [Provider]="Provider"
+              [Metadata]="LoadedMetadata"
+              (RefreshRequested)="LoadMetadata()"
+            />
+          }
+          @case ('domains') {
+            <mj-comms-sending-domains-tab
+              [Provider]="Provider"
+              [Metadata]="LoadedMetadata"
+              (RefreshRequested)="LoadMetadata()"
+            />
+          }
+        }
+      </mj-left-nav-content>
+    </ng-template>
   `,
 })
 @RegisterClass(BaseDashboard, 'CommunicationsAdminDashboard')
 export class CommunicationsAdminDashboardComponent extends BaseDashboard implements AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private _initialTab: CommsAdminTabId | null = null;
 
   /** Re-declared so host resource wrappers can bind `[Provider]` and thread it through to tabs. */
   @Input() override Provider: IMetadataProvider | null = null;
+
+  /** When true, suppresses outer page chrome and delegates URL/agent ownership to the parent host. */
+  @Input() public Embedded = false;
+
+  /** Optional sub-tab selected by a parent host (for example when embedded inside CommunicationDashboardComponent). */
+  @Input()
+  public set InitialTab(value: CommsAdminTabId | null) {
+    this._initialTab = value;
+    if (value && this.Tabs.some((t) => t.Key === value) && value !== this.ActiveTab) {
+      this.ActiveTab = value;
+      this.publishAgentContext();
+      this.cdr.markForCheck();
+    }
+  }
+  public get InitialTab(): CommsAdminTabId | null {
+    return this._initialTab;
+  }
 
   /** Re-declared so host resource wrappers can forward `[Data]` (deep-link queryParams & config). */
   @Input()
@@ -134,12 +171,20 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
     },
   ];
   public ActiveTab: CommsAdminTabId = 'simulator';
+  public SimulatorJurisdictionId: string | null = null;
   public IsLoading = false;
   public LoadError = '';
   public LoadedMetadata: CommsAdminLoadedMetadata | null = null;
 
   public OnNavItemClicked(item: MJLeftNavItem): void {
+    // A jurisdiction handed to the simulator applies to that one jump, not to later manual visits.
+    this.SimulatorJurisdictionId = null;
     this.SelectTab(item.id as CommsAdminTabId);
+  }
+
+  public OnTestJurisdictionInSimulator(jurisdictionId: string): void {
+    this.SimulatorJurisdictionId = jurisdictionId;
+    this.SelectTab('simulator');
   }
 
   public async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -147,6 +192,9 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
   }
 
   protected async initDashboard(): Promise<void> {
+    if (this.Embedded) {
+      return;
+    }
     const params = this.GetQueryParams();
     const tab = params['tab'] as CommsAdminTabId | undefined;
     if (tab && this.Tabs.some((t) => t.Key === tab)) {
@@ -162,6 +210,9 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
     params: Record<string, string>,
     _source: 'popstate' | 'deeplink',
   ): void {
+    if (this.Embedded) {
+      return;
+    }
     const tab = params['tab'] as CommsAdminTabId | undefined;
     if (tab && tab !== this.ActiveTab && this.Tabs.some((t) => t.Key === tab)) {
       this.ActiveTab = tab;
@@ -171,14 +222,18 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
   }
 
   public ngAfterViewInit(): void {
-    this.registerAgentTools();
-    this.publishAgentContext();
+    if (!this.Embedded) {
+      this.registerAgentTools();
+      this.publishAgentContext();
+    }
   }
 
   public SelectTab(tabId: CommsAdminTabId): void {
     this.ActiveTab = tabId;
-    this.UpdateQueryParams({ tab: tabId });
-    this.publishAgentContext();
+    if (!this.Embedded) {
+      this.UpdateQueryParams({ tab: tabId });
+      this.publishAgentContext();
+    }
     this.cdr.markForCheck();
   }
 
@@ -204,9 +259,18 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
         { EntityName: 'MJ: Communication Suppression Policies', OrderBy: 'Name ASC', ResultType: 'entity_object' },
         { EntityName: 'MJ: Communication Sending Domains', OrderBy: 'Domain ASC', ResultType: 'entity_object' },
         { EntityName: 'MJ: Entity Communication Message Types', ResultType: 'entity_object' },
+        {
+          EntityName: 'MJ: Credentials',
+          Fields: ['ID', 'Name', 'IsActive', 'CredentialType'],
+          OrderBy: 'Name ASC',
+          ResultType: 'simple',
+        },
       ]);
 
-      const failed = results.filter((r) => !r.Success);
+      // Index 14 (MJ: Credentials) is optional metadata used only for Sending Domains credential labels;
+      // a lack of Credentials read permission must not lock out the rest of the compliance dashboard.
+      const requiredResults = results.slice(0, 14);
+      const failed = requiredResults.filter((r) => !r.Success);
       if (failed.length > 0) {
         this.LoadError =
           failed.map((r) => r.ErrorMessage).filter(Boolean).join('; ') ||
@@ -229,6 +293,7 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
         SuppressionPolicies: (results[11]?.Results ?? []) as MJCommunicationSuppressionPolicyEntity[],
         SendingDomains: (results[12]?.Results ?? []) as MJCommunicationSendingDomainEntity[],
         EntityCommMessageTypes: (results[13]?.Results ?? []) as MJEntityCommunicationMessageTypeEntity[],
+        Credentials: results[14]?.Success ? ((results[14]?.Results ?? []) as CommsCredentialSummary[]) : [],
       };
       this.publishAgentContext();
     } catch (err) {
@@ -240,6 +305,9 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
   }
 
   private publishAgentContext(): void {
+    if (this.Embedded) {
+      return;
+    }
     this.navigationService?.SetAgentContext(this, {
       ActiveTab: this.ActiveTab,
       SenderCount: this.LoadedMetadata?.Senders.length ?? 0,

@@ -1780,7 +1780,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (162 classes)
+// @memberjunction/core-entities-server (163 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1880,6 +1880,7 @@ import {
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -2319,7 +2320,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (34 classes)
+// @memberjunction/server (39 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2331,10 +2332,15 @@ import {
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
+    CommsEraseEndpointPIIServerOperation,
+    CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
+    CommsInspectJurisdictionServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
+    CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
+    CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -3793,6 +3799,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -3817,11 +3824,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
-    MJRubricBandEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
@@ -4021,11 +4028,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
-    GetFileContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
@@ -4200,10 +4207,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
+    CommsEraseEndpointPIIServerOperation,
+    CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
+    CommsInspectJurisdictionServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
+    CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
+    CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -4220,16 +4232,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
@@ -4264,7 +4276,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1814;
+export const CLASS_REGISTRATIONS_COUNT = 1820;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

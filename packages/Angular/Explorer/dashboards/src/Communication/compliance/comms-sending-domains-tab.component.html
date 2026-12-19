@@ -1,0 +1,432 @@
+<div class="comms-card">
+  <div class="comms-card-header">
+    <div>
+      <h3 class="comms-card-title">Sending Domains &amp; DNS</h3>
+      <p class="comms-card-subtitle">
+        Register sending domains, configure SPF/DKIM/DMARC/Return-Path DNS records, and verify live authentication.
+      </p>
+    </div>
+    <div class="comms-actions-row">
+      @if (RevokedCount > 0) {
+        <label class="comms-checkbox-inline">
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ShowRevoked" />
+          <span>Show Revoked ({{ RevokedCount }})</span>
+        </label>
+      }
+      @if (SelectedDomain) {
+        <button type="button" mjButton variant="outline" size="sm" (click)="OpenDomainForm(SelectedDomain)">
+          Edit in Form
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsBusy(SelectedDomain.ID)"
+          (click)="VerifyDns(SelectedDomain)"
+        >
+          <i class="fa-solid fa-shield-check"></i> Verify DNS
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="danger"
+          size="sm"
+          [disabled]="IsBusy(SelectedDomain.ID)"
+          (click)="RequestRevokeDomain(SelectedDomain)"
+        >
+          Revoke
+        </button>
+      }
+    </div>
+  </div>
+
+  <div class="comms-form-grid" style="margin-bottom: 16px;">
+    <label class="comms-field">
+      <span>Domain</span>
+      <input class="mj-input" type="text" [(ngModel)]="NewDomain" placeholder="mail.example.com" />
+    </label>
+    <label class="comms-field">
+      <span>Provider</span>
+      <select class="mj-input" [(ngModel)]="NewProviderId">
+        @for (prov of Providers; track prov.ID) {
+          <option [value]="prov.ID">{{ prov.Name }}</option>
+        }
+      </select>
+    </label>
+    <label class="comms-field">
+      <span>Credential (optional)</span>
+      <select class="mj-input" [(ngModel)]="NewCredentialId">
+        <option value="">(Default / Provider Credential)</option>
+        @for (cred of Metadata?.Credentials ?? []; track cred.ID) {
+          <option [value]="cred.ID">
+            {{ cred.Name }}{{ cred.IsActive ? '' : ' (Inactive)' }}
+          </option>
+        }
+      </select>
+    </label>
+    <div class="comms-field" style="justify-content: flex-end;">
+      <button
+        type="button"
+        mjButton
+        variant="primary"
+        size="sm"
+        [disabled]="IsAdding || !NewDomain.trim() || !NewProviderId"
+        (click)="AddDomain()"
+      >
+        <i class="fa-solid fa-plus"></i> {{ IsAdding ? 'Adding…' : 'Add Domain' }}
+      </button>
+    </div>
+  </div>
+
+  <ag-grid-angular
+    [theme]="GridTheme"
+    [columnDefs]="DomainCols"
+    [gridOptions]="GridOptions"
+    [rowData]="VisibleDomains"
+    (rowClicked)="OnDomainRowClicked($event)"
+  />
+
+  @if (ErrorMessage) {
+    <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
+  }
+  @if (StatusMessage) {
+    <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
+  }
+</div>
+
+@if (SelectedDomain) {
+  <!-- Inline Domain Settings & Provider DNS Provisioning Options -->
+  <div class="comms-card">
+    <div class="comms-card-header">
+      <div>
+        <h3 class="comms-card-title">Domain Settings — {{ SelectedDomain.Domain }}</h3>
+        <p class="comms-card-subtitle">
+          Status:
+          <span
+            class="comms-pill"
+            [class.comms-pill--verified]="SelectedDomain.Status === 'Verified'"
+            [class.comms-pill--pending]="SelectedDomain.Status === 'Pending'"
+            [class.comms-pill--failed]="SelectedDomain.Status === 'Failed' || SelectedDomain.Status === 'Revoked'"
+          >
+            {{ SelectedDomain.Status }}
+          </span>
+          · Verified At: {{ FormatDate(SelectedDomain.VerifiedAt) }}
+          · Last Checked: {{ FormatDate(SelectedDomain.LastVerifiedAt) }}
+        </p>
+      </div>
+    </div>
+
+    <div class="comms-subpanel">
+      <div class="comms-subpanel-header">
+        <h4 class="comms-section-label">Domain Configuration</h4>
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsSavingDomain || !EditDomain.trim() || !EditProviderId"
+          (click)="SaveDomainSettings()"
+        >
+          <i class="fa-solid fa-floppy-disk"></i> {{ IsSavingDomain ? 'Saving…' : 'Save Domain Settings' }}
+        </button>
+      </div>
+
+      <div class="comms-form-grid">
+        <label class="comms-field">
+          <span>Domain</span>
+          <input class="mj-input" type="text" [(ngModel)]="EditDomain" />
+        </label>
+        <label class="comms-field">
+          <span>Provider</span>
+          <select class="mj-input" [(ngModel)]="EditProviderId">
+            @for (prov of Providers; track prov.ID) {
+              <option [value]="prov.ID">{{ prov.Name }}</option>
+            }
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Credential</span>
+          <select class="mj-input" [(ngModel)]="EditCredentialId">
+            <option value="">(Default / Provider Credential)</option>
+            @for (cred of Metadata?.Credentials ?? []; track cred.ID) {
+              <option [value]="cred.ID">
+                {{ cred.Name }}{{ cred.IsActive ? '' : ' (Inactive)' }}
+              </option>
+            }
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Provider Domain ID</span>
+          <input class="mj-input" type="text" [(ngModel)]="EditProviderDomainId" placeholder="(auto-populated by provider)" />
+        </label>
+        <div class="comms-field">
+          <span>Status</span>
+          <div class="comms-readonly-value">
+            <span
+              class="comms-pill"
+              [class.comms-pill--verified]="SelectedDomain.Status === 'Verified'"
+              [class.comms-pill--pending]="SelectedDomain.Status === 'Pending'"
+              [class.comms-pill--failed]="SelectedDomain.Status === 'Failed' || SelectedDomain.Status === 'Revoked'"
+            >
+              {{ SelectedDomain.Status }}
+            </span>
+            <span class="comms-cell-secondary">Set by Verify DNS and Revoke — not editable here.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="comms-subpanel">
+      <div class="comms-subpanel-header">
+        <h4 class="comms-section-label">Provider DNS Provisioning Options</h4>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
+          [disabled]="IsBusy(SelectedDomain.ID)"
+          (click)="GenerateDnsRecords(SelectedDomain)"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles"></i>
+          {{ IsBusy(SelectedDomain.ID) ? 'Generating…' : 'Generate Provider DNS' }}
+        </button>
+      </div>
+
+      <div class="comms-form-grid">
+        <label class="comms-field">
+          <span>Return-Path Subdomain (optional)</span>
+          <input class="mj-input" type="text" [(ngModel)]="ProvisionSubdomain" placeholder="e.g. em1234" />
+        </label>
+        <label class="comms-field">
+          <span>Custom DKIM Selector (optional)</span>
+          <input class="mj-input" type="text" [(ngModel)]="ProvisionCustomDkimSelector" placeholder="e.g. mj1 (3 chars)" maxlength="12" />
+        </label>
+      </div>
+
+      <div class="comms-checkbox-row">
+        <label class="comms-checkbox-inline">
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ProvisionAutomaticSecurity" />
+          <span>Automatic Security (CNAME DKIM rotation)</span>
+        </label>
+        <label class="comms-checkbox-inline">
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ProvisionCustomSpf" />
+          <span>Custom SPF</span>
+        </label>
+        <label class="comms-checkbox-inline">
+          <input class="mj-checkbox" type="checkbox" [(ngModel)]="ProvisionDefault" />
+          <span>Set as Provider Default Domain</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- DNS Records Editor & Live Diagnostics -->
+  <div class="comms-card">
+    <div class="comms-card-header">
+      <div>
+        <h3 class="comms-card-title">
+          DNS Records for {{ SelectedDomain.Domain }}
+          @if (DnsRecordsDirty) {
+            <span class="comms-dirty-badge">Unsaved Changes</span>
+          }
+        </h3>
+        <p class="comms-card-subtitle">
+          Provider: {{ ResolveProviderName(SelectedDomain) }} · Credential: {{ ResolveCredentialName(SelectedDomain) }}
+          · Publish these records at your DNS host, then click Verify DNS.
+        </p>
+      </div>
+      <div class="comms-actions-row">
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          (click)="AddRecommendedDmarc()"
+        >
+          <i class="fa-solid fa-shield-halved"></i> + Add DMARC
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
+          [disabled]="!DnsRecordsDirty || IsSavingDns"
+          (click)="SaveDnsRecords()"
+        >
+          <i class="fa-solid fa-floppy-disk"></i> {{ IsSavingDns ? 'Saving…' : 'Save DNS Records' }}
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsBusy(SelectedDomain.ID) || IsSavingDns"
+          (click)="VerifyDns(SelectedDomain)"
+        >
+          <i class="fa-solid fa-check-double"></i> Verify DNS
+        </button>
+      </div>
+    </div>
+
+    <!-- Inline Add / Edit DNS Record Form -->
+    <div class="comms-subpanel">
+      <div class="comms-subpanel-header">
+        <h4 class="comms-section-label">
+          {{ EditingRecordIndex !== null ? 'Edit DNS Record' : 'Add Custom DNS Record' }}
+        </h4>
+        @if (EditingRecordIndex !== null) {
+          <button type="button" mjButton variant="flat" size="sm" (click)="CancelEditRecord()">
+            Cancel Edit
+          </button>
+        }
+      </div>
+      <div class="comms-form-grid">
+        <label class="comms-field">
+          <span>Purpose</span>
+          <select class="mj-input" [(ngModel)]="DraftRecordPurpose">
+            @for (p of DnsPurposeOptions; track p) {
+              <option [value]="p">{{ p }}</option>
+            }
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Type</span>
+          <select class="mj-input" [(ngModel)]="DraftRecordType">
+            @for (t of DnsTypeOptions; track t) {
+              <option [value]="t">{{ t }}</option>
+            }
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Host</span>
+          <input class="mj-input" type="text" [(ngModel)]="DraftRecordHost" [placeholder]="'_dmarc.' + SelectedDomain.Domain" />
+        </label>
+        <label class="comms-field">
+          <span>Value</span>
+          <input class="mj-input" type="text" [(ngModel)]="DraftRecordValue" placeholder="v=DMARC1; p=none;" />
+        </label>
+        <div class="comms-field" style="justify-content: flex-end;">
+          <button
+            type="button"
+            mjButton
+            variant="outline"
+            size="sm"
+            [disabled]="!DraftRecordHost.trim() || !DraftRecordValue.trim()"
+            (click)="ApplyDraftRecord()"
+          >
+            <i class="fa-solid" [class.fa-check]="EditingRecordIndex !== null" [class.fa-plus]="EditingRecordIndex === null"></i>
+            {{ EditingRecordIndex !== null ? 'Update Record' : 'Add Record' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    @if (SelectedRecords.length > 0) {
+      <div class="comms-table-wrap">
+        <table class="comms-table">
+          <thead>
+            <tr>
+              <th>Purpose</th>
+              <th>Type</th>
+              <th>Host</th>
+              <th>Value</th>
+              <th>Validation</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (rec of SelectedRecords; track $index) {
+              <tr>
+                <td><span class="comms-pill">{{ rec.Purpose }}</span></td>
+                <td><span class="comms-cell-mono">{{ rec.Type }}</span></td>
+                <td>
+                  <div class="comms-copy-cell">
+                    <span class="comms-cell-mono">{{ rec.Host }}</span>
+                    <button
+                      type="button"
+                      mjButton
+                      variant="flat"
+                      size="sm"
+                      (click)="CopyDnsField('host-' + $index, rec.Host)"
+                      title="Copy DNS Host"
+                    >
+                      <i class="fa-solid" [class.fa-check]="CopiedKey === 'host-' + $index" [class.fa-copy]="CopiedKey !== 'host-' + $index"></i>
+                    </button>
+                  </div>
+                </td>
+                <td>
+                  <div class="comms-copy-cell">
+                    <span class="comms-cell-mono">{{ rec.Value || '—' }}</span>
+                    @if (rec.Value) {
+                      <button
+                        type="button"
+                        mjButton
+                        variant="flat"
+                        size="sm"
+                        (click)="CopyDnsField('val-' + $index, rec.Value)"
+                        title="Copy DNS Value"
+                      >
+                        <i class="fa-solid" [class.fa-check]="CopiedKey === 'val-' + $index" [class.fa-copy]="CopiedKey !== 'val-' + $index"></i>
+                      </button>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <span
+                    class="comms-pill"
+                    [class.comms-pill--verified]="rec.Validated"
+                    [class.comms-pill--pending]="!rec.Validated && !rec.LastError"
+                    [class.comms-pill--failed]="!rec.Validated && !!rec.LastError"
+                  >
+                    {{ rec.Validated ? 'Valid' : (rec.LastError ? 'Failed' : 'Pending') }}
+                  </span>
+                  @if (rec.LastError) {
+                    <div class="comms-dns-error-text">{{ rec.LastError }}</div>
+                  }
+                </td>
+                <td>
+                  <div class="comms-actions-row">
+                    <button type="button" mjButton variant="flat" size="sm" (click)="StartEditRecord($index)">
+                      Edit
+                    </button>
+                    <button type="button" mjButton variant="flat" size="sm" (click)="RemoveRecord($index)">
+                      Remove
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      <mj-empty-state
+        Size="compact"
+        Icon="fa-solid fa-globe"
+        Title="No DNS records configured yet"
+        Message='Click "Generate Provider DNS" for provider-managed records or add custom DNS records above.'
+      />
+    }
+  </div>
+}
+
+<mj-confirm-dialog
+  [Visible]="!!PendingRevokeDomain"
+  [Processing]="PendingRevokeDomain ? IsBusy(PendingRevokeDomain.ID) : false"
+  Type="danger"
+  Title="Revoke Sending Domain"
+  ConfirmText="Revoke Domain"
+  CancelText="Cancel"
+  (Confirmed)="ConfirmRevokeDomain()"
+  (Cancelled)="CancelRevokeDomain()">
+  @if (PendingRevokeDomain) {
+    <p>
+      Revoking <strong>{{ PendingRevokeDomain.Domain }}</strong> removes its domain authentication
+      registration from the provider (if linked) and marks the domain <strong>Revoked</strong>.
+    </p>
+    <p>
+      Senders bound to providers with <em>Require Verified Domain</em> enabled will not be able to send from this domain until re-verified.
+    </p>
+  }
+</mj-confirm-dialog>

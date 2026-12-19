@@ -1,0 +1,69 @@
+@if (Result) {
+  <div
+    class="test-result-box"
+    [class.test-result-box--success]="Result.Success"
+    [class.test-result-box--error]="!Result.Success"
+  >
+    <div class="test-result-header">
+      <div class="test-result-summary">
+        <i
+          class="fa-solid"
+          [class.fa-circle-check]="Result.Success && Result.Mode === 'Send'"
+          [class.fa-flask]="Result.Success && Result.Mode === 'DryRun'"
+          [class.fa-eye]="Result.Success && Result.Mode === 'Preview'"
+          [class.fa-circle-xmark]="!Result.Success"
+        ></i>
+        <strong>{{ Headline }}</strong>
+        @if (Result.ProviderName) {
+          <span class="test-meta-pill">{{ Result.ProviderName }}</span>
+        }
+        @if (Result.ProviderMessageID) {
+          <span class="test-meta-pill test-mono">Msg ID: {{ Result.ProviderMessageID }}</span>
+        }
+      </div>
+      @if (Result.CommunicationLogID) {
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          (click)="OnOpenLogClick(Result.CommunicationLogID)"
+        >
+          <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Log
+        </button>
+      }
+    </div>
+
+    @if (Result.ErrorMessage) {
+      <p class="test-error-detail">{{ Result.ErrorMessage }}</p>
+    }
+
+    @if (HasRenderedPreview) {
+      <div class="test-preview-block">
+        <div class="test-preview-bar">
+          <span class="test-subject-line">
+            <strong>Subject:</strong> {{ Result.RenderedSubject || '(empty)' }}
+          </span>
+          <mj-view-toggle
+            aria-label="Preview format"
+            [Options]="PreviewTabOptions"
+            [ActiveKey]="ActivePreviewTab"
+            (KeyChange)="OnPreviewTabChange($event)">
+          </mj-view-toggle>
+        </div>
+        @if (ActivePreviewTab === 'text') {
+          <pre class="test-preview-pre">{{ Result.RenderedBody || '(no plain-text body)' }}</pre>
+        } @else if (ActivePreviewTab === 'html-rendered') {
+          <iframe
+            class="test-preview-html"
+            sandbox=""
+            title="Rendered HTML email preview"
+            [attr.srcdoc]="Result.RenderedHTMLBody">
+          </iframe>
+        } @else {
+          <pre class="test-preview-pre">{{ Result.RenderedHTMLBody }}</pre>
+        }
+      </div>
+    }
+  </div>
+}

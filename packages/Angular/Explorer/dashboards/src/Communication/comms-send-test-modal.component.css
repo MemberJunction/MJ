@@ -1,0 +1,88 @@
+.test-modal-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  color: var(--mj-brand-primary);
+}
+.test-modal-title-group i {
+  font-size: 1.125rem;
+  margin-top: 0.15rem;
+}
+.test-modal-title-group h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+.test-modal-title-group p {
+  margin: 0.2rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--mj-text-muted);
+}
+.test-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.test-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+}
+.test-footer-left,
+.test-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.test-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.75rem;
+}
+.test-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+.test-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.test-field span {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+.test-mono-area {
+  font-family: monospace;
+}
+.test-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.25rem;
+}
+.test-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+  color: var(--mj-text-primary);
+  cursor: pointer;
+}
+.test-loading {
+  display: flex;
+  justify-content: center;
+  padding: 1.5rem 0;
+}
+.test-field-hint {
+  font-size: 0.75rem;
+  color: var(--mj-text-muted);
+}

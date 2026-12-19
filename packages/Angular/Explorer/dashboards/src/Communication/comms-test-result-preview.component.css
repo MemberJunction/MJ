@@ -1,0 +1,99 @@
+.test-result-box {
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.test-result-box--success {
+  border-color: var(--mj-status-success-border);
+  background: color-mix(in srgb, var(--mj-status-success-bg) 50%, var(--mj-bg-surface));
+}
+
+.test-result-box--error {
+  border-color: var(--mj-status-error-border);
+  background: color-mix(in srgb, var(--mj-status-error-bg) 50%, var(--mj-bg-surface));
+}
+
+.test-result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.test-result-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+  color: var(--mj-text-primary);
+}
+
+.test-meta-pill {
+  font-size: 0.75rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+
+.test-mono {
+  font-family: monospace;
+}
+
+.test-error-detail {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--mj-status-error-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.test-preview-block {
+  border: 1px solid var(--mj-border-default);
+  border-radius: 6px;
+  background: var(--mj-bg-surface);
+  overflow: hidden;
+}
+
+.test-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-card);
+  font-size: 0.8125rem;
+}
+
+.test-subject-line {
+  color: var(--mj-text-primary);
+}
+
+.test-preview-pre {
+  margin: 0;
+  padding: 0.75rem;
+  font-family: monospace;
+  font-size: 0.8125rem;
+  color: var(--mj-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.test-preview-html {
+  display: block;
+  width: 100%;
+  min-height: 220px;
+  border: none;
+  background: var(--mj-bg-surface);
+}
