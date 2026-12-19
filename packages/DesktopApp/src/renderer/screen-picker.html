@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self' app://mj-shell; style-src 'self' 'unsafe-inline' app://mj-shell app://mj-libs; img-src 'self' data:; font-src 'self' app://mj-shell app://mj-libs; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  />
+  <title>Share your screen</title>
+  <link rel="stylesheet" href="app://mj-libs/ui/tokens.css" />
+  <link rel="stylesheet" href="app://mj-libs/ui/primitives.css" />
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--mj-bg-canvas);
+      color: var(--mj-text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      min-height: 100%;
+    }
+    header {
+      padding: 16px 20px 8px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+    }
+    .lede {
+      margin: 6px 0 0;
+      color: var(--mj-text-secondary);
+      font-size: 13px;
+    }
+    main {
+      flex: 1;
+      overflow: auto;
+      padding: 8px 20px 16px;
+    }
+    section {
+      margin-top: 16px;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--mj-text-secondary);
+    }
+    .source-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 10px;
+    }
+    .source-card {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      padding: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: var(--mj-radius-md, 8px);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
+      text-align: left;
+      cursor: pointer;
+    }
+    .source-card img {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      border-radius: var(--mj-radius-sm, 6px);
+      background: var(--mj-bg-surface-sunken);
+    }
+    .source-name {
+      font-size: 13px;
+      line-height: 1.3;
+    }
+    .source-card[aria-selected="true"] {
+      border-color: var(--mj-brand-primary);
+      box-shadow: var(--mj-focus-ring);
+    }
+    .empty {
+      margin: 0;
+      color: var(--mj-text-muted);
+      font-size: 13px;
+    }
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px 16px;
+      border-top: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface);
+    }
+    .audio-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--mj-text-secondary);
+      font-size: 13px;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-left: auto;
+    }
+    button.action {
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
+      border-radius: var(--mj-radius-md, 8px);
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.action.primary {
+      background: var(--mj-brand-primary);
+      border-color: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
+    }
+    button.action:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.action:focus-visible,
+    .source-card:focus-visible {
+      outline: none;
+      box-shadow: var(--mj-focus-ring);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Share your screen</h1>
+    <p class="lede">Choose a screen or window, then press Share. Nothing is shared until you do.</p>
+  </header>
+  <main>
+    <section aria-labelledby="screens-heading">
+      <h2 id="screens-heading">Screens</h2>
+      <div id="screens" class="source-grid" role="listbox" aria-label="Screens"></div>
+    </section>
+    <section aria-labelledby="windows-heading">
+      <h2 id="windows-heading">Windows</h2>
+      <div id="windows" class="source-grid" role="listbox" aria-label="Windows"></div>
+    </section>
+  </main>
+  <footer>
+    <label id="audio-row" class="audio-row" hidden>
+      <input id="share-audio" type="checkbox" />
+      Share system audio
+    </label>
+    <div class="actions">
+      <button id="cancel-btn" class="action" type="button">Cancel</button>
+      <button id="share-btn" class="action primary" type="button" disabled>Share</button>
+    </div>
+  </footer>
+  <script src="./screen-picker.js"></script>
+</body>
+</html>
