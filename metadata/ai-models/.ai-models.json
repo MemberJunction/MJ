@@ -33471,6 +33471,182 @@
   },
   {
     "fields": {
+      "Name": "Gemini Helium",
+      "PowerRank": 27,
+      "Description": "Google's efficiency-optimized Gemini Helium model (gemini-helium, released December 18, 2026), succeeding Gemini 4 Hydrogen for high-volume workflows, parallel subagents, coding, and agentic tasks. Matches or exceeds Gemini 4 Hydrogen quality using over 40% fewer output tokens with high throughput and lower latency. Unified 1,048,576-token context window, 65,536-token synchronous output, multimodal input (text, image, audio, video, PDF), tunable thinking levels (minimal, low, medium, high, xhigh), function calling, and structured JSON outputs. Standard global pricing: $1.50/1M input, $7.50/1M output, $0.075/1M cache read (batch $0.75/$3.75).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 12,
+      "CostRank": 7,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "A3A3362F-EF0D-420D-B900-7EF338AFF127"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7068D362-302A-48A2-9B25-F24C15537F57"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "791BD081-31C4-4063-8522-B1456E1289DC"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "BD21830B-F888-47DB-A3B5-142F3C51C843"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "google/gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B9369ED9-9492-43AF-82D6-E5487CA00BAB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6773FC06-958D-4B7F-9A4D-0EA37F42C01A"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Helium (gemini-helium) standard global pricing on Google AI Studio as of 2026-12-18: $1.50/1M input, $7.50/1M output (includes reasoning tokens), $0.075/1M cache read (batch: $0.75/$3.75; non-global regional: $1.65/$8.25). Verified against generativelanguage.googleapis.com/v1beta/models on 2026-12-18.",
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "4C349EEC-7319-44B8-83D7-6E72D3C6033D"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Helium (gemini-helium) standard global pricing on Vertex AI, mirrored at parity with Google direct ($1.50/1M input, $7.50/1M output, $0.075/1M cache read; regional non-global $1.65/$8.25).",
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "A5106F5B-DF19-4863-B942-74AFFD8A4ED2"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "677D210C-6950-4883-8F7B-83A4A74D645D"
+    }
+  },
+  {
+    "fields": {
       "Name": "GPT-Live 1.1",
       "PowerRank": 15,
       "Description": "OpenAI's GPT-Live 1.1 speech-to-speech realtime model (released November 19, 2026), the successor to GPT-Live 1 on the same Live API (`v1/live/sessions`). Native full-duplex conversational audio over WebRTC and WebSocket, with more accurate speech transcription and improved pronunciation and accent consistency in multilingual conversations. Uses the same context events and per-minute billing as GPT-Live 1 ($0.05/min active, $0.02/min WebRTC standby); concurrent-session limits are separate from GPT-Live 1.",
