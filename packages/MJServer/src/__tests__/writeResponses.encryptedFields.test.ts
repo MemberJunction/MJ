@@ -1,14 +1,16 @@
 // type-graphql decorators in the resolver graph need the Reflect.metadata polyfill at import time.
 import 'reflect-metadata';
 /**
- * The delete mutation sends the record back to the caller. Those values go out with the
- * encrypted-field rule: a field the API may not decrypt comes back masked.
+ * The delete mutation and transaction groups send the record back to the caller. Those values
+ * go out with the encrypted-field rule: a field the API may not decrypt comes back masked.
  */
 import { describe, expect, it } from 'vitest';
 import { BaseEntity, CompositeKey, EntityInfo, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import type { IEntityDataProvider } from '@memberjunction/core';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { TransactionOperationType, TransactionResolver } from '../resolvers/TransactionGroupResolver.js';
+import type { AppContext } from '../types.js';
 
 const ENTITY_NAME = 'Sealed Notes';
 const ENTITY_ID = 'E0000000-0000-4000-8000-0000000000F1';
@@ -59,10 +61,13 @@ const USER = new UserInfo(null, {
 
 class SealedNoteEntity extends BaseEntity {}
 
-/** A data provider that loads a stored row holding the field's value and accepts the delete. */
+/** A data provider that loads a stored row holding the field's value and accepts every write. */
 const entityData = {
     async Load(): Promise<Record<string, unknown>> {
         return { ID: 'note-1', Body: 'body', Secret: STORED_SECRET };
+    },
+    async Save(entity: BaseEntity): Promise<Record<string, unknown>> {
+        return entity.GetAll();
     },
     async Delete(): Promise<boolean> {
         return true;
@@ -73,6 +78,7 @@ function provider() {
     return {
         Entities: [NOTE_ENTITY],
         EntityByID: (id: string) => (id === ENTITY_ID ? NOTE_ENTITY : undefined),
+        CreateTransactionGroup: async () => ({ AddVariable: () => undefined, AddTransaction: () => undefined, Submit: async () => true }),
         GetEntityObject: async (_name: string, user: UserInfo) => {
             const note = new SealedNoteEntity(NOTE_ENTITY, entityData);
             note.ContextCurrentUser = user;
@@ -101,11 +107,45 @@ async function deleteNote(): Promise<Record<string, unknown>> {
     );
 }
 
-describe('delete response for an encrypted field the API may not decrypt', () => {
+describe('write responses for an encrypted field the API may not decrypt', () => {
     it('masks the field in the delete mutation response', async () => {
         const returned = await deleteNote();
 
         expect(returned.ID).toBe('note-1');
         expect(returned.Secret).toBe(ENCRYPTED_SENTINEL);
     });
+
+    it('returns the deleted record with the field masked in a transaction group Delete result', async () => {
+        const result = await new TransactionResolver().ExecuteTransactionGroup(transactionGroup(TransactionOperationType.Delete, { ID: 'note-1' }), transactionContext());
+
+        expect(result.Success).toBe(true);
+        const deleted = JSON.parse(result.ResultsJSON[0]);
+        expect(deleted.Body).toBe('body');
+        expect(deleted.Secret).toBe(ENCRYPTED_SENTINEL);
+        expect(result.ResultsJSON.join('')).not.toContain(STORED_SECRET);
+    });
+
+    it('masks the field in a transaction group Update result', async () => {
+        const result = await new TransactionResolver().ExecuteTransactionGroup(transactionGroup(TransactionOperationType.Update, { ID: 'note-1', Body: 'changed' }), transactionContext());
+
+        expect(result.Success).toBe(true);
+        const saved = JSON.parse(result.ResultsJSON[0]);
+        expect(saved.Body).toBe('changed');
+        expect(saved.Secret).toBe(ENCRYPTED_SENTINEL);
+        expect(result.ResultsJSON.join('')).not.toContain(STORED_SECRET);
+    });
 });
+
+function transactionContext(): AppContext {
+    return {
+        providers: [{ type: 'Read-Write', provider: provider() }],
+        userPayload: { email: USER.Email, userRecord: USER },
+    } as unknown as AppContext;
+}
+
+function transactionGroup(operation: TransactionOperationType, values: Record<string, unknown>) {
+    return {
+        Items: [{ EntityName: ENTITY_NAME, EntityObjectJSON: JSON.stringify(values), OperationType: operation }],
+        Variables: [],
+    };
+}
