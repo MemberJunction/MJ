@@ -1,0 +1,270 @@
+import {
+    BaseEntity,
+    BaseEntityResult,
+    EntitySaveOptions,
+    RunView,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
+} from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJTaskEntity } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { TASK_GRAPH_WORKFLOW_TYPE_NAME, TASK_GRAPH_WRITE_SCOPE_STORE_KEY } from '@memberjunction/ai-core-plus';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+
+/** What a task row is to the task graph. */
+export type TaskRowKind = 'Workflow' | 'WorkflowStep' | 'Other';
+
+/** Fields of a workflow step that only the task graph writes. */
+export const WORKFLOW_STEP_FIELDS: readonly string[] = [
+    'InputPayload', 'OutputPayload', 'Name', 'Description', 'Status', 'UserID',
+    'StepType', 'ActionID', 'AgentID', 'PromptID', 'ParentID', 'TypeID', 'Configuration',
+];
+
+/** Fields of a workflow (the parent row of a graph) that only the task graph writes. */
+export const WORKFLOW_FIELDS: readonly string[] = [
+    'InputPayload', 'OutputPayload', 'AgentRunID', 'UserID', 'ConversationDetailID', 'TypeID',
+    'EnvironmentID', 'StepType', 'ParentID', 'Configuration',
+];
+
+/** `Configuration` keys anyone who may edit the row may change (the editor's node positions). */
+const FREE_CONFIGURATION_KEYS = ['layout'];
+
+/** Fields whose value, set by a transaction variable, decides which row is written or what it is. */
+const SHAPE_VARIABLE_FIELDS = ['ID', 'TypeID', 'StepType'];
+
+/** What a save was checked against: the row as stored (null for a new row) and as it will be written. */
+export interface TaskSaveFacts {
+    Stored: TaskRowKind | null;
+    Next: TaskRowKind;
+}
+
+/** A refused save: the first field concerned, and why. */
+export interface TaskSaveRefusalInfo {
+    Field: string;
+    Message: string;
+}
+
+/** True while the task-graph service or dispatcher is saving one of its own rows (`SaveAsTaskGraph`). */
+export function IsTaskGraphWriteActive(): boolean {
+    const scope = MJGlobal.Instance.GetGlobalObjectStore()[TASK_GRAPH_WRITE_SCOPE_STORE_KEY] as { getStore(): unknown } | undefined;
+    return scope?.getStore() === true;
+}
+
+/**
+ * What a row is: a workflow is a root task of the workflow type; a step is a child of a workflow, or a child
+ * carrying a step type or the workflow type.
+ */
+export function ClassifyTaskRow(
+    row: { ParentID: unknown; StepType: unknown; TypeID: unknown },
+    workflowTypeID: string | null,
+    parentIsWorkflow: boolean,
+): TaskRowKind {
+    const workflowType = workflowTypeID != null && typeof row.TypeID === 'string' && UUIDsEqual(row.TypeID, workflowTypeID);
+    if (row.ParentID == null) {
+        return workflowType && row.StepType == null ? 'Workflow' : 'Other';
+    }
+    return row.StepType != null || workflowType || parentIsWorkflow ? 'WorkflowStep' : 'Other';
+}
+
+/** Whether `Configuration` changed in anything but {@link FREE_CONFIGURATION_KEYS}. Unparseable JSON counts as changed. */
+export function ProtectedConfigurationChanged(stored: string | null | undefined, next: string | null | undefined): boolean {
+    const kept = (configuration: string | null | undefined): string | undefined => {
+        if (!configuration) return '[]';
+        try {
+            const parsed: unknown = JSON.parse(configuration);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+            const record = parsed as Record<string, unknown>;
+            const keys = Object.keys(record).filter((key) => !FREE_CONFIGURATION_KEYS.includes(key)).sort();
+            return JSON.stringify(keys.map((key) => [key, record[key]]));
+        } catch {
+            return undefined;
+        }
+    };
+    const before = kept(stored);
+    const after = kept(next);
+    return before === undefined || after === undefined || before !== after;
+}
+
+/** Why a save of a task outside the task graph is refused, or null when it may go ahead. */
+export function TaskSaveRefusal(facts: TaskSaveFacts, changedFields: readonly string[]): TaskSaveRefusalInfo | null {
+    const storedPlain = facts.Stored === null || facts.Stored === 'Other';
+    if (storedPlain && facts.Next !== 'Other') {
+        return {
+            Field: facts.Next === 'Workflow' ? 'TypeID' : 'ParentID',
+            Message: 'Workflows and workflow steps can only be created through the task graph.',
+        };
+    }
+    const owned = facts.Stored === 'WorkflowStep' ? WORKFLOW_STEP_FIELDS : facts.Stored === 'Workflow' ? WORKFLOW_FIELDS : [];
+    const refused = changedFields.filter((field) => owned.includes(field));
+    if (refused.length === 0) {
+        return null;
+    }
+    const what = facts.Stored === 'Workflow' ? 'a workflow' : 'a workflow step';
+    return { Field: refused[0], Message: `${refused.join(', ')} of ${what} can only be changed through the task graph.` };
+}
+
+/**
+ * Server-side `MJ: Tasks` entity. Workflows and their steps are written by the task graph
+ * (`@memberjunction/task-graph`), which saves them inside `SaveAsTaskGraph`; any other save may not
+ * create one, or change the fields the task graph owns ({@link WORKFLOW_STEP_FIELDS}, {@link WORKFLOW_FIELDS}).
+ * Other tasks are unaffected.
+ *
+ * `Save()` reads what the row is before the base save validates, and the synchronous `Validate()` applies the
+ * rule, so it also runs when a transaction variable sets a field at submit.
+ */
+@RegisterClass(BaseEntity, 'MJ: Tasks')
+export class MJTaskEntityServer extends MJTaskEntity {
+    /** What the latest save outside the task graph was checked against; undefined inside it. */
+    private checkedFacts: TaskSaveFacts | undefined;
+
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (IsTaskGraphWriteActive()) {
+            this.checkedFacts = undefined;
+            return super.Save(options);
+        }
+        const facts = await this.resolveFacts();
+        if (!facts) {
+            return this.refuse('Could not read the task\'s workflow to check this save.');
+        }
+        this.checkedFacts = facts;
+        // Also applied to ReplayOnly saves.
+        const refusal = options?.ReplayOnly ? this.refusal(facts) : null;
+        if (refusal) {
+            return this.refuse(refusal.Message);
+        }
+        return super.Save(options);
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        const facts = this.checkedFacts;
+        if (!facts || IsTaskGraphWriteActive()) {
+            return result;
+        }
+        const refusal = this.refusal(facts);
+        if (refusal) {
+            result.Errors.push(new ValidationErrorInfo(refusal.Field, refusal.Message, null, ValidationErrorType.Failure));
+            result.Success = false;
+        }
+        return result;
+    }
+
+    /** Whether this row was checked, on its latest save, as a plain task that stays one. */
+    public get IsCheckedPlainTask(): boolean {
+        const facts = this.checkedFacts;
+        return !!facts && facts.Next === 'Other' && (facts.Stored === null || facts.Stored === 'Other');
+    }
+
+    private refusal(facts: TaskSaveFacts): TaskSaveRefusalInfo | null {
+        if (IsSetByTransactionVariable(this, SHAPE_VARIABLE_FIELDS)) {
+            return { Field: 'TypeID', Message: 'A task\'s ID, TypeID and StepType cannot be set from a transaction variable.' };
+        }
+        return TaskSaveRefusal(facts, this.changedFields());
+    }
+
+    /** Fields this save changes, including any a transaction variable will set. */
+    private changedFields(): string[] {
+        const fields = new Set([...WORKFLOW_STEP_FIELDS, ...WORKFLOW_FIELDS]);
+        return [...fields].filter((field) => {
+            if (IsSetByTransactionVariable(this, [field])) return true;
+            if (!this.GetFieldByName(field)?.Dirty) return false;
+            if (field !== 'Configuration' || !this.IsSaved) return true;
+            return ProtectedConfigurationChanged(this.GetFieldByName('Configuration')?.OldValue as string | null, this.Configuration);
+        });
+    }
+
+    /** What the row is as stored and as it will be written, or null when that could not be read. */
+    private async resolveFacts(): Promise<TaskSaveFacts | null> {
+        const workflowTypeID = await this.readWorkflowTypeID();
+        if (workflowTypeID === undefined) {
+            return null;
+        }
+        const storedParent = this.stored('ParentID');
+        const storedParentIsWorkflow = typeof storedParent === 'string' ? await this.isWorkflow(storedParent, workflowTypeID) : false;
+        const stored = this.IsSaved
+            ? ClassifyTaskRow({ ParentID: storedParent, StepType: this.stored('StepType'), TypeID: this.stored('TypeID') }, workflowTypeID, storedParentIsWorkflow)
+            : null;
+        // A parent set by a transaction variable is not on the row yet, but the row will have one.
+        const nextParent = IsSetByTransactionVariable(this, ['ParentID']) ? 'transaction-variable' : this.ParentID;
+        const next = ClassifyTaskRow(
+            { ParentID: nextParent, StepType: this.StepType, TypeID: this.TypeID },
+            workflowTypeID,
+            await this.nextParentIsWorkflow(storedParent, storedParentIsWorkflow, workflowTypeID),
+        );
+        return { Stored: stored, Next: next };
+    }
+
+    /**
+     * Whether the parent this save writes is a workflow. A parent set by a transaction variable counts as one
+     * unless it is the ID of a task in the same group that was checked as a plain task.
+     */
+    private async nextParentIsWorkflow(storedParent: unknown, storedParentIsWorkflow: boolean, workflowTypeID: string | null): Promise<boolean> {
+        if (IsSetByTransactionVariable(this, ['ParentID'])) {
+            return !this.parentVariableIsPlainTask();
+        }
+        const parent = this.ParentID;
+        if (parent == null) return false;
+        if (typeof storedParent === 'string' && UUIDsEqual(parent, storedParent)) return storedParentIsWorkflow;
+        return this.isWorkflow(parent, workflowTypeID);
+    }
+
+    private parentVariableIsPlainTask(): boolean {
+        const variables = this.TransactionGroup?.Variables ?? [];
+        const use = variables.find((v) => v.EntityObject === this && v.Type === 'Use' && v.FieldName.trim().toLowerCase() === 'parentid');
+        const name = use?.Name.trim().toLowerCase();
+        const define = variables.find((v) => v.Type === 'Define' && v.Name.trim().toLowerCase() === name);
+        const source = define?.EntityObject;
+        return define?.FieldName.trim().toLowerCase() === 'id' && source instanceof MJTaskEntityServer && source.IsCheckedPlainTask;
+    }
+
+    /** Whether task `taskID` is a workflow. A row that cannot be read counts as one. */
+    private async isWorkflow(taskID: string, workflowTypeID: string | null): Promise<boolean> {
+        if (workflowTypeID == null) return false;
+        if (!IsValidUUID(taskID)) return true;
+        const read = await new RunView(this.RunViewProviderToUse).RunView<{ ParentID: string | null; TypeID: string }>(
+            { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${EscapeSQLString(taskID)}'`, Fields: ['ParentID', 'TypeID'], ResultType: 'simple', MaxRows: 1, BypassCache: true },
+            this.ContextCurrentUser,
+        );
+        const row = read.Success ? read.Results?.[0] : undefined;
+        if (!row) return true;
+        return row.ParentID == null && UUIDsEqual(row.TypeID, workflowTypeID);
+    }
+
+    /** The workflow task type's ID (oldest first, as the dispatcher reads it), null when there is none, undefined when the read failed. */
+    private async readWorkflowTypeID(): Promise<string | null | undefined> {
+        const read = await new RunView(this.RunViewProviderToUse).RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Task Types',
+                ExtraFilter: `Name='${EscapeSQLString(TASK_GRAPH_WORKFLOW_TYPE_NAME)}'`,
+                Fields: ['ID'],
+                OrderBy: '__mj_CreatedAt ASC, ID ASC',
+                ResultType: 'simple',
+                MaxRows: 1,
+            },
+            UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser,
+        );
+        if (!read.Success) return undefined;
+        return read.Results?.[0]?.ID ?? null;
+    }
+
+    private stored(field: string): unknown {
+        return this.IsSaved ? this.GetFieldByName(field)?.OldValue : null;
+    }
+
+    private refuse(message: string): boolean {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = this.IsSaved ? 'update' : 'create';
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
+        return false;
+    }
+}

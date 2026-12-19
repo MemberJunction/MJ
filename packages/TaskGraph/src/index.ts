@@ -9,6 +9,7 @@
 export * from './types';
 export * from './debug-state';
 export * from './TaskGraphService';
+export * from './TaskGraphWriteScope';
 export * from './TaskClaimStore';
 export * from './settlement-rescue';
 export * from './condition-gate';
