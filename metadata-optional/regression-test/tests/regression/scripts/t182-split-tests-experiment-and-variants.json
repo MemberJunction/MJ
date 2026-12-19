@@ -1,0 +1,387 @@
+{
+  "TestId": "B2C9D7BB-3513-4863-AE77-86CCB80278C7",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8540d511",
+  "RecordedAt": "2026-12-19T02:12:12.285Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the Split Tests grid. Step A instructs to click the New Record button as the only action of this step. Element [58] is the '+ New' button ('Create new record').",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Split Tests",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[1]",
+          "Scope": "toolbar:Grid actions",
+          "BoundingBox": {
+            "XMin": 883,
+            "YMin": 222,
+            "XMax": 950,
+            "YMax": 252
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Split Tests"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new"
+      }
+    },
+    {
+      "Instruction": "The New Split Tests Record form is open. I will fill Name, Slug, and click the Target Kind dropdown to open it.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Summit 2027 Hero CTA",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-split-test-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 291,
+            "XMax": 1163,
+            "YMax": 318
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new"
+      }
+    },
+    {
+      "Instruction": "The New Split Tests Record form is open. I will fill Name, Slug, and click the Target Kind dropdown to open it.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new",
+      "Action": {
+        "Method": "type",
+        "Text": "summit-2027-hero-cta",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-split-test-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 334,
+            "XMax": 1163,
+            "YMax": 361
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Split Tests Record form is open. I will fill Name, Slug, and click the Target Kind dropdown to open it.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "-- Select --",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-split-test-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[5]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 496,
+            "XMax": 1163,
+            "YMax": 523
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Target Kind dropdown is open. I will pick 'Page' ([51]) from the list.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Page",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-split-test-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[5]/div[1]/div[2]/div[2]/div[2]",
+          "BoundingBox": {
+            "XMin": 534,
+            "YMin": 295,
+            "XMax": 1158,
+            "YMax": 333
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new"
+      }
+    },
+    {
+      "Instruction": "Target Kind is now 'Page', Name and Slug are filled, and Status/Partition Strategy/Allocation Mode are at their required defaults. I will click 'Save Changes' ([13]) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-split-test-form-extended[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 999,
+            "YMin": 187,
+            "XMax": 1148,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/new"
+      }
+    },
+    {
+      "Instruction": "Step A is complete: the Split Tests record 'Summit 2027 Hero CTA' is saved. Now I will proceed to Step B by navigating to the MJ: Split Test Variants entity grid.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/ID%7C{uuid}",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Split Test Variants"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Tests/ID%7C{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Split Test Variants"
+      }
+    },
+    {
+      "Instruction": "We are on the Split Test Variants grid. Step B instructs to click the New Record button as the only action of this step. Element [58] is the '+ New' button ('Create new record').",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Split Test Variants",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[1]",
+          "Scope": "toolbar:Grid actions",
+          "BoundingBox": {
+            "XMin": 883,
+            "YMin": 222,
+            "XMax": 950,
+            "YMax": 252
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Split Test Variants"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new"
+      }
+    },
+    {
+      "Instruction": "The New Split Test Variants Record form is open. I will fill Variant Key ('A'), Name ('Control'), check Is Control, set Traffic Weight ('50'), and type 'Summit' into the Split Test lookup field last s",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "type",
+        "Text": "A",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjsplittestvariant-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 297,
+            "XMax": 1163,
+            "YMax": 324
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new"
+      }
+    },
+    {
+      "Instruction": "The New Split Test Variants Record form is open. I will fill Variant Key ('A'), Name ('Control'), check Is Control, set Traffic Weight ('50'), and type 'Summit' into the Split Test lookup field last s",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Control",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjsplittestvariant-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[3]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 340,
+            "XMax": 1163,
+            "YMax": 367
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Split Test Variants Record form is open. I will fill Variant Key ('A'), Name ('Control'), check Is Control, set Traffic Weight ('50'), and type 'Summit' into the Split Test lookup field last s",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjsplittestvariant-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[4]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 533,
+            "YMin": 386,
+            "XMax": 551,
+            "YMax": 404
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Split Test Variants Record form is open. I will fill Variant Key ('A'), Name ('Control'), check Is Control, set Traffic Weight ('50'), and type 'Summit' into the Split Test lookup field last s",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "type",
+        "Text": "50",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjsplittestvariant-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[6]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 463,
+            "XMax": 729,
+            "YMax": 490
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Variant Key, Name, Is Control, and Traffic Weight are all filled. Now I will type 'Summit' into the Split Test lookup field ([22]) so its match list appears for selection on the next step.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Summit",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjsplittestvariant-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 254,
+            "XMax": 1163,
+            "YMax": 281
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new"
+      }
+    },
+    {
+      "Instruction": "The Split Test lookup dropdown is open and shows 'Summit 2027 Hero CTA' ([42]). I will click it to select it, then click 'Save Changes' as the only action of the next step.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Summit 2027 Hero CTA",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 534,
+            "YMin": 320,
+            "XMax": 727,
+            "YMax": 354
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new"
+      }
+    },
+    {
+      "Instruction": "Split Test 'Summit 2027 Hero CTA' is now selected, and Variant Key ('A'), Name ('Control'), Is Control (checked), and Traffic Weight (50) are all set. I will click 'Save Changes' ([12]) as the only ac",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjsplittestvariant-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 999,
+            "YMin": 150,
+            "XMax": 1148,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/new"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Split%20Test%20Variants/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

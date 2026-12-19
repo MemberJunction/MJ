@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "6e1d12cb",
-  "RecordedAt": "2026-12-02T07:47:03.864Z",
+  "RecordedAt": "2026-12-19T01:21:45.459Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are already in the Testing application. The 'Review' tab is not directly visible in the top bar, so it is likely under the 'More navigation items' button ([6]). Let's click it.",
-      "UrlBefore": "http://localhost:4200/app/testing",
+      "Instruction": "We are already in the Testing application. The 'Review' tab is not directly visible in the top bar, so it is likely inside the 'More navigation items' menu.",
+      "UrlBefore": "http://localhost:4200/app/testing/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,12 +35,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing"
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'Review' is visible at index [8]. I will click it to open the Review tab.",
-      "UrlBefore": "http://localhost:4200/app/testing",
+      "Instruction": "The 'More' menu is open and 'Review' is visible at index 8. I will click 'Review' to open the Human Review view.",
+      "UrlBefore": "http://localhost:4200/app/testing/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -50,9 +50,9 @@
           "Name": "Review",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 581,
+            "XMin": 573,
             "YMin": 98,
-            "XMax": 779,
+            "XMax": 771,
             "YMax": 136
           }
         }
@@ -60,15 +60,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing"
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/testing/Review"
       }
     },
     {
-      "Instruction": "We are on the Human Review page. The first pending accordion item is 'T072 - Testing Review Tab' (index 15). I will click it to expand its review form.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
+      "Instruction": "We are on the Human Review page and 'T072 - Testing Review Tab' is visible at index 15. I will click it to expand the accordion item so we can see its rating scale, correctness buttons, notes field, a",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=queue",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -88,25 +88,25 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=queue"
       }
     },
     {
-      "Instruction": "The 'T072 - Testing Review Tab' item is expanded, showing the rating scale, correctness buttons, notes field, and Submit button. I will set the 'review-queue-submission' checkpoint now, and select rat",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
+      "Instruction": "The T072 accordion item is expanded and shows the rating scale (1-10), the Correct/Incorrect buttons, and the notes field. The Submit button is further down and needs scrolling into view. Checkpoint r",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=queue",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "8",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/div[1]/button[8]",
-          "Scope": "region:T072 - Testing Review Tab 1m ago 0.0000Running",
+          "Name": "6",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/div[1]/button[6]",
+          "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
           "BoundingBox": {
-            "XMin": 387,
+            "XMin": 303,
             "YMin": 539,
-            "XMax": 423,
+            "XMax": 339,
             "YMax": 575
           }
         }
@@ -114,15 +114,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=queue"
       },
       "CheckpointsSeen": [
         "review-queue-submission"
       ]
     },
     {
-      "Instruction": "The 'T072 - Testing Review Tab' item is expanded, showing the rating scale, correctness buttons, notes field, and Submit button. I will set the 'review-queue-submission' checkpoint now, and select rat",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
+      "Instruction": "The T072 accordion item is expanded and shows the rating scale (1-10), the Correct/Incorrect buttons, and the notes field. The Submit button is further down and needs scrolling into view. Checkpoint r",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=queue",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -131,7 +131,7 @@
           "Role": "button",
           "Name": "Correct",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
-          "Scope": "region:T072 - Testing Review Tab 1m ago 0.0000Running",
+          "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
           "BoundingBox": {
             "XMin": 93,
             "YMin": 619,
@@ -146,8 +146,21 @@
       }
     },
     {
-      "Instruction": "Rating 8/10 and 'Correct' are selected for T072 - Testing Review Tab. I will click the Submit button (index 30) once.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
+      "Instruction": "The T072 accordion item is expanded and shows the rating scale (1-10), the Correct/Incorrect buttons, and the notes field. The Submit button is further down and needs scrolling into view. Checkpoint r",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=queue",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 144
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The expanded item now shows the rating scale (7 selected), correctness buttons (Correct selected), notes field, and Submit button. I will set checkpointReached to 'review-queue-submission' and click S",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=queue",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -156,76 +169,24 @@
           "Role": "button",
           "Name": "Submit",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[4]/button[1]",
-          "Scope": "region:T072 - Testing Review Tab 1m ago 0.0000Running",
+          "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
           "BoundingBox": {
             "XMin": 93,
-            "YMin": 805,
+            "YMin": 661,
             "XMax": 206,
-            "YMax": 845
+            "YMax": 701
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=queue"
       }
     },
     {
-      "Instruction": "The Submit button (index 30) is now scrolled into view. I will click it once to submit the review.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Submit",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[4]/button[1]",
-          "Scope": "region:T072 - Testing Review Tab 2m ago 0.0000Running",
-          "BoundingBox": {
-            "XMin": 93,
-            "YMin": 426,
-            "XMax": 206,
-            "YMax": 466
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
-      }
-    },
-    {
-      "Instruction": "The Submit button (index 30) is visible and enabled, and T072 is still expanded. I will click Submit (index 30) to submit the review.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Submit",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[4]/button[1]",
-          "Scope": "region:T072 - Testing Review Tab 2m ago 0.0000Running",
-          "BoundingBox": {
-            "XMin": 93,
-            "YMin": 426,
-            "XMax": 206,
-            "YMax": 466
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
-      }
-    },
-    {
-      "Instruction": "I will click the 'History' button (index 14) to switch to the history view.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
+      "Instruction": "The review has been submitted (Reviewed count is now 1). Next, I need to click the 'History' button (index 14) to switch to the History view.",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=queue",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -236,21 +197,24 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 202,
-            "YMin": -15,
+            "YMin": 358,
             "XMax": 316,
-            "YMax": 24
+            "YMax": 397
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=queue"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=history"
       }
     },
     {
-      "Instruction": "We are currently on the History view showing 'No reviewed items'. Now I will click 'Review Queue' (index 13) to switch back to the Review Queue view and mark the 'review-history-toggle' checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
+      "Instruction": "The History view is now displayed, showing the reviewed T072 item and the Human vs Auto Agreement section. I will set checkpointReached to 'review-history-toggle' and click 'Review Queue' (index 13) t",
+      "UrlBefore": "http://localhost:4200/app/testing/Review?view=history",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -261,23 +225,26 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 44,
-            "YMin": 363,
+            "YMin": 358,
             "XMax": 202,
-            "YMax": 402
+            "YMax": 397
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=history"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Review?view=queue"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/testing/Review",
+      "UrlPattern": "http://localhost:4200/app/testing/Review?view=queue",
       "Description": "final URL of the passing run"
     }
   ],

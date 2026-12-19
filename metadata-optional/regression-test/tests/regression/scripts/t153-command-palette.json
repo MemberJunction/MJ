@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "3f450218",
-  "RecordedAt": "2026-11-22T18:58:38.369Z",
+  "RecordedAt": "2026-12-19T02:02:06.896Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Pressing Ctrl+/ to open the command palette for checkpoint (1) palette-jump-to-app.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "We are on the Home page. First, press Ctrl+/ (ControlOrMeta+/) to open the command palette.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "keypress",
         "Key": "ControlOrMeta+/"
@@ -23,14 +23,11 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The command palette dialog is now visible with 'Search applications...' field. I will type 'Admin' into the search input element (index 60) to narrow the list, then click the Admin matching result or ",
+      "Instruction": "The command palette is open with a search box and application list. Next I'll type 'Admin' to filter the list.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "type",
@@ -43,9 +40,9 @@
           "Scope": "dialog:Search applications",
           "BoundingBox": {
             "XMin": 366,
-            "YMin": 159,
+            "YMin": 160,
             "XMax": 944,
-            "YMax": 193
+            "YMax": 194
           }
         }
       },
@@ -56,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The palette has narrowed results for 'Admin'. Clicking option [61] ('Admin') will navigate to the Admin application, completing step (1).",
+      "Instruction": "Typing 'Admin' narrowed the results to Admin, Committee Management, and AI. Now I will click on 'Admin' (element 36) to navigate to it.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -71,7 +68,7 @@
             "XMin": 320,
             "YMin": 211,
             "XMax": 960,
-            "YMax": 269
+            "YMax": 270
           }
         }
       },
@@ -81,12 +78,12 @@
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       }
     },
     {
-      "Instruction": "We clicked 'Admin' in the command palette in the previous step, and now the page has loaded the Admin application (Identity & Access view). This completes checkpoint (1) 'palette-jump-to-app'. Now we ",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "The Admin application has loaded and rendered (Admin switcher, Overview tab, and Admin Overview content). Marking checkpoint 'palette-jump-to-app' and reopening the command palette with Ctrl+/.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "keypress",
         "Key": "ControlOrMeta+/"
@@ -94,15 +91,15 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       },
       "CheckpointsSeen": [
         "palette-jump-to-app"
       ]
     },
     {
-      "Instruction": "We need to test the command palette no-match state. The command palette is currently open with the search box 'Search applications...'. I will type 'zzzqqqxyz' into the input box (index 83) to check f",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "The command palette is open. I will type 'zzzqqqxyz' into the 'Search applications' input (element 12) to verify the no-match empty state.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "type",
         "Text": "zzzqqqxyz",
@@ -123,14 +120,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "UrlPattern": "http://localhost:4200/app/admin/Overview",
       "Description": "final URL of the passing run"
     }
   ],

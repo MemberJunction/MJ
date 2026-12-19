@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "9f3510f7",
-  "RecordedAt": "2026-11-13T08:43:38.343Z",
+  "RecordedAt": "2026-12-19T01:10:02.452Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "I will navigate directly to the MJ: AI Prompts entity grid URL to efficiently access the requested grid.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "On the Home page. The fastest reliable path is the direct URL to the MJ: AI Prompts entity grid in Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "navigate",
         "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts"
@@ -23,28 +23,28 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts"
       }
     },
     {
-      "Instruction": "The AI Prompts grid is currently open. I need to click a prompt row to reveal its preview panel or selection, then click 'Open Full Record'. Let's click on the first prompt row: 'Activity Tagging and ",
+      "Instruction": "The AI Prompts grid is loaded with 178 records. I will click the first prompt row ('Tasks: Meeting Notes from Transcript') to open its preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "link",
-          "Name": "Activity Tagging and Sentiment Derivation",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]/div[9]/span[1]/a[1]",
+          "Role": "row",
+          "Name": "Tasks: Meeting Notes from Transcript\nSummarizes a meeting transcript into structured Markdown notes and extracts propose",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 1395,
-            "YMin": 416,
-            "XMax": 1664,
-            "YMax": 434
+            "XMin": 288,
+            "YMin": 332,
+            "XMax": 1988,
+            "YMax": 372
           }
         }
       },
@@ -52,13 +52,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts&record=ID|{uuid}"
       }
     },
     {
-      "Instruction": "The preview side panel for 'Activity Tagging and Sentiment Derivation' is open. I will click 'Open Full Record' (element index 160) to load the full editable form.",
+      "Instruction": "The record preview drawer is open on the right. I will click 'Open full record' (index 132) to open the full AI Prompt record form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -66,13 +63,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Open full record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/header[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
+            "XMin": 1210,
+            "YMin": 231,
+            "XMax": 1236,
+            "YMax": 257
           }
         }
       },
@@ -82,14 +79,14 @@
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts&record=ID|{uuid}"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Prompts/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Prompts/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]

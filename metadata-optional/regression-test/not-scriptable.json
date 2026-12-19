@@ -1,1 +1,26 @@
-{}
+{
+  "T009 - Data Explorer Sort Employees": {
+    "reason": "step 4 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 115x18 at 877,211; elements under the point: none]",
+    "since": "2026-12-19"
+  },
+  "T047 - Query Create/Edit Drawer": {
+    "reason": "step 4 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 30x17 at 224,143; elements under the point: none]",
+    "since": "2026-12-19"
+  },
+  "T074 - Admin API Keys Section": {
+    "reason": "step 19 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 185x23 at 1521,160; elements under the point: none]",
+    "since": "2026-12-19"
+  },
+  "T078 - Admin ERD Viewer": {
+    "reason": "step 10 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 31x17 at 1558,150; elements under the point: none]",
+    "since": "2026-12-19"
+  },
+  "T111 - Lists Browse View Mode Toggle": {
+    "reason": "step 6 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 36x20 at 1535,155; elements under the point: none]",
+    "since": "2026-12-19"
+  },
+  "T187 - Chat Floater Collapse and Restore": {
+    "reason": "step 2 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 72x40 at 1572,481; elements under the point: none]",
+    "since": "2026-12-19"
+  }
+}

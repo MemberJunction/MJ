@@ -2,8 +2,8 @@
   "TestId": "8C95AD40-DA57-4593-A011-5833D7B3308F",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "ef35896e",
-  "RecordedAt": "2026-12-02T08:00:07.476Z",
+  "GoalHash": "67c1ad07",
+  "RecordedAt": "2026-12-19T01:28:37.986Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,94 +14,179 @@
   ],
   "Steps": [
     {
-      "Instruction": "The Permissions app is already open on the User Access tab, showing the User Access Report with the auto-selected user cu-t082@regression.test and '733 permissions across 3 domains' with collapsible d",
-      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Instruction": "We are already in the Admin app. 'Identity & Access' is likely under the 'More 2' navigation menu. Let's click 'More navigation items' (Index 5).",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
-        "Method": "select",
-        "Text": "%authUsername% — %authUsername%",
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
-          "Role": "combobox",
-          "Name": "User:",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/select[1]",
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 24,
-            "YMin": 196,
-            "XMax": 1256,
-            "YMax": 234
+            "XMin": 560,
+            "YMin": 13,
+            "XMax": 677,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The More navigation menu is open. I will click 'Identity & Access' (Index 6).",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Identity & Access",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 561,
+            "YMin": 60,
+            "XMax": 759,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+      }
+    },
+    {
+      "Instruction": "Identity & Access is open. The left nav under Access Control shows 'User Access' (index 18 in the element list). I'll click it.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "User Access\nUnified per-user permission grants across domains",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[8]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 622,
+            "XMax": 231,
+            "YMax": 689
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access"
+      }
+    },
+    {
+      "Instruction": "The User Access Report has loaded for the pre-selected user cu-t082@regression.test, showing '892 permissions across 5 domains' and collapsible domain accordion panels. This satisfies checkpoint 'acce",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access",
+      "Action": {
+        "Method": "select",
+        "Text": "%authUsername% — %authUsername%",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select user",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-user-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/span[1]/select[1]",
+          "Scope": "search:User access filters",
+          "BoundingBox": {
+            "XMin": 411,
+            "YMin": 244,
+            "XMax": 866,
+            "YMax": 276
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}"
       },
       "CheckpointsSeen": [
         "access-report-loads"
       ]
     },
     {
-      "Instruction": "The User: dropdown now shows '%authUsername% — %authUsername%' and the report updated, completing the 'access-switch-user' checkpoint. Next, I will click the 'Application Roles' domain accordion panel",
-      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Instruction": "The Select user dropdown now shows '%authUsername% — %authUsername%' and the User Access Report updated, satisfying 'access-switch-user'. Next, I will click the 'Application Roles' domain accordion pa",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Application Roles\n49",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
+          "Name": "Application Roles\n58",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-user-access-resource[1]/div[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 25,
-            "YMin": 372,
-            "XMax": 1219,
-            "YMax": 409
+            "XMin": 261,
+            "YMin": 506,
+            "XMax": 1223,
+            "YMax": 543
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}"
       },
       "CheckpointsSeen": [
         "access-switch-user"
       ]
     },
     {
-      "Instruction": "The 'Application Roles' domain accordion panel is now expanded, revealing the permissions table with Resource, Type, Actions, and Effect (ALLOW) columns. I will click the 'Application Roles' panel hea",
-      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Instruction": "The Application Roles accordion panel is now expanded and reveals the permissions table with Resource, Type, Actions, and Effect columns. I will click the Application Roles header (Index 34) again to ",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Application Roles\n49",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
+          "Name": "Application Roles\n58",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-user-access-resource[1]/div[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 25,
-            "YMin": 372,
-            "XMax": 1219,
-            "YMax": 409
+            "XMin": 261,
+            "YMin": 506,
+            "XMax": 1223,
+            "YMax": 543
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions"
-      },
-      "CheckpointsSeen": [
-        "access-domain-expand"
-      ]
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}"
+      }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/permissions",
+      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "access-domain-expand"
   ]
 }

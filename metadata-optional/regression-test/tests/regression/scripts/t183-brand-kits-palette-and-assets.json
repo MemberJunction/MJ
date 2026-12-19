@@ -1,0 +1,326 @@
+{
+  "TestId": "7EB8C885-4010-4739-88F4-9637BF877DE8",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "419416b7",
+  "RecordedAt": "2026-12-19T01:52:53.734Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click 'Brand Kits' in the Video Studio navigation bar to open the Brand Kits page.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Brand Kits",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 442,
+            "YMin": 13,
+            "XMax": 573,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The Brand Kits page header is visible. I will click the 'New brand kit' button as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New brand kit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1051,
+            "YMin": 96,
+            "XMax": 1220,
+            "YMax": 140
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The 'New brand kit' dialog is open. I will click the Name field (index 18) and type 'Northstar Labs'.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "type",
+        "Text": "Northstar Labs",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "e.g., Association flagship",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/mj-dialog[1]/div[1]/div[1]/div[2]/mj-brand-kit-creator[1]/section[1]/div[1]/div[1]/div[1]/label[1]/input[1]",
+          "Scope": "region:New brand kit",
+          "BoundingBox": {
+            "XMin": 260,
+            "YMin": 140,
+            "XMax": 469,
+            "YMax": 172
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The Name field now shows 'Northstar Labs'. Next, I will click the hex text field for Primary (index 23), select all text, and delete it.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Hex color for Primary",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/mj-dialog[1]/div[1]/div[1]/div[2]/mj-brand-kit-creator[1]/section[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[2]",
+          "Scope": "region:New brand kit",
+          "BoundingBox": {
+            "XMin": 307,
+            "YMin": 380,
+            "XMax": 403,
+            "YMax": 412
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The Name field now shows 'Northstar Labs'. Next, I will click the hex text field for Primary (index 23), select all text, and delete it.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Name field now shows 'Northstar Labs'. Next, I will click the hex text field for Primary (index 23), select all text, and delete it.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Primary hex text field (index 23) is now empty. I will type '#0f4c81' into it and then click 'Add color' (index 21) one time.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "type",
+        "Text": "#0f4c81",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Hex color for Primary",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/mj-dialog[1]/div[1]/div[1]/div[2]/mj-brand-kit-creator[1]/section[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[2]",
+          "Scope": "region:New brand kit",
+          "BoundingBox": {
+            "XMin": 307,
+            "YMin": 380,
+            "XMax": 403,
+            "YMax": 412
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The Primary hex text field (index 23) is now empty. I will type '#0f4c81' into it and then click 'Add color' (index 21) one time.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add color",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/mj-dialog[1]/div[1]/div[1]/div[2]/mj-brand-kit-creator[1]/section[1]/div[1]/div[1]/div[3]/div[1]/div[1]/button[2]",
+          "Scope": "region:New brand kit",
+          "BoundingBox": {
+            "XMin": 563,
+            "YMin": 338,
+            "XMax": 675,
+            "YMax": 372
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Primary hex color is now '#0f4c81' and a new color swatch ('Color 5') has been added. Next, I will click the 'Save' button (index 45) at the bottom of the dialog as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/mj-dialog[1]/div[1]/div[1]/div[2]/mj-brand-kit-creator[1]/section[1]/footer[1]/div[1]/button[1]",
+          "Scope": "region:New brand kit",
+          "BoundingBox": {
+            "XMin": 260,
+            "YMin": 757,
+            "XMax": 337,
+            "YMax": 801
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The brand kit has been saved (background shows '2 of 2 Brand kits' and 'Done' button is now visible). I will click 'Done' (index 49) to close the dialog.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Done",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/mj-dialog[1]/div[1]/div[1]/div[2]/mj-brand-kit-creator[1]/section[1]/footer[1]/button[1]",
+          "Scope": "region:New brand kit",
+          "BoundingBox": {
+            "XMin": 938,
+            "YMin": 620,
+            "XMax": 1020,
+            "YMax": 664
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      }
+    },
+    {
+      "Instruction": "The dialog is closed and the 'Northstar Labs' card is visible in the Brand Kits grid. I will click the 'Northstar Labs' card (index 17) as the only action of this step to open its record.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Northstar Labs\nActive\nWorkspace default",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-video-studio-brand-kits-resource[1]/div[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/article[2]",
+          "BoundingBox": {
+            "XMin": 428,
+            "YMin": 262,
+            "XMax": 816,
+            "YMax": 419
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The previous evaluation noted that we need to scroll down or click 'Details' in the left sidebar to locate and display the 'Brand kit assets' and 'AI generation policy' panels. I will click 'Details' ",
+      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-brand-kit-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[2]",
+          "Scope": "navigation:Form sections",
+          "BoundingBox": {
+            "XMin": 85,
+            "YMin": 351,
+            "XMax": 275,
+            "YMax": 389
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Details' switched to the Details section, which shows the fields and the top of the AI generation policy checkboxes at the bottom. I will scroll down on the main content area to bring the 'B",
+      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

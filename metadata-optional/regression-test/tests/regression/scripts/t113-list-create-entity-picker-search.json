@@ -2,8 +2,8 @@
   "TestId": "75399DC4-5EC8-4051-9212-85A04C55C4A8",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "03e5f3e8",
-  "RecordedAt": "2026-11-22T23:46:27.278Z",
+  "GoalHash": "269e69bf",
+  "RecordedAt": "2026-12-19T01:34:53.012Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,36 +14,115 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Lists application. I can click the application switcher dropdown or click 'Lists' under 'My applications'. Element [18] is the 'Lists' card or element [1] is the application switche",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher dropdown next to the logo to select Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Lists",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[5]",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 82,
-            "YMin": 677,
-            "XMax": 352,
-            "YMax": 763
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "We are now in the Lists app on the default 'Lists' section. The next step is to click the '+ New List' button (element 11).",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "The application switcher is open and Data Explorer is visible at index 11. I will click it to open Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "We are in Data Explorer. The 'Lists' tab is not directly visible in the top bar, so it is likely under 'More navigation items' (index 6). I will click it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 616,
+            "YMin": 13,
+            "XMax": 733,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The 'More 2' menu is open and 'Lists' is visible at index 7. I will click it to open the Lists tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "We are on the Lists tab in Data Explorer, on the 'All Lists' section. I will click the 'New List' button (index 19) to open the Create New List dialog.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -51,76 +130,76 @@
         "Target": {
           "Role": "button",
           "Name": "New List",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1155,
-            "YMin": 89,
-            "XMax": 1256,
-            "YMax": 123
+            "XMin": 1140,
+            "YMin": 114,
+            "XMax": 1247,
+            "YMax": 147
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     },
     {
-      "Instruction": "The 'Create New List' dialog is open. Element [21] is the 'Entity *' field with placeholder 'Search and select an entity'. I will click it and type 'People' to bring up the dropdown.",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "The Create New List dialog is open. I will type 'Emp' into the Entity * field (index 29) to trigger the searchable dropdown.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "type",
-        "Text": "People",
+        "Text": "Emp",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
           "Name": "Search and select an entity",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/div[2]/div[2]/div[3]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[2]/div[3]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 410,
-            "YMin": 405,
+            "YMin": 407,
             "XMax": 870,
-            "YMax": 443
+            "YMax": 445
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     },
     {
-      "Instruction": "I need to select the entity from the dropdown to fill the Entity field. Element [25] is the 'People' option in the dropdown list.",
-      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Instruction": "The searchable dropdown appeared and narrowed to entities matching 'Emp'. I will click 'Employee Roles' (index 36) to select it and fill the Entity field.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "People",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/div[3]/div[1]/div[1]",
+          "Name": "Employee Roles",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[4]/div[1]/div[4]",
           "BoundingBox": {
             "XMin": 411,
-            "YMin": 444,
+            "YMin": 560,
             "XMax": 869,
-            "YMax": 481
+            "YMax": 598
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/lists/Lists",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Lists",
       "Description": "final URL of the passing run"
     }
   ]

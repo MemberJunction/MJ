@@ -1,0 +1,435 @@
+{
+  "TestId": "250A815C-DF01-4C82-9154-B87715E49BF9",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "81742fea",
+  "RecordedAt": "2026-12-19T01:41:24.135Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the Pages grid. Step A requires clicking the New Record button as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[1]",
+          "Scope": "toolbar:Grid actions",
+          "BoundingBox": {
+            "XMin": 883,
+            "YMin": 222,
+            "XMax": 950,
+            "YMax": 252
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Pages"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new"
+      }
+    },
+    {
+      "Instruction": "The New Pages Record form is open with Editing banner. Name and Slug are empty. I'll fill Name first (one step per instruction focus). Name field at y~270, input line under label at x~845.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 254,
+            "XMax": 1163,
+            "YMax": 281
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new"
+      }
+    },
+    {
+      "Instruction": "The New Pages Record form is open with Editing banner. Name and Slug are empty. I'll fill Name first (one step per instruction focus). Name field at y~270, input line under label at x~845.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Northstar Labs Summit 2027",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 254,
+            "XMax": 1163,
+            "YMax": 281
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Pages Record form is open with Editing banner. Name and Slug are empty. I'll fill Name first (one step per instruction focus). Name field at y~270, input line under label at x~845.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 297,
+            "XMax": 1163,
+            "YMax": 324
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Pages Record form is open with Editing banner. Name and Slug are empty. I'll fill Name first (one step per instruction focus). Name field at y~270, input line under label at x~845.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "type",
+        "Text": "summit-2027",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 297,
+            "XMax": 1163,
+            "YMax": 324
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Name and Slug are filled correctly. Page Kind still shows 'Conversion' and needs to be changed to 'Event'. Opening the dropdown in this step as the only action.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 297,
+            "XMax": 1163,
+            "YMax": 324
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new"
+      }
+    },
+    {
+      "Instruction": "The previous coordinate click on Page Kind did not open the dropdown. I will use ClickElement on index 29 (div \"Conversion\") to open the Page Kind dropdown.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Conversion",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[5]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 426,
+            "XMax": 1163,
+            "YMax": 453
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new"
+      }
+    },
+    {
+      "Instruction": "The Page Kind dropdown is open, showing 'Event' as index 41. I will click it to select 'Event'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Event",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[5]/div[1]/div[2]/div[2]/div[3]",
+          "BoundingBox": {
+            "XMin": 534,
+            "YMin": 538,
+            "XMax": 1158,
+            "YMax": 576
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new"
+      }
+    },
+    {
+      "Instruction": "Page Kind is now set to 'Event', Name is 'Northstar Labs Summit 2027', Slug is 'summit-2027', and Status is 'Draft'. Now I will click 'Save Changes' as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpage-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 999,
+            "YMin": 150,
+            "XMax": 1148,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/new"
+      }
+    },
+    {
+      "Instruction": "The Pages record is saved and displayed in view mode. Now proceeding to Step B: navigate to MJ: Page Domains.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/ID%7C{uuid}",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Page Domains"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Pages/ID%7C{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Page Domains"
+      }
+    },
+    {
+      "Instruction": "We are on the Page Domains grid. Step B requires clicking the New Record button as the only action of this step. Element [58] is 'Create new record' (+ New).",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Page Domains",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[1]",
+          "Scope": "toolbar:Grid actions",
+          "BoundingBox": {
+            "XMin": 883,
+            "YMin": 222,
+            "XMax": 950,
+            "YMax": 252
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Page Domains"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new"
+      }
+    },
+    {
+      "Instruction": "The New Page Domains Record form is open. I will fill Hostname with 'summit2027.northstar-demo.example' and type 'Northstar' into the Default Page lookup field so we can pick 'Northstar Labs Summit 20",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpagedomain-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 254,
+            "XMax": 1163,
+            "YMax": 281
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new"
+      }
+    },
+    {
+      "Instruction": "The New Page Domains Record form is open. I will fill Hostname with 'summit2027.northstar-demo.example' and type 'Northstar' into the Default Page lookup field so we can pick 'Northstar Labs Summit 20",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new",
+      "Action": {
+        "Method": "type",
+        "Text": "summit2027.northstar-demo.example",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpagedomain-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 254,
+            "XMax": 1163,
+            "YMax": 281
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Page Domains Record form is open. I will fill Hostname with 'summit2027.northstar-demo.example' and type 'Northstar' into the Default Page lookup field so we can pick 'Northstar Labs Summit 20",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpagedomain-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[6]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 469,
+            "XMax": 1163,
+            "YMax": 496
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The New Page Domains Record form is open. I will fill Hostname with 'summit2027.northstar-demo.example' and type 'Northstar' into the Default Page lookup field so we can pick 'Northstar Labs Summit 20",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Northstar",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpagedomain-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[6]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 469,
+            "XMax": 1163,
+            "YMax": 496
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Default Page lookup dropdown is open and shows 'Northstar Labs Summit 2027' at index 33. I will click it to select it, and then click 'Save Changes' on the next step.",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Northstar Labs Summit 2027",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 534,
+            "YMin": 389,
+            "XMax": 766,
+            "YMax": 423
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new"
+      }
+    },
+    {
+      "Instruction": "Default Page is now set to 'Northstar Labs Summit 2027', Hostname is 'summit2027.northstar-demo.example', Status is 'Pending', and SSL Mode is 'Reverse Proxy'. Clicking 'Save Changes' as the only acti",
+      "UrlBefore": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjpagedomain-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 999,
+            "YMin": 150,
+            "XMax": 1148,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/new"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/home/record/MJ:%20Page%20Domains/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}
