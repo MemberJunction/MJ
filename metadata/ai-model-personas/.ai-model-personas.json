@@ -1246,5 +1246,125 @@
       "lastModified": "2026-12-10T03:03:32.265Z",
       "checksum": "a59ec105381d39da4d9ba7af478b8d9d81f4e7bf2a30718c30f82171ff660a48"
     }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Cedar",
+      "Sequence": 1,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "699F9808-AC4A-4814-A2E8-3A5BEE0F27A0"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Marin",
+      "Sequence": 2,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "993A92CB-8B8C-4B9A-AE3A-C1E7E71745E6"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Alloy",
+      "Sequence": 3,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "6E454049-6384-47F0-97BA-136F295610FD"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Echo",
+      "Sequence": 4,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "8E6A0082-0DF2-4B1F-929E-500C969BF215"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Ash",
+      "Sequence": 5,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "AD35FC03-BFBC-4048-A33C-D439A00265E9"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Ballad",
+      "Sequence": 6,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5CD58F55-29A3-4710-AF35-896E65F8F406"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Coral",
+      "Sequence": 7,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "5A2274D3-A7C9-4A45-995F-0AF2AD93401B"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Sage",
+      "Sequence": 8,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "6AD1BBAC-D938-4141-B61C-5D9BABF94547"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Shimmer",
+      "Sequence": 9,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "D82ECE0D-EE5E-4595-AB51-0A9D0851A6B6"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=GPT-Live 1.2",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Verse",
+      "Sequence": 10,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "FBAB6C2C-98B8-4849-9F7C-7245C196C81B"
+    }
   }
 ]

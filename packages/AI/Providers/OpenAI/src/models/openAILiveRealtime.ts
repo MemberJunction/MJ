@@ -33,6 +33,7 @@ import {
     RealtimeToolBatchBarrier,
     ReadRealtimeTurnDetection,
     DescribeUnappliedTurnDetection,
+    type RealtimeTurnDetectionSettings,
     type RealtimeInputFrame,
     type RealtimeReconnectContext,
     type RealtimeContextNoteOptions,
@@ -56,21 +57,65 @@ export interface ILiveWebSocketLike {
     close(code?: number, reason?: string): void;
 }
 
+/** OpenAI Live API `session.speech_eagerness` values. */
+export type OpenAILiveSpeechEagerness = 'low' | 'medium' | 'high';
+
 /**
- * Describes the normalized `turnDetection` settings a GPT-Live session cannot apply. Its `session.start` frame (see
- * {@link LiveClientEvent}) carries model, instructions, audio format, voice, parallel tool calls and delegation, and
- * no turn-detection block, so every requested setting is left to the model's own turn-taking.
+ * Maps MJ's normalized `Eagerness` onto OpenAI Live's `session.speech_eagerness`.
+ *
+ * OpenAI Live accepts `'low' | 'medium' | 'high'` (default `'medium'`). MJ's normalized
+ * vocabulary is `'low' | 'auto' | 'high'`, so `'auto'` maps to `'medium'` (matching
+ * OpenAI's documented default).
+ */
+export function MapOpenAILiveSpeechEagerness(
+    eagerness: RealtimeTurnDetectionSettings['Eagerness']
+): OpenAILiveSpeechEagerness | undefined {
+    switch (eagerness) {
+        case 'low': return 'low';
+        case 'auto': return 'medium';
+        case 'high': return 'high';
+        default: return undefined;
+    }
+}
+
+/**
+ * Resolves the requested OpenAI Live `session.speech_eagerness` value from a session config bag.
+ * Explicit `speechEagerness` / `speech_eagerness` wins when valid; otherwise falls back to
+ * normalized `turnDetection.Eagerness` via {@link MapOpenAILiveSpeechEagerness}.
+ */
+export function ResolveOpenAILiveSpeechEagerness(
+    config: Record<string, unknown> | undefined
+): OpenAILiveSpeechEagerness | undefined {
+    if (!config) {
+        return undefined;
+    }
+    const explicit = config['speechEagerness'] ?? config['speech_eagerness'];
+    if (explicit === 'low' || explicit === 'medium' || explicit === 'high') {
+        return explicit;
+    }
+    const requested = ReadRealtimeTurnDetection(config['turnDetection']);
+    return MapOpenAILiveSpeechEagerness(requested?.Eagerness);
+}
+
+/**
+ * Describes the normalized `turnDetection` settings a GPT-Live session cannot apply. OpenAI Live
+ * supports `session.speech_eagerness` (mapped from `Eagerness`), while `Mode`, `Threshold`,
+ * `SilenceDurationMs`, and `Coverage` have no wire equivalent and are left to the model's own turn-taking.
  *
  * @param config The session's config bag.
- * @returns The launch warning, or `undefined` when nothing was requested.
+ * @returns The launch warning, or `undefined` when nothing unapplied was requested.
  */
 export function DescribeOpenAILiveTurnDetection(config: Record<string, unknown> | undefined): string | undefined {
     const requested = ReadRealtimeTurnDetection(config?.['turnDetection']);
     if (!requested) {
         return undefined;
     }
-    return DescribeUnappliedTurnDetection('OpenAILiveRealtime', requested, ['Mode', 'Eagerness', 'Threshold', 'SilenceDurationMs', 'Coverage'],
-        'the GPT-Live session.start frame has no turn-detection settings, so the model\'s own turn-taking applies');
+    return DescribeUnappliedTurnDetection(
+        'OpenAILiveRealtime',
+        requested,
+        ['Mode', 'Threshold', 'SilenceDurationMs', 'Coverage'],
+        'the GPT-Live session configuration only supports speech_eagerness (mapped from Eagerness)'
+    );
 }
 
 /** Wire client events for OpenAI Live Realtime API. */
@@ -86,6 +131,7 @@ export type LiveClientEvent =
                   output?: { voice?: string };
               };
               parallel_tool_calls?: boolean;
+              speech_eagerness?: OpenAILiveSpeechEagerness;
               delegation?: {
                   type: 'client' | 'responses';
                   responses?: {
@@ -427,10 +473,12 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
     }
 
     private sendSessionStart(targetSocket: ILiveWebSocketLike = this._socket): void {
-        const turnDetectionWarning = DescribeOpenAILiveTurnDetection(this._params.Config as Record<string, unknown> | undefined);
+        const config = this._params.Config as Record<string, unknown> | undefined;
+        const turnDetectionWarning = DescribeOpenAILiveTurnDetection(config);
         if (turnDetectionWarning) {
             console.warn(turnDetectionWarning);
         }
+        const speechEagerness = ResolveOpenAILiveSpeechEagerness(config);
         const compiledInstructions = this.buildInitialInstructions();
         const wireAudioFormat = this.resolveWireAudioFormat();
         const plane = this._options.reasoningPlane ?? 'local';
@@ -459,6 +507,7 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
                     },
                 },
                 ...(typeof parallelToolCalls === 'boolean' ? { parallel_tool_calls: parallelToolCalls } : {}),
+                ...(speechEagerness ? { speech_eagerness: speechEagerness } : {}),
                 delegation: {
                     type: plane === 'remote' || hasTools ? 'responses' : 'client',
                     ...(plane === 'remote' || hasTools
@@ -1071,7 +1120,9 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
 @RegisterClass(BaseRealtimeModel, 'OpenAILiveRealtime')
 export class OpenAILiveRealtime extends BaseRealtimeModel {
     /** GPT-Live's session ceiling is not documented in-repo, so it stays unknown. */
-    public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {};
+    public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
+        SupportedTurnSettings: { Eagerness: 'exact' },
+    };
 
     public static override readonly SupportsDynamicToolSet = true;
 
@@ -1269,6 +1320,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
         if (turnDetectionWarning) {
             console.warn(turnDetectionWarning);
         }
+        const speechEagerness = ResolveOpenAILiveSpeechEagerness(config);
         const mappedTools = params.Tools?.map((t) => ({
             type: 'function' as const,
             name: t.Name,
@@ -1320,6 +1372,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
                 },
             },
             ...(typeof parallelToolCalls === 'boolean' ? { parallel_tool_calls: parallelToolCalls } : {}),
+            ...(speechEagerness ? { speech_eagerness: speechEagerness } : {}),
             delegation: {
                 type: delegationType,
                 ...(delegationType === 'responses'
