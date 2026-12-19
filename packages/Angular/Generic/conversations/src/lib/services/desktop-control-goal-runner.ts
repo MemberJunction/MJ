@@ -4,13 +4,21 @@
  * Keeps the single-realtime-model architecture intact: any realtime agent can call
  * `ControlDesktop { operation: "run_goal", goal: "..." }` alongside its normal tools.
  * On each step this runner captures ONE fresh screenshot of the shared monitor (never
- * forwarded over WebRTC), asks a configurable vision LLM via MJAPI's `ExecuteSimplePrompt`
- * (defaulting to `Gemini 4 Hydrogen` at `medium` effort) for ONE structured action,
+ * forwarded over WebRTC), runs the metadata-driven `Desktop Control - Vision Planner`
+ * `MJ: AI Prompts` record via MJAPI's `RunAIPrompt` (bound in metadata to `Gemini Helium` →
+ * `Gemini 3.5 Flash-Lite` → `Gemini 4 Hydrogen` at low effort) for ONE structured JSON action,
  * executes it through the ADR-6-guarded Electron bridge, and repeats until done,
  * needs_user, stopped/paused, or step cap — returning one truthful outcome to narrate.
  */
 
-const DEFAULT_PLANNER_MODELS: readonly string[] = ['Gemini Helium', 'Gemini 3.5 Flash-Lite', 'Gemini 4 Hydrogen'];
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+
+/** Seeded `MJ: AI Prompts.Name` for the vision-based desktop computer-use planner. */
+export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME = 'Desktop Control - Vision Planner';
+
+/** Deterministic primary key of `Desktop Control - Vision Planner` in `metadata/prompts/.realtime-prompts.json`. */
+export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_ID = '0979949B-3043-4E77-B918-61F5586E4588';
+
 const DEFAULT_EFFORT_LEVEL = 'low'; // Fast thinking level for responsive step-by-step computer use
 const DEFAULT_MAX_STEPS = 8; // Bounded autonomous step budget per voice-delegated goal for responsive voice turn-around
 const HARD_MAX_STEPS = 25; // Upper safety cap on steps per single run_goal call
@@ -23,62 +31,50 @@ const JPEG_QUALITY = 0.72; // Balanced compression for crisp UI text in planner 
 const STEP_SETTLE_DELAY_MS = 450; // Brief settle wait after UI action before re-capturing screen
 const IMAGE_DECODE_TIMEOUT_MS = 1500; // Prevent stalling if a host image decoder never fires onload/onerror
 
-const PLANNER_SYSTEM_PROMPT = `You are a precise desktop computer-use planner controlling one shared OS monitor.
-You receive:
-- The user's goal
-- A single screenshot of the shared monitor (use normalized 0..1000 coordinates)
-- The currently active window metadata
-- Recent action history (including exact normalized coordinates and mapped logical pixels)
-
-Return STRICT JSON only (no markdown fences) matching this schema:
-{
-  "action": "click" | "double_click" | "move_mouse" | "drag" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
-  "x": number (optional, NORMALIZED 0..1000 horizontal coordinate where 0 = left edge, 500 = center, 1000 = right edge),
-  "y": number (optional, NORMALIZED 0..1000 vertical coordinate where 0 = top edge, 500 = center, 1000 = bottom edge),
-  "endX": number (optional, normalized 0..1000 destination X for drag),
-  "endY": number (optional, normalized 0..1000 destination Y for drag),
-  "button": "left" | "right" | "middle" (optional),
-  "text": string (optional, for type_text),
-  "key": string (optional, for key_press e.g. "space", "Return", "Tab", "Escape"),
-  "modifiers": string[] (optional, e.g. ["command"], ["shift"]),
-  "deltaY": number (optional, negative scrolls down),
-  "summary": string (short factual description of what you see and why you chose this step)
-}
-
-Rules:
-- COORDINATES: ALWAYS return x, y (and endX, endY for drag) in NORMALIZED 0..1000 coordinates relative to the attached screenshot (0..1000, NOT raw pixels like 1280, 1440, or 2560).
-- Use "drag" to move a window (drag from its titlebar) or resize it (drag from an edge/corner).
-- On macOS Finder, after selecting a file or folder, press command+o to open it reliably.
-- NEVER click empty desktop wallpaper — on macOS, clicking bare wallpaper hides all windows ("Show Desktop").
-- If active window shows Finder / desktop and windows are hidden, press Escape or command+space (Spotlight) instead of clicking empty space.
-- NEVER press command+h, command+option+h, command+m, command+w, or f11 (they hide, minimize, or close windows).
-- NEVER claim "done" until the screenshot visually confirms the goal is actually complete.
-- If the screenshot ALREADY shows the requested option selected or the goal already achieved, return "action": "done" immediately (do NOT return "click" just to verify or re-select it).
-- Prefer keyboard shortcuts (e.g. command+space for Spotlight, type_text, Return, Tab) when faster and safer than guessing small targets.
-- Return "needs_user" if a password, OS auth dialog, permission prompt, ambiguity, or sensitive confirmation appears.
-- Do not repeat the exact same failing action more than twice; adapt or return "needs_user".`;
-
-const EXECUTE_SIMPLE_PROMPT_MUTATION = `
-  mutation ExecuteDesktopControlStep(
-    $systemPrompt: String!,
+const RUN_AI_PROMPT_MUTATION = `
+  mutation RunDesktopControlVisionPlanner(
+    $promptId: String!,
     $messages: String,
-    $preferredModels: [String!],
-    $modelPower: String,
+    $overrideModelId: String,
     $responseFormat: String,
     $effortLevel: String
   ) {
-    ExecuteSimplePrompt(
-      systemPrompt: $systemPrompt,
+    RunAIPrompt(
+      promptId: $promptId,
       messages: $messages,
-      preferredModels: $preferredModels,
-      modelPower: $modelPower,
+      overrideModelId: $overrideModelId,
       responseFormat: $responseFormat,
       effortLevel: $effortLevel
     ) {
       success
-      result
-      resultObject
+      output
+      parsedResult
+      rawResult
+      chatResult
       modelName
+      error
+    }
+  }
+`;
+
+const RUN_AI_PROMPT_LEGACY_MUTATION = `
+  mutation RunDesktopControlVisionPlannerLegacy(
+    $promptId: String!,
+    $messages: String,
+    $overrideModelId: String,
+    $responseFormat: String
+  ) {
+    RunAIPrompt(
+      promptId: $promptId,
+      messages: $messages,
+      overrideModelId: $overrideModelId,
+      responseFormat: $responseFormat
+    ) {
+      success
+      output
+      parsedResult
+      rawResult
+      chatResult
       error
     }
   }
@@ -125,6 +121,8 @@ export interface RunDesktopControlGoalOptions {
   readonly Goal: string;
   readonly Bridge: DesktopGoalBridge;
   readonly Provider: DesktopGoalPromptProvider;
+  /** Optional explicit `MJ: AI Prompts.ID` override; defaults to resolving `Desktop Control - Vision Planner` from metadata. */
+  readonly PromptId?: string;
   readonly PreferredModels?: readonly string[];
   readonly EffortLevel?: string;
   readonly MaxSteps?: number;
@@ -142,14 +140,18 @@ export interface DesktopControlGoalResult {
   readonly Steps: readonly string[];
 }
 
-interface ExecuteSimplePromptGqlResponse {
-  ExecuteSimplePrompt?: {
-    success?: boolean;
-    result?: string | null;
-    resultObject?: string | null;
-    modelName?: string | null;
-    error?: string | null;
-  } | null;
+interface RunAIPromptGqlPayload {
+  success?: boolean;
+  output?: string | null;
+  parsedResult?: string | null;
+  rawResult?: string | null;
+  chatResult?: string | null;
+  modelName?: string | null;
+  error?: string | null;
+}
+
+interface RunAIPromptGqlResponse {
+  RunAIPrompt?: RunAIPromptGqlPayload | null;
 }
 
 /** Executes the bounded single-screenshot observe -> plan -> act -> verify loop. */
@@ -163,9 +165,9 @@ export async function RunDesktopControlGoal(
   const requestedSteps =
     typeof options.MaxSteps === 'number' && Number.isFinite(options.MaxSteps) ? Math.floor(options.MaxSteps) : DEFAULT_MAX_STEPS;
   const maxSteps = Math.max(1, Math.min(HARD_MAX_STEPS, requestedSteps));
-  const preferredModels =
-    options.PreferredModels && options.PreferredModels.length > 0 ? [...options.PreferredModels] : [...DEFAULT_PLANNER_MODELS];
   const effortLevel = options.EffortLevel?.trim() || DEFAULT_EFFORT_LEVEL;
+  const promptId = await ResolveDesktopVisionPlannerPromptId(options.PromptId);
+  const overrideModelId = resolveOverrideModelId(options.PreferredModels);
 
   const history: string[] = [];
   const actionCounts = new Map<string, number>();
@@ -233,7 +235,8 @@ export async function RunDesktopControlGoal(
 
     const planned = await requestNextAction({
       provider: options.Provider,
-      preferredModels,
+      promptId,
+      overrideModelId,
       effortLevel,
       goal,
       step,
@@ -504,9 +507,110 @@ function buildBridgePayload(
   }
 }
 
+/**
+ * Resolves the `MJ: AI Prompts.ID` for `Desktop Control - Vision Planner` from {@link AIEngineBase},
+ * preferring an explicit override, then matching an active metadata prompt by name, and falling back
+ * to the deterministic seeded UUID when metadata cache is not loaded (e.g. DB-less unit tests).
+ */
+export async function ResolveDesktopVisionPlannerPromptId(explicitPromptId?: string): Promise<string> {
+  if (explicitPromptId?.trim()) {
+    return explicitPromptId.trim();
+  }
+  try {
+    const engine = AIEngineBase.Instance;
+    if (!engine.Prompts || engine.Prompts.length === 0) {
+      await engine.Config(false);
+    }
+    const wanted = DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME.toLowerCase();
+    const match = (engine.Prompts ?? []).find(
+      (p) => p.Name?.trim().toLowerCase() === wanted && p.Status === 'Active'
+    );
+    if (match?.ID) {
+      return match.ID;
+    }
+  } catch {
+    // Unconfigured metadata provider (e.g. unit test harness) — fall back to deterministic seeded ID.
+  }
+  return DESKTOP_CONTROL_VISION_PLANNER_PROMPT_ID;
+}
+
+function resolveOverrideModelId(preferredModels?: readonly string[]): string | undefined {
+  if (!preferredModels || preferredModels.length === 0) {
+    return undefined;
+  }
+  try {
+    const models = AIEngineBase.Instance.Models ?? [];
+    for (const preferred of preferredModels) {
+      const wanted = preferred.trim().toLowerCase();
+      if (!wanted) {
+        continue;
+      }
+      const match = models.find(
+        (m) =>
+          m.IsActive &&
+          (m.Name?.trim().toLowerCase() === wanted || m.APIName?.trim().toLowerCase() === wanted)
+      );
+      if (match?.ID) {
+        return match.ID;
+      }
+    }
+  } catch {
+    // Ignore when AI metadata cache is unavailable.
+  }
+  return undefined;
+}
+
+function isUnsupportedPromptSchemaExtension(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    (message.includes('Unknown argument') && message.includes('"effortLevel"')) ||
+    (message.includes('Cannot query field') && message.includes('"modelName"'))
+  );
+}
+
+function extractModelNameFromPayload(payload: RunAIPromptGqlPayload | null | undefined): string | null {
+  if (typeof payload?.modelName === 'string' && payload.modelName.trim().length > 0) {
+    return payload.modelName.trim();
+  }
+  if (typeof payload?.chatResult === 'string' && payload.chatResult.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(payload.chatResult) as { modelName?: unknown; model?: unknown; data?: { model?: unknown } };
+      const candidate = parsed.modelName ?? parsed.model ?? parsed.data?.model;
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        return candidate.trim();
+      }
+    } catch {
+      // Ignore unparseable chatResult metadata.
+    }
+  }
+  return null;
+}
+
+async function executeVisionPlannerPrompt(
+  provider: DesktopGoalPromptProvider,
+  variables: {
+    promptId: string;
+    messages: string;
+    overrideModelId?: string;
+    responseFormat: string;
+    effortLevel: string;
+  }
+): Promise<RunAIPromptGqlResponse> {
+  try {
+    return await provider.ExecuteGQL<RunAIPromptGqlResponse>(RUN_AI_PROMPT_MUTATION, variables);
+  } catch (error) {
+    if (!isUnsupportedPromptSchemaExtension(error)) {
+      throw error;
+    }
+    const { effortLevel: _omitted, ...legacyVariables } = variables;
+    return provider.ExecuteGQL<RunAIPromptGqlResponse>(RUN_AI_PROMPT_LEGACY_MUTATION, legacyVariables);
+  }
+}
+
 async function requestNextAction(params: {
   provider: DesktopGoalPromptProvider;
-  preferredModels: string[];
+  promptId: string;
+  overrideModelId?: string;
   effortLevel: string;
   goal: string;
   step: number;
@@ -530,27 +634,26 @@ async function requestNextAction(params: {
   const messages = [
     {
       role: 'user',
-      message: [
+      content: [
         { type: 'text', content: promptText },
         { type: 'image_url', content: `data:${params.mimeType};base64,${params.imageBase64}`, mimeType: params.mimeType },
       ],
     },
   ];
 
-  const response = await params.provider.ExecuteGQL<ExecuteSimplePromptGqlResponse>(EXECUTE_SIMPLE_PROMPT_MUTATION, {
-    systemPrompt: PLANNER_SYSTEM_PROMPT,
+  const response = await executeVisionPlannerPrompt(params.provider, {
+    promptId: params.promptId,
     messages: JSON.stringify(messages),
-    preferredModels: params.preferredModels,
-    modelPower: 'medium',
+    ...(params.overrideModelId ? { overrideModelId: params.overrideModelId } : {}),
     responseFormat: 'JSON',
     effortLevel: params.effortLevel,
   });
-  const payload = response?.ExecuteSimplePrompt;
-  const modelName = payload?.modelName ?? null;
+  const payload = response?.RunAIPrompt;
+  const modelName = extractModelNameFromPayload(payload);
   if (!payload?.success) {
-    return { Action: null, ModelName: modelName, Error: payload?.error ?? 'ExecuteSimplePrompt failed.' };
+    return { Action: null, ModelName: modelName, Error: payload?.error ?? 'RunAIPrompt failed.' };
   }
-  const raw = payload.resultObject ?? payload.result ?? '';
+  const raw = payload.parsedResult ?? payload.output ?? payload.rawResult ?? '';
   const parsed = parsePlannerAction(raw);
   if (!parsed) {
     return { Action: null, ModelName: modelName, Error: `Unparseable planner output: ${raw.slice(0, 180)}` };

@@ -45,6 +45,9 @@ export class AIPromptRunResult {
 
     @Field({ nullable: true })
     chatResult?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
+
+    @Field({ nullable: true })
+    modelName?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
@@ -137,7 +140,8 @@ export class RunAIPromptResolver extends ResolverBase {
         topLogProbs?: number,
         messages?: string,
         rerunFromPromptRunID?: string,
-        systemPromptOverride?: string
+        systemPromptOverride?: string,
+        effortLevel?: string
     ): Promise<AIPromptRunResult> {
         const startTime = Date.now();
         
@@ -216,6 +220,9 @@ export class RunAIPromptResolver extends ResolverBase {
             promptParams.skipValidation = skipValidation || false;
             promptParams.rerunFromPromptRunID = rerunFromPromptRunID;
             promptParams.systemPromptOverride = systemPromptOverride;
+            if (effortLevel != null && effortLevel.trim().length > 0) {
+                promptParams.effortLevel = effortLevel.trim();
+            }
             
             // Set override if model or vendor ID provided
             if (overrideModelId || overrideVendorId) {
@@ -280,7 +287,8 @@ export class RunAIPromptResolver extends ResolverBase {
                     tokensUsed: result.tokensUsed,
                     promptRunId: result.promptRun?.ID,
                     validationResult: result.validationResult ? JSON.stringify(result.validationResult) : undefined,
-                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined
+                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined,
+                    modelName: result.modelInfo?.modelName ?? result.promptRun?.Model ?? undefined
                 };
             } else {
                 LogError(`AI Prompt run failed for ${promptEntity.Name}: ${result.errorMessage}`);
@@ -289,7 +297,8 @@ export class RunAIPromptResolver extends ResolverBase {
                     error: result.errorMessage,
                     executionTimeMs: executionTime,
                     promptRunId: result.promptRun?.ID,
-                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined
+                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined,
+                    modelName: result.modelInfo?.modelName ?? result.promptRun?.Model ?? undefined
                 };
             }
 
@@ -330,7 +339,8 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('topLogProbs', () => Int, { nullable: true }) topLogProbs?: number,
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('rerunFromPromptRunID', { nullable: true }) rerunFromPromptRunID?: string,
-        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string
+        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<AIPromptRunResult> {
         AssertNotImpersonationSession(userPayload, 'RunAIPrompt');
         // Check API key scope authorization for prompt execution
@@ -360,7 +370,8 @@ export class RunAIPromptResolver extends ResolverBase {
             topLogProbs,
             messages,
             rerunFromPromptRunID,
-            systemPromptOverride
+            systemPromptOverride,
+            effortLevel
         );
     }
 
@@ -392,7 +403,8 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('topLogProbs', () => Int, { nullable: true }) topLogProbs?: number,
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('rerunFromPromptRunID', { nullable: true }) rerunFromPromptRunID?: string,
-        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string
+        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<AIPromptRunResult> {
         const p = GetReadWriteProvider(providers);
         return this.executeAIPrompt(
@@ -418,7 +430,8 @@ export class RunAIPromptResolver extends ResolverBase {
             topLogProbs,
             messages,
             rerunFromPromptRunID,
-            systemPromptOverride
+            systemPromptOverride,
+            effortLevel
         );
     }
 
