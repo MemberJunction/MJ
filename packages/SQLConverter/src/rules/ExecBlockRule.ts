@@ -22,7 +22,7 @@
  */
 import { GAP_MARKER_EXEC_SKIPPED, type IConversionRule, type ConversionContext, type StatementType } from './types.js';
 import { ResolveType } from './TypeResolver.js';
-import { ConvertIdentifiers, RemoveNPrefix } from './ExpressionHelpers.js';
+import { ConvertIdentifiers, RemoveNPrefix, TransformCodeOnly } from './ExpressionHelpers.js';
 import { POSTGRESQL_PROCEDURE_PARAM_LIMIT } from './ProcedureToFunctionRule.js';
 import { CrudCallPerformLines, type CrudCallArg } from './CrudCallEmitter.js';
 
@@ -596,10 +596,14 @@ export class ExecBlockRule implements IConversionRule {
     // Remove N prefix from string literals
     result = RemoveNPrefix(result);
 
-    // Convert CAST types: CAST(x AS NVARCHAR(MAX)) → CAST(x AS TEXT)
-    result = result.replace(/\bAS\s+NVARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
-    result = result.replace(/\bAS\s+NVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'AS VARCHAR($1)');
-    result = result.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
+    // Convert CAST types outside string literals: CAST(x AS NVARCHAR(MAX)) → CAST(x AS TEXT)
+    // Code-only so stored SQL / metadata literals mentioning SQL Server types stay untouched (#5567 item 3).
+    result = TransformCodeOnly(result, (code) => {
+      code = code.replace(/\bAS\s+NVARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
+      code = code.replace(/\bAS\s+NVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'AS VARCHAR($1)');
+      code = code.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
+      return code;
+    });
 
     // Convert string concatenation: + → || (between string segments)
     result = this.convertStringConcatInValue(result);

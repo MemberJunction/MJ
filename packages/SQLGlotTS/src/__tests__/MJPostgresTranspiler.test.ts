@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { execFileSync, execSync } from 'node:child_process';
 import { MJPostgresTranspiler } from '../MJPostgresTranspiler.js';
 
@@ -204,5 +204,65 @@ describe('MJPostgresTranspiler — extending the BIT registry after construction
       expect(sql).not.toContain('::text');
     },
     30000,
+  );
+});
+
+describe('MJPostgresTranspiler — timeout resolution & validation (issue #5363)', () => {
+  const originalEnvTimeout = process.env.MJ_SQLGLOT_TIMEOUT_MS;
+
+  afterEach(() => {
+    if (originalEnvTimeout === undefined) {
+      delete process.env.MJ_SQLGLOT_TIMEOUT_MS;
+    } else {
+      process.env.MJ_SQLGLOT_TIMEOUT_MS = originalEnvTimeout;
+    }
+  });
+
+  it('defaults to 120000ms when neither option nor MJ_SQLGLOT_TIMEOUT_MS is set', () => {
+    delete process.env.MJ_SQLGLOT_TIMEOUT_MS;
+    const t = new MJPostgresTranspiler();
+    expect(t.TimeoutMs).toBe(120_000);
+  });
+
+  it('reads MJ_SQLGLOT_TIMEOUT_MS when options.timeoutMs is omitted', () => {
+    process.env.MJ_SQLGLOT_TIMEOUT_MS = '300000';
+    const t = new MJPostgresTranspiler();
+    expect(t.TimeoutMs).toBe(300_000);
+  });
+
+  it('prefers options.timeoutMs over MJ_SQLGLOT_TIMEOUT_MS', () => {
+    process.env.MJ_SQLGLOT_TIMEOUT_MS = '300000';
+    const t = new MJPostgresTranspiler({ timeoutMs: 45_000 });
+    expect(t.TimeoutMs).toBe(45_000);
+  });
+
+  it('falls back to 120000ms when MJ_SQLGLOT_TIMEOUT_MS is empty or whitespace', () => {
+    process.env.MJ_SQLGLOT_TIMEOUT_MS = '   ';
+    const t = new MJPostgresTranspiler();
+    expect(t.TimeoutMs).toBe(120_000);
+  });
+
+  it('throws a clear error on invalid options.timeoutMs values', () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new MJPostgresTranspiler({ timeoutMs: bad })).toThrow(/options\.timeoutMs.*positive finite integer/i);
+    }
+  });
+
+  it('throws a clear error on invalid MJ_SQLGLOT_TIMEOUT_MS env values', () => {
+    for (const bad of ['0', '-500', '12.5', 'abc', '100ms', 'Infinity']) {
+      process.env.MJ_SQLGLOT_TIMEOUT_MS = bad;
+      expect(() => new MJPostgresTranspiler()).toThrow(/MJ_SQLGLOT_TIMEOUT_MS.*positive finite integer/i);
+    }
+  });
+
+  it.skipIf(!hasSqlGlotPython)(
+    'includes effective timeout and --transpile-timeout / MJ_SQLGLOT_TIMEOUT_MS guidance on timeout',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath, timeoutMs: 1 });
+      await expect(t.Transpile('SELECT 1;')).rejects.toThrow(
+        /timed out after 1ms\. Increase it via --transpile-timeout <ms> or MJ_SQLGLOT_TIMEOUT_MS\./,
+      );
+    },
+    10000,
   );
 });

@@ -149,4 +149,32 @@ END`;
       expect(result).toContain('SKIPPED: trigger (auto-conversion not supported)');
     });
   });
+
+  describe('string literal preservation (#5567 item 3)', () => {
+    it('preserves NVARCHAR(, ISNULL(, GETUTCDATE(), INSERTED inside string literals', () => {
+      const sql = `CREATE TRIGGER [__mj].[trgLit] ON [__mj].[Foo] AFTER UPDATE AS BEGIN
+  IF TRIGGER_NESTLEVEL() > 1 RETURN;
+  INSERT INTO [__mj].[Log] ([Msg]) VALUES ('NVARCHAR(100) ISNULL(a, b) GETUTCDATE() INSERTED DELETED');
+END`;
+      const result = convert(sql);
+      expect(result).toContain("'NVARCHAR(100) ISNULL(a, b) GETUTCDATE() INSERTED DELETED'");
+      expect(result).toContain('pg_trigger_depth()');
+    });
+  });
+
+  describe('ReDoS resistance (#6479)', () => {
+    it('handles 60 KB crafted non-matching trigger inputs in under 50ms', () => {
+      const inputs = [
+        `CREATE TRIGGER [__mj].[trgX] ON [__mj].[T] AFTER ${'INSERT '.repeat(10000)}!`,
+        `CREATE TRIGGER [__mj].[trgX] ON [__mj].[T] AFTER INSERT AS BEGIN ${' '.repeat(60000)}!`,
+        `CREATE TRIGGER [__mj].[trgX] ON [__mj].[T] AFTER ${' '.repeat(60000)}!`,
+      ];
+      const start = performance.now();
+      for (const input of inputs) {
+        convert(input);
+      }
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(50);
+    });
+  });
 });
