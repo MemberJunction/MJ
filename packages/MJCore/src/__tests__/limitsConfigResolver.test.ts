@@ -378,6 +378,15 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(resolved.Provenance['Tuning.QueryApprovalRecordingWaitMs'].SourceTier).toBe('MjConfig');
     });
 
+    it('applies every resource guard that has a default when mj.config sets it', () => {
+        // A guard missing from the key list keeps its default and ignores the setting without a word.
+        const guards = LimitsConfigResolver.Resolve().Limits.ResourceGuards;
+        for (const key of Object.keys(guards) as (keyof typeof guards)[]) {
+            const value = guards[key] + 1;
+            expect(LimitsConfigResolver.Resolve({ MjConfig: { ResourceGuards: { [key]: value } } }).Limits.ResourceGuards[key], key).toBe(value);
+        }
+    });
+
     it('classifies every key path as PolicyCeiling vs OverridableDefault', () => {
         for (const key of LIMITS_KEY_PATHS) {
             const role = GetLimitsKeyRole(key);
