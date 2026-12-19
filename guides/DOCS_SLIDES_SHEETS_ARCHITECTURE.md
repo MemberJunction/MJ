@@ -5,9 +5,9 @@ This guide is the canonical architectural reference for MemberJunction's collabo
 - **Real-Time Yjs CRDT Collaboration Core** (`MJ: Artifact Working States`, `ArtifactCollaborationServer` with 30s idle TTL & server-enforced locks, `InMemoryYjsRoomRelay` / `RedisYjsRoomRelay`, distributed `RedisTicketReplayStore`, single-writer compaction lease, and delegated permission enforcement via `ArtifactPermissionEngine`)
 - **Hierarchical Collection ACL & Guest External Sharing (`NW-1`, `NW-2`)** (Cycle-safe `ParentID` collection ACL inheritance with `'Defer'`, `MJ: Artifact Guest Share Links` linked to `MJ: Magic Link Invites` (`Kind: 'resource-share'`, `IdentityMode: 'anonymous'`), `/magic-link/redeem` → `/guest/artifact#token=<jwt>`, `ResolveGuestArtifactSnapshot`, viewer `DriverClass` allowlist + `FrozenProvenance` server verification, and Live-vs-Frozen drift banner)
 - **Viewer-Scoped Live MJ Blocks & MS OLE Inline Artifacts** (`DocumentLiveBlockEngine`, `O5` freeze confirmation, and inline `Whiteboard` / cross-artifact `Sheet` chart embedding)
-- **MJ Docs (`Markdown Document`)** with progressive-disclosure formatting chrome, two-tier **Word-Level Suggesting Redlines**, Yjs-backed `suggestions` proposals, anchored `DocBlock` comment threads & replies (`NW-3`), and `.md` / `.docx` / `.pdf` import/export
-- **MJ Slides (`Presentation`)** with 11 structured 16:9 layouts, per-slide Yjs CRDT co-editing, Organization Brand Color Seed theme derivation, `O6` Presenter View freeze, anchored `SlideRegion` comment threads/suggestions (`NW-3`), and standards-compliant OpenXML `.pptx` export including native DrawingML charts (`ppt/charts/chartN.xml`)
-- **MJ Sheets (`Excel Spreadsheet`)** with stable `RowID`/`ColumnID` formula compilation (`@RANGE`), **100+ function headless evaluator** including 2D dynamic arrays (`FILTER`, `UNIQUE`, `SORT`, `SORTBY`, `SEQUENCE`, `LET`, `LAMBDA`) with `#SPILL!` collision detection, merged cells (`MergeRanges`), conditional formatting, data validation, named ranges (`NW-4`), viewer-scoped `=MJ.QUERY` / `=MJ.VIEW` & `=MJ.AI` AST evaluation, native `.xlsx` DrawingML charts (`xl/charts/chartN.xml`), and Microsoft Excel Add-In custom functions
+- **MJ Docs (`Markdown Document`)** with progressive-disclosure formatting chrome, in-place **WYSIWYG `<ins>`/`<del>` Suggesting Redlines** (`ComputeWordLevelDiff`, **Suggesting View / Clean Preview** toggle, paired Thread + Suggestion margin cards, granular hunk Accept/Reject, responsive drawer collapse), Yjs-backed `suggestions` proposals, anchored `DocBlock` threads (`NW-3`), and `.md` / `.docx` / `.pdf` import/export
+- **MJ Slides (`Presentation`)** with 11 structured 16:9 layouts, per-slide Yjs CRDT co-editing, Organization Brand Color Seed theme derivation, `O6` Presenter View freeze, **16:9 stage redlines & manual Suggest Edit composer**, anchored `SlideRegion` threads/suggestions (`NW-3`), and standards-compliant OpenXML `.pptx` export including native DrawingML charts (`ppt/charts/chartN.xml`)
+- **MJ Sheets (`Excel Spreadsheet`)** with stable `RowID`/`ColumnID` formula compilation (`@RANGE`), **100+ function headless evaluator** including 2D dynamic arrays (`FILTER`, `UNIQUE`, `SORT`, `SORTBY`, `SEQUENCE`, `LET`, `LAMBDA`) with `#SPILL!` collision detection, merged cells (`MergeRanges`), conditional formatting, data validation, named ranges (`NW-4`), **in-cell `<del>`/`<ins>` suggestions with numeric delta badges & formula bar hint**, viewer-scoped `=MJ.QUERY` / `=MJ.VIEW` & `=MJ.AI` AST evaluation, native `.xlsx` DrawingML charts (`xl/charts/chartN.xml`), and Microsoft Excel Add-In custom functions
 - **Git-Style Visual Version Compare (`<mj-artifact-version-compare>`)** across Documents, Spreadsheets, Presentations, Interactive `ComponentSpec` artifacts, SQL Queries, and structured JSON/text
 - **Top-Level `Library` Application, Stateless Connected Cloud Drives, & Bidirectional `ArtifactWorkspace` (`NW-6`)** (`Hub` + `Power Navigator` + `Full-Canvas Studio`, 7 AI Agent Client Tools, zero-`MJ: Files` remote drive browsing, Linked Drive Push/Pull/ETag sync, Multi-Artifact Synthesis, `Chat -> Library` & `Agent Activity` scoping)
 
@@ -230,13 +230,60 @@ Located in `packages/AI/Agents/src/artifact-tools/`, **13 registered `BaseArtifa
 
 ---
 
-## 9. Collaborative Suggest-Mode, Comments & Context Menus (`NW-3`)
+## 9. Collaborative Suggest-Mode, Comments, WYSIWYG & Agent Execution (`NW-3`)
 
-- **Shared Yjs Suggestions (`Y.Map('suggestions')` <-> `Configuration.suggestions` Bridge) & Anchored Threads**:
-  - `DocumentToolLibrary`, `SlideDeckToolLibrary`, and `SpreadsheetToolLibrary` share `list_comments`, `add_comment`, `reply_comment`, `resolve_comment`, `list_suggestions`, `propose_suggestion`, and `review_suggestion`.
-  - **`NW-3` Unified Suggestions Bridge**: Live suggestions reside in `Y.Doc.getMap<string>('suggestions')` (keyed by `SuggestionID`, sorted deterministically by `CreatedAt` then `SuggestionID`) without altering canonical document content until accepted. `ArtifactCollaborationServer` (`readSuggestionsFromVersionConfiguration`, `readSuggestionsFromDoc`, `syncSuggestionsIntoDoc`, `mergeConfigurationWithSuggestions`) and `GovernedArtifactService` / `ArtifactToolManager` keep `Y.Map('suggestions')` synchronized with `MJ: Artifact Versions.Configuration.suggestions` across room hydration, out-of-band agent mutations, version restores, rollbacks, and compaction checkpoints.
-- **Two-Tier Docs Suggesting Redlines (`MarkdownArtifactViewerComponent`)**: Combines block alignment with sub-paragraph Myers word/punctuation diffing (`<del>` / `<ins>`), inline per-hunk Accept/Reject, and batch review.
+All three collaborative artifact viewers share one unified commenting, inline track-changes, resolution-sync, and `@Agent` execution architecture powered by `<mj-comment-composer>` / `<mj-comment-mention-text>` (`@memberjunction/ng-base-forms`), `artifact-comment-sync.util.ts` (`@memberjunction/ng-artifacts`), and `CommentAgentResolver` (`@memberjunction/server`).
+
+### 9.1 Shared Yjs Suggestions Bridge & Unified Resolution Sync
+
+- **Tooling & Yjs Bridge**: `DocumentToolLibrary`, `SlideDeckToolLibrary`, and `SpreadsheetToolLibrary` share `list_comments`, `add_comment`, `reply_comment`, `resolve_comment`, `list_suggestions`, `propose_suggestion`, and `review_suggestion`. Live suggestions reside in `Y.Doc.getMap<string>('suggestions')` (keyed by `SuggestionID`, sorted deterministically by `CreatedAt` then `SuggestionID`) without altering canonical content until accepted. `ArtifactCollaborationServer` and `GovernedArtifactService` / `ArtifactToolManager` keep `Y.Map('suggestions')` synchronized with `MJ: Artifact Versions.Configuration.suggestions` across hydration, out-of-band agent mutations, restores, rollbacks, and compaction checkpoints. `DocumentCollaborationResolver.persistStructuredSuggestion` persists structured suggestions generated from anchored agent mentions alongside thread replies when `CanEdit` holds.
+- **Unified `IsResolved` + `AnchorMetadata.status` Sync (`packages/Angular/Generic/artifacts/src/lib/utils/artifact-comment-sync.util.ts`)**:
+  - `ParseAnchorMetadataRecord` safely parses `MJConversationEntity.AnchorMetadata` into a plain record without throwing on null or malformed JSON.
+  - `ReadThreadResolvedState(conv, meta)` returns `true` whenever `conv.IsResolved`, `conv.IsArchived`, or `meta['status'] === 'Resolved'`.
+  - `ApplyThreadResolvedState(conv, isResolved)` updates **both** `conv.IsResolved` and `AnchorMetadata.status` (`'Resolved' | 'Open'`) in lockstep while preserving every other metadata key (including FLS `restrictedFields`).
+  - `BuildArtifactSuggestionCardSummary` computes normalized `Insert` / `Delete` / `Replace` / `No change` single-line previews shared by Docs, Sheets, and Slides cards.
+- **Collaborator Resolve/Reopen Authorization (`MJConversationEntityServer.server.ts`)**: Non-owner collaborators holding `CanEdit` on a linked `MJ: Artifacts` / `MJ: Conversation Artifacts` record (or `CanUpdate` + RLS on a linked entity record) may resolve or reopen plain anchored threads (`userCanResolveAnchoredComment`), strictly restricted to dirtying `IsResolved`, `ResolvedByUserID`, `ResolvedAt`, and `AnchorMetadata.status` while leaving all anchor bindings and `restrictedFields` immutable.
+
+### 9.2 In-Place WYSIWYG Track-Changes & Floating Margin Cards
+
+- **MJ Docs (`MarkdownArtifactViewerComponent`)**:
+  - Renders in-place `<ins class="mj-docs-wysiwyg-ins">` / `<del class="mj-docs-wysiwyg-del">` prose redlines computed via `ComputeWordLevelDiff`, paired with warm highlights (`mark.mj-docs-wysiwyg-anchor-hl`) on open quoted comments.
+  - Toolbar **Suggesting View / Clean Preview** toggle (`ShowInlineRedlines`, `data-testid="docs-redlines-toggle"`) switches cleanly between inline track-changes and uncluttered reading preview.
+  - **Paired Margin Rail (`DocsMarginCardGroup`)**: Renders each comment thread card directly above its paired suggestion card with `@User` / `@Agent` mention pills (`<mj-comment-mention-text>`), `<mj-comment-composer>`, and calm shimmer working pills (`thread-working-pill-*`). Multi-edit suggestions expand granular word/phrase hunks (`wordDiff.Hunks`) for individual per-hunk Accept/Reject.
+  - **Responsive Layout**: Displays as a floating right margin rail on desktop (`>= 1100px`) and gracefully collapses to a drawer overlay below `1100px` (`@media (max-width: 1099px)` / `<= 767px`).
+
+<!-- SCREENSHOT_SLOT: docs-wysiwyg-margin.png -->
+
+- **MJ Sheets (`SpreadsheetArtifactViewerComponent`)**:
+  - Displays in-cell `<del>` / `<ins>` suggestion stacks (`sheet-cell-suggestion-*`) with **numeric delta badges** (`GetSuggestionNumericDeltaBadge`), an active-cell **formula bar suggestion hint** (`sheet-formula-suggestion-hint`), and a **Suggesting / Clean Preview** toggle (`ShowInlineSuggestions`, `data-testid="sheets-redlines-toggle"`).
+  - Right anchored `SheetRange` margin card rail groups suggestions and comment threads with `All` / `Open` / `Resolved` status filters, `<mj-comment-composer>`, and `sheet-agent-working-*` shimmer pills.
+
+<!-- SCREENSHOT_SLOT: sheets-incell-suggestion.png -->
+
+- **MJ Slides (`SlideDeckArtifactViewerComponent`)**:
+  - Renders in-place `<ins>` / `<del>` **16:9 stage redlines** on both slide titles (`slide-title-inline-redline`) and content regions (`region-inline-redline-*`) via `ComputeWordLevelDiff`, complete with direct on-stage Accept/Reject buttons (`stage-accept-*` / `stage-reject-*`).
+  - Includes a **Suggesting View / Clean Preview** toggle (`ShowInlineRedlines`, `data-testid="slides-redlines-toggle"`) and a manual **Suggest Edit** composer (`region-suggest-composer-*` with draft text and optional rationale) so humans can propose stage edits alongside agents.
+
+<!-- SCREENSHOT_SLOT: slides-stage-redline.png -->
+
+### 9.3 Unified Fire-and-Forget `@Agent` Comment Execution (`InvokeAgentInCommentThread`)
+
+All three artifact viewers (and entity record forms) invoke AI agents inside anchored threads through one GraphQL mutation, **`InvokeAgentInCommentThread`** (`packages/MJServer/src/resolvers/CommentAgentResolver.ts`):
+
+- **Synchronous Security Gate (Before Returning `Status: 'Started'`)**:
+  - Decorated with `@RefuseScopeLimitedPrincipals()` and rejects anonymous/scoped Magic Link sessions.
+  - Authorizes artifact targets via `CheckAPIKeyScopeAuthorization('artifact:edit' | 'artifact:comment')` and `ArtifactPermissionEngine.Instance.ResolvePermissions` (`CanEdit` for `edit` mode, `CanRead` otherwise).
+  - Authorizes agent selection via `CheckAPIKeyScopeAuthorization('agent:execute')` and `aiEngine.CanUserRunAgent(agentId, user)` against `Active` agents.
+- **Ephemeral Progress & Single Clean Final Reply**:
+  - Runs `AgentRunner.RunAgent` in the background while keeping the thread free of intermediate step noise (`AgentRunner.RunAgentInConversation` also exposes `persistProgressToDetail: false` for conversation-scoped callers).
+  - Streams live progress over PubSub via **`StartLivenessPulse`** + **`AgentRunStatusPublisher`** and emits server-reserved Yjs collaboration presence (`enter -> working -> settled -> exit`).
+  - Clients subscribe with **`SubscribeCommentAgentCompletion`** (`document-collaboration.service.ts`), rendering a calm shimmer working pill until completion refreshes the thread.
+  - Persists exactly one concise `Role = 'AI'` reply marked with A19 **`MarkServerAuthoredReply()`** (shared across artifact comment tools via `SaveCommentReplyDetail` in `packages/AI/Agents/src/artifact-tools/artifact-comment-reply-writer.ts`).
+
+### 9.4 Unified `<mj-context-menu>` & Anchor Deep-Links
+
 - **Unified `<mj-context-menu>` (`@memberjunction/ng-artifacts`)**: Docs, Slides, and Sheets surface domain-specific right-click context menus (`MjContextMenuComponent` + domain menu helpers). *(Note: Inline Ask AI context-menu actions remain gated off via `ARTIFACT_AI_ASSISTANT_ENABLED = false` in `artifact-ai-assistant-bridge.ts`.)*
+- **End-to-End Comment Deep-Links (`ArtifactResource` + `artifact-navigation-anchor.ts`)**: `BuildArtifactNavigationAnchor` parses `blockId`, `heading`, `sheet`, `range`, `slideId`, `elementId`, `slideNumber`, `conversationId`, `conversationDetailId`, `suggestionId`, `anchorType`, and `anchorKey` (handling bare `A1:B5` ranges and `SlideID:ElementID` keys), sets `OpenComments: true`, and passes `[NavigationAnchor]` into `<mj-artifact-viewer-panel>` across `OnQueryParamsChanged` and `RebindTabId` — including `NavigationService.OpenArtifact` open-tab deduplication with `queryParams`. See [Anchored Conversations & Record Comments §4.4](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md#44-dedicated-comment-mention-notifications--end-to-end-anchor-deep-links) for the notification routing contract.
 
 ---
 

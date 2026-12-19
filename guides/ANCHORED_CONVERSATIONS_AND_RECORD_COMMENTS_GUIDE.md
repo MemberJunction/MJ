@@ -4,8 +4,10 @@ MemberJunction provides a unified **Anchored Conversations, Typed Record Comment
 
 Instead of bolting separate comment or AI-suggestion tables onto individual domain entities, record discussions and structured field proposals are modeled once in MJ Core as typed, anchored conversations:
 - **Multi-message threading** (`MJ: Conversation Details`) — created on demand only when someone posts a note or clicks **Discuss** on a suggestion
-- **User and AI agent `@mention` autocomplete** and in-app notifications (`MJ: User Notifications`)
-- **Shared resolution tracking** (`IsResolved`, `ResolvedByUserID`, `ResolvedAt` on `MJ: Conversations`)
+- **Unified L2 `@User` + `@Agent` composer & mention pills** (`<mj-comment-composer>`, `<mj-comment-mention-text>`, canonical `@{"type":"user"|"agent","id":"<uuid>","name":"<displayName>"}` wire tokens via string-aware brace matching)
+- **Dedicated `Comment Mention` MJ Notifications & end-to-end anchor deep-links** (honoring In-App/Email/SMS user preferences, opening the exact record, artifact block/cell/slide, or chat message)
+- **Unified fire-and-forget `@Agent` comment execution** (`InvokeAgentInCommentThread` via `CommentAgentResolver`, ephemeral PubSub progress, calm shimmer working pill, A19 `MarkServerAuthoredReply()` enforcement)
+- **Shared resolution tracking** (`IsResolved`, `ResolvedByUserID`, `ResolvedAt` on `MJ: Conversations`, synchronized with `AnchorMetadata.status` for artifact threads and open to authorized collaborators)
 - **Row-Level Security (RLS) and Field-Level Security (FLS)** enforced uniformly across `MJ: Conversations`, `MJ: Comments`, `MJ: Field Suggestions`, and `MJ: Conversation Details`
 - **Declarative IS-A Subtype Chaining (`Entity.SubtypeSelector`)** — saving an `MJ: Field Suggestions` entity writes the `Conversation`, `Comment`, and `FieldSuggestion` rows atomically in one transaction
 
@@ -185,8 +187,41 @@ Both client-side (`<mj-form-field>` and `<mj-record-comments>`) and server-side 
 ### 4.3 Write-Time Unanchored Comment Classifier (`InspectAndStampRestrictedFieldsForComment`)
 On every `MJConversationDetailEntityServer.Save()` belonging to an anchored thread (`AnchorType != null`) on an FLS-governed entity, `InspectAndStampRestrictedFieldsForComment()` runs the two-stage lexical/author-readable-value + governed `AIPromptRunner` classifier (`'Anchored Comment Restricted Field Classifier'`), rejecting unauthorized restricted-field references with a generic non-oracle error and stamping authorized references into `AnchorMetadataObject.restrictedFields`.
 
-### 4.4 `@Mention` Notifications with FLS/RLS Gating
-`DispatchConversationMentionNotifications()` verifies both `IsConversationHiddenByFieldSecurity` and `UserCanReadLinkedRecord` before dispatching `MJ: User Notifications`, ensuring restricted comment or suggestion discussions never leak via notification previews.
+### 4.4 Dedicated `Comment Mention` Notifications & End-to-End Anchor Deep-Links
+
+`@mention` delivery uses a dedicated **`Comment Mention`** notification type instead of piggybacking on `Resource Shared`:
+
+- **Metadata & Email Template**:
+  - `metadata/notifications/.comment-mention-type.json` seeds **`Comment Mention`** (`ID: B1E7DFDC-5D2E-4F61-9120-3D0C4633AA00`, `DefaultInApp: true`, `DefaultEmail: true`, `DefaultSMS: false`, `AllowUserPreference: true`, `Icon: "fa-solid fa-at"`, `AutoExpireDays: 30`, `Priority: 10`).
+  - `metadata/templates/.comment-mention-email-template.json` seeds **`Comment Mention - Email`** backed by `metadata/templates/templates/comment-mention-email.html`.
+- **Handler Registration & Fallback (`packages/Communication/notifications/src/mentionNotificationHandler.ts`)**:
+  - `CreateCommentMentionHandler()` routes `MentionNotificationInput` payloads through `NotificationEngine.Instance.SendNotification` using `typeNameOrId: 'Comment Mention'`, honoring per-user channel preferences and supplying `authorName`, `resourceName`, `anchorLabel`, `commentPreview`, `resourceUrl` (via `BuildMentionResourceUrl`), and `isAnchored` template data.
+  - `RegisterCommentMentionNotificationHandler()` auto-registers on package import; `CreateMentionNotification` (`packages/MJCoreEntities/src/custom/Permissions/mentionNotification.ts`) falls back to `CreateShareNotification` only when no handler is registered or the handler throws.
+- **Security Gating & Canonical Resource Shapes (`mentionNotification.ts`)**:
+  - `DispatchConversationMentionNotifications()` extracts only newly added `@User` mentions, skips self-mentions, and verifies both `IsConversationHiddenByFieldSecurity` (FLS) and `UserCanReadLinkedRecord` (RLS) — or `canRecipientAccessUnlinkedConversation` for unanchored chats — before sending.
+  - **Artifact mentions** (`MJ: Artifacts` / `MJ: Conversation Artifacts`): `ResourceTypeName: 'Artifacts'`, `ResourceTypeLabel: 'Artifact Comment'`, `ExtraConfiguration` carrying `ConversationID`, `ConversationDetailID`, `AnchorType`, `AnchorKey`, and `Entity`. `BuildMentionResourceUrl` emits `<baseUrl>/resource/artifact/<id>?conversationId=...&conversationDetailId=...&anchorType=...&anchorKey=...`.
+  - **Record mentions**: `ResourceTypeName: 'Records'`, `ResourceTypeLabel: 'Record Comment'`, `ExtraConfiguration.Entity` set to the linked entity name, plus anchor/conversation fields. `BuildMentionResourceUrl` emits `<baseUrl>/resource/record/<Entity>/<id>?conversationId=...&conversationDetailId=...&anchorType=...&anchorKey=...`.
+  - **Unanchored chat mentions**: `ResourceTypeName: 'Conversations'`, `ExtraConfiguration: { type: 'conversation', conversationId, messageId, ... }`. `BuildMentionResourceUrl` emits `<baseUrl>/app/chat/conversations?conversationId=...&messageId=...`.
+- **Explorer Navigation & Query-Param Round-Trip**:
+  - `notification-action.helpers.ts` (`ExtractCommentAnchorQueryParams`, `BuildNotificationUrl`, `NavigateToOSNotificationDeepLink`) extracts `conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, and `suggestionId` and passes them as `{ queryParams }` into `NavigationService.OpenEntityRecord` / `OpenArtifact` (both apply `queryParams` synchronously on new **and** deduplicated open tabs).
+  - `RecordResource` parses params via `BuildRecordCommentDeepLink` (`record-comment-deep-link.ts`) and forwards them into `<mj-single-record>` / `<mj-entity-form-host>` on initial load and `OnQueryParamsChanged`.
+  - `ArtifactResource` parses params via `BuildArtifactNavigationAnchor` (`artifact-navigation-anchor.ts`, setting `OpenComments: true`) and forwards `[NavigationAnchor]` into `<mj-artifact-viewer-panel>` across `OnQueryParamsChanged` and same-tab `RebindTabId`.
+
+<!-- SCREENSHOT_SLOT: notification-comment-mention.png -->
+
+### 4.5 Collaborator Resolve/Reopen Authorization
+
+In `packages/MJCoreEntitiesServer/src/custom/MJConversationEntityServer.server.ts`, `userCanResolveAnchoredComment` allows authorized non-owner collaborators to resolve or reopen plain anchored comment threads without granting broader conversation write access:
+- **Linked Artifact Threads (`MJ: Artifacts` / `MJ: Conversation Artifacts`)**: Requires `ArtifactPermissionEngine.Instance.ResolvePermissions(...).CanEdit`.
+- **Linked Entity Record Threads**: Requires `UserCanReadLinkedRecord` (RLS) **and** entity `CanUpdate`.
+- **Strict Dirty-Field Guard (`isOnlyAnchorResolutionUpdate`)**: Permits dirtying **only** `IsResolved`, `ResolvedByUserID`, `ResolvedAt`, and `AnchorMetadata.status` (verified via `isAnchorMetadataStatusOnlyChange`). Changes to anchor bindings, `restrictedFields`, or any other metadata key are rejected.
+
+### 4.6 Unified Fire-and-Forget `@Agent` Execution (`InvokeAgentInCommentThread`)
+
+Both record forms and Docs/Sheets/Slides invoke `@Agent` mentions through **`CommentAgentResolver.InvokeAgentInCommentThread`** (`packages/MJServer/src/resolvers/CommentAgentResolver.ts`):
+- **Synchronous Pre-Flight Authorization**: Decorated with `@RefuseScopeLimitedPrincipals()`, rejects Magic Link anonymous/scoped sessions, validates artifact (`ArtifactPermissionEngine`, `artifact:edit`/`artifact:comment`) or record target (`CanRead` / `CanUpdate` + RLS + **`ProjectEntityValuesForUser`** FLS projection), checks `agent:execute` scope, and enforces `aiEngine.CanUserRunAgent(agentId, user)` on `Active` agents before returning `{ Success: true, SessionID, Status: 'Started' }`.
+- **Clean Background Streaming**: Streams progress solely over PubSub via **`StartLivenessPulse`** + **`AgentRunStatusPublisher`** (and collaboration presence hooks for artifacts). For conversation-scoped runs, `AgentRunner.RunAgentInConversation` supports **`persistProgressToDetail: false`** so intermediate step status text never pollutes `MJ: Conversation Details.Message`.
+- **Client Pill & Single Final Reply**: Clients subscribe via **`SubscribeCommentAgentCompletion`** to drive the calm shimmer working pill until completion refreshes the thread. Exactly one concise `Role = 'AI'` reply row is saved and marked with A19 **`MarkServerAuthoredReply()`**.
 
 ---
 
@@ -194,18 +229,39 @@ On every `MJConversationDetailEntityServer.Save()` belonging to an anchored thre
 
 Generated and custom forms inherit the unified **Notes & suggestions** UX automatically through `<mj-record-form-container>`, `<mj-form-toolbar>`, `<mj-collapsible-panel>`, and `<mj-form-field>`:
 
-1. **Per-Type Field Badges (`<mj-form-field>`)**:
+1. **Inline `MJ: Field Suggestions` Preview & Badges (`<mj-form-field>`)**:
    - Fields with open plain notes show the note badge (`fa-solid fa-comment`, `.mj-forms-field__comment-pill`).
-   - Fields with pending `MJ: Field Suggestions` show a distinct suggestion badge (`fa-solid fa-wand-magic-sparkles`, `.mj-forms-field__comment-pill--suggestion`).
-   - Clicking either badge opens the anchored popover pre-filtered (`PreferredTypeFilter`) to `'COMMENT'` or `'FIELD_SUGGESTION'`. Fields with open notes or suggestions are never collapsed away as empty in read mode.
+   - Fields with pending `MJ: Field Suggestions` show a distinct suggestion badge (`fa-solid fa-wand-magic-sparkles`, `.mj-forms-field__comment-pill--suggestion`) **plus an inline WYSIWYG diff preview chip** (`#inlineFieldSuggestionTpl`, `.mj-forms-field__inline-suggestion`) rendered from `GetCoalescedPendingSuggestionsForField`.
+   - The inline chip displays `current -> proposed`, confidence percentage pill, `+N more` count for coalesced/competing suggestions, quick **Accept** / **Reject** icon buttons (gated by `CanQuickActOnInlineSuggestion`), and a **Review** button opening the anchored popover pre-filtered to `'FIELD_SUGGESTION'`. For fields with `HasFieldPermissions || Encrypt`, `InlineSuggestionCurrentDisplay` renders `(protected)` rather than exposing sensitive values.
+   - Fields with open notes or suggestions are never collapsed away as empty in read mode.
+
+<!-- SCREENSHOT_SLOT: record-inline-suggestion.png -->
+
 2. **"Notes & suggestions" Drawer & Popover (`<mj-record-comments>`)**:
-   - Toolbar action (`RecordCommentsToolbarAction`, key `'comments'`) is labeled **Notes & suggestions** and displays the combined open thread + pending suggestion count.
+   - Toolbar action (`RecordCommentsToolbarAction`, key `'comments'`) uses **`Mode: 'both'`** so users can open and work with notes and suggestions in **both read and edit modes**, displaying the combined open thread + pending suggestion count.
    - When the entity allows multiple comment types (`AvailableTypeFilterCodes.length > 1`), an accessible type filter pill bar (`role="group"` + `aria-pressed`) lets users filter between **All**, **Notes**, **Suggestions**, and any additional custom `MJ: Comment Types`, alongside **Open** / **Resolved** / **All** status filters.
+   - **FLS Shield Chip**: Threads with stamped `RestrictedFields` display an accessible `.mj-record-comments__fls-chip` (`fa-solid fa-shield-halved`) badge in both the drawer and anchored popover.
+   - **Calm Working Shimmer Pill**: When an `@Agent` is running via `InvokeAgentInCommentThread`, threads show `.mj-record-comments__working-pill` (`role="status"`, `aria-live="polite"`) displaying `<AgentName> is working…` until completion arrives.
 3. **Dynamic Card Rendering via `UIDriverClass` (`<mj-comment-card-driver-host>` & `FieldSuggestionCardComponent`)**:
-   - Plain comments (`UIDriverClass == null`) render with the standard threaded note card.
+   - Plain comments (`UIDriverClass == null`) render with the standard threaded note card using `<mj-comment-mention-text>` and `<mj-comment-composer>`.
    - When a comment's `MJ: Comment Types` row declares a `UIDriverClass` (such as `FieldSuggestionCardComponent`, registered via `@RegisterClass(EntitySubtypeUIDriverBase, 'FieldSuggestionCardComponent')`), `<mj-comment-card-driver-host>` instantiates that component dynamically via `MJGlobal.Instance.ClassFactory`.
    - **`FieldSuggestionCardComponent`** displays:
      - Source badge (`LLM`, `Integration`, `Agent`, `Person`) and confidence percentage pill
      - Current field value vs. ghost **Suggested value** diff block (or outcome pill `Accepted` / `Rejected` / `Superseded` once closed)
-     - **Accept**, **Reject** (enabled only when `CanUserUpdateTargetField` is true), and **Discuss** (revealing and focusing the inline reply composer on demand; generic `Resolve` is suppressed on suggestion cards so resolution always flows through Accept/Reject/Supersede)
+     - **Clickable Evidence Chip (`OnEvidenceClick`)**: When evidence is readable and carries `EvidenceEntityID` + `EvidenceRecordID`, clicking the chip emits `{ Kind: 'record', EntityName, PrimaryKey }` to open the cited record
+     - **Accept**, **Reject** (enabled only when `CanUserUpdateTargetField` is true), **Undo** (guarded by `IsUndoBlockedByNonNullablePreviousValue` with an explanatory `UndoDisabledReason` tooltip when `PreviousValue === null` on a non-nullable field), and **Discuss** (revealing and focusing `<mj-comment-composer>` on demand; generic `Resolve` is suppressed on suggestion cards so resolution always flows through Accept/Reject/Supersede)
    - Accepting a suggestion through `FormRecordCommentsCoordinatorService.AcceptFieldSuggestion` reloads the clean server record into the open form (`InnerLoad` + `FormRecordRefreshCoordinator.NotifyRemoteUpdate`), and saving the form directly reloads open suggestions so auto-superseded items update immediately on screen.
+
+### 5.1 Unified L2 `@User` + `@Agent` Comment Composer & Mention-Pill Renderer
+
+Located in `packages/Angular/Generic/base-forms/src/lib/comments/unified-comment-composer/` and shared across Record forms, Docs, Sheets, and Slides:
+
+- **`<mj-comment-composer>` (`CommentComposerComponent`)**:
+  - Simultaneous `@User` (`MJ: Users`) and `@Agent` (`MJ: AI Agents`) grouped autocomplete with debounced `RunViews` search (`180ms`), draft mention chips, Safari-safe IME Enter handling (`50ms` post-`compositionend` guard), and an optional compact agent execution mode selector (`Suggest` / `Edit` / `Comment`).
+  - Emits `CommentComposerSubmitEvent` containing `WireText`, `PlainText`, deduplicated `UserMentions`, deduplicated `AgentMentions`, and `AgentMode` — strictly separating **`@User` notifications** from **`@Agent` invocations** so tagging a teammate never accidentally launches an agent and vice versa.
+- **`<mj-comment-mention-text>` (`CommentMentionTextComponent`)**:
+  - Renders canonical wire tokens as distinct interactive `@User` and `@Agent` semantic-token pills (`.mj-comment-mention-pill--user` / `.mj-comment-mention-pill--agent`), emitting clicks so hosts can open the referenced `MJ: Users` or `MJ: AI Agents` record.
+- **String-Aware Brace-Matching Wire Format (`comment-mention-tokens.ts`)**:
+  - Canonical wire token: `@{"type":"user"|"agent","id":"<uuid>","name":"<displayName>"}`.
+  - `ParseCommentMentionTokens` uses a string-aware brace-matching scanner (`findMatchingClosingBrace`) that respects JSON string literals, escaped quotes (`\"`), backslashes (`\\`), and literal `{`/`}` inside display names — falling back safely to plain text on malformed sequences.
+  - Companion helpers: `FormatCommentMentionWireToken`, `SerializeCommentMentionsToWire` (longest-name-first replacement), `ExtractCommentMentionsByType`, and `FormatCommentMentionsPlainText`.
