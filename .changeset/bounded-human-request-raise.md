@@ -3,7 +3,6 @@
 "@memberjunction/core": minor
 "@memberjunction/server": minor
 "@memberjunction/integration-test-suite": minor
-"@memberjunction/ai-cli-harnesses": minor
 ---
 
 Workflow Human steps no longer retry forever when their inbox request cannot be created (#7921). A failed raise is now counted on the step and tried again with a growing delay, up to `limits.resourceGuards.maxHumanRequestRaiseAttempts` (default 10, about twelve minutes). After that the step is `Failed` with the reason, and `TaskGraph.RetryTask` asks again. It fails at once when a database security policy or a broken reference refuses the insert, or when the new request cannot be read back and may already be stored.
