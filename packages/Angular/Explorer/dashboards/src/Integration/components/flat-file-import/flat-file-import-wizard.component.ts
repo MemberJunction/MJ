@@ -1,0 +1,231 @@
+import {
+  AfterViewInit,
+  Component,
+  Input,
+  OnInit,
+  ViewChild,
+  inject,
+} from '@angular/core';
+import { RegisterClass } from '@memberjunction/global';
+import { ResourceData } from '@memberjunction/core-entities';
+import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import type { FlatFileEntityDescriptor } from '@memberjunction/integration-engine-base';
+import {
+  FlatFileImportWizardWidgetComponent,
+  type FlatFileImportExecutionOutcome,
+  type FlatFileImportExecutor,
+  type FlatFileIntegrationOption,
+  type FlatFilePreviewExecutor,
+  type FlatFileRecentRunSummary,
+  type FlatFileStorageUploader,
+  type FlatFileWizardStateSnapshot,
+} from '@memberjunction/ng-flat-file-import';
+import { IntegrationDataService } from '../../services/integration-data.service';
+import {
+  BuildFlatFileImportAgentContext,
+  NavLabelForSurface,
+  ResolveIntegrationSurface,
+} from '../../integration-agent-context';
+import type { AgentToolResult } from '../../../shared/agent-tool-validation';
+
+/**
+ * Thin L3 MJ Explorer resource host wrapping the reusable L2 `<mj-flat-file-import-wizard>` widget
+ * (`@memberjunction/ng-flat-file-import`).
+ *
+ * Bridges Explorer-only concerns — `BaseResourceComponent` tab lifecycle, `IntegrationDataService`
+ * loaders/actions, and `NavigationService` agent context + navigation tools — while keeping all
+ * flat-file import UX inside the standalone generic package.
+ */
+@RegisterClass(BaseResourceComponent, 'IntegrationFlatFileImport')
+@Component({
+  standalone: false,
+  selector: 'mj-integration-flat-file-import-resource',
+  template: `
+    <mj-flat-file-import-wizard
+      [CompanyIntegrationID]="CompanyIntegrationID"
+      [ShowIntegrationPicker]="ShowIntegrationPicker"
+      [Provider]="ProviderToUse"
+      [TargetEntityNames]="TargetEntityNames"
+      [EntityDescriptors]="EntityDescriptors"
+      [UploadFileToStorageFn]="UploadFileToStorageFn"
+      [PreviewImportFn]="PreviewImportCallback"
+      [ExecuteImportFn]="ExecuteImportCallback"
+      [LoadIntegrationsFn]="LoadIntegrationsCallback"
+      [LoadRecentRunsFn]="LoadRecentRunsCallback"
+      (StateChanged)="OnWizardStateChanged($event)"
+      (ImportCompleted)="OnImportCompleted($event)">
+    </mj-flat-file-import-wizard>
+  `,
+  styles: [':host { display: block; height: 100%; }'],
+})
+export class FlatFileImportWizardComponent
+  extends BaseResourceComponent
+  implements OnInit, AfterViewInit
+{
+  @ViewChild(FlatFileImportWizardWidgetComponent)
+  public Widget?: FlatFileImportWizardWidgetComponent;
+
+  /** Optional explicit Company Integration ID to pre-select (or lock when ShowIntegrationPicker is false). */
+  @Input() CompanyIntegrationID: string | null = null;
+
+  /** Controls whether the header connection dropdown is shown. */
+  @Input() ShowIntegrationPicker = true;
+
+  /** Optional list of allowed target MJ entity names constraining mapping suggestions. */
+  @Input() TargetEntityNames: string[] | null = null;
+
+  /** Optional entity descriptors override (defaults to live ProviderToUse metadata). */
+  @Input() EntityDescriptors: FlatFileEntityDescriptor[] | null = null;
+
+  /** Optional MJ File Storage upload callback so large files pass StoragePath instead of inline bytes. */
+  @Input() UploadFileToStorageFn: FlatFileStorageUploader | null = null;
+
+  /** Optional preview callback override (defaults to IntegrationDataService.PreviewFlatFileImport). */
+  @Input() PreviewImportFn: FlatFilePreviewExecutor | null = null;
+
+  /** Optional execution callback override (defaults to IntegrationDataService.RunFlatFileImport). */
+  @Input() ExecuteImportFn: FlatFileImportExecutor | null = null;
+
+  private readonly dataService = inject(IntegrationDataService);
+  private lastStateSnapshot: FlatFileWizardStateSnapshot | null = null;
+
+  public readonly LoadIntegrationsCallback = async (): Promise<FlatFileIntegrationOption[]> => {
+    this.dataService.Provider = this.ProviderToUse;
+    const summaries = await this.dataService.LoadIntegrationSummaries(this.RunViewToUse);
+    return summaries.map(summary => ({
+      ID: summary.Integration.ID,
+      Name: summary.Integration.Name,
+      IsActive: Boolean(summary.Integration.IsActive),
+      Configuration: summary.Integration.Configuration,
+    }));
+  };
+
+  public readonly LoadRecentRunsCallback = async (
+    limit: number,
+    _companyIntegrationID: string | null
+  ): Promise<FlatFileRecentRunSummary[]> => {
+    this.dataService.Provider = this.ProviderToUse;
+    const runs = await this.dataService.LoadRecentRuns(limit, this.RunViewToUse);
+    return runs.map(run => ({
+      RunID: run.RunID,
+      IntegrationName: run.IntegrationName,
+      Status: run.Status,
+      StatusColor: mapActivityColor(run.StatusColor),
+      TotalRecords: run.TotalRecords,
+      RelativeTime: run.RelativeTime,
+      RunByUser: run.RunByUser,
+    }));
+  };
+
+  public readonly PreviewImportCallback: FlatFilePreviewExecutor = async request => {
+    if (this.PreviewImportFn) {
+      return this.PreviewImportFn(request);
+    }
+    this.dataService.Provider = this.ProviderToUse;
+    return this.dataService.PreviewFlatFileImport(request);
+  };
+
+  public readonly ExecuteImportCallback: FlatFileImportExecutor = async request => {
+    if (this.ExecuteImportFn) {
+      return this.ExecuteImportFn(request);
+    }
+    this.dataService.Provider = this.ProviderToUse;
+    return this.dataService.RunFlatFileImport(request);
+  };
+
+  override ngOnInit(): void {
+    super.ngOnInit();
+    this.dataService.Provider = this.ProviderToUse;
+    this.NotifyLoadComplete();
+  }
+
+  ngAfterViewInit(): void {
+    this.emitAgentContext();
+    this.registerAgentTools();
+  }
+
+  override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
+    return 'Flat File Import';
+  }
+
+  override async GetResourceIconClass(_data: ResourceData): Promise<string> {
+    return 'fa-solid fa-file-import';
+  }
+
+  public OnWizardStateChanged(snapshot: FlatFileWizardStateSnapshot): void {
+    this.lastStateSnapshot = snapshot;
+    this.emitAgentContext();
+  }
+
+  public OnImportCompleted(_outcome: FlatFileImportExecutionOutcome): void {
+    this.emitAgentContext();
+  }
+
+  private emitAgentContext(): void {
+    if (!this.navigationService) return;
+    const state = this.lastStateSnapshot;
+    const context = BuildFlatFileImportAgentContext({
+      IsLoading: state?.IsLoading ?? false,
+      CurrentStep: state?.CurrentStep ?? 1,
+      SelectedIntegrationName: state?.SelectedIntegrationName ?? null,
+      UploadedFileNames: state?.UploadedFileNames ?? [],
+      TargetEntityNames: state?.TargetEntityNames ?? [],
+      MatchedSavedLayoutName: state?.MatchedSavedLayoutName ?? null,
+      PlannedRecordCount: state?.PlannedRecordCount ?? 0,
+      ValidationErrorCount: state?.ValidationErrorCount ?? 0,
+      ValidationWarningCount: state?.ValidationWarningCount ?? 0,
+      RecentRunCount: state?.RecentRunCount ?? 0,
+    });
+    this.navigationService.SetAgentContext(this, context);
+  }
+
+  /** Registers read-only navigation/refresh tools; live imports remain strictly user-driven. */
+  private registerAgentTools(): void {
+    if (!this.navigationService) return;
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'SwitchIntegrationSurface',
+        Description:
+          'Switch to a different Integration surface. Valid surfaces: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.',
+        ParameterSchema: { type: 'object', properties: { surface: { type: 'string' } }, required: ['surface'] },
+        Handler: async (params: Record<string, unknown>) => this.toolSwitchSurface(params),
+      },
+      {
+        Name: 'RefreshImportHistory',
+        Description: 'Reload the recent flat-file import run history.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          if (this.Widget) {
+            await this.Widget.RefreshHistory();
+          }
+          return { Success: true };
+        },
+      },
+    ]);
+  }
+
+  private async toolSwitchSurface(params: Record<string, unknown>): Promise<AgentToolResult> {
+    const surface = ResolveIntegrationSurface(params['surface']);
+    if (!surface) {
+      return {
+        Success: false,
+        ErrorMessage:
+          'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.',
+      };
+    }
+    const tabId = await this.navigationService.OpenNavItemByName(NavLabelForSurface(surface));
+    return tabId ? { Success: true } : { Success: false, ErrorMessage: `Could not open the "${surface}" surface.` };
+  }
+}
+
+function mapActivityColor(color: 'amber' | 'green' | 'red' | 'gray'): FlatFileRecentRunSummary['StatusColor'] {
+  if (color === 'green') return 'success';
+  if (color === 'red') return 'error';
+  if (color === 'amber') return 'warning';
+  return 'muted';
+}
+
+/** Tree-shaking prevention loader for IntegrationFlatFileImport @RegisterClass registration. */
+export function LoadFlatFileImportWizardComponent(): void {
+  // Importing this module causes @RegisterClass(BaseResourceComponent, 'IntegrationFlatFileImport') to execute.
+}

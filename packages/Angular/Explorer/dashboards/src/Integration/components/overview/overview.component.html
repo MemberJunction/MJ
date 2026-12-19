@@ -9,6 +9,10 @@
       </div>
     }
     <div actions>
+      <button mjButton variant="outline" size="sm" type="button" data-action="open-flat-file-import" (click)="OpenFlatFileImport()">
+        <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+        Import Flat File
+      </button>
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
     </div>
   </mj-page-header>

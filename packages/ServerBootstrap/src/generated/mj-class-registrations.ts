@@ -1276,9 +1276,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -1307,8 +1308,10 @@ import {
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
 
-// @memberjunction/integration-actions (1 classes)
+// @memberjunction/integration-actions (3 classes)
 import {
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
     RunSyncAction,
 } from '@memberjunction/integration-actions';
 
@@ -3348,6 +3351,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3370,6 +3374,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
     RunSyncAction,
     AIActionQueue,
     EntityAIActionQueue,
@@ -3407,13 +3413,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
     MJMeetProvider,
-    MJMeetTranscriptSource,
-    TeamsTranscriptSource,
-    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJMeetTranscriptSource,
+    TeamsTranscriptSource,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
     AIPromptExtension,
@@ -3611,13 +3617,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphStage,
     HeadlessPageRenderer,
     HtmlExtractor,
-    ManagedPromptClassifier,
-    ManagedPromptConceptSynthesizer,
-    ManagedPromptSectionSummarizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptClassifier,
+    ManagedPromptConceptSynthesizer,
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
@@ -3815,13 +3821,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
-    MJRoleEntityServer,
-    MJRowLevelSecurityFilterEntityServer,
-    MJRubricBandEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRoleEntityServer,
+    MJRowLevelSecurityFilterEntityServer,
+    MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
@@ -4019,13 +4025,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
-    GetEntityListAction,
-    GetEntitySchemaForFormAction,
-    GetFileContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetEntityListAction,
+    GetEntitySchemaForFormAction,
+    GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
@@ -4223,13 +4229,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    WorkflowEnrollmentWorkHandler,
-    DiagnosticRetentionScheduledJobDriver,
-    DiagnosticsBuildBundleServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    WorkflowEnrollmentWorkHandler,
+    DiagnosticRetentionScheduledJobDriver,
+    DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
@@ -4264,7 +4270,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1814;
+export const CLASS_REGISTRATIONS_COUNT = 1817;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

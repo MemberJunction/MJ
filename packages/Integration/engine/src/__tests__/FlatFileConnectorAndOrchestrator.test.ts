@@ -1,0 +1,634 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { UserInfo } from '@memberjunction/core';
+import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import type {
+    FlatFileEntityDescriptor,
+    FlatFileMappingSpec,
+    FlatFileSavedLayout,
+} from '@memberjunction/integration-engine-base';
+import {
+    FlatFileImportOrchestrator,
+    FlatFileIntegrationConnector,
+    ReadSavedFlatFileLayouts,
+    UpsertSavedFlatFileLayout,
+    type FlatFileExistingRecordMapEntry,
+    type FlatFileLayoutStore,
+    type FlatFileRecordMapStore,
+    type FlatFileRecordWriteInput,
+    type FlatFileRunLogger,
+} from '../flat-file/index.js';
+
+// ─── Test Helpers ────────────────────────────────────────────────────
+
+function makeTestUser(id = 'user-001'): UserInfo {
+    const user: Pick<UserInfo, 'ID' | 'Name' | 'Email'> = {
+        ID: id,
+        Name: 'Import Tester',
+        Email: 'tester@example.com',
+    };
+    return user as UserInfo;
+}
+
+function makeCompanyIntegration(configJson: string | null): MJCompanyIntegrationEntity {
+    const stub: Pick<MJCompanyIntegrationEntity, 'ID' | 'Configuration' | 'Name'> = {
+        ID: 'CI-FLAT-001',
+        Name: 'Generic Flat File Import',
+        Configuration: configJson,
+    };
+    return stub as MJCompanyIntegrationEntity;
+}
+
+function createCommerceEntities(): FlatFileEntityDescriptor[] {
+    return [
+        {
+            ID: '10000000-0000-4000-8000-000000000001',
+            Name: 'Customers',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'FirstName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, MaxLength: 50 },
+                { Name: 'Email', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, MaxLength: 100 },
+            ],
+        },
+        {
+            ID: '10000000-0000-4000-8000-000000000002',
+            Name: 'Orders',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                {
+                    Name: 'CustomerID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: false,
+                    HasDefault: false,
+                    IsPrimaryKey: false,
+                    RelatedEntityID: '10000000-0000-4000-8000-000000000001',
+                    RelatedEntityName: 'Customers',
+                },
+                { Name: 'OrderDate', Type: 'date', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'TotalAmount', Type: 'decimal', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        },
+        {
+            ID: '10000000-0000-4000-8000-000000000003',
+            Name: 'Order Lines',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                {
+                    Name: 'OrderID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: false,
+                    HasDefault: false,
+                    IsPrimaryKey: false,
+                    RelatedEntityID: '10000000-0000-4000-8000-000000000002',
+                    RelatedEntityName: 'Orders',
+                },
+                { Name: 'ProductSKU', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, MaxLength: 40 },
+                { Name: 'UnitPrice', Type: 'decimal', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        },
+    ];
+}
+
+interface InMemoryHarness {
+    DbByEntity: Map<string, Map<string, Record<string, unknown>>>;
+    RecordMapsByEntity: Map<string, Map<string, FlatFileExistingRecordMapEntry>>;
+    WriteOrder: string[];
+    WriteCalls: FlatFileRecordWriteInput[];
+    SavedConfigJson: { Value: string | null };
+    RecordMapStore: FlatFileRecordMapStore;
+    LayoutStore: FlatFileLayoutStore;
+    RunLogger: FlatFileRunLogger;
+    RunEvents: string[];
+    MakeWriter: (options?: { FailExternalIdsOnce?: Set<string> }) => (input: FlatFileRecordWriteInput) => Promise<{
+        Success: boolean;
+        MJRecordID?: string;
+        Action: 'Create' | 'Update' | 'Skip';
+        ErrorMessage?: string;
+    }>;
+}
+
+function createInMemoryHarness(): InMemoryHarness {
+    const dbByEntity = new Map<string, Map<string, Record<string, unknown>>>();
+    const recordMapsByEntity = new Map<string, Map<string, FlatFileExistingRecordMapEntry>>();
+    const writeOrder: string[] = [];
+    const writeCalls: FlatFileRecordWriteInput[] = [];
+    const savedConfigJson: { Value: string | null } = { Value: JSON.stringify({ syncConcurrency: 4 }) };
+    const runEvents: string[] = [];
+    let nextIdCounter = 1;
+    let runCounter = 1;
+
+    const recordMapStore: FlatFileRecordMapStore = {
+        LoadByEntity: async (_ciId, entityName) => {
+            const existing = recordMapsByEntity.get(entityName.toLowerCase());
+            return existing ? new Map(existing) : new Map();
+        },
+        Upsert: async (entry) => {
+            const key = entry.EntityName.toLowerCase();
+            let map = recordMapsByEntity.get(key);
+            if (!map) {
+                map = new Map();
+                recordMapsByEntity.set(key, map);
+            }
+            map.set(entry.ExternalSystemRecordID.toLowerCase(), {
+                EntityRecordID: entry.EntityRecordID,
+                ContentHash: entry.ContentHash,
+            });
+        },
+    };
+
+    const layoutStore: FlatFileLayoutStore = {
+        LoadLayouts: async () => ReadSavedFlatFileLayouts(savedConfigJson.Value),
+        SaveLayout: async (_ciId, layout) => {
+            savedConfigJson.Value = UpsertSavedFlatFileLayout(savedConfigJson.Value, layout);
+        },
+    };
+
+    const runLogger: FlatFileRunLogger = {
+        StartRun: async (info) => {
+            const runId = `run-${runCounter++}`;
+            runEvents.push(`start:${runId}:${info.RetryOfRunID ?? 'fresh'}`);
+            return runId;
+        },
+        LogRecordDetail: async (detail) => {
+            runEvents.push(`detail:${detail.EntityName}:${detail.Action}:${detail.IsSuccess}`);
+        },
+        FinishRun: async (info) => {
+            runEvents.push(`finish:${info.RunID}:${info.Status}`);
+        },
+    };
+
+    const makeWriter = (options?: { FailExternalIdsOnce?: Set<string> }) => {
+        const failOnce = options?.FailExternalIdsOnce ?? new Set<string>();
+        return async (input: FlatFileRecordWriteInput) => {
+            writeCalls.push(input);
+            if (failOnce.has(input.ExternalID)) {
+                failOnce.delete(input.ExternalID);
+                return {
+                    Success: false,
+                    Action: input.ExistingMJRecordID ? ('Update' as const) : ('Create' as const),
+                    ErrorMessage: `Simulated transient failure for ${input.ExternalID}`,
+                };
+            }
+
+            let table = dbByEntity.get(input.EntityName);
+            if (!table) {
+                table = new Map();
+                dbByEntity.set(input.EntityName, table);
+            }
+            const isUpdate = Boolean(input.ExistingMJRecordID && table.has(input.ExistingMJRecordID));
+            const mjId = isUpdate
+                ? input.ExistingMJRecordID!
+                : `mj-${input.EntityName.toLowerCase().replace(/\s+/g, '-')}-${nextIdCounter++}`;
+            table.set(mjId, { ID: mjId, ...input.MappedFields });
+            writeOrder.push(`${input.EntityName}:${input.ExternalID}`);
+
+            return {
+                Success: true,
+                MJRecordID: mjId,
+                Action: isUpdate ? ('Update' as const) : ('Create' as const),
+            };
+        };
+    };
+
+    return {
+        DbByEntity: dbByEntity,
+        RecordMapsByEntity: recordMapsByEntity,
+        WriteOrder: writeOrder,
+        WriteCalls: writeCalls,
+        SavedConfigJson: savedConfigJson,
+        RecordMapStore: recordMapStore,
+        LayoutStore: layoutStore,
+        RunLogger: runLogger,
+        RunEvents: runEvents,
+        MakeWriter: makeWriter,
+    };
+}
+
+// ─── Connector Tests ─────────────────────────────────────────────────
+
+describe('FlatFileIntegrationConnector', () => {
+    it('supports TestConnection, DiscoverObjects, DiscoverFields, and paginated FetchChanges', async () => {
+        const csv = [
+            'CustomerCode,Email,LifetimeSpend',
+            'C1,c1@example.com,100.00',
+            'C2,c2@example.com,200.50',
+            'C3,c3@example.com,300.00',
+            'C4,c4@example.com,400.25',
+            'C5,c5@example.com,500.00',
+        ].join('\n');
+
+        const loader = vi.fn(async () => ({ ContentText: csv }));
+        const connector = new FlatFileIntegrationConnector(loader);
+        const ci = makeCompanyIntegration(
+            JSON.stringify({
+                flatFileSources: [
+                    {
+                        FileName: 'customers.csv',
+                        SheetName: 'Customers',
+                        KeyColumns: ['CustomerCode'],
+                        StoragePath: 'storage://imports/customers.csv',
+                    },
+                ],
+            })
+        );
+        const user = makeTestUser();
+
+        expect(connector.SupportsWrite).toBe(false);
+        expect(connector.SupportsIncrementalSync).toBe(false);
+
+        const conn = await connector.TestConnection(ci, user);
+        expect(conn.Success).toBe(true);
+        expect(conn.Message).toContain('1 sheet(s)');
+
+        const objects = await connector.DiscoverObjects(ci, user);
+        expect(objects).toHaveLength(1);
+        expect(objects[0]).toMatchObject({
+            Name: 'Customers',
+            SupportsWrite: false,
+            SupportsIncrementalSync: false,
+        });
+
+        const fields = await connector.DiscoverFields(ci, 'Customers', user);
+        expect(fields.map(f => f.Name)).toEqual(['CustomerCode', 'Email', 'LifetimeSpend']);
+        expect(fields[0].IsPrimaryKey).toBe(true);
+        expect(fields[0].IsUniqueKey).toBe(true);
+        expect(fields[0].AllowsNull).toBe(true);
+        expect(fields[2].DataType).toBe('decimal');
+
+        // Paginate 5 rows with BatchSize = 2 -> 3 pages (2, 2, 1)
+        const page1 = await connector.FetchChanges({
+            CompanyIntegration: ci,
+            ObjectName: 'Customers',
+            WatermarkValue: null,
+            BatchSize: 2,
+            ContextUser: user,
+        });
+        expect(page1.Records).toHaveLength(2);
+        expect(page1.HasMore).toBe(true);
+        expect(page1.NextOffset).toBe(2);
+        expect(page1.SourceTotalRecords).toBe(5);
+        expect(page1.Records.map(r => r.ExternalID)).toEqual(['C1', 'C2']);
+
+        const page2 = await connector.FetchChanges({
+            CompanyIntegration: ci,
+            ObjectName: 'Customers',
+            WatermarkValue: null,
+            BatchSize: 2,
+            CurrentOffset: page1.NextOffset,
+            ContextUser: user,
+        });
+        expect(page2.Records.map(r => r.ExternalID)).toEqual(['C3', 'C4']);
+        expect(page2.HasMore).toBe(true);
+
+        const page3 = await connector.FetchChanges({
+            CompanyIntegration: ci,
+            ObjectName: 'Customers',
+            WatermarkValue: null,
+            BatchSize: 2,
+            CurrentOffset: page2.NextOffset,
+            ContextUser: user,
+        });
+        expect(page3.Records.map(r => r.ExternalID)).toEqual(['C5']);
+        expect(page3.HasMore).toBe(false);
+        expect(page3.NextOffset).toBeUndefined();
+    });
+
+    it('reports failure from TestConnection when no sources are configured', async () => {
+        const connector = new FlatFileIntegrationConnector();
+        const res = await connector.TestConnection(makeCompanyIntegration(null), makeTestUser());
+        expect(res.Success).toBe(false);
+    });
+});
+
+// ─── Orchestrator Tests ──────────────────────────────────────────────
+
+describe('FlatFileImportOrchestrator', () => {
+    function buildThreeLayerMappingSpec(): FlatFileMappingSpec {
+        return {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-three-layer',
+            Name: 'Commerce Three-Layer Import',
+            RejectOnValidationError: true,
+            SaveLayoutForReuse: true,
+            EntitySlices: [
+                {
+                    SliceID: 'slice-lines',
+                    SourceFileName: 'commerce.csv',
+                    SourceSheetName: 'commerce',
+                    TargetEntityName: 'Order Lines',
+                    ExternalKeyColumns: ['LineCode'],
+                    FieldMappings: [
+                        { SourceColumn: 'SKU', DestinationField: 'ProductSKU' },
+                        { SourceColumn: 'LinePrice', DestinationField: 'UnitPrice' },
+                    ],
+                    ReferenceMappings: [
+                        {
+                            DestinationField: 'OrderID',
+                            ParentEntityName: 'Orders',
+                            SourceParentKeyColumn: 'OrderCode',
+                            IsRequired: true,
+                        },
+                    ],
+                },
+                {
+                    SliceID: 'slice-orders',
+                    SourceFileName: 'commerce.csv',
+                    SourceSheetName: 'commerce',
+                    TargetEntityName: 'Orders',
+                    ExternalKeyColumns: ['OrderCode'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                        { SourceColumn: 'OrderTotal', DestinationField: 'TotalAmount' },
+                    ],
+                    ReferenceMappings: [
+                        {
+                            DestinationField: 'CustomerID',
+                            ParentEntityName: 'Customers',
+                            SourceParentKeyColumn: 'CustCode',
+                            IsRequired: true,
+                        },
+                    ],
+                },
+                {
+                    SliceID: 'slice-customers',
+                    SourceFileName: 'commerce.csv',
+                    SourceSheetName: 'commerce',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['CustCode'],
+                    FieldMappings: [
+                        {
+                            SourceColumn: 'FirstName',
+                            DestinationField: 'FirstName',
+                            // Exercise real MJ FieldMappingEngine / FieldTransformEngine pipeline
+                            TransformPipelineJson: JSON.stringify([
+                                { Type: 'custom', Config: { Expression: 'String(value).trim()' }, OnError: 'Fail' },
+                            ]),
+                        },
+                        {
+                            SourceColumn: 'Email',
+                            DestinationField: 'Email',
+                            TransformPipelineJson: JSON.stringify([
+                                { Type: 'custom', Config: { Expression: 'String(value).toLowerCase()' }, OnError: 'Fail' },
+                            ]),
+                        },
+                    ],
+                },
+            ],
+        };
+    }
+
+    it('executes Customers -> Orders -> Order Lines in topological order, resolves FKs, and saves layout', async () => {
+        const csv = [
+            'CustCode,FirstName,Email,OrderCode,OrderDate,OrderTotal,LineCode,SKU,LinePrice',
+            'CUST-1,"  Alice  ",ALICE@EXAMPLE.COM,ORD-1,2026-04-01,100.00,LINE-1,WIDGET-A,60.00',
+            'CUST-1,"  Alice  ",ALICE@EXAMPLE.COM,ORD-1,2026-04-01,100.00,LINE-2,WIDGET-B,40.00',
+        ].join('\n');
+
+        const harness = createInMemoryHarness();
+        const orchestrator = new FlatFileImportOrchestrator({
+            RecordWriter: harness.MakeWriter(),
+            RecordMapStore: harness.RecordMapStore,
+            LayoutStore: harness.LayoutStore,
+            RunLogger: harness.RunLogger,
+        });
+
+        const result = await orchestrator.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'commerce.csv', ContentText: csv }],
+            MappingSpec: buildThreeLayerMappingSpec(),
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+
+        expect(result.Success).toBe(true);
+        expect(result.RejectedByPreflight).toBe(false);
+        expect(result.RecordsCreated).toBe(4); // 1 customer + 1 order + 2 lines
+        expect(result.RecordsErrored).toBe(0);
+        expect(result.LayoutSaved).toBe(true);
+
+        // Topological write order: Customers before Orders before Order Lines
+        expect(harness.WriteOrder).toEqual([
+            'Customers:CUST-1',
+            'Orders:ORD-1',
+            'Order Lines:LINE-1',
+            'Order Lines:LINE-2',
+        ]);
+
+        // FieldMappingEngine transforms applied
+        const customers = Array.from(harness.DbByEntity.get('Customers')!.values());
+        expect(customers[0]['FirstName']).toBe('Alice');
+        expect(customers[0]['Email']).toBe('alice@example.com');
+
+        // ReferenceResolver replaced external keys with created parent MJ IDs
+        const customerId = customers[0]['ID'] as string;
+        const orders = Array.from(harness.DbByEntity.get('Orders')!.values());
+        expect(orders[0]['CustomerID']).toBe(customerId);
+        const orderId = orders[0]['ID'] as string;
+        const lines = Array.from(harness.DbByEntity.get('Order Lines')!.values());
+        expect(lines.every(l => l['OrderID'] === orderId)).toBe(true);
+    });
+
+    it('rejects invalid input at pre-flight with ZERO writes when RejectOnValidationError is true', async () => {
+        const badCsv = [
+            'CustCode,FirstName,Email,OrderCode,OrderDate,OrderTotal,LineCode,SKU,LinePrice',
+            'CUST-1,Alice,alice@example.com,ORD-1,bad-date,not-a-number,LINE-1,WIDGET-A,50.00',
+        ].join('\n');
+
+        const harness = createInMemoryHarness();
+        const orchestrator = new FlatFileImportOrchestrator({
+            RecordWriter: harness.MakeWriter(),
+            RecordMapStore: harness.RecordMapStore,
+            LayoutStore: harness.LayoutStore,
+        });
+
+        const result = await orchestrator.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'commerce.csv', ContentText: badCsv }],
+            MappingSpec: buildThreeLayerMappingSpec(),
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.RejectedByPreflight).toBe(true);
+        expect(result.DryRun.ErrorCount).toBeGreaterThan(0);
+        expect(result.RecordsProcessed).toBe(0);
+        expect(harness.WriteCalls).toHaveLength(0);
+    });
+
+    it('supports idempotent retry after mid-run failure with ZERO duplicates and 100% completion', async () => {
+        const csv = [
+            'CustCode,FirstName,Email,OrderCode,OrderDate,OrderTotal',
+            'CUST-1,Alice,alice@example.com,ORD-1,2026-04-01,100.00',
+            'CUST-2,Bob,bob@example.com,ORD-2,2026-04-02,200.00',
+            'CUST-3,Cara,cara@example.com,ORD-3,2026-04-03,300.00',
+        ].join('\n');
+
+        const spec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-retry',
+            Name: 'Customers & Orders',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-cust',
+                    SourceFileName: 'batch.csv',
+                    SourceSheetName: 'batch',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['CustCode'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                },
+                {
+                    SliceID: 's-ord',
+                    SourceFileName: 'batch.csv',
+                    SourceSheetName: 'batch',
+                    TargetEntityName: 'Orders',
+                    ExternalKeyColumns: ['OrderCode'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                        { SourceColumn: 'OrderTotal', DestinationField: 'TotalAmount' },
+                    ],
+                    ReferenceMappings: [
+                        {
+                            DestinationField: 'CustomerID',
+                            ParentEntityName: 'Customers',
+                            SourceParentKeyColumn: 'CustCode',
+                            IsRequired: true,
+                        },
+                    ],
+                },
+            ],
+        };
+
+        const harness = createInMemoryHarness();
+        const writer = harness.MakeWriter({ FailExternalIdsOnce: new Set(['CUST-2']) });
+        const orchestrator = new FlatFileImportOrchestrator({
+            RecordWriter: writer,
+            RecordMapStore: harness.RecordMapStore,
+            LayoutStore: harness.LayoutStore,
+            RunLogger: harness.RunLogger,
+        });
+
+        // Run 1: CUST-2 fails mid-run -> ORD-2 cannot resolve CUST-2
+        const run1 = await orchestrator.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'batch.csv', ContentText: csv }],
+            MappingSpec: spec,
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+
+        expect(run1.Success).toBe(false);
+        expect(run1.RecordsCreated).toBe(4); // CUST-1, CUST-3, ORD-1, ORD-3
+        expect(run1.RecordsErrored).toBe(2); // CUST-2 write failure + ORD-2 unresolved parent
+        expect(harness.DbByEntity.get('Customers')!.size).toBe(2);
+        expect(harness.DbByEntity.get('Orders')!.size).toBe(2);
+
+        // Run 2: Idempotent retry of the exact same file -> skips 4 completed, creates 2 missing
+        const run2 = await orchestrator.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'batch.csv', ContentText: csv }],
+            MappingSpec: spec,
+            Entities: createCommerceEntities(),
+            RetryOfRunID: run1.RunID,
+            ContextUser: makeTestUser(),
+        });
+
+        expect(run2.Success).toBe(true);
+        expect(run2.RetryOfRunID).toBe(run1.RunID);
+        expect(run2.RecordsSkipped).toBe(4);
+        expect(run2.RecordsCreated).toBe(2);
+        expect(run2.RecordsUpdated).toBe(0);
+        expect(run2.RecordsErrored).toBe(0);
+        expect(harness.DbByEntity.get('Customers')!.size).toBe(3);
+        expect(harness.DbByEntity.get('Orders')!.size).toBe(3);
+
+        // Run 3: Re-import with updated email on CUST-1 -> updates 1 in place, skips 5 unchanged
+        const updatedCsv = csv.replace('alice@example.com', 'alice.updated@example.com');
+        const run3 = await orchestrator.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'batch.csv', ContentText: updatedCsv }],
+            MappingSpec: spec,
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+
+        expect(run3.Success).toBe(true);
+        expect(run3.RecordsUpdated).toBe(1);
+        expect(run3.RecordsSkipped).toBe(5);
+        expect(run3.RecordsCreated).toBe(0);
+        expect(harness.DbByEntity.get('Customers')!.size).toBe(3);
+    });
+
+    it('round-trips saved layouts via UpsertSavedFlatFileLayout / ReadSavedFlatFileLayouts and auto-matches in PreviewImport', async () => {
+        const initialConfig = JSON.stringify({ syncConcurrency: 8, customFlag: true });
+        const csv = 'CustCode,FirstName,Email\nC1,Alice,alice@example.com\n';
+        const harness = createInMemoryHarness();
+        const orchestrator = new FlatFileImportOrchestrator({
+            RecordWriter: harness.MakeWriter(),
+            RecordMapStore: harness.RecordMapStore,
+            LayoutStore: harness.LayoutStore,
+        });
+
+        // Initial preview computes fingerprint
+        const firstPreview = await orchestrator.PreviewImport({
+            Files: [{ FileName: 'customers.csv', ContentText: csv }],
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        const fpHash = firstPreview.Sheets[0].Fingerprint.Hash;
+
+        const savedLayout: FlatFileSavedLayout = {
+            LayoutID: 'layout-1',
+            Name: 'Monthly Customers',
+            FingerprintHash: fpHash,
+            NormalizedHeaders: firstPreview.Sheets[0].Fingerprint.NormalizedHeaders,
+            UpdatedAt: '2026-04-01T00:00:00Z',
+            UsageCount: 1,
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: fpHash,
+                Name: 'Monthly Customers',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-cust',
+                        SourceFileName: 'customers.csv',
+                        SourceSheetName: 'customers',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['CustCode'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        const config1 = UpsertSavedFlatFileLayout(initialConfig, savedLayout);
+        const config2 = UpsertSavedFlatFileLayout(config1, savedLayout);
+
+        const parsedConfig = JSON.parse(config2) as Record<string, unknown>;
+        expect(parsedConfig['syncConcurrency']).toBe(8);
+        expect(parsedConfig['customFlag']).toBe(true);
+
+        const layouts = ReadSavedFlatFileLayouts(config2);
+        expect(layouts).toHaveLength(1);
+        expect(layouts[0].UsageCount).toBe(2);
+
+        // Save into harness store and verify PreviewImport auto-matches saved layout + runs dry-run
+        harness.SavedConfigJson.Value = config2;
+        const matchedPreview = await orchestrator.PreviewImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'customers.csv', ContentText: csv }],
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(matchedPreview.MatchedSavedLayout?.LayoutID).toBe('layout-1');
+        expect(matchedPreview.DryRun?.IsValid).toBe(true);
+        expect(matchedPreview.DryRun?.TotalPlannedRecords).toBe(1);
+    });
+});

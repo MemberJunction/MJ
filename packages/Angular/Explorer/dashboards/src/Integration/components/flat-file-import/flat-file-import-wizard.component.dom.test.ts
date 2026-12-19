@@ -1,0 +1,174 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { of, Subject } from 'rxjs';
+import { ResourceData } from '@memberjunction/core-entities';
+import { NavigationService } from '@memberjunction/ng-shared';
+import type { FlatFileEntityDescriptor } from '@memberjunction/integration-engine-base';
+import {
+  FlatFileImportWizardWidgetComponent,
+  type FlatFileImportExecutionOutcome,
+  type FlatFilePreviewActionOutcome,
+  type FlatFilePreviewActionRequest,
+  type FlatFileRunActionRequest,
+} from '@memberjunction/ng-flat-file-import';
+import {
+  CreateFakeProvider,
+  Query,
+  RenderComponentFixture,
+} from '@memberjunction/ng-test-utils';
+import {
+  IntegrationDataService,
+  type ActivityFeedItem,
+} from '../../services/integration-data.service';
+import { FlatFileImportWizardComponent } from './flat-file-import-wizard.component';
+
+const CUSTOMERS_ENTITY: FlatFileEntityDescriptor = {
+  ID: '11111111-1111-4111-8111-111111111111',
+  Name: 'Customers',
+  Fields: [
+    { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+    { Name: 'CustomerCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, MaxLength: 50 },
+    { Name: 'FullName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, MaxLength: 150 },
+  ],
+};
+
+const DEFAULT_RUNS: ActivityFeedItem[] = [
+  {
+    RunID: 'RUN-HOST-1',
+    IntegrationName: 'CSV Flat File Connection',
+    Status: 'Success',
+    StatusColor: 'green',
+    StartedAt: '2026-12-16T10:00:00Z',
+    RelativeTime: '1h ago',
+    TotalRecords: 10,
+    RunByUser: 'Alex Rivera',
+  },
+];
+
+function createFakeNavigation() {
+  return {
+    QueryParamChanged$: new Subject<never>(),
+    ObserveTabQueryParams: () => of({}),
+    UpdateTabQueryParams: vi.fn(),
+    OpenNavItemByName: vi.fn(async () => 'tab-1'),
+    SetAgentContext: vi.fn(),
+    SetAgentClientTools: vi.fn(),
+  };
+}
+
+function createFakeDataService() {
+  return {
+    Provider: null,
+    LoadIntegrationSummaries: vi.fn(async () => [
+      {
+        Integration: {
+          ID: 'CI-10000000-0000-4000-8000-000000000001',
+          Name: 'CSV Flat File Connection',
+          IsActive: true,
+          Configuration: null,
+        },
+        SourceType: null,
+        Icon: null,
+        LatestRun: null,
+        RecentRuns: [],
+        StatusColor: 'green' as const,
+        RelativeTime: '1h ago',
+        TotalRecordsSyncedToday: 0,
+        TotalErrors: 0,
+        DurationMs: null,
+      },
+    ]),
+    LoadRecentRuns: vi.fn(async () => DEFAULT_RUNS),
+    PreviewFlatFileImport: vi.fn(async (_req: FlatFilePreviewActionRequest): Promise<FlatFilePreviewActionOutcome> => ({
+      Success: true,
+      Message: 'Preview ok',
+      MatchedSavedLayout: null,
+      Suggestions: [],
+    })),
+    RunFlatFileImport: vi.fn(async (_req: FlatFileRunActionRequest): Promise<FlatFileImportExecutionOutcome> => ({
+      Success: true,
+      Message: 'Imported 1 record',
+      RunID: 'RUN-HOST-2',
+      RejectedByPreflight: false,
+      DryRunOnly: false,
+      RecordsProcessed: 1,
+      RecordsCreated: 1,
+      RecordsUpdated: 0,
+      RecordsSkipped: 0,
+      RecordsErrored: 0,
+      LayoutSaved: true,
+      EntityResults: [],
+      Errors: [],
+      DurationMs: 50,
+    })),
+  };
+}
+
+const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
+
+describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('mounts the reusable generic wizard, wires IntegrationDataService, and publishes Explorer agent context + tools', async () => {
+    const navigation = createFakeNavigation();
+    const dataService = createFakeDataService();
+    const provider = CreateFakeProvider({ currentUser: { Type: 'Owner' }, runViewResults: [] });
+
+    const fixture = RenderComponentFixture(FlatFileImportWizardComponent, {
+      imports: [FlatFileImportWizardWidgetComponent],
+      declarations: [FlatFileImportWizardComponent],
+      providers: [
+        { provide: NavigationService, useValue: navigation },
+        { provide: IntegrationDataService, useValue: dataService },
+      ],
+      setup: instance => {
+        instance.Provider = provider;
+        instance.EntityDescriptors = [CUSTOMERS_ENTITY];
+        instance.Data = new ResourceData({
+          Configuration: {
+            tabId: 'flat-file-import-tab',
+            resourceType: 'Custom',
+            driverClass: 'IntegrationFlatFileImport',
+            navItemName: 'Flat File Import',
+          },
+        });
+        instance.LoadCompleteEvent = vi.fn();
+      },
+    });
+
+    await settle();
+    fixture.detectChanges();
+
+    const host = fixture.componentInstance;
+    expect(Query(fixture, 'mj-flat-file-import-wizard')).not.toBeNull();
+    expect(host.Widget).toBeDefined();
+    expect(dataService.LoadIntegrationSummaries).toHaveBeenCalledTimes(1);
+    expect(dataService.LoadRecentRuns).toHaveBeenCalledTimes(1);
+    expect(navigation.SetAgentContext).toHaveBeenCalled();
+    expect(navigation.SetAgentClientTools).toHaveBeenCalledTimes(1);
+
+    // Triggering state inside the embedded generic widget updates Explorer agent context
+    host.Widget?.HandleParsedFiles([
+      {
+        FileName: 'customers.csv',
+        ContentText: 'CustomerCode,FullName\nCUST-1,Alice Smith',
+      },
+    ]);
+    fixture.detectChanges();
+
+    const lastContextCall = navigation.SetAgentContext.mock.calls.at(-1);
+    expect(lastContextCall?.[1]).toMatchObject({
+      Surface: 'FlatFileImport',
+      UploadedFileNames: ['customers.csv'],
+    });
+
+    // Running import inside the embedded generic widget delegates through IntegrationDataService
+    host.Widget?.GoToStep(3);
+    fixture.detectChanges();
+    await host.Widget?.RunImport();
+    fixture.detectChanges();
+
+    expect(dataService.RunFlatFileImport).toHaveBeenCalledTimes(1);
+  });
+});

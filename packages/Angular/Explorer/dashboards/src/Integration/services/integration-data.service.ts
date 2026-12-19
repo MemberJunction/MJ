@@ -21,6 +21,15 @@ import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entitie
  */
 type IntegrationRunStatus = MJCompanyIntegrationRunEntity['Status'];
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
+import type { ActionParam } from '@memberjunction/actions-base';
+import {
+  ParseFlatFileActionResult,
+  ParseFlatFilePreviewActionResult,
+  type FlatFileImportExecutionOutcome,
+  type FlatFilePreviewActionOutcome,
+  type FlatFilePreviewActionRequest,
+  type FlatFileRunActionRequest,
+} from '@memberjunction/ng-flat-file-import';
 import {
   GraphQLDataProvider,
   GraphQLIntegrationClient,
@@ -880,6 +889,90 @@ export class IntegrationDataService {
     ];
     const result = await actionClient.RunAction(actionID, params);
     return { Success: result.Success, Message: result.Message ?? '' };
+  }
+
+  /** Preview flat-file sheets and request AI/saved-layout column mappings via "Preview Flat File Import". */
+  async PreviewFlatFileImport(request: FlatFilePreviewActionRequest): Promise<FlatFilePreviewActionOutcome> {
+    const actionID = await this.lookupActionID('Preview Flat File Import');
+    if (!actionID) {
+      return {
+        Success: false,
+        Message: 'Action "Preview Flat File Import" not found. Ensure the action metadata is synced.',
+        MatchedSavedLayout: null,
+        Suggestions: [],
+      };
+    }
+    if (!(this.Provider instanceof GraphQLDataProvider)) {
+      return {
+        Success: false,
+        Message: 'Flat file preview requires an active GraphQLDataProvider session.',
+        MatchedSavedLayout: null,
+        Suggestions: [],
+      };
+    }
+
+    const actionClient = new GraphQLActionClient(this.Provider);
+    const params: ActionParam[] = [
+      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
+      { Name: 'UseAiSuggestions', Value: request.UseAiSuggestions === false ? 'false' : 'true', Type: 'Input' },
+    ];
+    if (request.CompanyIntegrationID) {
+      params.push({ Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' });
+    }
+    if (request.TargetEntityNames && request.TargetEntityNames.length > 0) {
+      params.push({ Name: 'TargetEntityNames', Value: JSON.stringify(request.TargetEntityNames), Type: 'Input' });
+    }
+
+    const result = await actionClient.RunAction(actionID, params);
+    return ParseFlatFilePreviewActionResult(result.Success, result.Message, result.Result);
+  }
+
+  /** Execute or dry-run a multi-entity flat-file import via the "Run Flat File Import" action. */
+  async RunFlatFileImport(request: FlatFileRunActionRequest): Promise<FlatFileImportExecutionOutcome> {
+    const actionID = await this.lookupActionID('Run Flat File Import');
+    if (!actionID) {
+      return this.buildFailedImportOutcome(
+        'Action "Run Flat File Import" not found. Ensure the action metadata is synced.'
+      );
+    }
+    if (!(this.Provider instanceof GraphQLDataProvider)) {
+      return this.buildFailedImportOutcome(
+        'Flat file import requires an active GraphQLDataProvider session.'
+      );
+    }
+
+    const actionClient = new GraphQLActionClient(this.Provider);
+    const params: ActionParam[] = [
+      { Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' },
+      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
+      { Name: 'MappingSpecJSON', Value: JSON.stringify(request.MappingSpec), Type: 'Input' },
+      { Name: 'DryRunOnly', Value: request.DryRunOnly ? 'true' : 'false', Type: 'Input' },
+      { Name: 'SaveLayoutForReuse', Value: request.SaveLayoutForReuse ? 'true' : 'false', Type: 'Input' },
+    ];
+    if (request.RetryOfRunID) {
+      params.push({ Name: 'RetryOfRunID', Value: request.RetryOfRunID, Type: 'Input' });
+    }
+
+    const result = await actionClient.RunAction(actionID, params);
+    return ParseFlatFileActionResult(result.Success, result.Message, result.Result);
+  }
+
+  private buildFailedImportOutcome(message: string): FlatFileImportExecutionOutcome {
+    return {
+      Success: false,
+      Message: message,
+      RejectedByPreflight: false,
+      DryRunOnly: false,
+      RecordsProcessed: 0,
+      RecordsCreated: 0,
+      RecordsUpdated: 0,
+      RecordsSkipped: 0,
+      RecordsErrored: 0,
+      LayoutSaved: false,
+      EntityResults: [],
+      Errors: [],
+      DurationMs: 0,
+    };
   }
 
   /** Load schedule data for all company integrations (includes new scheduling fields) */

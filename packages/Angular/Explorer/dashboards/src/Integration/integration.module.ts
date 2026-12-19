@@ -25,6 +25,7 @@ import { CredentialsModule } from '@memberjunction/ng-credentials';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
 import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent } from '@memberjunction/ng-integration-analytics';
+import { FlatFileImportWizardWidgetComponent } from '@memberjunction/ng-flat-file-import';
 
 import { OverviewComponent } from './components/overview/overview.component';
 import { PipelinesComponent } from './components/pipelines/pipelines.component';
@@ -36,6 +37,7 @@ import { ConnectorAnalyticsComponent } from './components/connector-analytics/co
 import { IntegrationCardComponent } from './components/widgets/integration-card.component';
 import { RunHistoryPanelComponent } from './components/widgets/run-history-panel.component';
 import { VisualFieldEditorComponent } from './components/visual-editor/visual-editor.component';
+import { FlatFileImportWizardComponent } from './components/flat-file-import/flat-file-import-wizard.component';
 import { IntegrationDataService } from './services/integration-data.service';
 
 @NgModule({
@@ -49,7 +51,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     ConnectorAnalyticsComponent,
     IntegrationCardComponent,
     RunHistoryPanelComponent,
-    VisualFieldEditorComponent
+    VisualFieldEditorComponent,
+    FlatFileImportWizardComponent
   ],
   imports: [
     CommonModule,
@@ -77,7 +80,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     SchedulingModule,
     ConnectorRunTableComponent,
     ConnectorRunDetailComponent,
-    ConnectorSharePreviewComponent
+    ConnectorSharePreviewComponent,
+    FlatFileImportWizardWidgetComponent
   ],
   providers: [
     IntegrationDataService
@@ -92,7 +96,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     ConnectorAnalyticsComponent,
     IntegrationCardComponent,
     RunHistoryPanelComponent,
-    VisualFieldEditorComponent
+    VisualFieldEditorComponent,
+    FlatFileImportWizardComponent
   ]
 })
 export class IntegrationModule { }

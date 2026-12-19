@@ -15,6 +15,13 @@
         "isDefault": true
       },
       {
+        "Label": "Flat File Import",
+        "Description": "Upload CSV, TSV, or Excel files, review smart column mappings, run pre-flight validation, and monitor retryable imports",
+        "Icon": "fa-solid fa-file-import",
+        "ResourceType": "Custom",
+        "DriverClass": "IntegrationFlatFileImport"
+      },
+      {
         "Label": "Integrations",
         "Icon": "fa-solid fa-plug",
         "ResourceType": "Custom",

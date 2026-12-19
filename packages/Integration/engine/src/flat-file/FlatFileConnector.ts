@@ -1,0 +1,490 @@
+import type { UserInfo } from '@memberjunction/core';
+import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import { RegisterClass } from '@memberjunction/global';
+import {
+    ParseFlatFileInput,
+    type FlatFileColumnDataType,
+    type FlatFileFormat,
+    type FlatFileParsedSheet,
+    type FlatFileParseInput,
+    type FlatFileRow,
+} from '@memberjunction/integration-engine-base';
+import {
+    BaseIntegrationConnector,
+    type ConnectionTestResult,
+    type ExternalFieldSchema,
+    type ExternalObjectSchema,
+    type FetchBatchResult,
+    type FetchContext,
+} from '../BaseIntegrationConnector.js';
+import { ComputeContentHash } from '../ContentHash.js';
+import type { ExternalRecord } from '../types.js';
+
+/** Configuration key on CompanyIntegration.Configuration holding flat-file source descriptors. */
+export const FLAT_FILE_SOURCES_CONFIG_KEY = 'flatFileSources';
+
+/** Default page size returned by FetchChanges when ctx.BatchSize is unset or non-positive. */
+const DEFAULT_FLAT_FILE_FETCH_BATCH_SIZE = 500;
+
+/** Minimum generous string width emitted during field discovery to prevent truncation. */
+const MIN_DISCOVERED_STRING_WIDTH = 64;
+
+/**
+ * Declarative descriptor of a flat-file source stored in `CompanyIntegration.Configuration`
+ * or supplied directly in memory.
+ */
+export interface FlatFileSourceDescriptor {
+    /** Original file name (e.g. 'customers.csv', 'orders.xlsx'). */
+    FileName: string;
+    /** Optional explicit format override ('csv' | 'tsv' | 'xlsx'). */
+    Format?: FlatFileFormat;
+    /** Optional delimiter override for delimited text files. */
+    Delimiter?: string;
+    /** Optional logical sheet name for delimited text files. */
+    SheetName?: string;
+    /** Whether delimited input contains a header row (defaults to true). */
+    HasHeaderRow?: boolean;
+    /** Optional ordered column names composing deterministic ExternalIDs for fetched rows. */
+    KeyColumns?: string[];
+    /** Inline UTF-8 text payload for CSV/TSV sources. */
+    ContentText?: string;
+    /** Inline Base64-encoded binary payload (for XLSX or binary-encoded CSV/TSV). */
+    ContentBase64?: string;
+    /** Inline binary bytes (in-memory only; not JSON-serializable). */
+    ContentBytes?: Uint8Array;
+    /** Opaque storage path/URI resolved via {@link FlatFileContentLoader} (e.g. MJ File Storage). */
+    StoragePath?: string;
+    /** Optional MJ File Storage Account ID used when loading {@link StoragePath}. */
+    StorageAccountID?: string;
+    /** Optional MJ File Storage Account name used when loading {@link StoragePath}. */
+    StorageAccountName?: string;
+}
+
+/**
+ * Injectable loader callback resolving a {@link FlatFileSourceDescriptor} (such as a StoragePath
+ * in MJ File Storage or an object-store key) into text or binary bytes.
+ */
+export type FlatFileContentLoader = (
+    descriptor: FlatFileSourceDescriptor,
+    companyIntegration: MJCompanyIntegrationEntity,
+    contextUser: UserInfo
+) => Promise<{ ContentText?: string; ContentBytes?: Uint8Array }>;
+
+/**
+ * Resolved sheet paired with its originating source descriptor and canonical object name.
+ */
+interface ResolvedFlatFileSheet {
+    ObjectName: string;
+    Sheet: FlatFileParsedSheet;
+    Descriptor: FlatFileSourceDescriptor;
+}
+
+/**
+ * Generic flat-file integration connector for CSV, TSV, and XLSX sources.
+ *
+ * Exposes parsed flat-file sheets as standard MJ Integration objects/fields and supports
+ * paginated `FetchChanges` with deterministic external IDs (composite key columns or
+ * content-hash fallback) so repeated imports remain idempotent.
+ */
+@RegisterClass(BaseIntegrationConnector, 'FlatFileIntegrationConnector')
+export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
+    private contentLoader?: FlatFileContentLoader;
+    private inMemorySources: FlatFileSourceDescriptor[] = [];
+
+    constructor(
+        contentLoader?: FlatFileContentLoader,
+        inMemorySources?: readonly FlatFileSourceDescriptor[]
+    ) {
+        super();
+        this.contentLoader = contentLoader;
+        if (inMemorySources) {
+            this.inMemorySources = [...inMemorySources];
+        }
+    }
+
+    /** Canonical integration name for this connector. */
+    public override get IntegrationName(): string {
+        return 'FlatFile';
+    }
+
+    /** Flat-file sources are pull-only imports (no outbound writes). */
+    public get SupportsWrite(): boolean {
+        return false;
+    }
+
+    /** Flat-file sources do not expose source watermarks; content hashes provide idempotency. */
+    public get SupportsIncrementalSync(): boolean {
+        return false;
+    }
+
+    /** Replaces the in-memory flat-file sources inspected by this connector instance. */
+    public SetInMemorySources(sources: readonly FlatFileSourceDescriptor[]): void {
+        this.inMemorySources = [...sources];
+    }
+
+    /** Configures an injectable loader callback for resolving external file references. */
+    public SetContentLoader(loader: FlatFileContentLoader | undefined): void {
+        this.contentLoader = loader;
+    }
+
+    /**
+     * Verifies that at least one configured or in-memory flat-file source can be loaded and parsed.
+     */
+    public async TestConnection(
+        companyIntegration: MJCompanyIntegrationEntity,
+        contextUser: UserInfo
+    ): Promise<ConnectionTestResult> {
+        try {
+            const descriptors = this.resolveSourceDescriptors(companyIntegration);
+            if (descriptors.length === 0) {
+                return {
+                    Success: false,
+                    Message: 'No flat-file sources configured on CompanyIntegration.Configuration or supplied in memory.',
+                };
+            }
+            const sheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser);
+            if (sheets.length === 0) {
+                return {
+                    Success: false,
+                    Message: 'Configured flat-file sources produced zero worksheets.',
+                };
+            }
+            const totalRows = sheets.reduce((sum, entry) => sum + entry.Sheet.RowCount, 0);
+            return {
+                Success: true,
+                Message: `Verified ${sheets.length} sheet(s) across ${descriptors.length} file(s) (${totalRows} row(s)).`,
+                ServerVersion: 'flat-file-1.0',
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                Success: false,
+                Message: `Flat-file connection check failed: ${message}`,
+            };
+        }
+    }
+
+    /**
+     * Discovers all sheets across configured/in-memory flat files as {@link ExternalObjectSchema} entries.
+     */
+    public async DiscoverObjects(
+        companyIntegration: MJCompanyIntegrationEntity,
+        contextUser: UserInfo
+    ): Promise<ExternalObjectSchema[]> {
+        const descriptors = this.resolveSourceDescriptors(companyIntegration);
+        const resolvedSheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser);
+
+        return resolvedSheets.map(entry => ({
+            Name: entry.ObjectName,
+            Label: entry.Sheet.SheetName,
+            Description: `Flat file '${entry.Sheet.FileName}' (${entry.Sheet.Format.toUpperCase()}, ${entry.Sheet.RowCount} row(s))`,
+            SupportsIncrementalSync: false,
+            SupportsWrite: false,
+        }));
+    }
+
+    /**
+     * Discovers profiled columns for a specific flat-file sheet as {@link ExternalFieldSchema} entries.
+     */
+    public async DiscoverFields(
+        companyIntegration: MJCompanyIntegrationEntity,
+        objectName: string,
+        contextUser: UserInfo
+    ): Promise<ExternalFieldSchema[]> {
+        const descriptors = this.resolveSourceDescriptors(companyIntegration);
+        const resolvedSheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser);
+        const matched = this.findSheetByObjectName(resolvedSheets, objectName);
+        if (!matched) {
+            throw new Error(`Flat-file object '${objectName}' was not found among configured sources.`);
+        }
+
+        const keyColumnSet = new Set(
+            (matched.Descriptor.KeyColumns ?? []).map(col => col.toLowerCase())
+        );
+
+        return matched.Sheet.Columns.map(col => {
+            const isConfiguredKey = keyColumnSet.has(col.Name.toLowerCase());
+            const isProvablyUnique =
+                col.NonNullCount > 0 &&
+                col.NullCount === 0 &&
+                col.DistinctCount === col.NonNullCount;
+
+            const field: ExternalFieldSchema = {
+                Name: col.Name,
+                Label: col.Name,
+                DataType: mapInferredTypeToExternalDataType(col.InferredType),
+                IsRequired: false,
+                AllowsNull: true,
+                IsUniqueKey: isProvablyUnique,
+                IsReadOnly: true,
+                MaxLength: col.MaxLength > 0 ? Math.max(col.MaxLength * 2, MIN_DISCOVERED_STRING_WIDTH) : null,
+            };
+            if (isConfiguredKey) {
+                field.IsPrimaryKey = true;
+            }
+            return field;
+        });
+    }
+
+    /**
+     * Fetches a paginated batch of {@link ExternalRecord} entries from the named flat-file sheet.
+     */
+    public async FetchChanges(ctx: FetchContext): Promise<FetchBatchResult> {
+        const descriptors = this.resolveSourceDescriptors(ctx.CompanyIntegration);
+        const resolvedSheets = await this.loadAllSheets(
+            descriptors,
+            ctx.CompanyIntegration,
+            ctx.ContextUser
+        );
+        const matched = this.findSheetByObjectName(resolvedSheets, ctx.ObjectName);
+        if (!matched) {
+            throw new Error(`Flat-file object '${ctx.ObjectName}' was not found among configured sources.`);
+        }
+
+        const totalRows = matched.Sheet.Rows.length;
+        const offset = Math.max(0, ctx.CurrentOffset ?? 0);
+        const batchSize =
+            ctx.BatchSize && ctx.BatchSize > 0 ? ctx.BatchSize : DEFAULT_FLAT_FILE_FETCH_BATCH_SIZE;
+        const slice = matched.Sheet.Rows.slice(offset, offset + batchSize);
+        const keyColumns = matched.Descriptor.KeyColumns ?? [];
+
+        const records: ExternalRecord[] = slice.map((row, idx) =>
+            this.buildExternalRecord(row, matched.ObjectName, keyColumns, offset + idx)
+        );
+
+        const nextOffset = offset + slice.length;
+        const hasMore = nextOffset < totalRows;
+
+        return {
+            Records: records,
+            HasMore: hasMore,
+            NextOffset: hasMore ? nextOffset : undefined,
+            SourceTotalRecords: totalRows,
+        };
+    }
+
+    private resolveSourceDescriptors(
+        companyIntegration: MJCompanyIntegrationEntity
+    ): FlatFileSourceDescriptor[] {
+        if (this.inMemorySources.length > 0) {
+            return this.inMemorySources;
+        }
+        return ParseFlatFileSourcesFromConfig(companyIntegration.Configuration);
+    }
+
+    private async loadAllSheets(
+        descriptors: readonly FlatFileSourceDescriptor[],
+        companyIntegration: MJCompanyIntegrationEntity,
+        contextUser: UserInfo
+    ): Promise<ResolvedFlatFileSheet[]> {
+        const parsedPairs: Array<{ Descriptor: FlatFileSourceDescriptor; Sheets: FlatFileParsedSheet[] }> = [];
+        for (const descriptor of descriptors) {
+            const parseInput = await this.materializeParseInput(descriptor, companyIntegration, contextUser);
+            const sheets = ParseFlatFileInput(parseInput);
+            parsedPairs.push({ Descriptor: descriptor, Sheets: sheets });
+        }
+
+        const sheetNameCounts = new Map<string, number>();
+        for (const pair of parsedPairs) {
+            for (const sheet of pair.Sheets) {
+                const lower = sheet.SheetName.toLowerCase();
+                sheetNameCounts.set(lower, (sheetNameCounts.get(lower) ?? 0) + 1);
+            }
+        }
+
+        const resolved: ResolvedFlatFileSheet[] = [];
+        for (const pair of parsedPairs) {
+            for (const sheet of pair.Sheets) {
+                const duplicateName = (sheetNameCounts.get(sheet.SheetName.toLowerCase()) ?? 0) > 1;
+                const objectName = duplicateName ? `${sheet.FileName}::${sheet.SheetName}` : sheet.SheetName;
+                resolved.push({
+                    ObjectName: objectName,
+                    Sheet: sheet,
+                    Descriptor: pair.Descriptor,
+                });
+            }
+        }
+        return resolved;
+    }
+
+    private async materializeParseInput(
+        descriptor: FlatFileSourceDescriptor,
+        companyIntegration: MJCompanyIntegrationEntity,
+        contextUser: UserInfo
+    ): Promise<FlatFileParseInput> {
+        let contentText = descriptor.ContentText;
+        let contentBytes = descriptor.ContentBytes;
+
+        if (contentText === undefined && contentBytes === undefined && descriptor.ContentBase64) {
+            contentBytes = DecodeBase64ToUint8Array(descriptor.ContentBase64);
+        }
+
+        if (contentText === undefined && contentBytes === undefined && this.contentLoader) {
+            const loaded = await this.contentLoader(descriptor, companyIntegration, contextUser);
+            contentText = loaded.ContentText;
+            contentBytes = loaded.ContentBytes;
+        }
+
+        if (contentText === undefined && contentBytes === undefined) {
+            throw new Error(
+                `Flat-file source '${descriptor.FileName}' has no ContentText, ContentBytes, ContentBase64, or resolved content loader.`
+            );
+        }
+
+        return {
+            FileName: descriptor.FileName,
+            ContentText: contentText,
+            ContentBytes: contentBytes,
+            Format: descriptor.Format,
+            Delimiter: descriptor.Delimiter,
+            SheetName: descriptor.SheetName,
+            HasHeaderRow: descriptor.HasHeaderRow,
+        };
+    }
+
+    private findSheetByObjectName(
+        sheets: readonly ResolvedFlatFileSheet[],
+        objectName: string
+    ): ResolvedFlatFileSheet | undefined {
+        const lower = objectName.trim().toLowerCase();
+        const exact = sheets.find(s => s.ObjectName.toLowerCase() === lower);
+        if (exact) {
+            return exact;
+        }
+        return sheets.find(s => s.Sheet.SheetName.toLowerCase() === lower);
+    }
+
+    private buildExternalRecord(
+        row: FlatFileRow,
+        objectName: string,
+        keyColumns: readonly string[],
+        rowIndex: number
+    ): ExternalRecord {
+        const fields: Record<string, unknown> = { ...row };
+        const externalId = computeConnectorExternalId(row, keyColumns, objectName, rowIndex);
+
+        return {
+            ExternalID: externalId,
+            ObjectType: objectName,
+            Fields: fields,
+        };
+    }
+}
+
+/**
+ * Decodes a Base64 string into a `Uint8Array` (Node-safe Buffer decoding).
+ */
+export function DecodeBase64ToUint8Array(base64: string): Uint8Array {
+    const buf = Buffer.from(base64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+/**
+ * Extracts `flatFileSources` descriptors from a `CompanyIntegration.Configuration` JSON string.
+ */
+export function ParseFlatFileSourcesFromConfig(
+    configJson: string | null | undefined
+): FlatFileSourceDescriptor[] {
+    if (!configJson || configJson.trim().length === 0) {
+        return [];
+    }
+    try {
+        const parsed: unknown = JSON.parse(configJson);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return [];
+        }
+        const record = parsed as Record<string, unknown>;
+        const rawSources = record[FLAT_FILE_SOURCES_CONFIG_KEY];
+        if (!Array.isArray(rawSources)) {
+            return [];
+        }
+        const result: FlatFileSourceDescriptor[] = [];
+        for (const item of rawSources) {
+            const descriptor = parseSingleSourceDescriptor(item);
+            if (descriptor) {
+                result.push(descriptor);
+            }
+        }
+        return result;
+    } catch {
+        return [];
+    }
+}
+
+function parseSingleSourceDescriptor(item: unknown): FlatFileSourceDescriptor | null {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return null;
+    }
+    const candidate = item as Record<string, unknown>;
+    const fileName = typeof candidate['FileName'] === 'string' ? candidate['FileName'].trim() : '';
+    if (fileName.length === 0) {
+        return null;
+    }
+    const rawFormat = candidate['Format'];
+    const format: FlatFileFormat | undefined =
+        rawFormat === 'csv' || rawFormat === 'tsv' || rawFormat === 'xlsx' ? rawFormat : undefined;
+    const rawKeyCols = candidate['KeyColumns'];
+    const keyColumns = Array.isArray(rawKeyCols)
+        ? rawKeyCols.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        : undefined;
+
+    return {
+        FileName: fileName,
+        Format: format,
+        Delimiter: typeof candidate['Delimiter'] === 'string' ? candidate['Delimiter'] : undefined,
+        SheetName: typeof candidate['SheetName'] === 'string' ? candidate['SheetName'] : undefined,
+        HasHeaderRow: typeof candidate['HasHeaderRow'] === 'boolean' ? candidate['HasHeaderRow'] : undefined,
+        KeyColumns: keyColumns,
+        ContentText: typeof candidate['ContentText'] === 'string' ? candidate['ContentText'] : undefined,
+        ContentBase64: typeof candidate['ContentBase64'] === 'string' ? candidate['ContentBase64'] : undefined,
+        StoragePath: typeof candidate['StoragePath'] === 'string' ? candidate['StoragePath'] : undefined,
+    };
+}
+
+function computeConnectorExternalId(
+    row: FlatFileRow,
+    keyColumns: readonly string[],
+    objectName: string,
+    rowIndex: number
+): string {
+    if (keyColumns.length > 0) {
+        const parts: string[] = [];
+        let allPresent = true;
+        for (const col of keyColumns) {
+            const val = row[col];
+            if (val === null || val === undefined || String(val).trim().length === 0) {
+                allPresent = false;
+                break;
+            }
+            parts.push(String(val).trim());
+        }
+        if (allPresent && parts.length > 0) {
+            return parts.join('|');
+        }
+    }
+
+    const hash = ComputeContentHash(row);
+    return hash.length > 0 ? hash : `${objectName}:${rowIndex + 1}`;
+}
+
+function mapInferredTypeToExternalDataType(inferred: FlatFileColumnDataType): string {
+    switch (inferred) {
+        case 'integer':
+            return 'integer';
+        case 'number':
+        case 'currency':
+            return 'decimal';
+        case 'boolean':
+            return 'boolean';
+        case 'date':
+            return 'date';
+        case 'datetime':
+            return 'datetime';
+        case 'uuid':
+            return 'uuid';
+        case 'email':
+        case 'string':
+        default:
+            return 'string';
+    }
+}

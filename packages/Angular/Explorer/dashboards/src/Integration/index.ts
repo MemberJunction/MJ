@@ -22,6 +22,9 @@ export * from './components/schedules/schedules.component';
 // Connector analytics (what each connector did in its sync runs)
 export * from './components/connector-analytics/connector-analytics.component';
 
+// Flat file import wizard (Explorer L3 host for @memberjunction/ng-flat-file-import)
+export * from './components/flat-file-import/flat-file-import-wizard.component';
+
 // Widgets
 export * from './components/widgets/integration-card.component';
 export * from './components/widgets/run-history-panel.component';

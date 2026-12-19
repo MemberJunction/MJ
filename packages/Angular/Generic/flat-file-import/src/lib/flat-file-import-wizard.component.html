@@ -1,0 +1,905 @@
+<mj-page-layout>
+  <mj-page-header
+    Title="Flat File Import"
+    Icon="fa-solid fa-file-import"
+    Subtitle="Drop CSV or Excel files, confirm smart column mappings, validate before writing, and track imports">
+
+    <div meta class="header-meta-strip">
+      @if (ParsedSheets.length > 0) {
+        <mj-stat-badge [Count]="ParsedSheets.length" Label="sheets"></mj-stat-badge>
+        <mj-stat-badge [Count]="TotalUploadedRows" Label="rows"></mj-stat-badge>
+      }
+      @if (DryRunReport) {
+        <mj-stat-badge [Count]="DryRunReport.TotalPlannedRecords" Label="planned"></mj-stat-badge>
+      }
+    </div>
+
+    <div actions class="header-actions-strip">
+      @if (ShowIntegrationPicker) {
+        <label class="integration-picker-label" for="ffi-integration-select">Connection</label>
+        <select
+          id="ffi-integration-select"
+          class="ffi-select ffi-select--compact"
+          aria-label="Target Company Integration"
+          [ngModel]="SelectedIntegrationID ?? ''"
+          (ngModelChange)="SelectIntegration($event)">
+          <option value="">Preview only (no write)</option>
+          @for (summary of Summaries; track summary.ID) {
+            <option [value]="summary.ID">{{ summary.Name }}</option>
+          }
+        </select>
+      }
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="RefreshHistory()"></mj-refresh-button>
+    </div>
+
+    <div toolbar class="wizard-stepper" role="tablist" aria-label="Import wizard steps">
+      @for (stepDef of Steps; track stepDef.Step) {
+        <button
+          type="button"
+          role="tab"
+          class="stepper-item"
+          [class.stepper-item--active]="CurrentStep === stepDef.Step"
+          [class.stepper-item--done]="CurrentStep > stepDef.Step && IsStepReachable(stepDef.Step)"
+          [attr.aria-selected]="CurrentStep === stepDef.Step"
+          [attr.data-step]="stepDef.Step"
+          [disabled]="!IsStepReachable(stepDef.Step)"
+          (click)="GoToStep(stepDef.Step)">
+          <i [class]="stepDef.Icon" aria-hidden="true"></i>
+          <span>{{ stepDef.Label }}</span>
+        </button>
+      }
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    <div class="ffi-wizard">
+      @if (ErrorMessage) {
+        <mj-alert
+          Variant="error"
+          Title="Import Notice"
+          [Message]="ErrorMessage"
+          Dismissible
+          (Dismissed)="ErrorMessage = null">
+        </mj-alert>
+      }
+
+      @if (InfoBanner) {
+        <mj-alert
+          Variant="info"
+          Title="Idempotent Retry"
+          [Message]="InfoBanner"
+          Dismissible
+          (Dismissed)="InfoBanner = null">
+        </mj-alert>
+      }
+
+      @if (IsLoading) {
+        <mj-loading text="Loading flat-file import workspace..." size="medium"></mj-loading>
+      } @else {
+        <!-- ================================================================
+             STEP 1: Upload & Inspect Files
+             ================================================================ -->
+        @if (CurrentStep === 1) {
+          <section class="ffi-panel" data-section="step-upload">
+            <div
+              class="dropzone"
+              [class.dropzone--active]="IsDragOver"
+              (dragover)="OnDragOver($event)"
+              (dragleave)="OnDragLeave()"
+              (drop)="OnDrop($event)">
+              <div class="dropzone-icon">
+                <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i>
+              </div>
+              <h2 class="dropzone-title">Drop CSV, TSV, or Excel files here</h2>
+              <p class="dropzone-subtitle">
+                Upload a single combined spreadsheet or multiple related files (for example, Customers and Orders) to link them automatically.
+              </p>
+              <input
+                #fileInput
+                type="file"
+                class="sr-only"
+                multiple
+                accept=".csv,.tsv,.xlsx"
+                aria-label="Choose flat files to import"
+                (change)="OnFileInputChange($event)" />
+              <button mjButton variant="primary" type="button" (click)="fileInput.click()">
+                <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+                Choose Files
+              </button>
+            </div>
+
+            @if (MatchedSavedLayout) {
+              <div class="saved-layout-banner" data-banner="saved-layout-match">
+                <mj-alert
+                  Variant="success"
+                  Title="Saved Layout Matched"
+                  [Message]="'Recognized layout &quot;' + MatchedSavedLayout.Name + '&quot; by column fingerprint. Column mappings, keys, and references are pre-filled.'">
+                </mj-alert>
+              </div>
+            }
+
+            @if (UploadedFiles.length > 0) {
+              <div class="sheet-cards-header">
+                <h3 class="section-title">
+                  <i class="fa-solid fa-table" aria-hidden="true"></i>
+                  Parsed Files &amp; Sheets ({{ ParsedSheets.length }})
+                </h3>
+                <button mjButton variant="flat" size="sm" type="button" (click)="fileInput.click()">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  Add Another File
+                </button>
+              </div>
+
+              <div class="sheet-card-grid">
+                @for (file of UploadedFiles; track file.FileName) {
+                  @for (sheet of file.Sheets; track GetSheetKey(sheet)) {
+                    <article class="sheet-card" data-card="parsed-sheet">
+                      <div class="sheet-card-top">
+                        <div class="sheet-card-title-group">
+                          <span class="sheet-file-name">{{ file.FileName }}</span>
+                          <span class="sheet-meta-text">
+                            Sheet: {{ sheet.SheetName }} &middot; {{ sheet.Format.toUpperCase() }} &middot; {{ FormatSize(file.SizeBytes) }}
+                          </span>
+                        </div>
+                        <div class="sheet-card-badges">
+                          @if (IsSheetMatchedBySavedLayout(sheet)) {
+                            <span class="pill pill--success" data-badge="saved-layout">
+                              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                              Saved Layout Matched
+                            </span>
+                          }
+                          <button
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            type="button"
+                            aria-label="Remove file"
+                            (click)="RemoveUploadedFile(file.FileName)">
+                            <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="sheet-counts-row">
+                        <span class="count-chip">
+                          <strong>{{ sheet.RowCount | number }}</strong> rows
+                        </span>
+                        <span class="count-chip">
+                          <strong>{{ sheet.Columns.length }}</strong> columns
+                        </span>
+                      </div>
+
+                      <div class="column-chip-list">
+                        @for (col of sheet.Columns; track col.Name) {
+                          <span class="column-chip" [title]="'Sample: ' + (col.SampleValues[0] || 'empty')">
+                            <span class="column-chip-name">{{ col.Name }}</span>
+                            <span class="column-chip-type">{{ col.InferredType }}</span>
+                          </span>
+                        }
+                      </div>
+                    </article>
+                  }
+                }
+              </div>
+            }
+
+            <div class="step-footer">
+              <button
+                mjButton
+                variant="primary"
+                type="button"
+                data-action="continue-to-mapping"
+                [disabled]="!CanAdvanceFromStep(1)"
+                (click)="NextStep()">
+                Continue to Mapping
+                <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+              </button>
+              @if (UploadedFiles.length > 0) {
+                <button mjButton variant="outline" type="button" (click)="ClearAllFiles()">
+                  Clear Files
+                </button>
+              }
+            </div>
+          </section>
+        }
+
+        <!-- ================================================================
+             STEP 2: Review & Map Columns
+             ================================================================ -->
+        @if (CurrentStep === 2) {
+          <section class="ffi-panel" data-section="step-mapping">
+            <div class="mapping-toolbar">
+              <div class="field-group field-group--grow">
+                <label class="field-label" for="ffi-layout-name">Import Layout Name</label>
+                <input
+                  id="ffi-layout-name"
+                  type="text"
+                  class="ffi-input"
+                  placeholder="e.g. Monthly Orders Import"
+                  [(ngModel)]="LayoutName" />
+              </div>
+
+              <div class="switch-row">
+                <mj-switch
+                  AriaLabel="Save mapping for this layout"
+                  InputId="ffi-save-layout-switch"
+                  [ngModel]="SaveLayoutForReuse"
+                  (ngModelChange)="OnSaveLayoutPreferenceChange($event)"
+                  OnLabel="On"
+                  OffLabel="Off">
+                </mj-switch>
+                <label class="switch-label" for="ffi-save-layout-switch">Save mapping for this layout</label>
+              </div>
+
+              <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-action="suggest-with-ai"
+                [disabled]="IsSuggestingWithAi || ParsedSheets.length === 0"
+                (click)="RequestAiSuggestions()">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                {{ IsSuggestingWithAi ? 'Suggesting...' : 'Suggest with AI' }}
+              </button>
+
+              <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-action="add-slice"
+                (click)="AddEntitySlice()">
+                <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                Add Entity Slice
+              </button>
+            </div>
+
+            @if (MatchedSavedLayout) {
+              <mj-alert
+                Variant="success"
+                Title="Pre-Filled from Saved Layout"
+                [Message]="'Using saved layout &quot;' + MatchedSavedLayout.Name + '&quot; (used ' + MatchedSavedLayout.UsageCount + ' time(s)). Review or adjust any column below.'">
+              </mj-alert>
+            }
+
+            @if (LoadOrder.HasCycles) {
+              <mj-alert
+                Variant="error"
+                Title="Foreign-Key Cycle Detected"
+                [Message]="'Circular dependency detected across: ' + LoadOrder.CycleEntities.join(', ') + '. Remove one cyclic parent reference before importing.'">
+              </mj-alert>
+            } @else if (LoadOrder.Layers.length > 0) {
+              <div class="load-order-strip" data-section="load-order-preview">
+                <span class="load-order-title">
+                  <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                  FK Load Order
+                </span>
+                <div class="load-order-layers">
+                  @for (layerNum of GetUniqueLayerNumbers(); track layerNum; let last = $last) {
+                    <span class="layer-chip" [attr.data-layer]="layerNum + 1">
+                      <strong>Layer {{ layerNum + 1 }}:</strong> {{ GetLayerEntities(layerNum).join(', ') }}
+                    </span>
+                    @if (!last) {
+                      <i class="fa-solid fa-arrow-right layer-arrow" aria-hidden="true"></i>
+                    }
+                  }
+                </div>
+              </div>
+            }
+
+            @for (slice of EditableSlices; track slice.SliceID) {
+              <article class="slice-card" [attr.data-slice-id]="slice.SliceID">
+                <div class="slice-card-header">
+                  <div class="slice-selectors">
+                    <div class="field-group">
+                      <label class="field-label">Source Sheet</label>
+                      <select
+                        class="ffi-select"
+                        aria-label="Source sheet for slice"
+                        [ngModel]="GetSliceSheetKey(slice)"
+                        (ngModelChange)="OnSliceSheetChange(slice, $event)">
+                        @for (sheet of ParsedSheets; track GetSheetKey(sheet)) {
+                          <option [value]="GetSheetKey(sheet)">{{ sheet.FileName }} / {{ sheet.SheetName }}</option>
+                        }
+                      </select>
+                    </div>
+
+                    <div class="field-group">
+                      <label class="field-label">Target Entity</label>
+                      <select
+                        class="ffi-select"
+                        aria-label="Target entity for slice"
+                        [ngModel]="slice.TargetEntityName"
+                        (ngModelChange)="OnSliceEntityChange(slice, $event)">
+                        <option value="">-- Select target entity --</option>
+                        @for (entity of AvailableEntities; track entity.ID) {
+                          <option [value]="entity.Name">{{ entity.Name }}</option>
+                        }
+                      </select>
+                    </div>
+                  </div>
+
+                  @if (EditableSlices.length > 1) {
+                    <button
+                      mjButton
+                      variant="flat"
+                      size="sm"
+                      type="button"
+                      (click)="RemoveEntitySlice(slice.SliceID)">
+                      <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                      Remove Slice
+                    </button>
+                  }
+                </div>
+
+                <!-- Column Mappings Table -->
+                <div class="table-wrap">
+                  <table class="ffi-table">
+                    <thead>
+                      <tr>
+                        <th>Source Column</th>
+                        <th>Type &amp; Sample</th>
+                        <th>Destination Field</th>
+                        <th>Match</th>
+                        <th>External Key</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (col of slice.ColumnMappings; track col.SourceColumn) {
+                        <tr>
+                          <td class="cell-strong">{{ col.SourceColumn }}</td>
+                          <td>
+                            <span class="column-chip-type">{{ col.InferredType }}</span>
+                            @if (col.SampleValue) {
+                              <span class="sample-preview">{{ col.SampleValue }}</span>
+                            }
+                          </td>
+                          <td>
+                            <select
+                              class="ffi-select ffi-select--table"
+                              [attr.aria-label]="'Destination field for ' + col.SourceColumn"
+                              [ngModel]="col.DestinationField"
+                              (ngModelChange)="OnColumnDestinationChange(slice, col, $event)">
+                              <option value="">-- Skip column --</option>
+                              @for (field of GetEntityFields(slice.TargetEntityName); track field.Name) {
+                                <option [value]="field.Name">
+                                  {{ field.Name }}{{ !field.AllowsNull && !field.HasDefault ? ' *' : '' }}
+                                </option>
+                              }
+                            </select>
+                          </td>
+                          <td>
+                            <span
+                              class="pill"
+                              [class.pill--success]="col.BadgeKind === 'saved-layout' || col.BadgeKind === 'exact'"
+                              [class.pill--info]="col.BadgeKind === 'smart'"
+                              [class.pill--neutral]="col.BadgeKind === 'manual' || col.BadgeKind === 'unmapped'"
+                              [title]="col.Rationale || ''">
+                              {{ GetBadgeLabel(col.BadgeKind) }}
+                            </span>
+                          </td>
+                          <td>
+                            <label class="checkbox-label">
+                              <input
+                                type="checkbox"
+                                [checked]="col.IsExternalKey"
+                                (change)="ToggleExternalKey(slice, col)" />
+                              <span>Key</span>
+                            </label>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- Cross-Entity Parent Reference Links -->
+                <div class="sub-panel">
+                  <div class="sub-panel-header">
+                    <span class="sub-panel-title">
+                      <i class="fa-solid fa-link" aria-hidden="true"></i>
+                      Parent References (Foreign Keys)
+                    </span>
+                    <button
+                      mjButton
+                      variant="flat"
+                      size="sm"
+                      type="button"
+                      (click)="AddReferenceMapping(slice)">
+                      <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                      Add Parent Link
+                    </button>
+                  </div>
+
+                  @if (slice.ReferenceMappings.length > 0) {
+                    <div class="ref-rows">
+                      @for (ref of slice.ReferenceMappings; track $index; let idx = $index) {
+                        <div class="ref-row">
+                          <select
+                            class="ffi-select"
+                            aria-label="Foreign key field"
+                            [(ngModel)]="ref.DestinationField"
+                            (ngModelChange)="OnReferenceChanged()">
+                            <option value="">-- FK Field --</option>
+                            @for (fk of GetReferenceFieldOptions(slice.TargetEntityName); track fk.Name) {
+                              <option [value]="fk.Name">{{ fk.Name }}</option>
+                            }
+                          </select>
+                          <select
+                            class="ffi-select"
+                            aria-label="Parent entity"
+                            [(ngModel)]="ref.ParentEntityName"
+                            (ngModelChange)="OnReferenceChanged()">
+                            <option value="">-- Parent Entity --</option>
+                            @for (parentName of GetAvailableParentEntities(slice); track parentName) {
+                              <option [value]="parentName">{{ parentName }}</option>
+                            }
+                          </select>
+                          <select
+                            class="ffi-select"
+                            aria-label="Source parent key column"
+                            [(ngModel)]="ref.SourceParentKeyColumn"
+                            (ngModelChange)="OnReferenceChanged()">
+                            <option value="">-- Source Key Column --</option>
+                            @for (col of slice.ColumnMappings; track col.SourceColumn) {
+                              <option [value]="col.SourceColumn">{{ col.SourceColumn }}</option>
+                            }
+                          </select>
+                          <label class="checkbox-label">
+                            <input
+                              type="checkbox"
+                              [(ngModel)]="ref.IsRequired"
+                              (ngModelChange)="OnReferenceChanged()" />
+                            <span>Required</span>
+                          </label>
+                          <button
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            type="button"
+                            aria-label="Remove parent link"
+                            (click)="RemoveReferenceMapping(slice, idx)">
+                            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                          </button>
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+
+                <!-- Grouped-Row Expansion -->
+                <div class="sub-panel">
+                  <div class="sub-panel-header">
+                    <span class="sub-panel-title">
+                      <i class="fa-solid fa-arrows-split-up-and-left" aria-hidden="true"></i>
+                      Grouped-Row Expansion
+                    </span>
+                    <mj-switch
+                      [AriaLabel]="'Enable grouped-row expansion for ' + (slice.TargetEntityName || slice.SliceID)"
+                      [ngModel]="slice.ExpansionEnabled"
+                      (ngModelChange)="ToggleRowExpansion(slice, $event)"
+                      OnLabel="On"
+                      OffLabel="Off">
+                    </mj-switch>
+                  </div>
+
+                  @if (slice.ExpansionEnabled) {
+                    <div class="expansion-grid">
+                      <div class="field-group">
+                        <label class="field-label">Quantity Column</label>
+                        <select
+                          class="ffi-select"
+                          aria-label="Quantity column for row expansion"
+                          [(ngModel)]="slice.QuantityColumn"
+                          (ngModelChange)="OnReferenceChanged()">
+                          <option value="">-- Select quantity column --</option>
+                          @for (col of slice.ColumnMappings; track col.SourceColumn) {
+                            <option [value]="col.SourceColumn">{{ col.SourceColumn }}</option>
+                          }
+                        </select>
+                      </div>
+
+                      <div class="field-group">
+                        <label class="field-label">Sequence Field (optional)</label>
+                        <select
+                          class="ffi-select"
+                          aria-label="Sequence field name"
+                          [(ngModel)]="slice.SequenceFieldName"
+                          (ngModelChange)="OnReferenceChanged()">
+                          <option value="">-- None --</option>
+                          @for (field of GetEntityFields(slice.TargetEntityName); track field.Name) {
+                            <option [value]="field.Name">{{ field.Name }}</option>
+                          }
+                        </select>
+                      </div>
+
+                      <div class="field-group field-group--full">
+                        <span class="field-label">Split Amount Columns (cent-exact proportional split)</span>
+                        <div class="split-col-chips">
+                          @for (col of slice.ColumnMappings; track col.SourceColumn) {
+                            <label class="checkbox-chip">
+                              <input
+                                type="checkbox"
+                                [checked]="slice.SplitAmountColumns.includes(col.SourceColumn)"
+                                (change)="ToggleSplitAmountColumn(slice, col.SourceColumn)" />
+                              <span>{{ col.SourceColumn }}</span>
+                            </label>
+                          }
+                        </div>
+                      </div>
+                    </div>
+                  }
+                </div>
+              </article>
+            }
+
+            <div class="step-footer">
+              <button
+                mjButton
+                variant="primary"
+                type="button"
+                data-action="run-preflight"
+                [disabled]="!CanAdvanceFromStep(2)"
+                (click)="NextStep()">
+                Run Pre-Flight Check
+                <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+              </button>
+              <button mjButton variant="outline" type="button" (click)="PreviousStep()">
+                <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                Back to Upload
+              </button>
+            </div>
+          </section>
+        }
+
+        <!-- ================================================================
+             STEP 3: Pre-Flight Validation (Dry Run)
+             ================================================================ -->
+        @if (CurrentStep === 3) {
+          <section class="ffi-panel" data-section="step-preflight">
+            @if (DryRunReport) {
+              <div class="kpi-grid">
+                <div class="kpi-card">
+                  <span class="kpi-value" data-kpi="input-rows">{{ DryRunReport.TotalInputRows | number }}</span>
+                  <span class="kpi-label">Input Rows</span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-value" data-kpi="planned-records">{{ DryRunReport.TotalPlannedRecords | number }}</span>
+                  <span class="kpi-label">Planned Records</span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-value" data-kpi="expanded-rows">{{ DryRunReport.ExpandedRecordCount | number }}</span>
+                  <span class="kpi-label">Expanded Rows</span>
+                </div>
+                <div class="kpi-card" [class.kpi-card--error]="DryRunReport.ErrorCount > 0">
+                  <span class="kpi-value" data-kpi="error-count">{{ DryRunReport.ErrorCount | number }}</span>
+                  <span class="kpi-label">Errors</span>
+                </div>
+                <div class="kpi-card" [class.kpi-card--warning]="DryRunReport.WarningCount > 0">
+                  <span class="kpi-value" data-kpi="warning-count">{{ DryRunReport.WarningCount | number }}</span>
+                  <span class="kpi-label">Warnings</span>
+                </div>
+              </div>
+
+              <div class="preflight-gate-bar">
+                <div class="switch-row">
+                  <mj-switch
+                    AriaLabel="Block import on validation errors"
+                    InputId="ffi-reject-errors-switch"
+                    [ngModel]="RejectOnValidationError"
+                    (ngModelChange)="OnRejectOnErrorChange($event)"
+                    OnLabel="On"
+                    OffLabel="Off">
+                  </mj-switch>
+                  <label class="switch-label" for="ffi-reject-errors-switch">
+                    All-or-nothing pre-flight gate (block writes if any validation error is found)
+                  </label>
+                </div>
+              </div>
+
+              @if (!SelectedIntegrationID) {
+                <mj-alert
+                  Variant="info"
+                  Title="Preview-Only Mode"
+                  Message="No Company Integration is selected. Choose a connection in the header above to execute the import.">
+                </mj-alert>
+              }
+
+              @if (RejectOnValidationError && !DryRunReport.IsValid) {
+                <div data-banner="preflight-blocked">
+                  <mj-alert
+                    Variant="error"
+                    Title="Import Blocked by Pre-Flight Validation"
+                    [Message]="DryRunReport.ErrorCount + ' error(s) must be fixed before running this import. Zero records have been written to protect data integrity.'">
+                  </mj-alert>
+                </div>
+              } @else if (DryRunReport.IsValid) {
+                <mj-alert
+                  Variant="success"
+                  Title="Pre-Flight Check Passed"
+                  [Message]="DryRunReport.TotalPlannedRecords + ' record(s) validated across ' + DryRunReport.PerEntityCounts.length + ' entity layer(s). Ready to import.'">
+                </mj-alert>
+              }
+
+              <h3 class="section-title">
+                <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                Load-Layer Breakdown
+              </h3>
+              <div class="table-wrap">
+                <table class="ffi-table">
+                  <thead>
+                    <tr>
+                      <th>Layer</th>
+                      <th>Entity</th>
+                      <th>Planned Records</th>
+                      <th>Errors</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of DryRunReport.PerEntityCounts; track row.EntityName) {
+                      <tr>
+                        <td>Layer {{ row.Layer + 1 }}</td>
+                        <td class="cell-strong">{{ row.EntityName }}</td>
+                        <td>{{ row.RecordCount | number }}</td>
+                        <td>{{ row.ErrorCount | number }}</td>
+                        <td>
+                          <span class="pill" [class.pill--success]="row.ErrorCount === 0" [class.pill--error]="row.ErrorCount > 0">
+                            {{ row.ErrorCount === 0 ? 'Ready' : 'Needs Attention' }}
+                          </span>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="issues-header">
+                <h3 class="section-title">
+                  <i class="fa-solid fa-clipboard-check" aria-hidden="true"></i>
+                  Validation Issues ({{ DryRunReport.Issues.length }})
+                </h3>
+                <div class="filter-pills" role="group" aria-label="Filter validation issues">
+                  <button
+                    type="button"
+                    class="filter-pill"
+                    [class.filter-pill--active]="ValidationFilter === 'all'"
+                    (click)="SetValidationFilter('all')">
+                    All ({{ DryRunReport.Issues.length }})
+                  </button>
+                  <button
+                    type="button"
+                    class="filter-pill"
+                    [class.filter-pill--active]="ValidationFilter === 'error'"
+                    (click)="SetValidationFilter('error')">
+                    Errors ({{ DryRunReport.ErrorCount }})
+                  </button>
+                  <button
+                    type="button"
+                    class="filter-pill"
+                    [class.filter-pill--active]="ValidationFilter === 'warning'"
+                    (click)="SetValidationFilter('warning')">
+                    Warnings ({{ DryRunReport.WarningCount }})
+                  </button>
+                </div>
+              </div>
+
+              @if (GetFilteredIssues().length === 0) {
+                <p class="empty-hint">No validation issues match the selected filter.</p>
+              } @else {
+                <div class="issue-list" data-list="validation-issues">
+                  @for (issue of GetFilteredIssues(); track $index) {
+                    <div class="issue-row" [class.issue-row--error]="issue.Severity === 'error'" [class.issue-row--warning]="issue.Severity === 'warning'">
+                      <span class="pill" [class.pill--error]="issue.Severity === 'error'" [class.pill--warning]="issue.Severity === 'warning'">
+                        {{ issue.Severity }}
+                      </span>
+                      <div class="issue-body">
+                        <div class="issue-message">{{ issue.Message }}</div>
+                        <div class="issue-meta">
+                          @if (issue.FileName) { <span>{{ issue.FileName }}</span> }
+                          @if (issue.RowNumber > 0) { <span>Row {{ issue.RowNumber }}</span> }
+                          @if (issue.ColumnName) { <span>Col: {{ issue.ColumnName }}</span> }
+                          @if (issue.EntityName) { <span>Entity: {{ issue.EntityName }}</span> }
+                        </div>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            } @else {
+              <mj-empty-state
+                Icon="fa-solid fa-shield-halved"
+                Title="No Pre-Flight Report Yet"
+                Message="Configure at least one entity mapping in Step 2, then run pre-flight validation.">
+              </mj-empty-state>
+            }
+
+            <div class="step-footer">
+              <button
+                mjButton
+                variant="primary"
+                type="button"
+                data-action="run-import"
+                [disabled]="!CanExecuteImport"
+                (click)="RunImport()">
+                @if (IsImporting) {
+                  <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                  Importing...
+                } @else {
+                  <i class="fa-solid fa-play" aria-hidden="true"></i>
+                  Run Import
+                }
+              </button>
+              <button mjButton variant="outline" type="button" (click)="RunPreflightCheck()">
+                <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                Re-validate
+              </button>
+              <button mjButton variant="outline" type="button" (click)="PreviousStep()">
+                <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                Back to Mapping
+              </button>
+            </div>
+          </section>
+        }
+
+        <!-- ================================================================
+             STEP 4: Import Outcome & Past Imports History
+             ================================================================ -->
+        @if (CurrentStep === 4) {
+          <section class="ffi-panel" data-section="step-results">
+            @if (LastImportResult) {
+              <div class="outcome-section" data-section="import-outcome">
+                <mj-alert
+                  [Variant]="LastImportResult.Success ? 'success' : 'error'"
+                  [Title]="LastImportResult.Success ? 'Import Completed' : (LastImportResult.RejectedByPreflight ? 'Rejected by Pre-Flight' : 'Import Completed with Errors')"
+                  [Message]="LastImportResult.Message">
+                  @if (LastImportResult.LayoutSaved) {
+                    <span class="pill pill--success">Layout Saved for Reuse</span>
+                  }
+                  @if (LastImportResult.RetryOfRunID) {
+                    <span class="pill pill--info">Incremental Retry of {{ LastImportResult.RetryOfRunID }}</span>
+                  }
+                </mj-alert>
+
+                <div class="kpi-grid">
+                  <div class="kpi-card">
+                    <span class="kpi-value" data-outcome="processed">{{ LastImportResult.RecordsProcessed | number }}</span>
+                    <span class="kpi-label">Processed</span>
+                  </div>
+                  <div class="kpi-card">
+                    <span class="kpi-value" data-outcome="created">{{ LastImportResult.RecordsCreated | number }}</span>
+                    <span class="kpi-label">Created</span>
+                  </div>
+                  <div class="kpi-card">
+                    <span class="kpi-value" data-outcome="updated">{{ LastImportResult.RecordsUpdated | number }}</span>
+                    <span class="kpi-label">Updated</span>
+                  </div>
+                  <div class="kpi-card">
+                    <span class="kpi-value" data-outcome="skipped">{{ LastImportResult.RecordsSkipped | number }}</span>
+                    <span class="kpi-label">Skipped</span>
+                  </div>
+                  <div class="kpi-card" [class.kpi-card--error]="LastImportResult.RecordsErrored > 0">
+                    <span class="kpi-value" data-outcome="errored">{{ LastImportResult.RecordsErrored | number }}</span>
+                    <span class="kpi-label">Errored</span>
+                  </div>
+                </div>
+
+                @if (LastImportResult.EntityResults.length > 0) {
+                  <div class="table-wrap">
+                    <table class="ffi-table">
+                      <thead>
+                        <tr>
+                          <th>Layer</th>
+                          <th>Entity</th>
+                          <th>Processed</th>
+                          <th>Created</th>
+                          <th>Updated</th>
+                          <th>Skipped</th>
+                          <th>Errored</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (res of LastImportResult.EntityResults; track res.EntityName) {
+                          <tr>
+                            <td>Layer {{ res.Layer + 1 }}</td>
+                            <td class="cell-strong">{{ res.EntityName }}</td>
+                            <td>{{ res.RecordsProcessed | number }}</td>
+                            <td>{{ res.RecordsCreated | number }}</td>
+                            <td>{{ res.RecordsUpdated | number }}</td>
+                            <td>{{ res.RecordsSkipped | number }}</td>
+                            <td>{{ res.RecordsErrored | number }}</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                }
+              </div>
+            }
+
+            <div class="history-section" data-section="past-imports">
+              <div class="sub-panel-header">
+                <h3 class="section-title">
+                  <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                  Past Imports
+                </h3>
+                <button mjButton variant="flat" size="sm" type="button" (click)="RefreshHistory()">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                  Refresh History
+                </button>
+              </div>
+
+              <p class="retry-callout">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                Retrying an interrupted or failed import is idempotent — already-synced unchanged rows are skipped automatically with zero duplicates.
+              </p>
+
+              @if (RecentRuns.length === 0) {
+                <mj-empty-state
+                  Icon="fa-solid fa-clock-rotate-left"
+                  Title="No Import Runs Yet"
+                  Message="Completed and interrupted flat-file imports will appear here for tracking and one-click retry.">
+                </mj-empty-state>
+              } @else {
+                <div class="table-wrap">
+                  <table class="ffi-table">
+                    <thead>
+                      <tr>
+                        <th>Integration</th>
+                        <th>Status</th>
+                        <th>Records</th>
+                        <th>Started</th>
+                        <th>Run By</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (run of RecentRuns; track run.RunID) {
+                        <tr [attr.data-run-id]="run.RunID">
+                          <td class="cell-strong">{{ run.IntegrationName }}</td>
+                          <td>
+                            <span [class]="GetRunStatusBadgeClass(run.StatusColor)">{{ run.Status }}</span>
+                          </td>
+                          <td>{{ run.TotalRecords | number }}</td>
+                          <td>{{ run.RelativeTime }}</td>
+                          <td>{{ run.RunByUser }}</td>
+                          <td>
+                            <button
+                              mjButton
+                              variant="outline"
+                              size="sm"
+                              type="button"
+                              data-action="retry-import"
+                              [disabled]="IsImporting"
+                              (click)="RetryImport(run.RunID)">
+                              <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+                              Retry Import
+                            </button>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+            </div>
+
+            <div class="step-footer">
+              <button mjButton variant="primary" type="button" (click)="ResetWizardForNewImport()">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                Start New Import
+              </button>
+              @if (ParsedSheets.length > 0) {
+                <button mjButton variant="outline" type="button" (click)="GoToStep(3)">
+                  <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                  Back to Pre-Flight
+                </button>
+              }
+            </div>
+          </section>
+        }
+      }
+    </div>
+  </mj-page-body>
+</mj-page-layout>
