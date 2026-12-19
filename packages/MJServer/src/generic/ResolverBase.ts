@@ -16,6 +16,7 @@ import {
   LogError,
   LogStatus,
   Metadata,
+  ProjectEntityValuesForUser,
   RecordPassesReadHooks,
   RowsPassingReadHooks,
   LoadRecordPassingReadHooks,
@@ -1877,7 +1878,9 @@ export class ResolverBase {
           extensions: { code: 'LOAD_ENTITY_ERROR', entityName },
         });
       }
-      const returnValue = entityObject.GetAll(); // grab the values before we delete so we can return last state before delete if we are successful.
+      // Grab the values before we delete so we can return the last state if the delete succeeds,
+      // projected for the caller.
+      const returnValue = ProjectEntityValuesForUser(provider, entityObject.EntityInfo, entityObject.GetAll(), this.GetUserFromPayload(userPayload));
 
       this.ListenForEntityMessages(entityObject, pubSub, userPayload);
       
