@@ -751,7 +751,7 @@ describe('connected-accounts-helpers', () => {
             expect(enabledRes).toBe(false);
 
             await expect(DisconnectConnectedAccount(conn, 'github', 'GitHub', 'acct-pat-1')).rejects.toThrow(
-                'Owner admin required'
+                'Owner admin required (HTTP 403)'
             );
         } finally {
             vi.unstubAllGlobals();
