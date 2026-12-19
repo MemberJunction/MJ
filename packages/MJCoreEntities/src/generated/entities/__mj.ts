@@ -24182,6 +24182,18 @@ export interface MJAIModelTypeEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -24979,6 +24991,18 @@ export interface MJAIModelVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -25968,6 +25992,18 @@ export interface MJAIModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -27683,6 +27719,18 @@ export interface MJAIPromptModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -30619,6 +30667,18 @@ export interface MJAIPromptEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -34241,6 +34301,18 @@ export interface MJAIVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
