@@ -846,3 +846,67 @@
   overflow: auto;
   background: var(--mj-bg-surface);
 }
+
+/* Deep-link focus pulse */
+@keyframes mj-record-comments-deeplink-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+    border-color: var(--mj-brand-primary);
+  }
+  55% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+    border-color: var(--mj-brand-primary);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.mj-record-comments__thread--deeplink {
+  border-color: var(--mj-brand-primary);
+  animation: mj-record-comments-deeplink-pulse 1.8s ease-out;
+}
+
+.mj-record-comments__message--deeplink {
+  padding: 6px;
+  margin: -6px;
+  border-radius: var(--mj-radius-sm, 6px);
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
+  animation: mj-record-comments-deeplink-pulse 1.8s ease-out;
+}
+
+/* Calm working shimmer pill when an @Agent is executing in a thread */
+@keyframes mj-record-comments-working-shimmer {
+  0% {
+    background-position: -180% 0;
+  }
+  100% {
+    background-position: 180% 0;
+  }
+}
+
+.mj-record-comments__working-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: var(--mj-radius-full, 9999px);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-subtle));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 0%,
+    color-mix(in srgb, var(--mj-brand-primary) 18%, var(--mj-bg-surface)) 50%,
+    color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 100%
+  );
+  background-size: 200% 100%;
+  color: var(--mj-brand-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  animation: mj-record-comments-working-shimmer 2.2s linear infinite;
+}
+
+.mj-record-comments__working-sparkle {
+  font-size: 12px;
+  line-height: 1;
+}

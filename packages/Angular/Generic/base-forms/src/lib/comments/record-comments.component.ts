@@ -14,7 +14,7 @@ import {
     ViewChild,
     inject
 } from '@angular/core';
-import { BaseEntity, IMetadataProvider, LogError, RunView } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, IMetadataProvider, LogError, RunView } from '@memberjunction/core';
 import {
     AnchoredCommentRollup,
     COMMENT_TYPE_CODES,
@@ -28,7 +28,7 @@ import {
     ParseConversationAnchorMetadata,
     UserInfoEngine
 } from '@memberjunction/core-entities';
-import { EscapeHTML, EscapeSQLString, MJGlobal, NormalizeUUID } from '@memberjunction/global';
+import { EscapeHTML, EscapeSQLString, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subscription } from 'rxjs';
 import { EntitySubtypeUIDriverBase } from '../subtype-ui-driver/entity-subtype-ui-driver';
@@ -40,6 +40,14 @@ import {
     FormCommentAnchorTarget,
     FormRecordCommentsCoordinatorService
 } from './form-record-comments-coordinator.service';
+import {
+    CommentAgentMode,
+    CommentComposerSubmitEvent,
+    CommentMentionItem,
+    ExtractCommentMentionsByType,
+    ParseCommentMentionTokens,
+    SerializeCommentMentionsToWire
+} from './unified-comment-composer/comment-mention-tokens';
 
 // Ensure built-in comment subtype UI drivers are never tree-shaken before ClassFactory registration
 const _BUILTIN_COMMENT_CARD_DRIVERS = [FieldSuggestionCardComponent];
@@ -100,6 +108,8 @@ export interface RecordCommentThreadView {
     DriverContext: CommentCardDriverContext | null;
     IsFieldSuggestion: boolean;
     ShowReplyComposer: boolean;
+    IsDeepLinkActive: boolean;
+    WorkingAgentName: string | null;
     Metadata: ConversationAnchorMetadata | null;
     AnchorType: ConversationAnchorType;
     AnchorKey: string | null;
@@ -124,8 +134,6 @@ export interface RecordCommentSectionGroup {
     GroupIcon: string;
     Threads: readonly RecordCommentThreadView[];
 }
-
-const JSON_MENTION_REGEX = /@\{[^{}]+\}/g;
 
 /**
  * Renders threaded, anchored record comments (`MJ: Conversations` + `MJ: Conversation Details`)
@@ -191,6 +199,7 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
     private coordinatorSub: Subscription | null = null;
     private mentionSearchTimer: ReturnType<typeof setTimeout> | null = null;
     private lastSearchedMentionQuery = '';
+    private lastScrolledDeepLinkKey = '';
 
     public ngOnInit(): void {
         this.loadPersistedDrawerWidth();
@@ -199,12 +208,52 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
                 const rollup = this.Coordinator!.Rollup;
                 this.CommentCountChange.emit(rollup.TotalOpenCount);
                 this.RollupChange.emit(rollup);
+                this.scheduleDeepLinkScroll();
                 this.cdr.markForCheck();
             });
             if (this.Record) {
                 this.Coordinator.BindRecord(this.Record, this.ProviderToUse);
             }
+            this.scheduleDeepLinkScroll();
         }
+    }
+
+    public IsMessageDeepLinkActive(messageId: string | null | undefined): boolean {
+        const activeId = this.Coordinator?.ActiveMessageID;
+        return Boolean(activeId && messageId && UUIDsEqual(activeId, messageId));
+    }
+
+    private scheduleDeepLinkScroll(): void {
+        if (this.Mode === 'popover') {
+            return;
+        }
+        const activeThreadId = this.Coordinator?.ActiveThreadID ?? null;
+        const activeMessageId = this.Coordinator?.ActiveMessageID ?? null;
+        if (!activeThreadId && !activeMessageId) {
+            this.lastScrolledDeepLinkKey = '';
+            return;
+        }
+        const key = `${activeThreadId ?? ''}::${activeMessageId ?? ''}`;
+        if (key === this.lastScrolledDeepLinkKey) {
+            return;
+        }
+        this.lastScrolledDeepLinkKey = key;
+        setTimeout(() => {
+            const hostEl: HTMLElement | null = this.hostRef?.nativeElement ?? null;
+            if (!hostEl) {
+                return;
+            }
+            let target: HTMLElement | null = null;
+            if (activeMessageId) {
+                const escapedMsg = activeMessageId.replace(/["\\]/g, '\\$&');
+                target = hostEl.querySelector(`[data-message-id="${escapedMsg}"]`);
+            }
+            if (!target && activeThreadId) {
+                const escapedConv = activeThreadId.replace(/["\\]/g, '\\$&');
+                target = hostEl.querySelector(`[data-conversation-id="${escapedConv}"]`);
+            }
+            target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        }, 80);
     }
 
     public get EffectiveDrawerWidthPx(): number {
@@ -780,35 +829,59 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
             return rawText;
         }
         const normKey = contextKey === 'new' ? 'new' : NormalizeUUID(contextKey);
-        const candidatesByName = new Map<string, CommentMentionCandidate>();
+        const items: CommentMentionItem[] = [];
         const contextMap = this.SelectedMentionsByContext.get(normKey);
         if (contextMap) {
-            for (const [k, v] of contextMap.entries()) {
-                candidatesByName.set(k, v);
+            for (const cand of contextMap.values()) {
+                items.push({
+                    Type: cand.Type,
+                    ID: cand.ID,
+                    Name: cand.Name,
+                    Subtitle: cand.Subtitle
+                });
             }
         }
         for (const cand of this.MentionCandidates ?? []) {
-            const key = cand.Name.trim().toLowerCase();
-            if (!candidatesByName.has(key)) {
-                candidatesByName.set(key, cand);
-            }
+            items.push({
+                Type: cand.Type,
+                ID: cand.ID,
+                Name: cand.Name,
+                Subtitle: cand.Subtitle
+            });
         }
-        if (candidatesByName.size === 0) {
-            return rawText;
-        }
+        return SerializeCommentMentionsToWire(rawText, items);
+    }
 
-        const sortedCandidates = Array.from(candidatesByName.values()).sort(
-            (a, b) => b.Name.length - a.Name.length
-        );
+    public OnNewThreadDraftChange(value: string): void {
+        this.NewThreadMessage = value;
+        this.cdr.markForCheck();
+    }
 
-        let serialized = rawText;
-        for (const cand of sortedCandidates) {
-            const escapedName = cand.Name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const pattern = new RegExp(`@${escapedName}(?=$|[\\s.,!?;:)])`, 'gi');
-            const wireToken = `@{"type":"${cand.Type}","id":"${cand.ID}","name":${JSON.stringify(cand.Name)}}`;
-            serialized = serialized.replace(pattern, () => wireToken);
+    public OnReplyDraftChange(conversationId: string, value: string): void {
+        this.ReplyDraftByConversationId.set(NormalizeUUID(conversationId), value);
+        this.cdr.markForCheck();
+    }
+
+    public async OnNewThreadComposerSubmit(event: CommentComposerSubmitEvent): Promise<void> {
+        const text = event.WireText.trim();
+        if (!text || this.IsSubmittingNewThread || !this.Coordinator) {
+            return;
         }
-        return serialized;
+        this.NewThreadMessage = event.PlainText;
+        await this.submitNewThreadWireText(text, event.AgentMentions, event.AgentMode);
+    }
+
+    public async OnReplyComposerSubmit(
+        conversationId: string,
+        event: CommentComposerSubmitEvent
+    ): Promise<void> {
+        const normId = NormalizeUUID(conversationId);
+        const text = event.WireText.trim();
+        if (!text || this.SubmittingReplyConversationId || !this.Coordinator) {
+            return;
+        }
+        this.ReplyDraftByConversationId.set(normId, event.PlainText);
+        await this.submitReplyWireText(conversationId, text, event.AgentMentions, event.AgentMode);
     }
 
     public async OnSubmitNewThread(): Promise<void> {
@@ -817,7 +890,18 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
             return;
         }
         const text = this.SerializeMentionsForWire(rawText, 'new');
+        const { AgentMentions } = ExtractCommentMentionsByType(text);
+        await this.submitNewThreadWireText(text, AgentMentions, 'suggest');
+    }
 
+    private async submitNewThreadWireText(
+        text: string,
+        agentMentions: ReadonlyArray<CommentMentionItem>,
+        agentMode: CommentAgentMode
+    ): Promise<void> {
+        if (!this.Coordinator) {
+            return;
+        }
         this.IsSubmittingNewThread = true;
         this.ErrorBannerMessage = null;
         this.cdr.markForCheck();
@@ -843,7 +927,7 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
                 quotedValue: isProtectedField ? undefined : target?.QuotedValue
             };
 
-            await this.Coordinator.StartAnchoredThread({
+            const created = await this.Coordinator.StartAnchoredThread({
                 AnchorType: anchorType,
                 AnchorKey: anchorKey,
                 AnchorMetadata: metadata,
@@ -853,6 +937,12 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
             this.NewThreadMessage = '';
             this.SelectedMentionsByContext.delete('new');
             this.ActiveMentionContext = null;
+
+            if (created?.ID && agentMentions.length > 0) {
+                const details = this.Coordinator.GetDetailsForConversation(created.ID);
+                const firstDetailId = details.length > 0 ? details[0].ID : null;
+                void this.invokeMentionedAgents(created.ID, firstDetailId, text, agentMentions, agentMode);
+            }
         } catch (error) {
             this.ErrorBannerMessage = error instanceof Error ? error.message : String(error);
         } finally {
@@ -868,21 +958,73 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
             return;
         }
         const text = this.SerializeMentionsForWire(rawText, normId);
+        const { AgentMentions } = ExtractCommentMentionsByType(text);
+        await this.submitReplyWireText(conversationId, text, AgentMentions, 'suggest');
+    }
 
+    private async submitReplyWireText(
+        conversationId: string,
+        text: string,
+        agentMentions: ReadonlyArray<CommentMentionItem>,
+        agentMode: CommentAgentMode
+    ): Promise<void> {
+        if (!this.Coordinator) {
+            return;
+        }
+        const normId = NormalizeUUID(conversationId);
         this.SubmittingReplyConversationId = conversationId;
         this.ErrorBannerMessage = null;
         this.cdr.markForCheck();
 
         try {
-            await this.Coordinator.PostReply(conversationId, text);
+            const detail = await this.Coordinator.PostReply(conversationId, text);
             this.ReplyDraftByConversationId.delete(normId);
             this.SelectedMentionsByContext.delete(normId);
             this.ActiveMentionContext = null;
+
+            if (agentMentions.length > 0) {
+                void this.invokeMentionedAgents(
+                    conversationId,
+                    detail?.ID ?? null,
+                    text,
+                    agentMentions,
+                    agentMode
+                );
+            }
         } catch (error) {
             this.ErrorBannerMessage = error instanceof Error ? error.message : String(error);
         } finally {
             this.SubmittingReplyConversationId = null;
             this.cdr.markForCheck();
+        }
+    }
+
+    private async invokeMentionedAgents(
+        conversationId: string,
+        detailId: string | null,
+        prompt: string,
+        agentMentions: ReadonlyArray<CommentMentionItem>,
+        mode: CommentAgentMode
+    ): Promise<void> {
+        if (!this.Coordinator || typeof this.Coordinator.InvokeAgentInThread !== 'function') {
+            return;
+        }
+        for (const agent of agentMentions) {
+            if (!agent.ID) {
+                continue;
+            }
+            const res = await this.Coordinator.InvokeAgentInThread({
+                ConversationID: conversationId,
+                MessageDetailID: detailId,
+                AgentID: agent.ID,
+                AgentName: agent.Name,
+                Prompt: prompt,
+                Mode: mode
+            });
+            if (!res.Success && res.ErrorMessage) {
+                this.ErrorBannerMessage = res.ErrorMessage;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -916,52 +1058,45 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
         }
     }
 
+    public OnMentionPillClick(mention: CommentMentionItem): void {
+        if (!mention.ID) {
+            return;
+        }
+        const entityName = mention.Type === 'agent' ? 'MJ: AI Agents' : 'MJ: Users';
+        const entityInfo = this.ProviderToUse?.EntityByName(entityName);
+        const primaryKey = entityInfo
+            ? CompositeKey.FromURLSegment(entityInfo, mention.ID)
+            : CompositeKey.FromID(mention.ID); // first-pk-ok: MJ: AI Agents / MJ: Users core entities
+        this.OnMentionRecordNavigate({
+            Kind: 'record',
+            EntityName: entityName,
+            PrimaryKey: primaryKey
+        });
+    }
+
     /**
      * Parses a comment message into strongly-typed text and `@mention` segments so the template
-     * can render interactive `[mjRecordLink]` chips for tagged users (`MJ: Users`) and agents (`MJ: AI Agents`).
+     * can render interactive chips for tagged users (`MJ: Users`) and agents (`MJ: AI Agents`).
      */
     public ParseMessageSegments(rawMessage: string | null | undefined): RecordCommentMessageSegment[] {
         const text = (rawMessage ?? '').trim();
         if (!text) return [];
 
-        let lastIndex = 0;
-        const segments: RecordCommentMessageSegment[] = [];
-        for (const match of text.matchAll(JSON_MENTION_REGEX)) {
-            const matchIdx = match.index ?? 0;
-            if (matchIdx > lastIndex) {
-                segments.push({
-                    Kind: 'text',
-                    Text: text.slice(lastIndex, matchIdx)
-                });
-            }
-            const token = match[0];
-            try {
-                const parsed = JSON.parse(token.slice(1)) as { type?: string; id?: string; name?: string };
-                const name = typeof parsed?.name === 'string' && parsed.name.trim() ? parsed.name.trim() : 'User';
-                const kind = parsed?.type === 'agent' ? 'agent' : 'user';
-                const id = typeof parsed?.id === 'string' && parsed.id.trim() ? parsed.id.trim() : null;
-                segments.push({
+        return ParseCommentMentionTokens(text).map((seg) => {
+            if (seg.Kind === 'mention') {
+                return {
                     Kind: 'mention',
-                    MentionType: kind,
-                    ID: id,
-                    Name: name,
-                    EntityName: kind === 'agent' ? 'MJ: AI Agents' : 'MJ: Users'
-                });
-            } catch {
-                segments.push({
-                    Kind: 'text',
-                    Text: token
-                });
+                    MentionType: seg.Mention.Type,
+                    ID: seg.Mention.ID || null,
+                    Name: seg.Mention.Name,
+                    EntityName: seg.Mention.Type === 'agent' ? 'MJ: AI Agents' : 'MJ: Users'
+                };
             }
-            lastIndex = matchIdx + token.length;
-        }
-        if (lastIndex < text.length) {
-            segments.push({
+            return {
                 Kind: 'text',
-                Text: text.slice(lastIndex)
-            });
-        }
-        return segments;
+                Text: seg.Text
+            };
+        });
     }
 
     /**
@@ -1107,6 +1242,13 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
               }
             : null;
 
+        const activeThreadId = coordinator?.ActiveThreadID ?? null;
+        const isDeepLinkActive = Boolean(activeThreadId && UUIDsEqual(activeThreadId, conv.ID));
+        const workingAgentName =
+            typeof coordinator?.GetWorkingAgentName === 'function'
+                ? coordinator.GetWorkingAgentName(conv.ID)
+                : null;
+
         return {
             Conversation: conv,
             Comment: comment,
@@ -1116,6 +1258,8 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
             DriverContext: driverContext,
             IsFieldSuggestion: isFieldSuggestion,
             ShowReplyComposer: showReplyComposer,
+            IsDeepLinkActive: isDeepLinkActive,
+            WorkingAgentName: workingAgentName,
             Metadata: meta,
             AnchorType: anchorType,
             AnchorKey: anchorKey,
