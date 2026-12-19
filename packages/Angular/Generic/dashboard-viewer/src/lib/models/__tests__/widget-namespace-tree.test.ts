@@ -79,6 +79,8 @@ describe('widget-namespace-tree', () => {
 
         it('strips lightweight inline Markdown from descriptions cleanly', () => {
             expect(StripWidgetDescriptionMarkdown('**Live** `pipeline` [details](https://example.com)')).toBe('Live pipeline details');
+            expect(StripWidgetDescriptionMarkdown('See [one](https://a.example) and [two](https://b.example) plus [unclosed')).toBe('See one and two plus [unclosed');
+            expect(StripWidgetDescriptionMarkdown('['.repeat(2000) + '[\\'.repeat(2000))).toContain('[[');
             expect(StripWidgetDescriptionMarkdown(null)).toBe('');
         });
     });

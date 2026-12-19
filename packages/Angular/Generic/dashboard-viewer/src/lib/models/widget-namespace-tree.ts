@@ -246,14 +246,49 @@ interface SearchEntityProviderLike {
     CurrentUser?: IMetadataProvider['CurrentUser'];
 }
 
+/** Linear-time replacement for `[label](url)` → `label` (avoids polynomial regex backtracking). */
+function stripMarkdownLinks(input: string): string {
+    let result = '';
+    let cursor = 0;
+    while (cursor < input.length) {
+        const openBracket = input.indexOf('[', cursor);
+        if (openBracket === -1) {
+            result += input.slice(cursor);
+            break;
+        }
+        const closeBracket = input.indexOf(']', openBracket + 1);
+        if (closeBracket === -1) {
+            result += input.slice(cursor);
+            break;
+        }
+        if (closeBracket === openBracket + 1 || input[closeBracket + 1] !== '(') {
+            result += input.slice(cursor, openBracket + 1);
+            cursor = openBracket + 1;
+            continue;
+        }
+        const closeParen = input.indexOf(')', closeBracket + 2);
+        if (closeParen === -1) {
+            result += input.slice(cursor);
+            break;
+        }
+        if (closeParen === closeBracket + 2) {
+            result += input.slice(cursor, closeBracket + 2);
+            cursor = closeBracket + 2;
+            continue;
+        }
+        result += input.slice(cursor, openBracket) + input.slice(openBracket + 1, closeBracket);
+        cursor = closeParen + 1;
+    }
+    return result;
+}
+
 /**
  * Strips basic inline Markdown tokens (`**bold**`, `` `code` ``, `[label](url)`, headings)
  * so card descriptions stay clean plain text across Home, DashboardEditor, and Studio.
  */
 export function StripWidgetDescriptionMarkdown(raw: string | null | undefined): string {
     if (!raw) return '';
-    return raw
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    return stripMarkdownLinks(raw)
         .replace(/`([^`]+)`/g, '$1')
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/__([^_]+)__/g, '$1')
