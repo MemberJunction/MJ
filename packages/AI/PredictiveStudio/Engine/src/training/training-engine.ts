@@ -101,10 +101,11 @@ import type { MJMLTrainingPipelineEntity, MJMLModelEntity, MJMLTrainingRunEntity
 import { DetectSingleFeatureDominance, type DominanceResult } from '../feature-assembly';
 import { RunViewDataAccess, type ICountingDataAccess } from '../feature-assembly/data-access';
 import { ProviderAssemblyMetadata, type IAssemblyMetadata } from '../feature-assembly/assembly-metadata';
-import { AsOfFeatureAssembler, type AsOfAssembledMatrix, type AsOfAssemblyResult } from '../feature-assembly/as-of/as-of-assembler';
+import { AsOfFeatureAssembler, CREATED_AFTER_DECISION, type AsOfAssembledMatrix, type AsOfAssemblyResult } from '../feature-assembly/as-of/as-of-assembler';
 import { FeatureResolver, type FeaturePinsByStep } from '../feature-assembly/as-of/feature-resolution';
 import { FeaturePinResolver } from '../feature-assembly/as-of/feature-pin-resolver';
 import { FeaturePinCheck, type NamedFeaturePin } from '../scoring/feature-pin-check';
+import { ScoringChecks } from '../scoring/scoring-checks';
 import { RunViewRecordHistoryReader } from '../feature-assembly/as-of/record-history';
 import { SeriesFeatures, type SeriesHistory, type SeriesPoint } from '../feature-assembly/as-of/series-features';
 import { PredictionUnitRowReader, type UnitRow, type UnitRowReadResult } from '../prediction-unit/unit-row-reader';
@@ -366,6 +367,10 @@ export class TrainingEngine {
         ProtocolExclusions: protocol.Protocol.exclusions, Carve: rowCarve,
       });
       if (assembly.Assembled.Status === 'refused') throw new TrainingRefusedError({ stage: 'assembly', reason: assembly.Assembled.Refusal });
+      const uncovered = TrainingEngine.AllRowsUncoveredRefusal(assembly.Assembled);
+      if (uncovered !== null) throw new TrainingRefusedError({ stage: 'assembly', reason: uncovered });
+      const emptyColumns = TrainingEngine.EmptyFeatureColumns(assembly.Assembled);
+      if (emptyColumns.length > 0) throw new TrainingRefusedError({ stage: 'assembly', reason: TrainingEngine.EmptyFeatureColumnRefusal(assembly.Assembled, emptyColumns) });
       const { Snapshot: snapshot, Carve: carve } = await this.freezeSnapshot(resolved, assembly, assembly.Assembled, rowCarve, snapshotFiles, protocol, deps);
       run.TrainingSnapshotID = snapshot.Entity.ID;
       const unitResolved: ResolvedPipeline = { ...resolved, targetEntityName: unitRead.RowEntity.Name, targetVariable: LABEL_COLUMN, problemType: TaskTypeRules.LegacyProblemTypeForTask(unit.label.outcome) };
@@ -632,7 +637,11 @@ export class TrainingEngine {
     };
     run.ResultingModelID = model === null ? null : model.ID;
     run.FeaturesUsed = JSON.stringify(x.Snapshot.Content.Header.featureSchema.map((f) => f.Name));
-    run.Hyperparameters = JSON.stringify(gate.decision.outcome !== 'keep-simple-baseline' && outcome.Finalist ? outcome.Finalist.hyperparameters : {});
+    const finalist = gate.decision.outcome !== 'keep-simple-baseline' && outcome.Finalist ? outcome.Finalist : null;
+    run.Hyperparameters = JSON.stringify(finalist ? finalist.hyperparameters : {});
+    // The algorithm the hyperparameters belong to: a search's finalist runs on its own algorithm row, not the pipeline's
+    // (the MoreCheese M1 rebuild's run named Logistic Regression beside the Random Forest finalist's hyperparameters).
+    if (finalist) run.AlgorithmID = finalist.algorithmId;
     run.ValidationResults = JSON.stringify(results);
     // The trainer's note, the gate's reason, the same leakage note every run carries (a dominant feature is a LEAKAGE
     // WARNING), then a held model's CALIBRATION HOLD.
@@ -1063,6 +1072,44 @@ export class TrainingEngine {
       ...(carve ? { DevelopmentRowsOf: (rows: readonly CarvedRowRef[]) => TrainingEngine.developmentIds(carve.CarveRows(rows)) } : {}),
     });
     return { Unit: unit, UnitRead: unitRead, Features: resolution.Columns, Assembled: assembled };
+  }
+
+  /** Feature columns whose cell value satisfies {@link ScoringChecks.IsEmptyCell} on every assembled row. Pure. */
+  public static EmptyFeatureColumns(assembled: AsOfAssembledMatrix): string[] {
+    return assembled.Columns
+      .filter((_, i) => assembled.Rows.every((row) => ScoringChecks.IsEmptyCell(row.Values[i])))
+      .map((c) => c.Name);
+  }
+
+  /**
+   * The `empty-feature-column` refusal for `emptyColumns`, naming among them the columns whose every row was read as
+   * missing because the row's record was created after its decision day (provenance version `created-after-decision`).
+   * Pure.
+   */
+  public static EmptyFeatureColumnRefusal(assembled: AsOfAssembledMatrix, emptyColumns: readonly string[]): Extract<AssemblyRefusal, { kind: 'empty-feature-column' }> {
+    const late = assembled.Columns
+      .filter((c) => emptyColumns.includes(c.Name) && assembled.Rows.length > 0 && assembled.Rows.every((row) => TrainingEngine.createdAfterDecision(row, c.FeatureName)))
+      .map((c) => c.Name);
+    return late.length > 0 ? { kind: 'empty-feature-column', columns: [...emptyColumns], createdAfterDecision: late } : { kind: 'empty-feature-column', columns: [...emptyColumns] };
+  }
+
+  /**
+   * The `decision-date-before-change-history` refusal when the assembly left every unit row out as uncovered (the
+   * `exclude-and-count` policy), naming the first entity and field that did, else null. With no row left the carve would
+   * refuse `seeded-random-side-empty`, whose repair (retarget the entity) is wrong: the rows exist, but what the field held
+   * on their past decision days cannot be known (the MoreCheese M1 rebuild: a virtual entity with no change history).
+   * Pure.
+   */
+  public static AllRowsUncoveredRefusal(assembled: AsOfAssembledMatrix): Extract<AssemblyRefusal, { kind: 'decision-date-before-change-history' }> | null {
+    const first = assembled.UncoveredRowsExcluded[0];
+    if (assembled.Rows.length > 0 || first === undefined) return null;
+    const coverage = assembled.Coverage.find((c) => c.entity === first.entity && c.field === first.field);
+    return { kind: 'decision-date-before-change-history', entity: first.entity, field: first.field, historyStart: coverage ? coverage.historyStart : null, rowsAffected: first.rows };
+  }
+
+  /** True when `row`'s value of feature `featureName` was read as missing because its record was created after the decision day. */
+  private static createdAfterDecision(row: AsOfAssembledMatrix['Rows'][number], featureName: string): boolean {
+    return row.Provenance.some((p) => p.column === featureName && p.sourceVersion === CREATED_AFTER_DECISION);
   }
 
   /**

@@ -61,6 +61,9 @@ export class AgentReadScope {
       const holdout = await ProtocolDefaults.DefaultHoldoutFor(spec, deps);
       const read = await new PredictionUnitRowReader().Read(spec, { ...deps, Read: { mode: 'complete' } });
       if (read.Status !== 'read') return AgentReadScope.refused(AgentReadScope.describeRefusal(read.Refusal));
+      // A fixed-date unit's holdout reads no row, so an empty read would reach the seeded carve as "seeded-random-side-empty",
+      // which tells the Goal Analyst to retarget the entity even when every row was only censored (MoreCheese M6 rebuild).
+      if (read.Rows.length === 0) return AgentReadScope.refused(ProtocolDefaults.NoResolvedRowProblem(spec, read.Counts));
       return AgentReadScope.developmentOf(read.Rows, holdout, spec);
     } catch (e) {
       return AgentReadScope.refused(e instanceof Error ? e.message : String(e));

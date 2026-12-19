@@ -8,7 +8,7 @@
  * `PredictiveStudioPipelineBuilder.ResolveEntity` (the builder's own rules), fields by `EntityInfo.Fields`. Feature
  * Pipeline sources are rows, not metadata, so {@link PlanMetadataValidator.ValidateFeaturePipelines} reads them.
  */
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
 import type { ModelingPlanSpec, UnitDraft, UnresolvedReference } from '@memberjunction/predictive-studio-core';
@@ -126,9 +126,11 @@ export class PlanMetadataValidator {
   }
 
   /**
-   * Every column feature names a field of its source entity. A feature whose source is a resolved entity is checked on
-   * it; one whose source is the target's name (resolved or not) on the target; a feature of a Query or Feature Pipeline
-   * source is derived there and has no column to check.
+   * Every column feature names a field of its source entity. A feature on the target (resolved by ID when target
+   * resolves, or by name before target exists) is checked on it; an off-target entity feature is allowed only when it
+   * is one N:1 hop away: through the target foreign key its `KeyField` names ({@link NamedKeyField}), or, with none
+   * named, through the single target foreign key to that entity ({@link OneHopKeyField}); a feature of a Query or
+   * Feature Pipeline source is derived there and has no column to check.
    */
   private static checkFeatures(plan: ModelingPlanSpec, provider: PlanValidationProvider, target: EntityInfo | null, out: ReferenceCollector): void {
     const targetName = plan.TargetDefinition.EntityName.trim().toLowerCase();
@@ -136,11 +138,38 @@ export class PlanMetadataValidator {
       if (!COLUMN_FEATURE_KINDS.includes(f.Kind)) return;
       const source = PlanMetadataValidator.sourceOf(plan, f.SourceRef);
       if (source !== null && source !== 'Entity' && source !== 'ExternalEntity') return;
-      const onTarget = (f.SourceRef || '').trim().toLowerCase() === targetName;
-      const entity = onTarget ? target : PredictiveStudioPipelineBuilder.ResolveEntity(f.SourceRef, provider) || null;
-      if (!entity && !onTarget) out.Add(`CandidateFeatures[${i}].SourceRef`, f.SourceRef, 'entity');
-      if (!PlanMetadataValidator.HasField(entity, f.Name)) out.Add(`CandidateFeatures[${i}].Name`, f.Name, 'field');
+      const resolved = PredictiveStudioPipelineBuilder.ResolveEntity(f.SourceRef, provider) || null;
+      const onTarget = target !== null && resolved !== null
+        ? UUIDsEqual(resolved.ID, target.ID)
+        : (f.SourceRef || '').trim().toLowerCase() === targetName;
+      const named = !onTarget && f.KeyField ? f.KeyField : null;
+      const keyOk = named === null || (resolved !== null && target !== null && PlanMetadataValidator.NamedKeyField(target, resolved, named) !== null);
+      const reachable = onTarget
+        ? target
+        : resolved && target && (named !== null ? keyOk : PlanMetadataValidator.OneHopKeyField(target, resolved) !== null) ? resolved : null;
+      if (!resolved && !onTarget) out.Add(`CandidateFeatures[${i}].SourceRef`, f.SourceRef, 'entity');
+      if (named !== null && resolved && !keyOk) out.Add(`CandidateFeatures[${i}].KeyField`, named, 'field');
+      if (!PlanMetadataValidator.HasField(reachable, f.Name)) out.Add(`CandidateFeatures[${i}].Name`, f.Name, 'field');
     });
+  }
+
+  /**
+   * The target field named `keyField` (its canonical name) when it is a foreign key to `related`, or null. Names the
+   * key of a related-entity feature where the target holds several keys to that entity.
+   */
+  public static NamedKeyField(target: EntityInfo, related: EntityInfo, keyField: string): string | null {
+    const wanted = keyField.trim().toLowerCase();
+    const field = target.Fields.find((f) => f.Name.toLowerCase() === wanted);
+    return field && !!field.RelatedEntityID && !!related.ID && UUIDsEqual(field.RelatedEntityID, related.ID) ? field.Name : null;
+  }
+
+  /**
+   * The single target field whose `RelatedEntityID` equals `related.ID`, or null when no such field exists or two or
+   * more exist (ambiguous: name the key in the feature's `KeyField`).
+   */
+  public static OneHopKeyField(target: EntityInfo, related: EntityInfo): string | null {
+    const matches = target.Fields.filter((f) => !!f.RelatedEntityID && !!related.ID && UUIDsEqual(f.RelatedEntityID, related.ID));
+    return matches.length === 1 ? matches[0].Name : null;
   }
 
   /**

@@ -5,6 +5,7 @@
  * that person's 2024 row and `Lapsed` for the 2025 row, while the stored value is `Lapsed` for both.
  */
 import type { MJMLPredictionUnitEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { PredictionUnitColumns } from '@memberjunction/predictive-studio-core';
 import type { SourceRow } from '../../feature-assembly/data-access';
 import type { AssemblyEntityInfo, AssemblyFieldInfo, IAssemblyMetadata } from '../../feature-assembly/assembly-metadata';
@@ -26,6 +27,11 @@ export class FakePredictionUnitStore implements IPredictionUnitStore {
   }
   public async LatestVersion(_lineageRootId: string): Promise<MJMLPredictionUnitEntity | null> {
     return this.unit as unknown as MJMLPredictionUnitEntity;
+  }
+  public async VersionsAfter(lineageRootId: string, version: number): Promise<MJMLPredictionUnitEntity[]> {
+    return UUIDsEqual(this.unit.LineageRootID, lineageRootId) && this.unit.Version > version
+      ? [this.unit as unknown as MJMLPredictionUnitEntity]
+      : [];
   }
 }
 

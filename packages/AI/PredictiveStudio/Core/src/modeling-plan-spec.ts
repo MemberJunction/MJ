@@ -86,8 +86,12 @@ export interface ModelingPlanSpec {
   };
   /** Candidate feed-in sources proposed by the Data Scout, each with rationale. */
   CandidateSources: Array<{ Kind: 'Entity' | 'Query' | 'ExternalEntity' | 'VectorSet' | 'FeaturePipeline'; Ref: string; Why: string }>;
-  /** Candidate features proposed by the Data Scout, each with rationale. */
-  CandidateFeatures: Array<{ Name: string; SourceRef: string; Kind: CandidateFeatureKind; Why: string }>;
+  /**
+   * Candidate features proposed by the Data Scout, each with rationale. A feature of a one-hop related entity names
+   * the target's foreign key it is read through in `KeyField` when the target holds more than one key to that entity
+   * (an order's `BillToPersonID` and `ShipToPersonID` both reach People); with a single key it may be left out.
+   */
+  CandidateFeatures: Array<{ Name: string; SourceRef: string; Kind: CandidateFeatureKind; Why: string; KeyField?: string }>;
   /** Leakage risks identified by the Data Scout and the chosen action per field. */
   LeakageNotes: Array<{ Field: string; Risk: string; Action: 'exclude' | 'allow' }>;
   /** Ranked experiments proposed by the Experiment Designer (feature combos × algorithms × hyperparameters). */

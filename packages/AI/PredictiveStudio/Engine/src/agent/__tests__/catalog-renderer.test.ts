@@ -76,6 +76,16 @@ describe('A3 attack 8: CatalogRenderer.Compact', () => {
     expect(CatalogRenderer.EstimateTokens(out)).toBeLessThanOrEqual(CatalogRenderer.TOKEN_BUDGET);
     expect(out).toContain('Filler Entity 599');
   });
+
+  it('renders fields one hop from the target and none two hops away', () => {
+    const out = CatalogRenderer.ForSubAgent('Data Scout', chain(3), 'Chain A');
+    expect(out).not.toBeNull();
+    expect(out).toContain('fields within 1 hop of Chain A');
+    expect(out).toContain('ChainAScore');
+    expect(out).toContain('ChainBScore');
+    expect(out).not.toContain('ChainCScore');
+    expect(out).not.toContain('ChainDScore');
+  });
 });
 
 describe('A3 attack 8: the Data Scout and Goal Analyst templates', () => {

@@ -14,6 +14,7 @@ import type { IAssemblyMetadata } from '../feature-assembly/assembly-metadata';
 export interface IPredictionUnitStore {
   Load(unitId: string): Promise<MJMLPredictionUnitEntity | null>;
   LatestVersion(lineageRootId: string): Promise<MJMLPredictionUnitEntity | null>;
+  VersionsAfter(lineageRootId: string, version: number): Promise<MJMLPredictionUnitEntity[]>;
 }
 
 /** Reads unit versions through the request's provider (never the global one, so each request reads its own connection). */
@@ -35,6 +36,18 @@ export class RunViewPredictionUnitStore implements IPredictionUnitStore {
     const r = await this.runView.RunView<MJMLPredictionUnitEntity>({ EntityName: 'MJ: ML Prediction Units', ExtraFilter: `LineageRootID='${EscapeSQLString(lineageRootId)}'`, OrderBy: 'Version DESC', MaxRows: 1, ResultType: 'entity_object' }, this.contextUser);
     if (!r.Success) throw new Error(`Loading the latest version of ${lineageRootId} failed: ${r.ErrorMessage}`);
     return r.Results[0] || null;
+  }
+
+  /** Every version of a lineage strictly after `version`, oldest first. */
+  public async VersionsAfter(lineageRootId: string, version: number): Promise<MJMLPredictionUnitEntity[]> {
+    const r = await this.runView.RunView<MJMLPredictionUnitEntity>({
+      EntityName: 'MJ: ML Prediction Units',
+      ExtraFilter: `LineageRootID='${EscapeSQLString(lineageRootId)}' AND Version > ${version}`,
+      OrderBy: 'Version ASC',
+      ResultType: 'entity_object',
+    }, this.contextUser);
+    if (!r.Success) throw new Error(`Loading versions after v${version} of ${lineageRootId} failed: ${r.ErrorMessage}`);
+    return r.Results;
   }
 
   /** Point a pipeline at a unit version and derive its legacy target columns. */

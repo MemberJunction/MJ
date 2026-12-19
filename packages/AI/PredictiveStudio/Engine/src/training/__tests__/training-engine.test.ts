@@ -31,7 +31,7 @@ import { SnapshotRetrainer } from '../../snapshot/snapshot-retrainer';
 import { InMemoryArtifactStore } from '../artifact-store';
 import { ProtocolRowFixture } from './fixtures/protocol-row';
 import { TrainerResultFixtures } from './fixtures/trainer-result';
-import { AsOfFeatureAssembler } from '../../feature-assembly/as-of/as-of-assembler';
+import { AsOfFeatureAssembler, CREATED_AFTER_DECISION, type AsOfAssembledMatrix } from '../../feature-assembly/as-of/as-of-assembler';
 import type {
   IFeatureDataAccess,
   FetchRowsParams,
@@ -609,6 +609,7 @@ describe('TrainingEngine — no unit pipeline trains without the protocol versio
     await engine.trainModel({ pipelineId: pipeline.ID, candidates }, deps);
     expect(trainer.Requests[0].candidates).toEqual(candidates);
     expect(JSON.parse(runs[0].Hyperparameters!)).toEqual({ max_depth: 2 });
+    expect(runs[0].AlgorithmID).toBe('algo-xgb2');
     expect(models[0].AlgorithmID).toBe('algo-xgb2');
   });
 
@@ -1153,5 +1154,90 @@ describe('TrainingEngine — the carve decides which rows training sees', () => 
     h.deps.dataAccess = new TableDataAccess(tables);
     const trained = await h.engine.trainModel({ pipelineId: h.pipeline.ID }, h.deps);
     expect(storedResults(trained.run.ValidationResults)).toMatchObject({ status: 'completed', carve: { developmentRowCount: 4, holdoutRowCount: 2, excludedAfterHoldoutEnd: 1 } });
+  });
+});
+
+describe('TrainingEngine — all-empty feature columns (defect 2)', () => {
+  const yearsWithEmpty = (firstValue: string | null): SourceRow[] =>
+    UnitYearsWorld.Years().map((r, i) => ({ ...r, IPCountry: i === 0 ? firstValue : null }));
+  const metadataWithIPCountry = () => {
+    const yearsEntity = {
+      ...UnitYearsWorld.YearsEntity,
+      Fields: [...UnitYearsWorld.YearsEntity.Fields, { Name: 'IPCountry', SqlType: 'nvarchar', TSType: 'string' as const, AllowUpdateAPI: false, IsPrimaryKey: false, RelatedEntity: null, IsVirtual: false }],
+    };
+    const byName = new Map([yearsEntity, UnitYearsWorld.PeopleEntity].map((e) => [e.Name, e] as const));
+    return { Entity: (name: string) => byName.get(name) || null };
+  };
+  const steps: FeatureStepGraph = { Steps: [{ Id: 's1', Kind: 'select', Columns: ['EventsAttended', 'IPCountry'] }] };
+
+  it('refuses training when a feature column is empty on every row', async () => {
+    const { engine, deps, trainer, pipeline, runs, models } = TrainingHarness.ForUnit(yearsWithEmpty(null), UnitYearsWorld.UnitColumns(), steps);
+    deps.assemblyMetadata = metadataWithIPCountry();
+    await expect(engine.trainModel({ pipelineId: pipeline.ID }, deps)).rejects.toMatchObject({
+      Refusal: { stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } },
+    });
+    expect(trainer.Requests).toHaveLength(0);
+    expect(models).toHaveLength(0);
+    const results = storedResults(runs[0].ValidationResults);
+    expect(results.status === 'refused' ? results.refusal : null).toEqual({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } });
+  });
+
+  describe('EmptyFeatureColumnRefusal', () => {
+    const at = '2026-12-15T00:00:00.000Z';
+    const provenance = (column: string, sourceVersion: string) => ({ column, source: 'immutable-field' as const, sourceRef: `Orders.${column}`, sourceVersion, computedAt: at });
+    const matrix = (versions: readonly string[]): AsOfAssembledMatrix => ({
+      Status: 'assembled',
+      Columns: [
+        { Name: 'OrderType', Encoding: 'categorical', SourceColumn: 'OrderType', FeatureName: 'OrderType' },
+        { Name: 'OrderedOn_month', Encoding: 'numeric', SourceColumn: 'OrderedOn', FeatureName: 'OrderedOn' },
+      ],
+      Rows: versions.map((v, i) => ({ RowID: `r${i}`, Values: [null, null], Provenance: [provenance('OrderType', v), provenance('OrderedOn', 'immutable-after-create')] })),
+      ExcludedRowIDs: new Set<string>(), UncoveredFieldsByRow: new Map(), UncoveredRowsExcluded: [], Coverage: [], Preprocessing: [], ColumnProvenance: [], CategoryLevels: new Map(),
+    });
+
+    it('lists a column whose every row was read as created after its decision day', () => {
+      expect(TrainingEngine.EmptyFeatureColumnRefusal(matrix([CREATED_AFTER_DECISION, CREATED_AFTER_DECISION]), ['OrderType', 'OrderedOn_month']))
+        .toEqual({ kind: 'empty-feature-column', columns: ['OrderType', 'OrderedOn_month'], createdAfterDecision: ['OrderType'] });
+    });
+
+    it('leaves createdAfterDecision out when any row was read for another reason', () => {
+      expect(TrainingEngine.EmptyFeatureColumnRefusal(matrix([CREATED_AFTER_DECISION, 'immutable-after-create']), ['OrderType']))
+        .toEqual({ kind: 'empty-feature-column', columns: ['OrderType'] });
+    });
+  });
+
+  describe('AllRowsUncoveredRefusal (MoreCheese M1 rebuild)', () => {
+    // Member Renewal Signals, a virtual entity with no change history, dated on a past fixed day: the assembly left all
+    // 2,021 rows out as uncovered, and the carve then refused seeded-random-side-empty, telling the agent to retarget.
+    const matrix = (rows: number, uncovered: AsOfAssembledMatrix['UncoveredRowsExcluded'], coverage: AsOfAssembledMatrix['Coverage'] = []): AsOfAssembledMatrix => ({
+      Status: 'assembled',
+      Columns: [{ Name: 'TenureDays', Encoding: 'numeric', SourceColumn: 'TenureDays', FeatureName: 'TenureDays' }],
+      Rows: Array.from({ length: rows }, (_, i) => ({ RowID: `r${i}`, Values: [1], Provenance: [] })),
+      ExcludedRowIDs: new Set<string>(), UncoveredFieldsByRow: new Map(), UncoveredRowsExcluded: uncovered, Coverage: coverage, Preprocessing: [], ColumnProvenance: [], CategoryLevels: new Map(),
+    });
+    const signals = { entity: 'MoreCheese: Member Renewal Signals', field: 'TenureDays', rows: 2021 };
+
+    it('refuses decision-date-before-change-history, naming the first uncovered field, when no row is left', () => {
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(0, [signals, { ...signals, field: 'DuesAmount' }])))
+        .toEqual({ kind: 'decision-date-before-change-history', entity: 'MoreCheese: Member Renewal Signals', field: 'TenureDays', historyStart: null, rowsAffected: 2021 });
+    });
+
+    it('carries the field coverage history start when the history starts late', () => {
+      const coverage = [{ entity: signals.entity, field: 'TenureDays', historyStart: '2026-12-15T00:00:00.000Z', continuity: { checkedAt: '2026-12-17', recordsReplayed: 0, recordsMismatched: 0 }, externalSourceRows: 'ineligible' as const, onUncoveredRow: 'exclude-and-count' as const }];
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(0, [signals], coverage))).toMatchObject({ historyStart: '2026-12-15T00:00:00.000Z' });
+    });
+
+    it('is null when some row is left, or when nothing was uncovered', () => {
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(3, [signals]))).toBeNull();
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(0, []))).toBeNull();
+    });
+  });
+
+  it('trains when a feature column has at least one value', async () => {
+    const { engine, deps, pipeline, models } = TrainingHarness.ForUnit(yearsWithEmpty('US'), UnitYearsWorld.UnitColumns(), steps);
+    deps.assemblyMetadata = metadataWithIPCountry();
+    const trained = await engine.trainModel({ pipelineId: pipeline.ID }, deps);
+    expect(trained.model).not.toBeNull();
+    expect(models).toHaveLength(1);
   });
 });
