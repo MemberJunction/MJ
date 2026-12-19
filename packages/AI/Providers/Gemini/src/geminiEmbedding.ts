@@ -100,6 +100,7 @@ export class GeminiEmbedding extends BaseEmbeddings {
             HasFileAPI: false,
             MaxVideoDurationSeconds: 120, // Gemini Embedding 2 hard limit per video clip (120 seconds)
             MaxAudioDurationSeconds: 80, // Gemini Embedding 2 hard limit per audio clip (80 seconds)
+            MaxPdfPages: 6, // Gemini Embedding 2 hard limit per PDF request (6 pages)
         };
     }
 

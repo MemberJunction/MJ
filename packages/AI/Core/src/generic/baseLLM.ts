@@ -73,6 +73,8 @@ export interface FileCapabilities {
     MaxVideoDurationSeconds?: number;
     /** Optional maximum single audio clip duration in seconds (e.g. 80s for Gemini Embedding 2). */
     MaxAudioDurationSeconds?: number;
+    /** Optional maximum number of PDF pages per single request (e.g. 6 pages for Gemini Embedding 2). */
+    MaxPdfPages?: number;
 }
 
 /**

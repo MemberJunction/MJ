@@ -8,11 +8,22 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { readFile } from 'node:fs/promises';
+import type { FileCapabilities } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
-import { LogError } from '@memberjunction/core';
+import { IMetadataProvider, LogError } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine, MJContentFileTypeEntity, MJContentSourceEntity, MJContentTypeEntity } from '@memberjunction/core-entities';
-import { IsPlainObject, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+    DEFAULT_MAX_PDF_PAGES_PER_WINDOW,
+    DEFAULT_MAX_PDF_SOURCE_BYTES,
+    DEFAULT_MAX_PDF_TOTAL_PAGES,
+    OpenPdfDocument,
+    PdfPageWindowError,
+    PlanVerifiedPdfPageWindows,
+    type VerifiedPdfPageWindow,
+} from '@memberjunction/document-parsing';
+import { IsPlainObject, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     BaseContentCleaner,
     ContentCleaningOptions,
@@ -54,13 +65,17 @@ import {
     WorkingRecordEntity,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
-import { ContentMediaLoader } from '../ContentMediaLoader.js';
+import { ContentMediaLoadError, ContentMediaLoader } from '../ContentMediaLoader.js';
 import { ContentSourceConfigurationResolver, ResolvedSourceConfiguration } from '../ContentSourceConfigurationResolver.js';
 import { FileTypeKey } from '../DetectionCatalog.js';
 import {
+    EffectivePdfWindowBytes,
+    MULTIMODAL_PDF_SEGMENTER_KEY,
     ResolveEmbeddingFileCapabilities,
     ResolveMediaClipProcessor,
     SafeMediaClipDurationMs,
+    SafePdfPagesPerWindow,
+    SupportsPdfInput,
 } from '../MediaClipHelper.js';
 
 /** The registered name. */
@@ -68,6 +83,27 @@ export const SEGMENT_STAGE = 'Segment';
 
 /** Segmenter key stamped on single-chunk passthrough records emitted for textless binary media items. */
 export const MEDIA_PASSTHROUGH_SEGMENTER_KEY = 'MediaPassthrough';
+
+/** Maximum source PDF file size (50 MiB) streamed for `pdf-lib` page-window planning in SegmentStage. */
+export const MAX_PDF_SOURCE_BYTES = DEFAULT_MAX_PDF_SOURCE_BYTES;
+
+/** Upper bound on `MaxPdfTotalPages` overrides so extreme run configs cannot stall the event loop in `pdf-lib`. */
+const MAX_PDF_TOTAL_PAGES_HARD_CAP = 500; // Caps synchronous pdf-lib window serialization on huge scanned PDFs even when overridden
+
+/** Effective windowing limits resolved for multimodal PDF segmentation. */
+export interface PdfWindowLimits {
+    readonly MaxPagesPerWindow: number;
+    readonly MaxBytesPerWindow: number;
+    readonly MaxTotalPages: number;
+    /** False when the resolved embedding model explicitly does not support `application/pdf`. */
+    readonly ModelSupportsPdf?: boolean;
+}
+
+/** Planned byte-verified PDF windows together with the document's total page count. */
+export interface PlannedPdfWindows {
+    readonly Windows: readonly VerifiedPdfPageWindow[];
+    readonly TotalPages: number;
+}
 
 /** The extractor that stores an item's markup as it was served. Its items are cleaned as HTML by default. */
 const HTML_EXTRACTOR_KEY = 'Html';
@@ -215,9 +251,10 @@ export class SegmentStage extends BasePipelineStage {
     }
 
     /**
-     * Handles textless non-text items (`'image' | 'audio' | 'video'`) that carry a persisted `FileID`
+     * Handles textless non-text items (`'image' | 'audio' | 'video' | 'multimodal'`) that carry a persisted `FileID`
      * or in-memory media blocks: windows timed audio/video via {@link FixedWindowSegmenter} clamped
-     * to the embedding model's clip duration, or falls back to a single `MediaPassthrough` chunk.
+     * to the embedding model's clip duration, windows multimodal PDFs into byte-verified page windows
+     * via {@link PlanVerifiedPdfPageWindows}, or falls back to a single `MediaPassthrough` chunk.
      * Protected so subclasses can plug in custom media segmenters (e.g., scene detection or ASR).
      */
     protected async SegmentTextlessMedia(
@@ -227,7 +264,7 @@ export class SegmentStage extends BasePipelineStage {
     ): Promise<StageOutcome | null> {
         const rawModality = record.Get('Modality');
         const modality =
-            rawModality === 'image' || rawModality === 'audio' || rawModality === 'video'
+            rawModality === 'image' || rawModality === 'audio' || rawModality === 'video' || rawModality === 'multimodal'
                 ? rawModality
                 : null;
         if (!modality) {
@@ -237,7 +274,7 @@ export class SegmentStage extends BasePipelineStage {
         const fileID =
             nonEmpty(record.GetExtension<string>('Pipeline', 'fileID')) ??
             nonEmpty(itemColumns?.FileID);
-        // When a FileID is present, omit parent un-sliced mediaBlocks/embedContent so EmbedStage slices each [StartMs, EndMs] window.
+        // When a FileID is present, omit parent un-sliced mediaBlocks/embedContent so EmbedStage slices each window.
         const mediaBlocks = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
         const embedContent = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
         const hasInMemoryMedia =
@@ -255,6 +292,9 @@ export class SegmentStage extends BasePipelineStage {
             if (windowed) {
                 return windowed;
             }
+        }
+        if (modality === 'multimodal' && fileID && (await this.isPdfRecord(record, media, context))) {
+            return this.tryMultimodalPdf(record, fileID, resolved, context);
         }
         const title = nonEmpty(record.Get('Title')) ?? undefined;
         const segment: ContentSegment = {
@@ -381,6 +421,219 @@ export class SegmentStage extends BasePipelineStage {
         const transcriptOpts = options as TranscriptSegmentationOptions;
         const clampedMaxChapterMs = Math.min(transcriptOpts.MaxChapterMs ?? clipCapMs, clipCapMs);
         return { ...transcriptOpts, MaxChapterMs: clampedMaxChapterMs } as TranscriptSegmentationOptions;
+    }
+
+    /**
+     * Plans byte-verified page windows for a textless multimodal PDF (`FileID`) and emits one
+     * `MultimodalPdf` chunk per window with `PageNumber` and `SegmentTitle` (`"Pages 1–6"`).
+     */
+    private async tryMultimodalPdf(
+        record: WorkingRecord,
+        fileID: string,
+        resolved: ResolvedSegmentation,
+        context: StageContext,
+    ): Promise<StageOutcome> {
+        const limits = await this.ResolvePdfWindowLimits(record, context);
+        if (limits.ModelSupportsPdf === false) {
+            return Outcome.Skipped("embedding model does not support 'application/pdf' inputs");
+        }
+        let planned: PlannedPdfWindows;
+        try {
+            planned = await this.PlanPdfWindows(record, fileID, limits, context);
+        } catch (error: unknown) {
+            if (context.Signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+                return Outcome.Retry('cancelled during PDF segmentation');
+            }
+            if (error instanceof PdfPageWindowError) {
+                return Outcome.Fatal(`PDF segmentation failed: ${error.message}`);
+            }
+            if (error instanceof ContentMediaLoadError) {
+                if (error.Code === 'STORAGE_UNAVAILABLE') {
+                    throw new TransientStageError(`Loading PDF for segmentation failed: ${error.message}`, { cause: error });
+                }
+                return Outcome.Fatal(`PDF segmentation failed: ${error.message}`);
+            }
+            throw new TransientStageError(
+                `Loading PDF for segmentation failed: ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error },
+            );
+        }
+        const { Windows: windows, TotalPages: totalPages } = planned;
+        if (windows.length === 0) {
+            return Outcome.Skipped('PDF contains no pages to segment');
+        }
+        const truncated = totalPages > limits.MaxTotalPages;
+        if (truncated) {
+            context.Log.Warning(
+                `Multimodal PDF '${record.Identity.EphemeralID}' has ${totalPages} page(s); ` +
+                    `indexed first ${limits.MaxTotalPages} page(s) per MaxPdfTotalPages limit`,
+            );
+        }
+        const decorator = record.Get('Decorator');
+        for (let i = 0; i < windows.length; i++) {
+            const win = windows[i];
+            const segment: ContentSegment = {
+                Sequence: i,
+                Text: '',
+                Modality: 'multimodal',
+                SegmenterKey: MULTIMODAL_PDF_SEGMENTER_KEY,
+                Depth: 0,
+                TokenEstimate: 0,
+                PageNumber: win.StartPage,
+                Title: win.Label,
+            };
+            const chunk = this.decorateMediaChunk(
+                this.toChunk(record, segment, decorator, resolved.Confidence),
+                fileID,
+                undefined,
+                undefined,
+            );
+            chunk.SetExtension('Pipeline', 'endPage', win.EndPage);
+            record.AddChild(chunk);
+        }
+        record.SetExtension(SEGMENT_STAGE, 'segmenterKey', MULTIMODAL_PDF_SEGMENTER_KEY);
+        record.SetExtension(SEGMENT_STAGE, 'segmentCount', windows.length);
+        const truncationNote = truncated ? ` (truncated to first ${limits.MaxTotalPages} of ${totalPages} page(s))` : '';
+        context.ReportProgress(`segmented into ${windows.length} chunk(s) with ${MULTIMODAL_PDF_SEGMENTER_KEY}${truncationNote}`);
+        return Outcome.Complete(`${windows.length} chunk(s) via ${MULTIMODAL_PDF_SEGMENTER_KEY}${truncationNote}`);
+    }
+
+    /**
+     * Resolves page-count, byte-size, and total-page ceilings for multimodal PDF windowing,
+     * clamping run configuration overrides against the routed embedding model's capabilities.
+     * Protected so subclasses/tests can supply PDF window limits directly.
+     */
+    protected async ResolvePdfWindowLimits(
+        record: WorkingRecord,
+        context: StageContext,
+    ): Promise<PdfWindowLimits> {
+        const embeddingModelID = await this.resolveEmbeddingModelID(record, context);
+        const caps = embeddingModelID
+            ? await this.getCachedEmbeddingCapabilities(embeddingModelID, context)
+            : null;
+        if (caps != null && !SupportsPdfInput(caps)) {
+            return {
+                MaxPagesPerWindow: DEFAULT_MAX_PDF_PAGES_PER_WINDOW,
+                MaxBytesPerWindow: EffectivePdfWindowBytes(caps),
+                MaxTotalPages: DEFAULT_MAX_PDF_TOTAL_PAGES,
+                ModelSupportsPdf: false,
+            };
+        }
+        const cfgPages = positiveIntConfig(context.Configuration.MaxPdfPagesPerWindow);
+        const cfgBytes = positiveIntConfig(context.Configuration.MaxPdfBytesPerWindow);
+        const cfgTotal = positiveIntConfig(context.Configuration.MaxPdfTotalPages);
+        const modelPages = SafePdfPagesPerWindow(caps);
+        const modelBytes = EffectivePdfWindowBytes(caps);
+        // When model capabilities are unknown (caps == null), clamp to DEFAULT_MAX_PDF_PAGES_PER_WINDOW
+        // so SegmentStage never emits wider windows than EmbedStage's unknown-caps ceiling. When a PDF-capable
+        // driver omits MaxPdfPages, keep the default window size at DEFAULT_MAX_PDF_PAGES_PER_WINDOW unless
+        // explicitly configured wider (still bounded by maxTotalPages).
+        const pageCeiling = modelPages ?? (caps == null ? DEFAULT_MAX_PDF_PAGES_PER_WINDOW : MAX_PDF_TOTAL_PAGES_HARD_CAP);
+        const defaultPages = modelPages ?? DEFAULT_MAX_PDF_PAGES_PER_WINDOW;
+        const maxTotalPages = Math.min(cfgTotal ?? DEFAULT_MAX_PDF_TOTAL_PAGES, MAX_PDF_TOTAL_PAGES_HARD_CAP);
+        return {
+            MaxPagesPerWindow: Math.min(cfgPages ?? defaultPages, pageCeiling, maxTotalPages),
+            MaxBytesPerWindow: cfgBytes != null ? Math.min(cfgBytes, modelBytes) : modelBytes,
+            MaxTotalPages: maxTotalPages,
+            ModelSupportsPdf: true,
+        };
+    }
+
+    /**
+     * Streams a persisted PDF `FileID` to a bounded temp file and plans byte-verified page windows.
+     * Protected so subclasses/tests can supply planned windows without touching storage.
+     */
+    protected async PlanPdfWindows(
+        _record: WorkingRecord,
+        fileID: string,
+        limits: PdfWindowLimits,
+        context: StageContext,
+    ): Promise<PlannedPdfWindows> {
+        const temp = await new ContentMediaLoader().DownloadFileToTempFile(
+            fileID,
+            context.Provider,
+            context.ContextUser,
+            MAX_PDF_SOURCE_BYTES,
+        );
+        try {
+            // Release raw PDF buffer immediately after OpenPdfDocument so multi-window planning
+            // does not retain an extra 50 MiB buffer alongside the parsed PDFDocument graph.
+            const doc = await OpenPdfDocument(await readFile(temp.FilePath));
+            const windows = await PlanVerifiedPdfPageWindows(null, {
+                Document: doc,
+                MaxPagesPerWindow: limits.MaxPagesPerWindow,
+                MaxBytesPerWindow: limits.MaxBytesPerWindow,
+                MaxTotalPages: limits.MaxTotalPages,
+                Signal: context.Signal,
+            });
+            return { Windows: windows, TotalPages: doc.PageCount };
+        } finally {
+            await temp.Cleanup();
+        }
+    }
+
+    private _modelCapsByProvider?: WeakMap<IMetadataProvider, UUIDMap<Promise<FileCapabilities | null>>>;
+
+    private getCachedEmbeddingCapabilities(
+        embeddingModelID: string,
+        context: StageContext,
+    ): Promise<FileCapabilities | null> {
+        this._modelCapsByProvider ??= new WeakMap<IMetadataProvider, UUIDMap<Promise<FileCapabilities | null>>>();
+        let byModel = this._modelCapsByProvider.get(context.Provider);
+        if (!byModel) {
+            byModel = new UUIDMap<Promise<FileCapabilities | null>>();
+            this._modelCapsByProvider.set(context.Provider, byModel);
+        }
+        const cached = byModel.Get(embeddingModelID);
+        if (cached) {
+            return cached;
+        }
+        const modelMap = byModel;
+        const pending = ResolveEmbeddingFileCapabilities(embeddingModelID, context.Provider, context.ContextUser)
+            .then((caps) => {
+                // Do not poison the cache with transient null resolutions (e.g. AIEngine.Config blips).
+                if (caps == null) {
+                    modelMap.Delete(embeddingModelID);
+                }
+                return caps;
+            })
+            .catch((error: unknown) => {
+                modelMap.Delete(embeddingModelID);
+                throw error;
+            });
+        modelMap.Set(embeddingModelID, pending);
+        return pending;
+    }
+
+    /** True when the record's MIME type, `FileType` (including custom `Content File Types` names), or URL extension identifies a PDF. */
+    private async isPdfRecord(record: WorkingRecord, media: MediaReference | undefined, context: StageContext): Promise<boolean> {
+        const mime = this.resolveMimeType(record, media)?.split(';')[0].trim().toLowerCase();
+        if (mime) {
+            if (mime === 'application/pdf') {
+                return true;
+            }
+            // An explicit concrete non-PDF MIME (e.g. 'image/png', 'video/mp4') is authoritative;
+            // only generic/wildcard/octet-stream MIME falls through to FileType/URL hints.
+            if (mime !== 'application/octet-stream' && !mime.endsWith('/*')) {
+                return false;
+            }
+        }
+        // Check explicit FileType (resolved via ContentFileTypes) BEFORE URL extension so a
+        // cold-hydrated non-PDF (e.g. PNG detected by byte signature on a `.pdf` URL) is not misrouted.
+        const rawFileType = record.Get('FileType');
+        if (typeof rawFileType === 'string' && rawFileType.trim().length > 0) {
+            const knowledge = KnowledgeHubMetadataEngine.Instance;
+            if (knowledge.ContentFileTypes.length === 0) {
+                await knowledge.Config(false, context.ContextUser, context.Provider).catch((error: unknown) => {
+                    LogError(`SegmentStage: failed to load ContentFileTypes metadata: ${error instanceof Error ? error.message : String(error)}`);
+                });
+            }
+            const resolvedType = recordFileType(record, knowledge.ContentFileTypes);
+            if (resolvedType && resolvedType !== 'other') {
+                return resolvedType === 'pdf';
+            }
+        }
+        return extractUrlExtension(record.Identity.EphemeralID) === 'pdf';
     }
 
     /**
@@ -670,6 +923,9 @@ export class SegmentStage extends BasePipelineStage {
         }
         if (fileType === 'html' || fileType === 'htm' || fileType === 'xhtml') {
             return 'text/html';
+        }
+        if (fileType === 'pdf') {
+            return 'application/pdf';
         }
         return undefined;
     }
@@ -992,4 +1248,8 @@ function allowsMarkdownHeadingAutoDetection(
         }
     }
     return true;
+}
+
+function positiveIntConfig(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : null;
 }

@@ -11,7 +11,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open as openFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -19,12 +19,16 @@ import { BaseEmbeddings, FileCapabilities } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { DEFAULT_MAX_PDF_WINDOW_BYTES, IsPdfMagicBytes } from '@memberjunction/document-parsing';
 import { ContentMediaLoadError, MAX_INLINE_MEDIA_BYTES } from './ContentMediaLoader.js';
 
 const execFileAsync = promisify(execFile);
 
 /** Default registration key for the built-in local `ffmpeg`/`ffprobe` clip processor. */
 export const FFMPEG_MEDIA_CLIP_PROCESSOR = 'Ffmpeg';
+
+/** Segmenter key stamped on byte-verified page-window chunks emitted for textless multimodal PDF items. */
+export const MULTIMODAL_PDF_SEGMENTER_KEY = 'MultimodalPdf';
 
 /** Safety buffer subtracted from provider clip duration limits so container rounding never trips vendor caps. */
 export const MEDIA_CLIP_SAFETY_MARGIN_SECONDS = 5; // Leaves 5s headroom below Gemini/provider hard limits (120s->115s, 80s->75s)
@@ -293,6 +297,40 @@ export function SupportsMediaModality(
 }
 
 /**
+ * Returns whether an embedding model's {@link FileCapabilities} supports PDF inputs (`application/pdf`).
+ * Returns `true` when capabilities are unknown (`null`) so callers without AI Engine metadata keep working.
+ */
+export function SupportsPdfInput(capabilities: FileCapabilities | null | undefined): boolean {
+    if (!capabilities) {
+        return true;
+    }
+    return SupportsMimeType('application/pdf', capabilities.SupportedMimeTypes);
+}
+
+/**
+ * Returns the maximum number of PDF pages per request declared by `capabilities.MaxPdfPages`,
+ * or `null` when the driver does not declare a per-request PDF page cap.
+ */
+export function SafePdfPagesPerWindow(capabilities: FileCapabilities | null | undefined): number | null {
+    if (!capabilities) {
+        return null;
+    }
+    if (typeof capabilities.MaxPdfPages !== 'number' || !Number.isFinite(capabilities.MaxPdfPages) || capabilities.MaxPdfPages < 1) {
+        return null;
+    }
+    return Math.floor(capabilities.MaxPdfPages);
+}
+
+/**
+ * Returns the effective raw byte ceiling for a single inline PDF window: always clamps to
+ * {@link DEFAULT_MAX_PDF_WINDOW_BYTES} (14 MiB raw) because `EmbedStage` sends inline base64
+ * data URIs (`BuildMediaBlockFromBytes`), where 4/3 expansion keeps 14 MiB raw within 20 MiB payloads.
+ */
+export function EffectivePdfWindowBytes(capabilities: FileCapabilities | null | undefined): number {
+    return Math.min(EffectiveInlineMediaCapBytes(capabilities), DEFAULT_MAX_PDF_WINDOW_BYTES);
+}
+
+/**
  * Returns the effective per-clip byte cap for embedding uploads: clamps inline (`HasFileAPI === false`)
  * drivers to {@link MAX_INLINE_MEDIA_BYTES} so generous driver `MaxFileSize` metadata cannot produce
  * base64 HTTP payloads that exceed inline API limits.
@@ -352,6 +390,21 @@ export async function SliceMediaClip(
         return await ResolveMediaClipProcessor().SliceFileClip(inputPath, startMs, endMs, mimeType, maxBytes);
     } finally {
         await rm(dir, { recursive: true, force: true });
+    }
+}
+
+/** Number of leading bytes inspected when sniffing `%PDF-` magic headers from an on-disk temp file. */
+const PDF_MAGIC_HEADER_SNIFF_BYTES = 1024; // Matches PDF 1.7 / ISO 32000-1 1024-byte %PDF- header search window
+
+/** Reads the leading header of a temp file on disk and returns `true` if it contains a `%PDF-` magic header. */
+export async function HasPdfMagicHeader(filePath: string): Promise<boolean> {
+    const handle = await openFile(filePath, 'r');
+    try {
+        const buf = Buffer.alloc(PDF_MAGIC_HEADER_SNIFF_BYTES);
+        const { bytesRead } = await handle.read(buf, 0, PDF_MAGIC_HEADER_SNIFF_BYTES, 0);
+        return IsPdfMagicBytes(buf.subarray(0, bytesRead));
+    } finally {
+        await handle.close();
     }
 }
 
