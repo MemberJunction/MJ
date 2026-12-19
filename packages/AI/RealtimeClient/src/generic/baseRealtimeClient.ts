@@ -213,6 +213,16 @@ export interface RealtimeClientUsage {
      * 15 s WebRTC session pre-bill and cumulative voice duration snapshots).
      */
     DurationSeconds?: number;
+    /**
+     * Cumulative seconds spent actively sharing inbound video/screen during the session.
+     * Used for video surcharge pricing (e.g. GPT-Live 1.2: `+$0.02/min` while video is shared).
+     */
+    ActiveVideoSeconds?: number;
+    /**
+     * Cumulative seconds spent in WebRTC standby mode (`session.paused` → `session.resumed`).
+     * Used for standby pricing (e.g. GPT-Live 1.2: `$0.02/min` instead of `$0.05/min`).
+     */
+    StandbySeconds?: number;
     /** Per-modality breakdown of input tokens (text, audio, image/video). */
     InputTokenDetails?: RealtimeUsageModalityDetail;
     /**

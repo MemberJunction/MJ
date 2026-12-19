@@ -35541,7 +35541,19 @@
             "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
             "ModelConfiguration": {
               "Realtime": {
-                "FullDuplex": true
+                "FullDuplex": true,
+                "Pricing": {
+                  "VideoInput": {
+                    "Price": 0.02,
+                    "Unit": "Per Minute",
+                    "Currency": "USD"
+                  },
+                  "Standby": {
+                    "Price": 0.02,
+                    "Unit": "Per Minute",
+                    "Currency": "USD"
+                  }
+                }
               }
             }
           },
@@ -35565,7 +35577,7 @@
             "CacheWritePricePerUnit": null,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-Live 1.2 per-minute list pricing (as of 2026-12-18): $0.05/min active audio-only session duration (billed per second). Active audio + video bills $0.07/min (+$0.02/min only while video is shared) and WebRTC standby bills $0.02/min; those rates are not modeled separately here because the current driver does not configure video streaming or standby. Backend delegation model and tool usage is billed separately."
+            "Comments": "GPT-Live 1.2 per-minute list pricing (as of 2026-12-18): $0.05/min active audio-only session duration (billed per second). Active audio + video bills $0.07/min (+$0.02/min surcharge only while video is shared, modeled via ModelConfiguration.Realtime.Pricing.VideoInput) and WebRTC standby bills $0.02/min (modeled via ModelConfiguration.Realtime.Pricing.Standby). Backend delegation model and tool usage is billed separately."
           },
           "primaryKey": {
             "ID": "DB7F1A52-FDC1-4BD1-87B0-B84AB6EC4C55"

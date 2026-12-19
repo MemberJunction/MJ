@@ -1319,3 +1319,59 @@ describe('OpenAILiveRealtime turn detection', () => {
     });
 });
 
+describe('OpenAILiveRealtime Instant Connect tickets', () => {
+    it('creates a ticket via /v1/live/connections with scrubbed session config and optional app metadata', async () => {
+        let capturedPayload: Record<string, unknown> | undefined;
+        class TicketMockDriver extends OpenAILiveRealtime {
+            protected override async postLiveConnections(payload: unknown) {
+                capturedPayload = payload as Record<string, unknown>;
+                return { id: 'conn_abc', expires_at: 1800000000, transport: { type: 'webrtc', sdp: 'v=0\r\nanswer' } };
+            }
+        }
+        const driver = new TicketMockDriver('test-key');
+        const ticket = await driver.CreateInstantConnectTicket(
+            'v=0\r\noffer',
+            { model: 'gpt-live-1.2', connectionMaxSeconds: 600 },
+            { tenant: 'demo' }
+        );
+
+        expect(ticket).toEqual({ TicketId: 'conn_abc', ExpiresAt: 1800000000, AnswerSdp: 'v=0\r\nanswer' });
+        expect(capturedPayload).toEqual({
+            transport: { type: 'webrtc', sdp: 'v=0\r\noffer' },
+            session: { model: 'gpt-live-1.2' },
+            app: { tenant: 'demo' },
+        });
+    });
+
+    it('handles both 200 OK (kept) and 201 Created (replaced) on RefreshInstantConnectTicket', async () => {
+        let nextResponse: { status: number; data: { id: string; expires_at: number; transport?: { type: string; sdp?: string } } } = {
+            status: 200,
+            data: { id: 'conn_abc', expires_at: 1800003600 },
+        };
+        let capturedId = '';
+        class RefreshMockDriver extends OpenAILiveRealtime {
+            protected override async postLiveConnectionRefresh(ticketId: string, _payload: unknown) {
+                capturedId = ticketId;
+                return nextResponse;
+            }
+        }
+        const driver = new RefreshMockDriver('test-key');
+
+        const kept = await driver.RefreshInstantConnectTicket('conn_abc', 'v=0\r\noffer2', { model: 'gpt-live-1.2' });
+        expect(capturedId).toBe('conn_abc');
+        expect(kept).toEqual({ Status: 'kept', TicketId: 'conn_abc', ExpiresAt: 1800003600 });
+
+        nextResponse = {
+            status: 201,
+            data: { id: 'conn_def', expires_at: 1800007200, transport: { type: 'webrtc', sdp: 'v=0\r\nnew_answer' } },
+        };
+        const replaced = await driver.RefreshInstantConnectTicket('conn_abc', 'v=0\r\noffer3', { model: 'gpt-live-1.2' });
+        expect(replaced).toEqual({
+            Status: 'replaced',
+            TicketId: 'conn_def',
+            ExpiresAt: 1800007200,
+            AnswerSdp: 'v=0\r\nnew_answer',
+        });
+    });
+});
+
