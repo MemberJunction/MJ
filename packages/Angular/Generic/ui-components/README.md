@@ -340,6 +340,30 @@ Floating, **non-modal** panel (no backdrop): `Draggable`, `Resizable` (8 handles
 ### `mj-filter-popover` — MJFilterPopoverComponent
 Filter trigger button + CDK popover on desktop, docked bottom-sheet on mobile. Inputs: `Label`, `Icon`, `ActiveCount` (badge), `ShowClearAll`. Output: `ClearAllRequested`. Project your filter UI (dropdowns, chips) as content.
 
+### `mj-menu`
+Accessible popup menu built on `@angular/cdk/menu`: `[mjMenuTriggerFor]` (outputs `MenuOpened`, `MenuClosed`), `mj-menu` (inputs `AriaLabel`, `AriaLabelledBy`; warns in dev mode if unnamed), `mj-menu-item` (inputs `Icon`, `Disabled`; output `Triggered`; supports nested submenus via `[mjMenuTriggerFor]`), and `mj-menu-divider` (`role="separator"`). Menu items enforce a 44px minimum height under `@media (pointer: coarse)`.
+
+```html
+<button mjButton Variant="icon" AriaLabel="Actions" [mjMenuTriggerFor]="actionsMenu">
+  <i class="fa-solid fa-ellipsis-vertical"></i>
+</button>
+<ng-template #actionsMenu>
+  <mj-menu AriaLabel="Actions">
+    <mj-menu-item Icon="fa-solid fa-pen" (Triggered)="edit()">Edit</mj-menu-item>
+    <mj-menu-divider></mj-menu-divider>
+    <mj-menu-item Icon="fa-solid fa-trash" (Triggered)="remove()">Delete</mj-menu-item>
+  </mj-menu>
+</ng-template>
+```
+
+Themeable via unset Tier 3 CSS custom properties:
+
+- **Panel (`menu`)**: `--mj-menu-bg`, `--mj-menu-border`, `--mj-menu-border-width`, `--mj-menu-radius`, `--mj-menu-shadow`, `--mj-menu-padding`, `--mj-menu-min-width`, `--mj-menu-max-width`, `--mj-menu-font-family`
+- **Item (`menu-item`)**: `--mj-menu-item-min-height`, `--mj-menu-item-padding`, `--mj-menu-item-radius`, `--mj-menu-item-gap`, `--mj-menu-item-font-size`, `--mj-menu-item-line-height`, `--mj-menu-item-text`, `--mj-menu-item-text-disabled`, `--mj-menu-item-bg-hover`, `--mj-menu-item-bg-focus`, `--mj-menu-item-shadow-focus`, `--mj-menu-item-icon-text`, `--mj-menu-item-icon-size`
+- **Divider (`menu-divider`)**: `--mj-menu-divider-border`
+
+> The menu renders in an overlay outside your component's DOM, so tokens set on an ancestor of the trigger do not reach it yet. Set them on the menu itself: `<mj-menu class="my-menu">` with `.my-menu { --mj-menu-radius: 12px; }` in your component's stylesheet. Tokens on `mj-menu` inherit into its items and divider.
+
 ### `mj-bottom-sheet` — MJBottomSheetComponent
 Generic mobile bottom sheet: scrim + panel sliding up from the bottom edge with a grab handle. Pure chrome, no breakpoint logic — the caller decides when a sheet is the right presentation. Fully modal: `role="dialog"` + `aria-modal`, focus moves in on open and is **trapped** (Tab/Shift+Tab cycle within), body scroll locks while open, focus returns to the opener on close. Owns enter/exit transitions (class-driven, dismissal animates), Escape, scrim-click close, `prefers-reduced-motion`. Inputs: `[(Visible)]` (two-way), `Title` (optional header), `AriaLabel`. Output: `Closed` (after the exit transition). Sits in the mobile-chrome z band (9998/9999, below `mj-window`); settled open state is `transform: none` so `position: fixed` descendants (dropdowns) aren't displaced.
 
@@ -364,12 +388,20 @@ The phone replacement for a section rail, tab strip or icon rail: one full-width
 ## Patterns
 
 ### `mj-empty-state` — MJEmptyStateComponent
-Centered placeholder for empty/error/no-results states. Inputs: `Variant: 'empty'|'no-results'|'success'|'warning'|'error'` (drives default icon + live-region role), `Size: 'compact'|'default'|'large'`, `Icon`, `Title`, `Message`, built-in CTA via `ActionText`/`ActionIcon`/`ActionVariant` with `(Action)`. Extra CTAs project into `[actions]`; richer body projects as default content.
+Placeholder for empty, error, and no-results states. Inputs: `Variant: 'empty'|'no-results'|'success'|'warning'|'error'` (drives default icon and live-region role), `Size: 'inline'|'compact'|'default'|'large'`, `Align: 'center'|'start'` (default `'center'`), `Icon` (pass `Icon=""` to render no icon), `Title`, `Message`, `Role`, and built-in CTA via `ActionText`/`ActionIcon`/`ActionVariant` with `(Action)`. Extra CTAs project into `[actions]`; richer body projects as default content.
 
 ```html
 <mj-empty-state Variant="error" Title="Couldn't load permissions" [Message]="error"
                 ActionText="Try Again" ActionIcon="fa-solid fa-rotate-right" (Action)="loadData()" />
 ```
+
+Themeable via unset Tier 3 CSS custom properties (a set token wins at every `Size`):
+
+- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`
+- **Icon**: `--mj-empty-state-icon-size`, `--mj-empty-state-icon-text` (ignored on `success`, `warning`, and `error` variants so status color stays intact)
+- **Title**: `--mj-empty-state-title-font-family`, `--mj-empty-state-title-font-size`, `--mj-empty-state-title-font-weight`, `--mj-empty-state-title-text`
+- **Message**: `--mj-empty-state-message-font-size`, `--mj-empty-state-message-text`, `--mj-empty-state-message-max-width`
+- **Actions**: `--mj-empty-state-actions-gap`
 
 ### `mj-stat-badge` — MJStatBadgeComponent
 Read-only stat pill, designed for the page-header `[meta]` slot. `Count`, `Total` (renders "X of Y label"), `Label`, `Icon`, `Variant: 'default'|'success'|'error'|'warning'|'running'|'info'`.
