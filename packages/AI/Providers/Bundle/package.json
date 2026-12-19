@@ -43,6 +43,7 @@
     "@memberjunction/ai-local-embeddings": "6.3.0-edge.6",
     "@memberjunction/ai-minimax": "6.3.0-edge.6",
     "@memberjunction/ai-mistral": "6.3.0-edge.6",
+    "@memberjunction/ai-nvidia": "6.3.0-edge.6",
     "@memberjunction/ai-ollama": "6.3.0-edge.6",
     "@memberjunction/ai-openai": "6.3.0-edge.6",
     "@memberjunction/ai-openrouter": "6.3.0-edge.6",

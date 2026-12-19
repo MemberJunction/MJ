@@ -1,0 +1,29 @@
+{
+  "model": "nvidia/nemotron-3.5-parse",
+  "data": [
+    {
+      "bbox": { "xmin": 0.12, "ymin": 0.08, "xmax": 0.85, "ymax": 0.13 },
+      "text": "# 2026 Operations Brief",
+      "type": "Title"
+    },
+    {
+      "bbox": { "xmin": 0.12, "ymin": 0.16, "xmax": 0.88, "ymax": 0.30 },
+      "text": "Throughput increased by 34% across all regional facilities.",
+      "type": "Text"
+    },
+    {
+      "bbox": { "xmin": 0.14, "ymin": 0.33, "xmax": 0.86, "ymax": 0.42 },
+      "text": "- North hub: 99.4% uptime\n- West hub: 99.1% uptime",
+      "type": "List-item"
+    },
+    {
+      "bbox": { "xmin": 0.12, "ymin": 0.88, "xmax": 0.72, "ymax": 0.91 },
+      "text": "1. Figures audited as of December 2026.",
+      "type": "Footnote"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 1024,
+    "completion_tokens": 140
+  }
+}

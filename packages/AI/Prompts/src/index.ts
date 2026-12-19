@@ -35,3 +35,6 @@ export * from './decision/decision-questions';
 export * from './decision/decision-limits';
 export * from './decision/shadow-decision';
 export * from './decision/decision-use';
+export * from './document/AIDocumentParserRunner';
+export * from './document/document-parser-runner.types';
+export * from './document/DocumentLayoutService';

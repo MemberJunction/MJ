@@ -1,7 +1,15 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
+import { DocumentLayoutService, NoDocumentParserConfiguredError } from "@memberjunction/ai-prompts";
+import { PdfPageLimitExceededError } from "@memberjunction/document-parsing";
 import { BaseFileHandlerAction } from "../utilities/base-file-handler";
 import { BaseAction } from '@memberjunction/actions';
+
+/** Default page cap when `FallbackToLayoutParser` is enabled so scanned PDFs cannot rasterize unboundedly. */
+const DEFAULT_FALLBACK_MAX_PAGES = 25;
+
+/** Hard upper bound for `MaxPages` when falling back to layout parsing from an action. */
+const MAX_FALLBACK_MAX_PAGES = 200;
 
 /**
  * Action that extracts content from PDF files using pdfjs-dist (Mozilla PDF.js).
@@ -66,6 +74,8 @@ export class PDFExtractorAction extends BaseFileHandlerAction {
      *   - PageNumbers: Array of page numbers to extract (for pages extraction)
      *   - MergePages: Boolean - merge text from all pages (default: true)
      *   - IncludePageBreaks: Boolean - add page break markers (default: false)
+     *   - FallbackToLayoutParser: Boolean - when true and text extraction is empty (scanned PDF),
+     *     fall back to DocumentLayoutService (default: false)
      *
      * @returns Extracted content based on extraction type
      */
@@ -77,6 +87,20 @@ export class PDFExtractorAction extends BaseFileHandlerAction {
             const pageNumbersParam = this.getParamValue(params, 'pagenumbers');
             const mergePages = this.getBooleanParam(params, 'mergepages', true);
             const includePageBreaks = this.getBooleanParam(params, 'includepagebreaks', false);
+            const fallbackToLayoutParser = this.getBooleanParam(params, 'fallbacktolayoutparser', false);
+            const maxPagesParam = this.getParamValue(params, 'maxpages');
+            let fallbackMaxPages = DEFAULT_FALLBACK_MAX_PAGES;
+            if (maxPagesParam !== undefined && maxPagesParam !== null && String(maxPagesParam).trim() !== '') {
+                const parsedMax = Number(maxPagesParam);
+                if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > MAX_FALLBACK_MAX_PAGES) {
+                    return {
+                        Success: false,
+                        ResultCode: "EXTRACTION_FAILED",
+                        Message: `Invalid MaxPages '${String(maxPagesParam)}'; expected an integer between 1 and ${MAX_FALLBACK_MAX_PAGES}.`
+                    };
+                }
+                fallbackMaxPages = parsedMax;
+            }
 
             const pdfBuffer = this.toBuffer(fileContent.content, fileContent.source);
 
@@ -85,21 +109,57 @@ export class PDFExtractorAction extends BaseFileHandlerAction {
             const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(pdfBuffer) }).promise as unknown as PDFDocProxy;
 
             let result: Record<string, unknown>;
-
-            switch (extractType) {
-                case 'metadata':
-                    result = await this.extractMetadata(pdfDoc);
-                    break;
-                case 'pages':
-                    result = await this.extractPages(pdfDoc, pageNumbersParam, mergePages, includePageBreaks);
-                    break;
-                case 'text':
-                default:
-                    result = await this.extractText(pdfDoc, mergePages, includePageBreaks);
-                    break;
+            try {
+                switch (extractType) {
+                    case 'metadata':
+                        result = await this.extractMetadata(pdfDoc);
+                        break;
+                    case 'pages':
+                        result = await this.extractPages(pdfDoc, pageNumbersParam, mergePages, includePageBreaks);
+                        break;
+                    case 'text':
+                    default:
+                        result = await this.extractText(pdfDoc, mergePages, includePageBreaks);
+                        break;
+                }
+            } finally {
+                pdfDoc.destroy();
             }
 
-            pdfDoc.destroy();
+            // Opt-in fallback for scanned PDFs with no embedded text layer (default off; preserves existing behaviour).
+            if (
+                fallbackToLayoutParser &&
+                (extractType === 'text' || extractType === 'pages') &&
+                typeof result.text === 'string' &&
+                result.text.trim().length === 0
+            ) {
+                if (!params.ContextUser) {
+                    return {
+                        Success: false,
+                        ResultCode: "EXTRACTION_FAILED",
+                        Message: 'ContextUser is required when FallbackToLayoutParser is enabled.'
+                    };
+                }
+                const requestedPages = Array.isArray(result.requestedPages)
+                    ? (result.requestedPages as number[])
+                    : undefined;
+                const layoutService = new DocumentLayoutService();
+                const parsed = await layoutService.ParseDocument({
+                    Bytes: new Uint8Array(pdfBuffer.buffer, pdfBuffer.byteOffset, pdfBuffer.byteLength),
+                    FileType: 'pdf',
+                    ContextUser: params.ContextUser,
+                    Mode: 'Always',
+                    Pages: requestedPages,
+                    MaxPages: fallbackMaxPages,
+                });
+                result = {
+                    ...result,
+                    text: parsed.Markdown,
+                    textLength: parsed.Markdown.length,
+                    usedLayoutParser: true,
+                    usedModel: parsed.UsedModel ?? null,
+                };
+            }
 
             if (extractType === 'text' || extractType === 'pages') {
                 params.Params.push({
@@ -121,6 +181,20 @@ export class PDFExtractorAction extends BaseFileHandlerAction {
             };
 
         } catch (error) {
+            if (error instanceof NoDocumentParserConfiguredError) {
+                return {
+                    Success: false,
+                    Message: error.message,
+                    ResultCode: "NO_PARSER_CONFIGURED"
+                };
+            }
+            if (error instanceof PdfPageLimitExceededError) {
+                return {
+                    Success: false,
+                    Message: error.message,
+                    ResultCode: "PAGE_LIMIT_EXCEEDED"
+                };
+            }
             return {
                 Success: false,
                 Message: `Failed to extract PDF content: ${error instanceof Error ? error.message : String(error)}`,

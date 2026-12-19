@@ -6,6 +6,67 @@ import { MJFileEntity } from "@memberjunction/core-entities";
 import { FileStorageEngine, StorageAccessEvaluator, StorageAccountAccessDeniedError } from "@memberjunction/storage";
 import { DrainResponseBody, SafeFetch } from "@memberjunction/network-utils";
 
+/** Maximum byte size permitted when fetching a caller-supplied URL into memory (50 MB). */
+const MAX_URL_DOWNLOAD_BYTES = 50 * 1024 * 1024;
+
+/** Request timeout for binary file URL downloads (30 seconds). */
+const URL_DOWNLOAD_TIMEOUT_MS = 30_000;
+
+/**
+ * Extracts a filename from an HTTP `Content-Disposition` header using a linear `;`-split scan
+ * (avoiding polynomial regex backtracking). Supports both `filename="..."` and RFC 5987 `filename*=`.
+ */
+function extractFilenameFromContentDisposition(header: string | null): string | undefined {
+    if (!header) {
+        return undefined;
+    }
+    let fallbackName: string | undefined;
+    for (const rawPart of header.split(';')) {
+        const part = rawPart.trim();
+        const eqIdx = part.indexOf('=');
+        if (eqIdx === -1) {
+            continue;
+        }
+        const key = part.slice(0, eqIdx).trim().toLowerCase();
+        let value = part.slice(eqIdx + 1).trim();
+        if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+            value = value.slice(1, -1);
+        }
+        if (key === 'filename*') {
+            // RFC 5987 format: charset'language'percent-encoded-value
+            const firstQuote = value.indexOf("'");
+            const secondQuote = firstQuote !== -1 ? value.indexOf("'", firstQuote + 1) : -1;
+            const encoded = secondQuote !== -1 ? value.slice(secondQuote + 1) : value;
+            try {
+                const decoded = decodeURIComponent(encoded).trim();
+                if (decoded.length > 0) {
+                    return decoded;
+                }
+            } catch {
+                if (encoded.trim().length > 0) {
+                    return encoded.trim();
+                }
+            }
+        } else if (key === 'filename' && value.trim().length > 0) {
+            fallbackName = value.trim();
+        }
+    }
+    return fallbackName;
+}
+
+/** Validates and decodes a base64 string (ignoring ASCII whitespace) into raw bytes. */
+function decodeBase64Strict(raw: string): Uint8Array {
+    const compact = raw.replace(/\s+/g, '');
+    if (compact.length === 0) {
+        return new Uint8Array(0);
+    }
+    if (compact.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) {
+        throw new Error('Invalid base64 content');
+    }
+    const buf = Buffer.from(compact, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
 /**
  * Base class for actions that handle file inputs from multiple sources
  * Provides common functionality for loading files from:
@@ -63,6 +124,148 @@ export abstract class BaseFileHandlerAction extends BaseAction {
         }
 
         throw new Error(`No input provided. Please provide ${fileParamName}, ${urlParamName}, or ${dataParamName}`);
+    }
+
+    /**
+     * Loads raw binary file bytes from MJ Storage (`FileID`), an SSRF-checked URL (`FileURL`), or
+     * base64-encoded direct content (`dataParamName`), avoiding UTF-8 text corruption on binary
+     * formats such as PDFs and images.
+     */
+    protected async getFileBytes(
+        params: RunActionParams,
+        dataParamName: string,
+        fileParamName: string = 'FileID',
+        urlParamName: string = 'FileURL',
+    ): Promise<{
+        bytes: Uint8Array;
+        fileName?: string;
+        mimeType?: string;
+        source: 'storage' | 'url' | 'direct';
+    }> {
+        const fileIdParam = params.Params.find((p) => p.Name.trim().toLowerCase() === fileParamName.toLowerCase());
+        if (fileIdParam?.Value) {
+            const loaded = await this.loadFromMJStorage(fileIdParam.Value.toString(), params);
+            const buf = Buffer.isBuffer(loaded.content) ? loaded.content : Buffer.from(loaded.content, 'utf8');
+            return {
+                bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+                fileName: loaded.fileName,
+                mimeType: loaded.mimeType,
+                source: 'storage',
+            };
+        }
+
+        const fileUrlParam = params.Params.find((p) => p.Name.trim().toLowerCase() === urlParamName.toLowerCase());
+        if (fileUrlParam?.Value) {
+            return await this.loadBytesFromURL(fileUrlParam.Value.toString());
+        }
+
+        const dataParam = params.Params.find((p) => p.Name.trim().toLowerCase() === dataParamName.toLowerCase());
+        if (dataParam?.Value) {
+            const raw = dataParam.Value;
+            if (raw instanceof Uint8Array) {
+                return { bytes: raw, source: 'direct' };
+            }
+            const str = String(raw).trim();
+            let base64 = str;
+            let mimeType: string | undefined;
+            if (str.startsWith('data:')) {
+                const commaIdx = str.indexOf(',');
+                if (commaIdx !== -1) {
+                    const header = str.slice(5, commaIdx);
+                    const semiIdx = header.indexOf(';');
+                    mimeType = (semiIdx !== -1 ? header.slice(0, semiIdx) : header).trim() || undefined;
+                    base64 = str.slice(commaIdx + 1);
+                }
+            }
+            return {
+                bytes: decodeBase64Strict(base64),
+                mimeType,
+                source: 'direct',
+            };
+        }
+
+        throw new Error(`No input provided. Please provide ${fileParamName}, ${urlParamName}, or ${dataParamName}`);
+    }
+
+    /** Loads binary bytes from an HTTP/HTTPS URL through `SafeFetch` (SSRF guard) with size and timeout caps. */
+    private async loadBytesFromURL(url: string): Promise<{
+        bytes: Uint8Array;
+        fileName?: string;
+        mimeType?: string;
+        source: 'url';
+    }> {
+        const urlObj = new URL(url);
+        if (!['http:', 'https:'].includes(urlObj.protocol)) {
+            throw new Error('Only HTTP and HTTPS URLs are supported');
+        }
+        const response = await SafeFetch(url, {
+            signal: AbortSignal.timeout(URL_DOWNLOAD_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+            await DrainResponseBody(response);
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        const contentLengthHeader = response.headers.get('content-length');
+        if (contentLengthHeader) {
+            const declaredBytes = Number(contentLengthHeader);
+            if (Number.isFinite(declaredBytes) && declaredBytes > MAX_URL_DOWNLOAD_BYTES) {
+                await DrainResponseBody(response);
+                throw new Error(`File exceeds maximum allowed download size of ${MAX_URL_DOWNLOAD_BYTES} bytes`);
+            }
+        }
+        const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() || undefined;
+        const fileName =
+            extractFilenameFromContentDisposition(response.headers.get('content-disposition')) ??
+            (urlObj.pathname.split('/').pop() || undefined);
+
+        const bytes = await this.readResponseBytesBounded(response, MAX_URL_DOWNLOAD_BYTES);
+        return {
+            bytes,
+            fileName,
+            mimeType: contentType,
+            source: 'url',
+        };
+    }
+
+    /** Streams a `Response` body into a `Uint8Array`, aborting immediately if the byte cap is exceeded. */
+    private async readResponseBytesBounded(response: Response, maxBytes: number): Promise<Uint8Array> {
+        if (!response.body || typeof response.body.getReader !== 'function') {
+            const ab = await response.arrayBuffer();
+            if (ab.byteLength > maxBytes) {
+                throw new Error(`File exceeds maximum allowed download size of ${maxBytes} bytes`);
+            }
+            return new Uint8Array(ab);
+        }
+
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                if (value && value.byteLength > 0) {
+                    total += value.byteLength;
+                    if (total > maxBytes) {
+                        await reader.cancel().catch(() => undefined);
+                        throw new Error(`File exceeds maximum allowed download size of ${maxBytes} bytes`);
+                    }
+                    chunks.push(value);
+                }
+            }
+        } finally {
+            reader.releaseLock();
+        }
+
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return merged;
     }
 
     /**
@@ -132,21 +335,10 @@ export abstract class BaseFileHandlerAction extends BaseAction {
             }
 
             const contentType = response.headers.get('content-type');
-            const contentDisposition = response.headers.get('content-disposition');
-            let fileName: string | undefined;
-
-            // Extract filename from content-disposition if available
-            if (contentDisposition) {
-                const match = contentDisposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
-                if (match && match[1]) {
-                    fileName = match[1].replace(/['"]/g, '');
-                }
-            }
-
-            // If no filename from header, extract from URL
-            if (!fileName) {
-                fileName = urlObj.pathname.split('/').pop();
-            }
+            // Extract filename from content-disposition if available, else fall back to URL path
+            const fileName =
+                extractFilenameFromContentDisposition(response.headers.get('content-disposition')) ??
+                urlObj.pathname.split('/').pop();
 
             const content = await response.text();
 

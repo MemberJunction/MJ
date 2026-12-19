@@ -63,5 +63,18 @@
       "lastModified": "2026-09-29T19:19:09.037Z",
       "checksum": "65bbc642ebf3ce31148b2383a4af9fa0d8ab5aff70ea941ba2de3818c932a5f8"
     }
+  },
+  {
+    "fields": {
+      "Name": "Document Parser",
+      "Description": "Models that convert rendered document page images (scanned PDFs, PNG, JPEG, TIFF) into structured Markdown, semantic layout classes (Title, SectionHeader, Table, Chart, PageHeader, PageFooter, etc.), and optional normalized 0..1 page-relative bounding boxes. Exposed through the BaseDocumentParser primitive in @memberjunction/ai and resolved through AIEngine + ClassFactory by AIModelType and DriverClass (e.g. NvidiaNimDocumentParser, OpenAICompatibleDocumentParser, OllamaDocumentParser).",
+      "DefaultInputModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+      "DefaultOutputModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+      "SupportsPrefill": false
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "26EEEFD3-796E-4BA7-9457-AF310DA3FED0"
+    }
   }
 ]

@@ -3147,6 +3147,17 @@
           "primaryKey": {
             "ID": "95496299-0DE9-42AF-9E04-9E8774D38000"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT242 - Document Layout Parsing: Metadata, Action, Extractor and Image Routing",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E1264B7D-CBF9-4F2D-B5C1-33CD84975FD6"
+          }
         }
       ]
     },

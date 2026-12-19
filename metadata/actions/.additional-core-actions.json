@@ -999,6 +999,36 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "FallbackToLayoutParser",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true and PDF text extraction returns empty text (scanned PDF), fall back to DocumentLayoutService using any configured Document Parser model (default: false)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A6E58C60-E950-462E-B8BE-01275AA42859"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPages",
+            "DefaultValue": "25",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of pages permitted when FallbackToLayoutParser is enabled (1-200, default: 25)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9CFBEB3B-6C13-4B8D-B8CD-CF0AF6C9614D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ExtractedContent",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -1055,6 +1085,26 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:52.295Z",
             "checksum": "9df7a8b8dc6bc9372b452b527a1d5e8cebfa3280730f439f143c59261ce77875"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_PARSER_CONFIGURED",
+            "Description": "FallbackToLayoutParser was enabled for a scanned PDF, but no Document Parser model has credentials or endpoint configuration available"
+          },
+          "primaryKey": {
+            "ID": "FF75F848-AFCD-4EB3-982C-7FCF6BE1B318"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PAGE_LIMIT_EXCEEDED",
+            "Description": "Scanned PDF page count exceeded MaxPages during layout parser fallback"
+          },
+          "primaryKey": {
+            "ID": "D6F3EBD1-5990-4C9F-8933-6F31099E7554"
           }
         }
       ]

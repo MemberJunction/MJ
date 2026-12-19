@@ -1,0 +1,4 @@
+</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic><x_0.1152><y_0.0600>Confidential Draft<x_0.3500><y_0.0800><class_Page-header><x_0.1152><y_0.1200># Executive Summary<x_0.8799><y_0.1650><class_Title><x_0.1152><y_0.2000>Scanned contract terms and renewal schedule.<x_0.8800><y_0.2600><class_Text><x_0.1152><y_0.3000>## Fee Schedule<x_0.4500><y_0.3350><class_Section-header><x_0.1152><y_0.3600>| Tier | Annual Fee |
+| --- | --- |
+| Standard | $1,200 |
+| Enterprise | $4,800 |<x_0.8800><y_0.5100><class_Table><x_0.4500><y_0.9400>1<x_0.5500><y_0.9650><class_Page-footer>

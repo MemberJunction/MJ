@@ -25,6 +25,7 @@
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/credentials": "6.3.0-edge.6",
+    "@memberjunction/document-parsing": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/templates": "6.3.0-edge.6",
     "@memberjunction/templates-base-types": "6.3.0-edge.6",

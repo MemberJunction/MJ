@@ -14,4 +14,5 @@ export function LoadContentPipelineExtractors(): void {
 }
 export * from './HtmlExtractor.js';
 export * from './DocumentExtractor.js';
+export * from './DocumentLayoutExtractor.js';
 export * from './XmlExtractor.js';
