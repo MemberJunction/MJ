@@ -52,7 +52,7 @@ describe('CLI Harnesses declarative metadata integrity', () => {
         }
     });
 
-    it('links all 44 active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and valid sync blocks', () => {
+    it('links all 45 active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and valid sync blocks', () => {
         const expectedLinks: Array<{
             ModelName: string;
             VendorLookup: string;
@@ -62,6 +62,7 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             { ModelName: 'Gemini 4 Neon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-neon' },
             { ModelName: 'Gemini 4 Carbon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-carbon' },
             { ModelName: 'Gemini 4 Hydrogen', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-hydrogen' },
+            { ModelName: 'Gemini Helium', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-helium' },
             { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-opus-5-5' },
             { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-sonnet-5-5' },
             { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5-5' },
@@ -217,6 +218,6 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             }
         }
 
-        expect(cliLinkCount).toBe(44);
+        expect(cliLinkCount).toBe(45);
     });
 });
