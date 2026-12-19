@@ -175,7 +175,7 @@ Add new event types by extending `RealtimeSessionEventPayloadMap` (declaration m
 | `verificationWorkflow.ts` | The operations, written against injected ports. |
 | `SessionVerificationPortsBase.ts` | Config-free production ports (session IO, trusted writes, publish, audit). |
 | `RealtimeSessionVerificationService.ts` | Binds the ports to server configuration; process singleton. |
-| `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The public routes and their pages. |
+| `verifyLinkRouter.ts`, `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The config-free verify-link router factory, its `/realtime/verify` wrapper, and the leak-free HTML pages. |
 | `sessionConfigStamps.ts` | What session start stamps (policy snapshot, unverified cap, inherited identity). |
 | `core.ts` | The configuration-free surface, published as `@memberjunction/server/realtime-sessions`. |
 
