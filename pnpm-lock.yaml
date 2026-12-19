@@ -17215,6 +17215,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.6
         version: link:../AI/Core
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.6
+        version: link:../AI/CorePlus
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.6
         version: link:../AI/Prompts
