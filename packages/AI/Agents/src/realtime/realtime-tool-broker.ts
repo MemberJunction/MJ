@@ -46,15 +46,36 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
     `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
     `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
     `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
+    `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
+    `through another route. If the outcome is uncertain, check the current state before retrying. `;
+
+/** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
+export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
     `If the user asks you to control or change something on their computer outside MemberJunction, check surfaceSnapshot.SessionActions ` +
     `(via ContextTool get_workspace_state) for 'ControlDesktop' before saying you cannot. Only use 'ControlDesktop' when it is listed there: ` +
     `always pass params.operation (never empty {}), never set target, start with { operation: "status" }, open channel 'ScreenShare' if needed, ` +
     `call { operation: "request_accessibility" } inside ControlDesktop if not granted, and check status again — if ActiveLease.Status is already "active", ` +
     `do NOT call request_control again; otherwise call { operation: "request_control", level: "ActSupervised" }. ` +
     `Once control is active, prefer { operation: "run_goal", goal: "..." } so the vision planner drives the screen step-by-step and reports back real outcomes — ` +
-    `NEVER narrate clicks or claim a change is done unless the tool result actually confirms it. ` +
-    `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
-    `through another route. If the outcome is uncertain, check the current state before retrying. `;
+    `NEVER narrate clicks or claim a change is done unless the tool result actually confirms it. `;
+
+/** Builds app-control guidance, appending desktop-control instructions only when explicitly enabled by the host context. */
+export function BuildRealtimeAppControlGuidance(includeDesktopControl = false): string {
+    if (!includeDesktopControl) {
+        return REALTIME_APP_CONTROL_GUIDANCE;
+    }
+    return (
+        `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
+        `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
+        `Use shared video for context. If an app action covers the request, call it directly without ` +
+        `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
+        `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
+        `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
+        REALTIME_DESKTOP_CONTROL_GUIDANCE +
+        `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
+        `through another route. If the outcome is uncertain, check the current state before retrying. `
+    );
+}
 
 /** The shared description for the `invoke-target-agent` tool. */
 export const INVOKE_TARGET_AGENT_DESCRIPTION =
