@@ -1,0 +1,64 @@
+[
+  {
+    "fields": {
+      "Name": "Integration Primary Key Inference",
+      "Description": "Governed prompt used by SoftPKClassifier's LLM tier (BuildIntegrationLLMPKCallback) to nominate a likely primary-key field for a discovered integration object.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/system/integration-pk-inference.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "OutputType": "object",
+      "ValidationBehavior": "None",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Lowest",
+      "ParallelizationMode": "None",
+      "MaxRetries": 0,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6 Luna",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D1D64792-0D6A-440B-9E08-356FD8DBE680"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E98EC499-4E40-425C-B9ED-D846942DE5F1"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "157D2510-0885-41EE-A265-FD62D04F9B24"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7CA5FD52-F46E-4163-98AF-2C4A064688F2"
+    }
+  }
+]
