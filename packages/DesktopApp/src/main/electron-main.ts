@@ -74,6 +74,11 @@ import {
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
 import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
 import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
+import {
+    CreateDisplayPickerLaunchBinding,
+    DesktopStandaloneScreenPickerController,
+    IsBundledDesktopShellTarget,
+} from './desktop-standalone-screen-picker.js';
 import { GraphQLDesktopControlAuditSink } from '../control/desktop-control-audit-sink.js';
 import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
 import { DesktopHostControlBackend } from '../control/desktop-host-control-backend.js';
@@ -548,6 +553,9 @@ export interface DesktopElectronBootstrapOptions {
     readonly PreviewScriptPath?: string;
     readonly OfflineHtmlPath?: string;
     readonly OfflineScriptPath?: string;
+    readonly ScreenPickerHtmlPath?: string;
+    readonly ScreenPickerScriptPath?: string;
+    readonly ScreenPickerPreloadScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
     readonly UserDataDir?: string;
 }
@@ -1297,8 +1305,8 @@ function configureRawAutoUpdater(
 
 /**
  * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`, `primitives.css`,
- * compiled Angular desktop renderer in `dist/renderer/`, `offline.html`, `offline.js`, and
- * legacy `--preview` files) with SHA-384 SRI digests.
+ * compiled Angular desktop renderer in `dist/renderer/`, `offline.html`, `offline.js`,
+ * `screen-picker.html`, `screen-picker.js`, and legacy `--preview` files) with SHA-384 SRI digests.
  */
 export async function CreateDefaultLocalAssetProtocolHandler(options: {
     readonly RendererDistDir?: string;
@@ -1306,6 +1314,8 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     readonly PreviewScriptPath?: string;
     readonly OfflineHtmlPath?: string;
     readonly OfflineScriptPath?: string;
+    readonly ScreenPickerHtmlPath?: string;
+    readonly ScreenPickerScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
     readonly BrandConfigPath?: string;
 } = {}): Promise<LocalAssetProtocolHandler> {
@@ -1359,6 +1369,9 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
         // Fallback only when compiled Angular renderer dist/renderer/ has not been built yet (e.g., unit-only CI).
         await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
     }
+
+    // Register after the renderer directory so a stale dist copy cannot replace the picker page.
+    await registerScreenPickerAssets(handler, options.ScreenPickerHtmlPath, options.ScreenPickerScriptPath);
 
     await registerCompanionSurfaceHtmlDocuments(handler, baseShellIndexHtml);
 
@@ -1480,6 +1493,8 @@ export async function StartDesktopElectronApp(
         PreviewScriptPath: options.PreviewScriptPath,
         OfflineHtmlPath: options.OfflineHtmlPath,
         OfflineScriptPath: options.OfflineScriptPath,
+        ScreenPickerHtmlPath: options.ScreenPickerHtmlPath,
+        ScreenPickerScriptPath: options.ScreenPickerScriptPath,
         UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
         BrandConfigPath: options.BrandConfigPath,
     });
@@ -1494,7 +1509,8 @@ export async function StartDesktopElectronApp(
         preloadPath,
         launchOptions.TargetUrl,
         allowedIpcOrigins,
-        brandBundle
+        brandBundle,
+        { ScreenPickerPreloadScriptPath: options.ScreenPickerPreloadScriptPath }
     );
 
     // Register IPC handlers BEFORE AppShell.Start() creates & loads BrowserWindows so renderer
@@ -1540,6 +1556,7 @@ export async function StartDesktopElectronApp(
         const pngBytes = await adapters.CaptureWindowScreenshot(shell.AppShell.MainWindow);
         await writeFile(launchOptions.CaptureScreenshotPath, pngBytes);
         screenshotWrittenPath = launchOptions.CaptureScreenshotPath;
+        shell.DisposeDisplayPicker();
         ipcRouter.Dispose();
         shell.ControlManager.Dispose();
         shell.AppShell.Dispose();
@@ -1555,7 +1572,10 @@ export async function StartDesktopElectronApp(
                 updateStartupTimer.unref();
             }
         }
-        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell, shell.ControlManager, clearUpdateTimer);
+        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell, shell.ControlManager, () => {
+            clearUpdateTimer();
+            shell.DisposeDisplayPicker();
+        });
     }
 
     return {
@@ -1569,6 +1589,7 @@ export async function StartDesktopElectronApp(
         ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
         Dispose: () => {
             clearUpdateTimer();
+            shell.DisposeDisplayPicker();
             ipcRouter.Dispose();
             shell.ControlManager.Dispose();
             shell.AppShell.Dispose();
@@ -1594,7 +1615,8 @@ function createSecondaryInstanceExitResult(
         preloadPath,
         launchOptions.TargetUrl,
         allowedIpcOrigins,
-        brandBundle
+        brandBundle,
+        { ScreenPickerPreloadScriptPath: options.ScreenPickerPreloadScriptPath }
     );
     const noopRouter = createNoopIpcRouterHandle();
     return {
@@ -1607,6 +1629,7 @@ function createSecondaryInstanceExitResult(
         ControlBackend: shell.ControlBackend,
         SecondaryInstanceExited: true,
         Dispose: () => {
+            shell.DisposeDisplayPicker();
             shell.ControlManager.Dispose();
             shell.AppShell.Dispose();
         },
@@ -1645,7 +1668,10 @@ function wireDesktopShell(
     preloadPath: string,
     targetUrl: string,
     allowedOrigins: ReadonlySet<string>,
-    brandBundle: ResolvedDesktopBrandBundle
+    brandBundle: ResolvedDesktopBrandBundle,
+    shellOptions: {
+        readonly ScreenPickerPreloadScriptPath?: string;
+    } = {}
 ): {
     AppShell: DesktopAppShell;
     AuthAdapter: KeychainAuthAdapter;
@@ -1659,6 +1685,7 @@ function wireDesktopShell(
     ControlManager: DesktopControlHostManager;
     ControlBackend: DesktopHostControlBackend;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
+    DisposeDisplayPicker: () => void;
 } {
     const protocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
     const desktopControlEnabled = brandBundle.RuntimeConfig.capabilities.desktopControlEnabled;
@@ -1711,15 +1738,33 @@ function wireDesktopShell(
         ScreenHost: adapters.ScreenHost,
     });
 
-    const mediaPermissionsManager = new DesktopMediaPermissionsManager({
+    let mediaPermissionsManager: DesktopMediaPermissionsManager | null = null;
+    const bundledShell = IsBundledDesktopShellTarget(targetUrl);
+    const standalonePicker = bundledShell
+        ? null
+        : new DesktopStandaloneScreenPickerController({
+              WindowFactory: adapters.WindowFactory,
+              ScreenHost: adapters.ScreenHost,
+              PreloadScriptPath:
+                  shellOptions.ScreenPickerPreloadScriptPath ?? ResolveDefaultScreenPickerPreloadScriptPath(),
+              CancelSelection: (requestId, reason) =>
+                  mediaPermissionsManager?.CancelDisplaySelection(requestId, reason) ?? false,
+          });
+    const displayPickerBinding = CreateDisplayPickerLaunchBinding({
+        TargetUrl: targetUrl,
+        EmitRequested: (request) => routerRef?.EmitDisplayPickerRequested(request),
+        EmitDismissed: (event) => routerRef?.EmitDisplayPickerDismissed(event),
+        StandalonePicker: standalonePicker,
+    });
+    mediaPermissionsManager = new DesktopMediaPermissionsManager({
         Platform: platform,
         AllowedOrigins: allowedOrigins,
         SessionPermissionsHost: adapters.SessionPermissionsHost,
         DesktopCapturerHost: adapters.DesktopCapturerHost,
         SystemPreferencesHost: adapters.SystemPreferencesHost,
         ShellExternalHost: adapters.ShellExternalHost,
-        OnDisplayPickerRequested: (req) => routerRef?.EmitDisplayPickerRequested(req),
-        OnDisplayPickerDismissed: (evt) => routerRef?.EmitDisplayPickerDismissed(evt),
+        OnDisplayPickerRequested: (request) => displayPickerBinding.HandleRequested(request),
+        OnDisplayPickerDismissed: (event) => displayPickerBinding.HandleDismissed(event),
     });
 
     const miniBarController = new DesktopRealtimeMiniBarController({
@@ -1878,6 +1923,9 @@ function wireDesktopShell(
         ControlBackend: controlBackend,
         SetRouterHandle: (handle) => {
             routerRef = handle;
+        },
+        DisposeDisplayPicker: () => {
+            displayPickerBinding.Dispose();
         },
     };
 }
@@ -2199,6 +2247,11 @@ export function ResolveDefaultPreloadScriptPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.cjs');
 }
 
+/** Resolves the narrow screen-picker preload (`dist/preload/screen-picker-preload.cjs`). */
+export function ResolveDefaultScreenPickerPreloadScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/screen-picker-preload.cjs');
+}
+
 /** Resolves the default compiled Angular desktop renderer output directory (`dist/renderer`). */
 export function ResolveDefaultRendererDistDir(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../renderer');
@@ -2218,6 +2271,43 @@ function resolveDefaultOfflineHtmlPath(): string {
 
 function resolveDefaultOfflineScriptPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/offline.js');
+}
+
+function resolveDefaultScreenPickerHtmlPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/screen-picker.html');
+}
+
+function resolveDefaultScreenPickerScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/screen-picker.js');
+}
+
+async function registerScreenPickerAssets(
+    handler: LocalAssetProtocolHandler,
+    htmlPath: string | undefined,
+    scriptPath: string | undefined
+): Promise<void> {
+    const resolvedHtml = htmlPath ?? resolveDefaultScreenPickerHtmlPath();
+    if (existsSync(resolvedHtml)) {
+        const screenPickerHtml = await readFile(resolvedHtml, 'utf8');
+        await handler.RegisterTextAsset(
+            'screen-picker.html',
+            screenPickerHtml,
+            'text/html; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
+    const resolvedScript = scriptPath ?? resolveDefaultScreenPickerScriptPath();
+    if (existsSync(resolvedScript)) {
+        const screenPickerScript = await readFile(resolvedScript, 'utf8');
+        await handler.RegisterTextAsset(
+            'screen-picker.js',
+            screenPickerScript,
+            'application/javascript; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
 }
 
 function loadElectronMainModuleSync(): RawElectronMainModule {

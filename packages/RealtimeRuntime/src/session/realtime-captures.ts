@@ -173,6 +173,11 @@ export const REALTIME_CAPTURE_SOURCE_IDS: Readonly<Record<RealtimeCaptureKind, s
     screen: 'capture:screen',
 });
 
+/** Default cap on a camera frame's longer side, in pixels: faces read well at this size (matches LiveKitNative). */
+export const DEFAULT_CAMERA_MAX_DIMENSION = 640;
+/** Default cap on a shared screen's longer side, in pixels: large enough that on-screen text stays legible (matches LiveKitNative). */
+export const DEFAULT_SCREEN_MAX_DIMENSION = 1280;
+
 /** The names the model is told it is looking at, and the "agent can see" list shows. A shared panel goes by its own. */
 const LABELS: Record<RealtimeCaptureKind, string> = { camera: 'Camera', screen: 'Shared screen' };
 
@@ -463,8 +468,11 @@ export class RealtimeCaptures {
         const sourceId = REALTIME_CAPTURE_SOURCE_IDS[kind];
         const create = this.options.CreateSampler ?? createDomSampler;
         const generation = this.generation[kind];
+        const maxDimension = kind === 'screen' ? DEFAULT_SCREEN_MAX_DIMENSION : DEFAULT_CAMERA_MAX_DIMENSION;
         const sampler = create(stream, {
             Rate: this.options.Client.InboundVideoRate ?? 1,
+            MaxDimension: maxDimension,
+            MaxFrameBytes: () => this.options.Client.MaxInboundVideoFrameBytes,
             OnFrame: (frame) => {
                 if (this.generation[kind] === generation && arbiter.PushFrame(sourceId, frame.Data, frame.MimeType)) {
                     this.options.OnFrameAccepted?.(kind);
