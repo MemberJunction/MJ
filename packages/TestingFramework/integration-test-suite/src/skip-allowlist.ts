@@ -129,6 +129,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'spRebindLayeredOuterView is PostgreSQL-only; SQL Server refreshes layered views via sp_refreshview.'
     },
     {
+        CheckId: 'layered-base-views.LBV8',
+        Gate: 'not-applicable',
+        Reason: 'PostgreSQL view reloptions (security_invoker/security_barrier) do not exist on SQL Server.'
+    },
+    {
         CheckId: 'ai-vendor-effort.AVE1',
         Gate: 'credentials',
         Reason: 'Calls real models: needs a credential for an effort-capable model (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>).'
