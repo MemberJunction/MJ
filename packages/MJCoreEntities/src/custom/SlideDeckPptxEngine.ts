@@ -87,10 +87,16 @@ const REL_TYPE_NOTES_SLIDE = 'http://schemas.openxmlformats.org/officeDocument/2
 const REL_TYPE_NOTES_MASTER = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster';
 const REL_TYPE_THEME = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme';
 const REL_TYPE_CHART = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart';
+const REL_TYPE_IMAGE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
 const REL_TYPE_OFFICE_DOC = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
 const REL_TYPE_CORE_PROPS = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties';
 const REL_TYPE_EXT_PROPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties';
 const REL_TYPE_CUSTOM_PROPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties';
+
+// Maximum brand logo header dimensions in OOXML EMU (1.4 in wide x 0.42 in tall; 914400 EMU = 1 inch).
+const MAX_BRAND_LOGO_WIDTH_EMU = 1280160;
+// Maximum brand logo header height in OOXML EMU (0.42 in) so top-right logos stay clear of slide body regions.
+const MAX_BRAND_LOGO_HEIGHT_EMU = 384048;
 
 /**
  * Strips illegal XML 1.0 control characters (`U+0000`–`U+0008`, `U+000B`, `U+000C`,
@@ -152,6 +158,155 @@ function toDrawingHexColor(cssColor: string | undefined, fallbackHex: string): s
         return `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`;
     }
     return raw;
+}
+
+function isHexColorDark(hex6: string): boolean {
+    if (!/^[0-9A-F]{6}$/i.test(hex6)) {
+        return false;
+    }
+    const r = parseInt(hex6.slice(0, 2), 16);
+    const g = parseInt(hex6.slice(2, 4), 16);
+    const b = parseInt(hex6.slice(4, 6), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b < 140;
+}
+
+interface DecodedPngMedia {
+    Bytes: Uint8Array;
+    WidthEmu: number;
+    HeightEmu: number;
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array | null {
+    try {
+        if (typeof globalThis.atob === 'function') {
+            const binary = globalThis.atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            return bytes;
+        }
+        if (typeof Buffer !== 'undefined') {
+            return new Uint8Array(Buffer.from(base64, 'base64'));
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string | undefined {
+    try {
+        if (typeof globalThis.btoa === 'function') {
+            let binary = '';
+            for (let i = 0; i < bytes.length; i++) {
+                binary += String.fromCharCode(bytes[i]);
+            }
+            return globalThis.btoa(binary);
+        }
+        if (typeof Buffer !== 'undefined') {
+            return Buffer.from(bytes).toString('base64');
+        }
+        return undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function tryDecodePngDataUri(raw: string | undefined | null): DecodedPngMedia | null {
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    const prefix = 'data:image/png;base64,';
+    if (!trimmed.toLowerCase().startsWith(prefix)) {
+        return null;
+    }
+    const payload = trimmed.slice(prefix.length);
+    if (!payload || !/^[A-Za-z0-9+/=]+$/.test(payload)) {
+        return null;
+    }
+    const bytes = decodeBase64ToBytes(payload);
+    if (!bytes || bytes.length < 8) {
+        return null;
+    }
+    // Verify PNG signature bytes: 89 50 4E 47
+    if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
+        return null;
+    }
+    let widthEmu = 1097280;
+    let heightEmu = 365760;
+    // Read PNG IHDR width/height when full header chunk is present
+    if (bytes.length >= 24 && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52) {
+        const pxW = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+        const pxH = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+        if (pxW > 0 && pxH > 0) {
+            const aspect = pxW / pxH;
+            if (MAX_BRAND_LOGO_HEIGHT_EMU * aspect <= MAX_BRAND_LOGO_WIDTH_EMU) {
+                heightEmu = MAX_BRAND_LOGO_HEIGHT_EMU;
+                widthEmu = Math.max(182880, Math.round(MAX_BRAND_LOGO_HEIGHT_EMU * aspect));
+            } else {
+                widthEmu = MAX_BRAND_LOGO_WIDTH_EMU;
+                heightEmu = Math.max(137160, Math.round(MAX_BRAND_LOGO_WIDTH_EMU / aspect));
+            }
+        }
+    }
+    return { Bytes: bytes, WidthEmu: widthEmu, HeightEmu: heightEmu };
+}
+
+function buildPictureShapeXml(params: {
+    shapeId: number;
+    name: string;
+    relId: string;
+    x: number;
+    y: number;
+    cx: number;
+    cy: number;
+}): string {
+    return [
+        '<p:pic>',
+        '<p:nvPicPr>',
+        `<p:cNvPr id="${params.shapeId}" name="${escapePptxXml(params.name)}"/>`,
+        '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>',
+        '<p:nvPr/>',
+        '</p:nvPicPr>',
+        '<p:blipFill>',
+        `<a:blip r:embed="${escapePptxXml(params.relId)}"/>`,
+        '<a:stretch><a:fillRect/></a:stretch>',
+        '</p:blipFill>',
+        '<p:spPr>',
+        `<a:xfrm><a:off x="${Math.round(params.x)}" y="${Math.round(params.y)}"/><a:ext cx="${Math.round(params.cx)}" cy="${Math.round(params.cy)}"/></a:xfrm>`,
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>',
+        '</p:spPr>',
+        '</p:pic>'
+    ].join('');
+}
+
+function buildAccentBarShapeXml(params: {
+    shapeId: number;
+    name: string;
+    x: number;
+    y: number;
+    cx: number;
+    cy: number;
+    fillHex: string;
+}): string {
+    return [
+        '<p:sp>',
+        '<p:nvSpPr>',
+        `<p:cNvPr id="${params.shapeId}" name="${escapePptxXml(params.name)}"/>`,
+        '<p:cNvSpPr/>',
+        '<p:nvPr/>',
+        '</p:nvSpPr>',
+        '<p:spPr>',
+        `<a:xfrm><a:off x="${Math.round(params.x)}" y="${Math.round(params.y)}"/><a:ext cx="${Math.round(params.cx)}" cy="${Math.round(params.cy)}"/></a:xfrm>`,
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>',
+        `<a:solidFill><a:srgbClr val="${params.fillHex}"/></a:solidFill>`,
+        '<a:ln><a:noFill/></a:ln>',
+        '</p:spPr>',
+        '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>',
+        '</p:sp>'
+    ].join('');
 }
 
 function primaryFontName(fontStack: string | undefined, fallback: string): string {
@@ -340,6 +495,7 @@ function buildTableGraphicFrameXml(params: {
     headers: string[];
     rows: string[][];
     primaryHex: string;
+    bgHex: string;
     surfaceHex: string;
     textHex: string;
     fontFace: string;
@@ -347,10 +503,11 @@ function buildTableGraphicFrameXml(params: {
     const colCount = Math.max(1, params.headers.length);
     const colWidth = Math.max(457200, Math.floor(params.cx / colCount));
     const gridColsXml = Array.from({ length: colCount }, () => `<a:gridCol w="${colWidth}"/>`).join('');
+    const headerFgHex = isHexColorDark(params.primaryHex) ? 'FFFFFF' : '0F172A';
 
     const buildCell = (cellText: string, isHeader: boolean, rowIdx: number): string => {
-        const bgHex = isHeader ? params.primaryHex : rowIdx % 2 === 0 ? 'FFFFFF' : params.surfaceHex;
-        const fgHex = isHeader ? 'FFFFFF' : params.textHex;
+        const bgHex = isHeader ? params.primaryHex : rowIdx % 2 === 0 ? params.bgHex : params.surfaceHex;
+        const fgHex = isHeader ? headerFgHex : params.textHex;
         const pXml = buildTextParagraphsXml(cellText, {
             fontSizeHundredthsPt: isHeader ? 1200 : 1100,
             bold: isHeader,
@@ -631,6 +788,16 @@ export function ExportDeckToPptxBytesInternal(
         entries.push({ Name: name, Data: encoder.encode(xml) });
     };
 
+    // Resolve optional embedded Brand Kit PNG logo (`ppt/media/brand-logo.png`)
+    const rawLogoCandidate = deck.Theme?.LogoDataUri || deck.Master?.LogoUrl;
+    const sanitizedLogoCandidate = options?.SanitizeImageUrl
+        ? options.SanitizeImageUrl(rawLogoCandidate)
+        : rawLogoCandidate;
+    const embeddedLogoPng = tryDecodePngDataUri(sanitizedLogoCandidate);
+    if (embeddedLogoPng) {
+        entries.push({ Name: 'ppt/media/brand-logo.png', Data: embeddedLogoPng.Bytes });
+    }
+
     // Core structural parts
     addXmlEntry('ppt/theme/theme1.xml', buildTheme1Xml(deck.Theme));
 
@@ -689,6 +856,47 @@ export function ExportDeckToPptxBytesInternal(
         let nextShapeId = 2;
         const shapeXmlParts: string[] = [];
 
+        // Subtle Brand Kit top accent bar when using default/accent-strip background style
+        if (!deck.Theme?.BackgroundStyle || deck.Theme.BackgroundStyle === 'accent-strip') {
+            shapeXmlParts.push(
+                buildAccentBarShapeXml({
+                    shapeId: nextShapeId++,
+                    name: 'BrandAccentBar',
+                    x: 0,
+                    y: 0,
+                    cx: slideW,
+                    cy: 68580,
+                    fillHex: primaryHex
+                })
+            );
+        }
+
+        // Embed top-right Brand Kit PNG logo when provided
+        let titleWidth = contentW;
+        const isCenteredTitle = slide.Layout === 'Title' || slide.Layout === 'SectionHeader';
+        if (embeddedLogoPng) {
+            const logoRelId = `rId${nextRelIdx++}`;
+            slideRels.push({
+                Id: logoRelId,
+                Type: REL_TYPE_IMAGE,
+                Target: '../media/brand-logo.png'
+            });
+            shapeXmlParts.push(
+                buildPictureShapeXml({
+                    shapeId: nextShapeId++,
+                    name: 'BrandLogo',
+                    relId: logoRelId,
+                    x: slideW - marginX - embeddedLogoPng.WidthEmu,
+                    y: 228600,
+                    cx: embeddedLogoPng.WidthEmu,
+                    cy: embeddedLogoPng.HeightEmu
+                })
+            );
+            if (!isCenteredTitle) {
+                titleWidth = Math.max(2743200, contentW - embeddedLogoPng.WidthEmu - 182880);
+            }
+        }
+
         // Title & Subtitle shapes
         shapeXmlParts.push(
             buildTextShapeXml({
@@ -696,15 +904,15 @@ export function ExportDeckToPptxBytesInternal(
                 name: 'Title',
                 x: marginX,
                 y: 365760,
-                cx: contentW,
+                cx: titleWidth,
                 cy: 640080,
                 text: slide.Title || `Slide ${slideOrd}`,
-                fontSizePt: slide.Layout === 'Title' || slide.Layout === 'SectionHeader' ? 32 : 24,
+                fontSizePt: isCenteredTitle ? 32 : 24,
                 bold: true,
                 colorHex: primaryHex,
                 fontFace: headingFont,
                 placeholderType: 'title',
-                align: slide.Layout === 'Title' || slide.Layout === 'SectionHeader' ? 'ctr' : 'l'
+                align: isCenteredTitle ? 'ctr' : 'l'
             })
         );
 
@@ -876,6 +1084,7 @@ export function ExportDeckToPptxBytesInternal(
                             headers,
                             rows: tableRows,
                             primaryHex,
+                            bgHex,
                             surfaceHex,
                             textHex,
                             fontFace: bodyFont
@@ -993,6 +1202,7 @@ export function ExportDeckToPptxBytesInternal(
                         headers: mdTable[0],
                         rows: mdTable.slice(1),
                         primaryHex,
+                        bgHex,
                         surfaceHex,
                         textHex,
                         fontFace: bodyFont
@@ -1021,9 +1231,24 @@ export function ExportDeckToPptxBytesInternal(
             );
         });
 
-        // Footer caption if configured
+        // Footer caption if configured (combines OrganizationName, FooterText, LegalFooterText without duplication)
         const footerBits: string[] = [];
-        if (deck.Master?.FooterText) footerBits.push(deck.Master.FooterText);
+        const footerTextTrimmed = deck.Master?.FooterText?.trim() ?? '';
+        const legalFooterTrimmed = deck.Master?.LegalFooterText?.trim() ?? '';
+        const orgNameTrimmed = deck.Master?.OrganizationName?.trim() ?? '';
+        if (footerTextTrimmed) {
+            footerBits.push(footerTextTrimmed);
+        }
+        if (legalFooterTrimmed && legalFooterTrimmed.toLowerCase() !== footerTextTrimmed.toLowerCase()) {
+            footerBits.push(legalFooterTrimmed);
+        }
+        if (
+            orgNameTrimmed &&
+            footerBits.length > 0 &&
+            !footerBits.some((part) => part.toLowerCase().includes(orgNameTrimmed.toLowerCase()))
+        ) {
+            footerBits.unshift(orgNameTrimmed);
+        }
         if (deck.Master?.ShowSlideNumbers) footerBits.push(`${slideOrd} / ${slidesToExport.length}`);
         if (footerBits.length > 0) {
             shapeXmlParts.push(
@@ -1160,7 +1385,16 @@ export function ExportDeckToPptxBytesInternal(
         Master: deck.Master,
         Theme: {
             ThemeID: deck.Theme?.ThemeID,
-            Name: deck.Theme?.Name
+            Name: deck.Theme?.Name,
+            ...(deck.Theme?.BrandKitID ? { BrandKitID: deck.Theme.BrandKitID } : {}),
+            ...(deck.Theme?.BrandKitVersionID ? { BrandKitVersionID: deck.Theme.BrandKitVersionID } : {}),
+            ...(deck.Theme?.BrandName ? { BrandName: deck.Theme.BrandName } : {}),
+            ...(deck.Theme?.BrandSeedSource ? { BrandSeedSource: deck.Theme.BrandSeedSource } : {}),
+            ...(deck.Theme?.LogoAssetID ? { LogoAssetID: deck.Theme.LogoAssetID } : {}),
+            ...(deck.Theme?.SecondaryGradientColor ? { SecondaryGradientColor: deck.Theme.SecondaryGradientColor } : {}),
+            ...(deck.Theme?.BackgroundStyle ? { BackgroundStyle: deck.Theme.BackgroundStyle } : {}),
+            ...(typeof deck.Theme?.CardRadiusPx === 'number' ? { CardRadiusPx: deck.Theme.CardRadiusPx } : {}),
+            ...(deck.Theme?.CardElevation ? { CardElevation: deck.Theme.CardElevation } : {})
         },
         Slides: slidesToExport.map((s) => ({
             SlideID: s.SlideID,
@@ -1247,6 +1481,7 @@ export function ExportDeckToPptxBytesInternal(
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
             '<Default Extension="xml" ContentType="application/xml"/>',
+            ...(embeddedLogoPng ? ['<Default Extension="png" ContentType="image/png"/>'] : []),
             ...overrides,
             '</Types>'
         ].join('')
@@ -1446,6 +1681,10 @@ export function ImportDeckFromPptxBytesInternal(
     const majorFontMatch = /<a:majorFont\b[^>]*>[\s\S]*?<a:latin\s+typeface="([^"]+)"/i.exec(themeXml);
     const minorFontMatch = /<a:minorFont\b[^>]*>[\s\S]*?<a:latin\s+typeface="([^"]+)"/i.exec(themeXml);
 
+    const embeddedLogoBytes = files.get('ppt/media/brand-logo.png');
+    const embeddedLogoBase64 = embeddedLogoBytes && embeddedLogoBytes.length >= 8 ? encodeBytesToBase64(embeddedLogoBytes) : undefined;
+    const rehydratedLogoDataUri = embeddedLogoBase64 ? `data:image/png;base64,${embeddedLogoBase64}` : undefined;
+
     const theme: SlideDeckThemeSpec = {
         ThemeID: customMeta.Theme?.ThemeID || 'imported-pptx',
         Name: customMeta.Theme?.Name || 'Imported PPTX Theme',
@@ -1456,7 +1695,17 @@ export function ImportDeckFromPptxBytesInternal(
         TextColor: readSchemeHex('dk1', '#0F172A'),
         MutedTextColor: readSchemeHex('dk2', '#475569'),
         HeadingFont: majorFontMatch ? `${unescapePptxXml(majorFontMatch[1])}, sans-serif` : 'Inter, system-ui, sans-serif',
-        BodyFont: minorFontMatch ? `${unescapePptxXml(minorFontMatch[1])}, sans-serif` : 'Inter, system-ui, sans-serif'
+        BodyFont: minorFontMatch ? `${unescapePptxXml(minorFontMatch[1])}, sans-serif` : 'Inter, system-ui, sans-serif',
+        ...(customMeta.Theme?.BrandSeedSource ? { BrandSeedSource: customMeta.Theme.BrandSeedSource } : {}),
+        ...(customMeta.Theme?.SecondaryGradientColor ? { SecondaryGradientColor: customMeta.Theme.SecondaryGradientColor } : {}),
+        ...(customMeta.Theme?.BackgroundStyle ? { BackgroundStyle: customMeta.Theme.BackgroundStyle } : {}),
+        ...(typeof customMeta.Theme?.CardRadiusPx === 'number' ? { CardRadiusPx: customMeta.Theme.CardRadiusPx } : {}),
+        ...(customMeta.Theme?.CardElevation ? { CardElevation: customMeta.Theme.CardElevation } : {}),
+        ...(customMeta.Theme?.BrandKitID ? { BrandKitID: customMeta.Theme.BrandKitID } : {}),
+        ...(customMeta.Theme?.BrandKitVersionID ? { BrandKitVersionID: customMeta.Theme.BrandKitVersionID } : {}),
+        ...(customMeta.Theme?.BrandName ? { BrandName: customMeta.Theme.BrandName } : {}),
+        ...(customMeta.Theme?.LogoAssetID ? { LogoAssetID: customMeta.Theme.LogoAssetID } : {}),
+        ...(rehydratedLogoDataUri ? { LogoDataUri: rehydratedLogoDataUri } : {})
     };
 
     const slides: SlideSpec[] = slidePaths.map((slidePath, idx) => {

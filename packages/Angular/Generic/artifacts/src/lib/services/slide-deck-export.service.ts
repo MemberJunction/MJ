@@ -1,14 +1,18 @@
 import { Injectable, Optional } from '@angular/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
+  BuildBlockIdentityBinding,
   DocumentLiveBlockEngine,
   SlideDeckEngine,
   SpreadsheetEngine,
+  ValidateFrozenBlockSnapshot,
   type SlideDeckSpec,
   type SlideSpec,
   type SlideRegionSpec,
   type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
+  type StandaloneHtmlDeckOptions,
 } from '@memberjunction/core-entities';
 import { EscapeHtml } from '../components/previews/office-preview.logic';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '@memberjunction/export-engine';
@@ -71,6 +75,100 @@ export interface PptxExportPackage {
   FrozenBlockCount: number;
 }
 
+/** Optional configuration passed to {@link SlideDeckExportService.ResolveOfflineAssetsAsDataUris}. */
+export interface ResolveOfflineAssetsOptions {
+  /** When `true`, also resolves image URLs on slides marked `Hidden: true`; defaults to `false`. */
+  IncludeHiddenSlides?: boolean;
+  /** Pre-supplied map of asset URLs -> safe inline base64 `data:image/...` URIs (preserved as-is, never re-fetched). */
+  ExistingEmbedMap?: StandaloneHtmlDeckOptions['EmbedAssetsAsDataUri'];
+  /** Per-asset fetch timeout in milliseconds (defaults to 5000 ms). */
+  TimeoutMs?: number;
+  /** Maximum byte size per fetched image asset (defaults to 5 MB). */
+  MaxBytesPerAsset?: number;
+  /** Optional `fetch` implementation override for deterministic unit testing. */
+  FetchImpl?: typeof fetch;
+}
+
+/** Optional configuration passed to {@link SlideDeckExportService.ExportToStandaloneHtmlPackage}. */
+export interface StandaloneHtmlExportOptions {
+  /** When `true`, includes slides marked `Hidden: true`; defaults to `false`. */
+  IncludeHiddenSlides?: boolean;
+  /** When `true` (default), includes the toggleable presenter speaker notes drawer. */
+  IncludeSpeakerNotes?: boolean;
+  /**
+   * When `true` (default), omits external network URLs unless mapped to an inline base64
+   * `data:image/...` entry in `EmbedAssetsAsDataUri`.
+   */
+  StrictOffline?: boolean;
+  /** Optional map of asset URLs -> safe inline base64 `data:image/...` URIs. */
+  EmbedAssetsAsDataUri?: StandaloneHtmlDeckOptions['EmbedAssetsAsDataUri'];
+  /**
+   * Used by {@link SlideDeckExportService.ExportToStandaloneHtmlPackageAsync} and
+   * {@link SlideDeckExportService.DownloadStandaloneHtmlAsync}: when `true` (default),
+   * automatically fetches external brand logos (`Master.LogoUrl`) and slide `image` URLs
+   * and converts them to safe raster base64 `data:image/...` URIs before emitting offline HTML.
+   */
+  AutoInlineExternalAssets?: boolean;
+  /** Per-asset fetch timeout in milliseconds for async offline asset inlining. */
+  AssetFetchTimeoutMs?: number;
+  /** Maximum byte size per fetched image asset for async offline asset inlining. */
+  MaxAssetBytes?: number;
+  /** Optional `fetch` implementation override for deterministic unit testing. */
+  AssetFetchImpl?: typeof fetch;
+  /** Pre-rendered PNG bytes keyed by `DocumentBlockSpec.BlockID` for visual blocks. */
+  RasterizedImagesByBlockId?: ReadonlyMap<string, Uint8Array>;
+  /** Optional set of already-authenticated block/region IDs (`BlockID` or `${SlideID}:${RegionID}`). */
+  VerifiedBlockIds?: ReadonlySet<string>;
+  /** Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`). */
+  VerifiedSnapshotKeys?: ReadonlySet<string>;
+  /** Host artifact ID bound to this deck export (required for verifying frozen execution results). */
+  HostArtifactID?: string | null;
+  /** Optional collaboration service instance for host-bound frozen snapshot verification checks. */
+  CollaborationService?: DocumentCollaborationService | null;
+  /** Viewer user context for viewer-scoped FLS projection of entity-backed frozen snapshots. */
+  ContextUser?: UserInfo | null;
+  /** Optional metadata provider used for viewer-scoped FLS projection. */
+  Provider?: IMetadataProvider | null;
+  /** Optional explicit date string shown in the master footer when `Master.ShowDate` is true. */
+  PresentationDateLabel?: string;
+}
+
+/** Result of generating a self-contained single-file offline HTML5 presentation. */
+export interface StandaloneHtmlExportPackage {
+  /** Complete, self-contained HTML5 presentation document with zero external dependencies. */
+  Html: string;
+  /** The frozen, viewer-scoped copy of {@link SlideDeckSpec} used to produce the export. */
+  FrozenDeck: SlideDeckSpec;
+  /** Number of slides rendered in the exported presentation. */
+  SlideCount: number;
+  /** Count of frozen MJ data blocks present in the exported deck. */
+  FrozenBlockCount: number;
+  /** Count of inline base64 `data:image/...` assets embedded in the HTML document. */
+  EmbeddedImageCount: number;
+  /** `true` when the deck's theme or master carries a bound `BrandKitID`. */
+  BrandKitApplied: boolean;
+}
+
+interface PreparedDeckExportContext {
+  FrozenDeck: SlideDeckSpec;
+  FrozenBlockCount: number;
+  HostArtifactId: string;
+  VerifiedBlockIds: Set<string>;
+  VerifiedSnapshotKeys: Set<string>;
+  PreProjectedBlockIds: Set<string>;
+  ViewerUser: UserInfo | null;
+}
+
+const ALLOWED_OFFLINE_RASTER_MIMES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+const OFFLINE_ASSET_FETCH_TIMEOUT_MS = 5000; // Per-asset HTTP timeout guarding browser offline HTML export against hanging CDN requests.
+const OFFLINE_ASSET_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB per-image cap guarding single-file offline HTML size and browser memory.
+const BASE64_CHUNK_BYTES = 8192; // Chunk size keeping String.fromCharCode under JS engine argument stack ceilings.
+
 /**
  * Service handling presentation export for MJ Slides (`§ 5.3`):
  * - **`.pptx` (OpenXML PowerPoint)**:
@@ -79,6 +177,9 @@ export interface PptxExportPackage {
  *   - Emits editable OpenXML `<p:sp>` text shapes (`<a:t>`), native DrawingML `<a:tbl>` tables for frozen
  *     data blocks, theme color palettes (`ppt/theme/theme1.xml`), master headers/footers, and speaker notes
  *     (`ppt/notesSlides/notesSlide1..N.xml`) (`Accept #5`).
+ * - **`.html` (Standalone Offline HTML5 Presentation)**:
+ *   - Freezes live MJ blocks with host-bound verification & viewer-scoped FLS projection, rasterizes
+ *     visual diagrams/charts into base64 PNG data URIs, and produces a single-file offline deck.
  * - **`.pdf` (16:9 Widescreen Printable Deck)**:
  *   - Renders all slides at 16:9 aspect ratio with optional speaker notes for browser PDF printing.
  */
@@ -101,6 +202,393 @@ export class SlideDeckExportService {
     user?: { ID: string; Name: string } | null,
     options?: PptxExportOptions,
   ): PptxExportPackage {
+    const prepared = this.prepareFrozenDeckForExport(deck, blockResultsByBlockId, user, options);
+    const includeHidden = Boolean(options?.IncludeHiddenSlides);
+    const slides = includeHidden ? prepared.FrozenDeck.Slides : prepared.FrozenDeck.Slides.filter((s) => !s.Hidden);
+
+    // Delegate OpenXML generation (including native DrawingML ppt/charts/chartN.xml vector charts)
+    // to SlideDeckEngine / SlideDeckPptxEngine, keeping untrusted/tampered snapshots failed closed
+    // and scrubbing entity-backed frozen snapshots through viewer-scoped FLS.
+    const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(prepared.FrozenDeck, {
+      IncludeHiddenSlides: includeHidden,
+      VerifiedBlockIds: prepared.VerifiedBlockIds,
+      VerifiedSnapshotKeys: prepared.VerifiedSnapshotKeys,
+      HostArtifactID: prepared.HostArtifactId || undefined,
+      ContextUser: prepared.ViewerUser,
+      Provider: options?.Provider,
+      PreProjectedBlockIds: prepared.PreProjectedBlockIds,
+    });
+
+    const bytes = this.augmentEnginePptxWithRasterMedia(
+      engineBytes,
+      slides,
+      prepared.FrozenDeck,
+      blockResultsByBlockId,
+      options,
+    );
+
+    const scrubbedFrozenDeck = this.scrubFrozenDeckForViewer(
+      prepared.FrozenDeck,
+      blockResultsByBlockId,
+      user,
+      prepared.ViewerUser,
+      options?.Provider,
+    );
+
+    return {
+      Bytes: bytes,
+      FrozenDeck: scrubbedFrozenDeck,
+      SlideCount: slides.length,
+      FrozenBlockCount: prepared.FrozenBlockCount,
+    };
+  }
+
+  /**
+   * Generates a `.pptx` archive and triggers a browser file download.
+   */
+  public DownloadPptxFile(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    fileName = 'presentation.pptx',
+    user?: { ID: string; Name: string } | null,
+    options?: PptxExportOptions,
+  ): PptxExportPackage {
+    const pkg = this.ExportToPptxPackage(deck, blockResultsByBlockId, user, options);
+    const normalizedName = fileName.toLowerCase().endsWith('.pptx') ? fileName : `${fileName}.pptx`;
+    const arrayBuffer = pkg.Bytes.buffer.slice(
+      pkg.Bytes.byteOffset,
+      pkg.Bytes.byteOffset + pkg.Bytes.byteLength,
+    ) as ArrayBuffer;
+    const blob = new Blob([arrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    });
+    this.triggerBlobDownload(blob, normalizedName);
+    return pkg;
+  }
+
+  /**
+   * Freezes live MJ blocks with viewer-scoped FLS and host-bound verification, rasterizes allowed
+   * visual diagrams/whiteboards/charts to inline PNG data URIs, and emits a 100% self-contained
+   * single-file offline HTML5 presentation.
+   */
+  public ExportToStandaloneHtmlPackage(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: StandaloneHtmlExportOptions,
+  ): StandaloneHtmlExportPackage {
+    const prepared = this.prepareFrozenDeckForExport(deck, blockResultsByBlockId, user, options);
+    const includeHidden = Boolean(options?.IncludeHiddenSlides);
+    const slides = includeHidden ? prepared.FrozenDeck.Slides : prepared.FrozenDeck.Slides.filter((s) => !s.Hidden);
+
+    const rasterizedBlockDataUris = this.collectRasterizedBlockDataUrisForHtml(
+      slides,
+      prepared,
+      blockResultsByBlockId,
+      options,
+    );
+
+    const result = SlideDeckEngine.Instance.BuildStandaloneHtmlDeck(prepared.FrozenDeck, {
+      IncludeHiddenSlides: includeHidden,
+      IncludeSpeakerNotes: options?.IncludeSpeakerNotes,
+      StrictOffline: options?.StrictOffline,
+      EmbedAssetsAsDataUri: options?.EmbedAssetsAsDataUri,
+      RasterizedBlockDataUris: rasterizedBlockDataUris,
+      VerifiedBlockIds: prepared.VerifiedBlockIds,
+      VerifiedSnapshotKeys: prepared.VerifiedSnapshotKeys,
+      HostArtifactID: prepared.HostArtifactId || undefined,
+      ContextUser: prepared.ViewerUser,
+      Provider: options?.Provider,
+      PreProjectedBlockIds: prepared.PreProjectedBlockIds,
+      PresentationDateLabel: options?.PresentationDateLabel,
+    });
+
+    const scrubbedFrozenDeck = this.scrubFrozenDeckForViewer(
+      prepared.FrozenDeck,
+      blockResultsByBlockId,
+      user,
+      prepared.ViewerUser,
+      options?.Provider,
+    );
+
+    return {
+      Html: result.Html,
+      FrozenDeck: scrubbedFrozenDeck,
+      SlideCount: result.SlideCount,
+      FrozenBlockCount: prepared.FrozenBlockCount,
+      EmbeddedImageCount: result.EmbeddedImageCount,
+      BrandKitApplied: result.BrandKitApplied,
+    };
+  }
+
+  /**
+   * Generates a standalone offline HTML5 presentation and triggers a browser `.html` download.
+   */
+  public DownloadStandaloneHtml(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    fileName = 'presentation.html',
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: StandaloneHtmlExportOptions,
+  ): StandaloneHtmlExportPackage {
+    const pkg = this.ExportToStandaloneHtmlPackage(deck, blockResultsByBlockId, user, options);
+    this.triggerOfflineHtmlDownload(pkg.Html, fileName);
+    return pkg;
+  }
+
+  /**
+   * Async variant of {@link ExportToStandaloneHtmlPackage} that automatically fetches external
+   * brand logos (`Master.LogoUrl`) and slide `image` region URLs, validates them against a strict
+   * raster MIME allowlist, and inlines them as base64 `data:image/...` URIs so the resulting
+   * `.html` file renders brand assets offline with zero external network requests.
+   */
+  public async ExportToStandaloneHtmlPackageAsync(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: StandaloneHtmlExportOptions,
+  ): Promise<StandaloneHtmlExportPackage> {
+    const autoInline = options?.AutoInlineExternalAssets !== false;
+    const mergedAssets = autoInline
+      ? await this.ResolveOfflineAssetsAsDataUris(deck, {
+          IncludeHiddenSlides: options?.IncludeHiddenSlides,
+          ExistingEmbedMap: options?.EmbedAssetsAsDataUri,
+          TimeoutMs: options?.AssetFetchTimeoutMs,
+          MaxBytesPerAsset: options?.MaxAssetBytes,
+          FetchImpl: options?.AssetFetchImpl,
+        })
+      : this.copyEmbedAssetMap(options?.EmbedAssetsAsDataUri);
+
+    return this.ExportToStandaloneHtmlPackage(deck, blockResultsByBlockId, user, {
+      ...options,
+      EmbedAssetsAsDataUri: mergedAssets,
+    });
+  }
+
+  /**
+   * Async variant of {@link DownloadStandaloneHtml} that automatically fetches and inlines
+   * external brand logos and slide images as base64 data URIs before triggering the `.html` download.
+   */
+  public async DownloadStandaloneHtmlAsync(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    fileName = 'presentation.html',
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: StandaloneHtmlExportOptions,
+  ): Promise<StandaloneHtmlExportPackage> {
+    const pkg = await this.ExportToStandaloneHtmlPackageAsync(deck, blockResultsByBlockId, user, options);
+    this.triggerOfflineHtmlDownload(pkg.Html, fileName);
+    return pkg;
+  }
+
+  /**
+   * Fetches unique external raster image URLs referenced by `deck` (`Master.LogoUrl` and
+   * `image` region `ImageUrl` values) and converts them into safe inline base64 `data:image/...`
+   * URIs. Pre-supplied entries in `ExistingEmbedMap` are preserved without re-fetching, and
+   * network/CORS/timeout/disallowed-MIME failures fail soft by omitting that URL.
+   */
+  public async ResolveOfflineAssetsAsDataUris(
+    deck: SlideDeckSpec,
+    options?: ResolveOfflineAssetsOptions,
+  ): Promise<Map<string, string>> {
+    const resolved = this.copyEmbedAssetMap(options?.ExistingEmbedMap);
+    const urlsToFetch = this.collectExternalImageUrlsForDeck(deck, Boolean(options?.IncludeHiddenSlides), resolved);
+    if (urlsToFetch.length === 0) {
+      return resolved;
+    }
+
+    const fetchFn = options?.FetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+    if (!fetchFn) {
+      return resolved;
+    }
+
+    const timeoutMs =
+      typeof options?.TimeoutMs === 'number' && Number.isFinite(options.TimeoutMs) && options.TimeoutMs > 0
+        ? options.TimeoutMs
+        : OFFLINE_ASSET_FETCH_TIMEOUT_MS;
+    const maxBytes =
+      typeof options?.MaxBytesPerAsset === 'number' && Number.isFinite(options.MaxBytesPerAsset) && options.MaxBytesPerAsset > 0
+        ? options.MaxBytesPerAsset
+        : OFFLINE_ASSET_MAX_BYTES;
+
+    const entries = await Promise.all(
+      urlsToFetch.map(async (url): Promise<[string, string] | null> => {
+        const dataUri = await this.fetchRasterImageAsDataUri(url, fetchFn, timeoutMs, maxBytes);
+        return dataUri ? [url, dataUri] : null;
+      }),
+    );
+
+    for (const entry of entries) {
+      if (entry) {
+        resolved.set(entry[0], entry[1]);
+      }
+    }
+    return resolved;
+  }
+
+  private triggerOfflineHtmlDownload(html: string, fileName: string): void {
+    const trimmedName = (fileName || 'presentation.html').trim() || 'presentation.html';
+    const normalizedName = trimmedName.toLowerCase().endsWith('.html') ? trimmedName : `${trimmedName}.html`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    this.triggerBlobDownload(blob, normalizedName);
+  }
+
+  private copyEmbedAssetMap(
+    source: StandaloneHtmlDeckOptions['EmbedAssetsAsDataUri'] | undefined,
+  ): Map<string, string> {
+    const out = new Map<string, string>();
+    if (!source) {
+      return out;
+    }
+    if (source instanceof Map) {
+      for (const [k, v] of source.entries()) {
+        out.set(k, v);
+      }
+      return out;
+    }
+    for (const [k, v] of Object.entries(source)) {
+      out.set(k, v);
+    }
+    return out;
+  }
+
+  private collectExternalImageUrlsForDeck(
+    deck: SlideDeckSpec,
+    includeHidden: boolean,
+    alreadyResolved: ReadonlyMap<string, string>,
+  ): string[] {
+    const uniqueUrls = new Set<string>();
+    const addCandidate = (rawUrl: string | undefined | null): void => {
+      const sanitized = SlideDeckEngine.Instance.SanitizeImageUrl(rawUrl);
+      if (!sanitized || sanitized.toLowerCase().startsWith('data:') || alreadyResolved.has(sanitized)) {
+        return;
+      }
+      uniqueUrls.add(sanitized);
+    };
+
+    const existingThemeLogo = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Theme?.LogoDataUri);
+    if (!existingThemeLogo || !existingThemeLogo.toLowerCase().startsWith('data:')) {
+      addCandidate(deck.Master?.LogoUrl);
+    }
+
+    const slides = includeHidden ? deck.Slides : deck.Slides.filter((s) => !s.Hidden);
+    for (const slide of slides) {
+      for (const region of slide.Regions) {
+        if (region.Kind === 'image') {
+          addCandidate(region.ImageUrl);
+        }
+      }
+    }
+
+    return [...uniqueUrls];
+  }
+
+  private async fetchRasterImageAsDataUri(
+    url: string,
+    fetchFn: typeof fetch,
+    timeoutMs: number,
+    maxBytes: number,
+  ): Promise<string | null> {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await fetchFn(url, controller ? { signal: controller.signal } : undefined);
+      if (!response.ok) {
+        return null;
+      }
+      const headerContentLength = response.headers?.get('content-length');
+      if (headerContentLength) {
+        const parsedLen = Number.parseInt(headerContentLength, 10);
+        if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+          return null;
+        }
+      }
+
+      const rawHeaderMime = (response.headers?.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      const normalizedHeaderMime = rawHeaderMime === 'image/jpg' ? 'image/jpeg' : rawHeaderMime;
+      if (
+        normalizedHeaderMime &&
+        normalizedHeaderMime !== 'application/octet-stream' &&
+        !ALLOWED_OFFLINE_RASTER_MIMES.has(normalizedHeaderMime)
+      ) {
+        return null;
+      }
+
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength === 0 || buffer.byteLength > maxBytes) {
+        return null;
+      }
+
+      const bytes = new Uint8Array(buffer);
+      const effectiveMime = ALLOWED_OFFLINE_RASTER_MIMES.has(normalizedHeaderMime)
+        ? normalizedHeaderMime
+        : this.sniffRasterMimeFromBytes(bytes);
+      if (!effectiveMime) {
+        return null;
+      }
+
+      const dataUri = this.encodeBytesToDataUri(bytes, effectiveMime);
+      return SlideDeckEngine.Instance.SanitizeImageUrl(dataUri) ?? null;
+    } catch {
+      return null;
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  private sniffRasterMimeFromBytes(bytes: Uint8Array): string | null {
+    if (
+      bytes.byteLength >= 4 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47
+    ) {
+      return 'image/png';
+    }
+    if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (
+      bytes.byteLength >= 4 &&
+      bytes[0] === 0x47 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x38
+    ) {
+      return 'image/gif';
+    }
+    if (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  }
+
+  private prepareFrozenDeckForExport(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: {
+      HostArtifactID?: string | null;
+      CollaborationService?: DocumentCollaborationService | null;
+      VerifiedBlockIds?: ReadonlySet<string>;
+      VerifiedSnapshotKeys?: ReadonlySet<string>;
+      ContextUser?: UserInfo | null;
+      Provider?: IMetadataProvider | null;
+    },
+  ): PreparedDeckExportContext {
     const originalBlocksById = new Map<string, DocumentBlockSpec>();
     for (const origSlide of deck.Slides) {
       for (const origRegion of origSlide.Regions) {
@@ -165,73 +653,197 @@ export class SlideDeckExportService {
     }
 
     const viewerUser = this.resolveViewerContextUser(user, options?.ContextUser, options?.Provider);
-    const includeHidden = Boolean(options?.IncludeHiddenSlides);
-    const slides = includeHidden ? frozenDeck.Slides : frozenDeck.Slides.filter((s) => !s.Hidden);
-
-    // Delegate OpenXML generation (including native DrawingML ppt/charts/chartN.xml vector charts)
-    // to SlideDeckEngine / SlideDeckPptxEngine, keeping untrusted/tampered snapshots failed closed
-    // and scrubbing entity-backed frozen snapshots through viewer-scoped FLS.
-    const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(frozenDeck, {
-      IncludeHiddenSlides: includeHidden,
+    return {
+      FrozenDeck: frozenDeck,
+      FrozenBlockCount: frozenBlockCount,
+      HostArtifactId: hostArtifactId,
       VerifiedBlockIds: verifiedBlockIds,
       VerifiedSnapshotKeys: verifiedSnapshotKeys,
-      HostArtifactID: hostArtifactId || undefined,
-      ContextUser: viewerUser,
-      Provider: options?.Provider,
       PreProjectedBlockIds: preProjectedBlockIds,
-    });
-
-    const bytes = this.augmentEnginePptxWithRasterMedia(
-      engineBytes,
-      slides,
-      frozenDeck,
-      blockResultsByBlockId,
-      options,
-    );
-
-    const scrubbedFrozenDeck =
-      viewerUser || options?.Provider
-        ? SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-            frozenDeck,
-            blockResultsByBlockId,
-            user,
-            {
-              ViewerUser: viewerUser,
-              Provider: options?.Provider,
-              ProjectExistingFrozenForViewer: true,
-            },
-          )
-        : frozenDeck;
-
-    return {
-      Bytes: bytes,
-      FrozenDeck: scrubbedFrozenDeck,
-      SlideCount: slides.length,
-      FrozenBlockCount: frozenBlockCount,
+      ViewerUser: viewerUser,
     };
   }
 
-  /**
-   * Generates a `.pptx` archive and triggers a browser file download.
-   */
-  public DownloadPptxFile(
-    deck: SlideDeckSpec,
+  private scrubFrozenDeckForViewer(
+    frozenDeck: SlideDeckSpec,
     blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
-    fileName = 'presentation.pptx',
-    user?: { ID: string; Name: string } | null,
-    options?: PptxExportOptions,
-  ): PptxExportPackage {
-    const pkg = this.ExportToPptxPackage(deck, blockResultsByBlockId, user, options);
-    const normalizedName = fileName.toLowerCase().endsWith('.pptx') ? fileName : `${fileName}.pptx`;
-    const arrayBuffer = pkg.Bytes.buffer.slice(
-      pkg.Bytes.byteOffset,
-      pkg.Bytes.byteOffset + pkg.Bytes.byteLength,
-    ) as ArrayBuffer;
-    const blob = new Blob([arrayBuffer], {
-      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    });
-    this.triggerBlobDownload(blob, normalizedName);
-    return pkg;
+    user?: { ID: string; Name: string } | UserInfo | null,
+    viewerUser?: UserInfo | null,
+    provider?: IMetadataProvider | null,
+  ): SlideDeckSpec {
+    if (!viewerUser && !provider) {
+      return frozenDeck;
+    }
+    return SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
+      frozenDeck,
+      blockResultsByBlockId,
+      user,
+      {
+        ViewerUser: viewerUser,
+        Provider: provider,
+        ProjectExistingFrozenForViewer: true,
+      },
+    );
+  }
+
+  private collectRasterizedBlockDataUrisForHtml(
+    slides: ReadonlyArray<SlideSpec>,
+    prepared: PreparedDeckExportContext,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    options?: StandaloneHtmlExportOptions,
+  ): Map<string, string> {
+    const dataUris = new Map<string, string>();
+    const themeColors = {
+      Primary: prepared.FrozenDeck.Theme?.PrimaryColor,
+      Accent: prepared.FrozenDeck.Theme?.AccentColor,
+    };
+
+    for (const slide of slides) {
+      for (const region of slide.Regions) {
+        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
+        if (!block) {
+          continue;
+        }
+        const gate = this.resolveBlockForHtmlRasterization(slide, region, block, prepared, options?.Provider);
+        if (!gate.Allowed || gate.FlsScrubbedColumns) {
+          continue;
+        }
+
+        let pngBytes: Uint8Array | null = null;
+        const explicitBytes = options?.RasterizedImagesByBlockId?.get(block.BlockID);
+        if (explicitBytes && explicitBytes.byteLength > 0) {
+          pngBytes = explicitBytes;
+        } else if (IsVisualDiagramOrChartBlock(gate.EffectiveBlock)) {
+          const liveResult = blockResultsByBlockId.get(block.BlockID);
+          const safeLiveResult =
+            liveResult?.Success === true &&
+            liveResult.Mode === 'Live' &&
+            liveResult.FrozenSnapshot?.SnapshotVerified !== false &&
+            liveResult.FrozenMetadata?.SnapshotVerified !== false
+              ? liveResult
+              : undefined;
+          try {
+            const rendered = RasterizeBlockDiagramToPng(gate.EffectiveBlock, themeColors, safeLiveResult);
+            if (rendered.byteLength > 0) {
+              pngBytes = rendered;
+            }
+          } catch {
+            pngBytes = null;
+          }
+        }
+
+        if (pngBytes && pngBytes.byteLength > 0) {
+          const dataUri = this.encodePngBytesToDataUri(pngBytes);
+          if (dataUri) {
+            dataUris.set(block.BlockID, dataUri);
+            if (slide.SlideID && region.RegionID) {
+              dataUris.set(`${slide.SlideID}:${region.RegionID}`, dataUri);
+            }
+          }
+        }
+      }
+    }
+
+    return dataUris;
+  }
+
+  private resolveBlockForHtmlRasterization(
+    slide: SlideSpec,
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    prepared: PreparedDeckExportContext,
+    provider?: IMetadataProvider | null,
+  ): { Allowed: boolean; FlsScrubbedColumns: boolean; EffectiveBlock: DocumentBlockSpec } {
+    const rawSnap = block.FrozenSnapshot;
+    if (!rawSnap) {
+      return { Allowed: true, FlsScrubbedColumns: false, EffectiveBlock: block };
+    }
+
+    const hostArtifactId = prepared.HostArtifactId || undefined;
+    const hasValidEnvelope = Boolean(
+      rawSnap.SecurityWarningAcknowledged === true &&
+        typeof rawSnap.FrozenByUserID === 'string' &&
+        rawSnap.FrozenByUserID.trim().length > 0 &&
+        Array.isArray(rawSnap.Columns) &&
+        Array.isArray(rawSnap.Rows) &&
+        (!hostArtifactId ||
+          !rawSnap.Binding?.ArtifactID ||
+          UUIDsEqual(hostArtifactId, rawSnap.Binding.ArtifactID)),
+    );
+    const currentSnapshotKey = hostArtifactId
+      ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
+      : '';
+    const isPreVerifiedByKey = Boolean(
+      hasValidEnvelope && currentSnapshotKey && prepared.VerifiedSnapshotKeys.has(currentSnapshotKey),
+    );
+    const useStrictKeyVerification = Boolean(hostArtifactId);
+    const isPreVerifiedById = Boolean(
+      !useStrictKeyVerification &&
+        hasValidEnvelope &&
+        (prepared.VerifiedBlockIds.has(block.BlockID) ||
+          (slide.SlideID && region.RegionID && prepared.VerifiedBlockIds.has(`${slide.SlideID}:${region.RegionID}`))),
+    );
+    const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
+    const isVerified =
+      isPreVerified ||
+      ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block, hostArtifactId)).Valid;
+
+    if (!isVerified) {
+      return { Allowed: false, FlsScrubbedColumns: false, EffectiveBlock: block };
+    }
+
+    const skipOfflineLiveProjection =
+      prepared.PreProjectedBlockIds.has(block.BlockID) && !prepared.ViewerUser && !provider;
+    if (skipOfflineLiveProjection) {
+      return { Allowed: true, FlsScrubbedColumns: false, EffectiveBlock: block };
+    }
+
+    const flsProjection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      prepared.ViewerUser,
+      provider,
+    );
+    if (!flsProjection.Allowed || !flsProjection.Snapshot) {
+      return { Allowed: false, FlsScrubbedColumns: false, EffectiveBlock: block };
+    }
+    const rawColCount = Array.isArray(rawSnap.Columns) ? rawSnap.Columns.length : 0;
+    const projectedColCount = Array.isArray(flsProjection.Snapshot.Columns)
+      ? flsProjection.Snapshot.Columns.length
+      : 0;
+    if (rawColCount > 0 && projectedColCount === 0) {
+      return { Allowed: false, FlsScrubbedColumns: true, EffectiveBlock: block };
+    }
+    return {
+      Allowed: true,
+      FlsScrubbedColumns: projectedColCount < rawColCount,
+      EffectiveBlock: { ...block, FrozenSnapshot: flsProjection.Snapshot },
+    };
+  }
+
+  private encodePngBytesToDataUri(bytes: Uint8Array): string {
+    return this.encodeBytesToDataUri(bytes, 'image/png');
+  }
+
+  private encodeBytesToDataUri(bytes: Uint8Array, mimeType: string): string {
+    if (bytes.byteLength === 0) {
+      return '';
+    }
+    let base64: string;
+    if (typeof btoa === 'function') {
+      const chunks: string[] = [];
+      for (let i = 0; i < bytes.byteLength; i += BASE64_CHUNK_BYTES) {
+        const slice = bytes.subarray(i, Math.min(i + BASE64_CHUNK_BYTES, bytes.byteLength));
+        let part = '';
+        for (let j = 0; j < slice.byteLength; j++) {
+          part += String.fromCharCode(slice[j]);
+        }
+        chunks.push(part);
+      }
+      base64 = btoa(chunks.join(''));
+    } else {
+      base64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+    }
+    return `data:${mimeType};base64,${base64}`;
   }
 
   /**
