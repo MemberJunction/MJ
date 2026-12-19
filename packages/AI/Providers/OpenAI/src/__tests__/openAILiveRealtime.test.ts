@@ -16,6 +16,8 @@ import {
     OpenAILiveSession,
     ILiveWebSocketLike,
     DescribeOpenAILiveTurnDetection,
+    MapOpenAILiveSpeechEagerness,
+    ResolveOpenAILiveSpeechEagerness,
 } from '../models/openAILiveRealtime';
 import { OpenAIRealtime } from '../models/openAIRealtime';
 
@@ -1176,38 +1178,84 @@ describe('OpenAILiveRealtime turn detection', () => {
 
     const turnDetection = { Mode: 'serverVad', Eagerness: 'low', Threshold: 0.55, SilenceDurationMs: 800 };
 
-    it('names every requested setting, since session.start has no turn-detection block', () => {
+    it('names unapplied turn-detection settings while leaving Eagerness out (mapped to speech_eagerness)', () => {
         const line = DescribeOpenAILiveTurnDetection({ turnDetection });
         expect(line).toContain('[OpenAILiveRealtime]');
         expect(line).toContain('Mode="serverVad"');
-        expect(line).toContain('Eagerness="low"');
+        expect(line).not.toContain('Eagerness=');
         expect(line).toContain('Threshold=0.55');
         expect(line).toContain('SilenceDurationMs=800');
     });
 
-    it('says nothing when no turn detection was requested', () => {
+    it('says nothing when no unapplied turn detection was requested', () => {
         expect(DescribeOpenAILiveTurnDetection(undefined)).toBeUndefined();
         expect(DescribeOpenAILiveTurnDetection({ turnDetection: { Mode: 'default' } })).toBeUndefined();
+        expect(DescribeOpenAILiveTurnDetection({ turnDetection: { Eagerness: 'low' } })).toBeUndefined();
     });
 
-    it('warns once at session.start and sends no turn-detection field', async () => {
+    it('maps normalized Eagerness and explicit speechEagerness to session.speech_eagerness', () => {
+        expect(MapOpenAILiveSpeechEagerness(undefined)).toBeUndefined();
+        expect(MapOpenAILiveSpeechEagerness('low')).toBe('low');
+        expect(MapOpenAILiveSpeechEagerness('auto')).toBe('medium');
+        expect(MapOpenAILiveSpeechEagerness('high')).toBe('high');
+
+        expect(ResolveOpenAILiveSpeechEagerness(undefined)).toBeUndefined();
+        expect(ResolveOpenAILiveSpeechEagerness({ turnDetection: { Eagerness: 'auto' } })).toBe('medium');
+        expect(ResolveOpenAILiveSpeechEagerness({ speechEagerness: 'high', turnDetection: { Eagerness: 'low' } })).toBe('high');
+        expect(ResolveOpenAILiveSpeechEagerness({ speech_eagerness: 'low' })).toBe('low');
+        expect(ResolveOpenAILiveSpeechEagerness({ speechEagerness: 'invalid', turnDetection: { Eagerness: 'high' } })).toBe('high');
+        expect(ResolveOpenAILiveSpeechEagerness({ speechEagerness: 'invalid' })).toBeUndefined();
+    });
+
+    it('warns once at session.start for unapplied fields and sends speech_eagerness for gpt-live-1.2', async () => {
         const driver = new TestableOpenAILiveRealtime('test-key');
-        const sessionPromise = driver.StartSession({ Model: 'gpt-live-1', SystemPrompt: 'Hi', Config: { turnDetection } });
+        const sessionPromise = driver.StartSession({ Model: 'gpt-live-1.2', SystemPrompt: 'Hi', Config: { turnDetection } });
         const socket = driver.lastMockSocket!;
         socket.triggerOpen();
         const startFrame = JSON.parse(socket.sentFrames[0]);
-        expect(JSON.stringify(startFrame)).not.toContain('turn');
+        expect(startFrame.session.model).toBe('gpt-live-1.2');
+        expect(startFrame.session.speech_eagerness).toBe('low');
+        expect(startFrame.session).not.toHaveProperty('turnDetection');
         socket.triggerMessage(JSON.stringify({ type: 'session.started', session_id: 'live-td' }));
-        await sessionPromise;
+        const session = await sessionPromise;
+        expect(session.Capabilities.SupportedTurnSettings).toEqual({ Eagerness: 'exact' });
         const turnWarnings = warnSpy.mock.calls.filter((c) => String(c[0]).includes('Turn-detection'));
         expect(turnWarnings).toHaveLength(1);
+        expect(String(turnWarnings[0][0])).not.toContain('Eagerness=');
     });
 
-    it('warns when minting a client-direct session and keeps turnDetection out of the session config', async () => {
+    it('omits speech_eagerness when not configured', async () => {
+        const driver = new TestableOpenAILiveRealtime('test-key');
+        const sessionPromise = driver.StartSession({ Model: 'gpt-live-1.2', SystemPrompt: 'Hi' });
+        const socket = driver.lastMockSocket!;
+        socket.triggerOpen();
+        const startFrame = JSON.parse(socket.sentFrames[0]);
+        expect(startFrame.session.model).toBe('gpt-live-1.2');
+        expect(startFrame.session).not.toHaveProperty('speech_eagerness');
+        socket.triggerMessage(JSON.stringify({ type: 'session.started', session_id: 'live-default-eagerness' }));
+        await sessionPromise;
+    });
+
+    it('warns when minting a client-direct session, maps speech_eagerness, and keeps turnDetection out of session config', async () => {
         const driver = new OpenAILiveRealtime('test-key');
-        const clientConfig = await driver.CreateClientSession({ Model: 'gpt-live-1', SystemPrompt: 'Hi', Config: { turnDetection } });
+        const clientConfig = await driver.CreateClientSession({ Model: 'gpt-live-1.2', SystemPrompt: 'Hi', Config: { turnDetection } });
+        expect(clientConfig.Model).toBe('gpt-live-1.2');
         expect(clientConfig.SessionConfig).not.toHaveProperty('turnDetection');
+        expect((clientConfig.SessionConfig as Record<string, unknown>)['speech_eagerness']).toBe('low');
         expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Turn-detection setting(s) not applied'));
+    });
+
+    it('forwards explicit speechEagerness without warning on CreateClientSession', async () => {
+        const driver = new OpenAILiveRealtime('test-key');
+        const clientConfig = await driver.CreateClientSession({
+            Model: 'gpt-live-1.2',
+            SystemPrompt: 'Hi',
+            Config: { speechEagerness: 'high' },
+        });
+        expect((clientConfig.SessionConfig as Record<string, unknown>)['speech_eagerness']).toBe('high');
+        expect(clientConfig.SessionConfig).not.toHaveProperty('speechEagerness');
+        const turnWarnings = warnSpy.mock.calls.filter((c) => String(c[0]).includes('Turn-detection'));
+        expect(turnWarnings).toHaveLength(0);
     });
 
     it('reconnects in place with a fresh WebSocket and seeds memory via session.thinking.append (#21)', async () => {
