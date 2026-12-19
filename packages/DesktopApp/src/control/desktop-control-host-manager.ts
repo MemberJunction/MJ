@@ -275,11 +275,11 @@ export class DesktopControlHostManager {
             : null;
         if (this.sharedDisplayBounds) {
             const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
-            if (matched.Id !== this.activeOverlayDisplayId) {
-                this.activeOverlayDisplayId = matched.Id;
-                this.BorderWindow?.SetBounds(matched.Bounds);
-                this.HudWindow?.SetBounds(this.computeHudBounds(matched));
-            }
+            this.activeOverlayDisplayId = matched.Id;
+            this.BorderWindow?.SetBounds(matched.Bounds);
+            this.HudWindow?.SetBounds(this.computeHudBounds(matched));
+        } else {
+            this.activeOverlayDisplayId = null;
         }
         this.emitStateSnapshot();
     }
@@ -917,33 +917,53 @@ export class DesktopControlHostManager {
         }
     }
 
+    private getTargetOverlayDisplay(): ElectronDisplay {
+        if (this.sharedDisplayBounds) {
+            return this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+        }
+        return this.screenHost.GetPrimaryDisplay();
+    }
+
     private async syncOverlayWindows(): Promise<void> {
         const snapshot = this.GetStateSnapshot();
         const serialized = SerializeDesktopControlState(snapshot);
 
         if (snapshot.OverlayState === 'off') {
-            this.BorderWindow?.Hide();
+            if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
+                this.borderWindow.Hide();
+                this.borderWindow.Destroy();
+            }
+            this.borderWindow = null;
+            this.activeOverlayDisplayId = null;
         } else {
-            const borderWin = await this.ensureBorderOverlayWindow();
+            const targetDisplay = this.getTargetOverlayDisplay();
+            const borderWin = await this.ensureBorderOverlayWindow(targetDisplay);
+            this.activeOverlayDisplayId = targetDisplay.Id;
+            borderWin.SetBounds(targetDisplay.Bounds);
             borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
             borderWin.Show();
         }
 
         if (snapshot.ActiveLease && snapshot.OverlayState !== 'off') {
-            const hudWin = await this.ensureControlHudWindow();
+            const targetDisplay = this.getTargetOverlayDisplay();
+            const hudWin = await this.ensureControlHudWindow(targetDisplay);
+            hudWin.SetBounds(this.computeHudBounds(targetDisplay));
             hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
             hudWin.Show();
         } else {
-            this.HudWindow?.Hide();
+            if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
+                this.hudWindow.Hide();
+                this.hudWindow.Destroy();
+            }
+            this.hudWindow = null;
         }
     }
 
-    private async ensureBorderOverlayWindow(): Promise<ElectronBrowserWindow> {
+    private async ensureBorderOverlayWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
         if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
             return this.borderWindow;
         }
-        const primary = this.screenHost.GetPrimaryDisplay();
-        const bounds = primary.Bounds;
+        const bounds = targetDisplay.Bounds;
         const win = this.windowFactory.CreateWindow({
             Title: 'MemberJunction Desktop Control Indicator',
             Width: bounds.Width,
@@ -970,11 +990,11 @@ export class DesktopControlHostManager {
         return win;
     }
 
-    private async ensureControlHudWindow(): Promise<ElectronBrowserWindow> {
+    private async ensureControlHudWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
         if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
             return this.hudWindow;
         }
-        const bounds = this.computeHudBounds();
+        const bounds = this.computeHudBounds(targetDisplay);
         const win = this.windowFactory.CreateWindow({
             Title: 'MemberJunction Desktop Control HUD',
             Width: bounds.Width,

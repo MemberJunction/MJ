@@ -159,10 +159,49 @@ describe('RunDesktopControlGoal', () => {
         success: true,
         modelName: 'Gemini Helium',
         resultObject: JSON.stringify({
+          action: 'drag',
+          x: 500,
+          y: 100,
+          endX: 250,
+          endY: 100,
+          summary: 'Move window to the left side.',
+        }),
+      },
+    }).mockResolvedValueOnce({
+      ExecuteSimplePrompt: {
+        success: true,
+        modelName: 'Gemini Helium',
+        resultObject: JSON.stringify({
+          action: 'done',
+          summary: 'Window moved left.',
+        }),
+      },
+    });
+    const dragged = await RunDesktopControlGoal({
+      Goal: 'Move window left',
+      Bridge: bridge,
+      Provider: provider,
+      MaxSteps: 4,
+    });
+    expect(dragged.Success).toBe(true);
+    expect(bridge.ExecuteAction).toHaveBeenCalledWith({
+      Kind: 'drag',
+      FromX: 720,
+      FromY: 90,
+      ToX: 360,
+      ToY: 90,
+      CoordinateSpace: 'shared-display',
+    });
+
+    executeGql.mockResolvedValueOnce({
+      ExecuteSimplePrompt: {
+        success: true,
+        modelName: 'Gemini Helium',
+        resultObject: JSON.stringify({
           action: 'click',
           x: 353,
           y: 420,
-          summary: 'The leftmost resolution option is already selected. The task is complete.',
+          summary: 'The leftmost resolution option is selected. The task is complete.',
         }),
       },
     });

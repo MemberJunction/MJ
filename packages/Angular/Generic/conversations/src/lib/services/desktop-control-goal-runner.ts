@@ -32,9 +32,11 @@ You receive:
 
 Return STRICT JSON only (no markdown fences) matching this schema:
 {
-  "action": "click" | "double_click" | "move_mouse" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
+  "action": "click" | "double_click" | "move_mouse" | "drag" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
   "x": number (optional, NORMALIZED 0..1000 horizontal coordinate where 0 = left edge, 500 = center, 1000 = right edge),
   "y": number (optional, NORMALIZED 0..1000 vertical coordinate where 0 = top edge, 500 = center, 1000 = bottom edge),
+  "endX": number (optional, normalized 0..1000 destination X for drag),
+  "endY": number (optional, normalized 0..1000 destination Y for drag),
   "button": "left" | "right" | "middle" (optional),
   "text": string (optional, for type_text),
   "key": string (optional, for key_press e.g. "space", "Return", "Tab", "Escape"),
@@ -44,7 +46,9 @@ Return STRICT JSON only (no markdown fences) matching this schema:
 }
 
 Rules:
-- COORDINATES: ALWAYS return x and y in NORMALIZED 0..1000 coordinates relative to the attached screenshot (0..1000, NOT raw pixels like 1280, 1440, or 2560).
+- COORDINATES: ALWAYS return x, y (and endX, endY for drag) in NORMALIZED 0..1000 coordinates relative to the attached screenshot (0..1000, NOT raw pixels like 1280, 1440, or 2560).
+- Use "drag" to move a window (drag from its titlebar) or resize it (drag from an edge/corner).
+- On macOS Finder, after selecting a file or folder, press command+o to open it reliably.
 - NEVER click empty desktop wallpaper — on macOS, clicking bare wallpaper hides all windows ("Show Desktop").
 - If active window shows Finder / desktop and windows are hidden, press Escape or command+space (Spotlight) instead of clicking empty space.
 - NEVER press command+h, command+option+h, command+m, command+w, or f11 (they hide, minimize, or close windows).
@@ -88,9 +92,11 @@ export interface DesktopGoalBridge {
 
 /** Structured action returned by the vision planner model. */
 export interface DesktopPlannerAction {
-  action: 'click' | 'double_click' | 'move_mouse' | 'type_text' | 'key_press' | 'scroll' | 'wait' | 'done' | 'needs_user';
+  action: 'click' | 'double_click' | 'move_mouse' | 'drag' | 'type_text' | 'key_press' | 'scroll' | 'wait' | 'done' | 'needs_user';
   x?: number;
   y?: number;
+  endX?: number;
+  endY?: number;
   button?: 'left' | 'right' | 'middle';
   text?: string;
   key?: string;
@@ -371,7 +377,7 @@ export async function RunDesktopControlGoal(
   };
 }
 
-const COMPLETION_SUMMARY_PATTERN = /\b(already\s+(selected|set|enabled|active|open|done|complete)|task\s+is\s+complete|goal\s+is\s+(complete|achieved))\b/i;
+const COMPLETION_SUMMARY_PATTERN = /\b(task is complete|goal is (?:complete|achieved)|nothing left to do)\b/i;
 
 function summaryIndicatesCompletion(summary: string): boolean {
   return COMPLETION_SUMMARY_PATTERN.test(summary);
@@ -406,6 +412,18 @@ function formatActionSpec(action: DesktopPlannerAction, payload: Record<string, 
           ? `->(${payload['X']},${payload['Y']})`
           : '';
       return `${action.action}${norm}${px}`;
+    }
+    case 'drag': {
+      const from = `(${Math.round(action.x ?? 0)},${Math.round(action.y ?? 0)})->(${Math.round(action.endX ?? 0)},${Math.round(action.endY ?? 0)})`;
+      const px =
+        payload &&
+        typeof payload['FromX'] === 'number' &&
+        typeof payload['FromY'] === 'number' &&
+        typeof payload['ToX'] === 'number' &&
+        typeof payload['ToY'] === 'number'
+          ? ` [${payload['FromX']},${payload['FromY']}->${payload['ToX']},${payload['ToY']}]`
+          : '';
+      return `drag${from}${px}`;
     }
     case 'key_press': {
       const prefix = action.modifiers && action.modifiers.length > 0 ? `${action.modifiers.join('+')}+` : '';
@@ -445,6 +463,20 @@ function buildBridgePayload(
             Y: mapY(action.y),
             CoordinateSpace: 'shared-display',
             ...(action.button ? { Button: action.button } : {}),
+          }
+        : null;
+    case 'drag':
+      return typeof action.x === 'number' &&
+        typeof action.y === 'number' &&
+        typeof action.endX === 'number' &&
+        typeof action.endY === 'number'
+        ? {
+            Kind: 'drag',
+            FromX: mapX(action.x),
+            FromY: mapY(action.y),
+            ToX: mapX(action.endX),
+            ToY: mapY(action.endY),
+            CoordinateSpace: 'shared-display',
           }
         : null;
     case 'scroll':
@@ -536,6 +568,7 @@ function parsePlannerAction(raw: string): DesktopPlannerAction | null {
       action !== 'click' &&
       action !== 'double_click' &&
       action !== 'move_mouse' &&
+      action !== 'drag' &&
       action !== 'type_text' &&
       action !== 'key_press' &&
       action !== 'scroll' &&
@@ -549,6 +582,8 @@ function parsePlannerAction(raw: string): DesktopPlannerAction | null {
       action,
       ...(typeof obj['x'] === 'number' && Number.isFinite(obj['x']) ? { x: obj['x'] } : {}),
       ...(typeof obj['y'] === 'number' && Number.isFinite(obj['y']) ? { y: obj['y'] } : {}),
+      ...(typeof obj['endX'] === 'number' && Number.isFinite(obj['endX']) ? { endX: obj['endX'] } : {}),
+      ...(typeof obj['endY'] === 'number' && Number.isFinite(obj['endY']) ? { endY: obj['endY'] } : {}),
       ...(obj['button'] === 'left' || obj['button'] === 'right' || obj['button'] === 'middle' ? { button: obj['button'] } : {}),
       ...(typeof obj['text'] === 'string' ? { text: obj['text'] } : {}),
       ...(typeof obj['key'] === 'string' ? { key: obj['key'] } : {}),

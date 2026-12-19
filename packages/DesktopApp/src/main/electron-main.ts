@@ -1802,7 +1802,7 @@ function wireDesktopShell(
                 controlManager.SetSharedDisplayBounds(null);
                 return;
             }
-            const matched = adapters.ScreenHost.GetAllDisplays().find((d) => d.Id === rawSource.DisplayId);
+            const matched = adapters.ScreenHost.GetAllDisplays().find((d) => String(d.Id) === String(rawSource.DisplayId));
             controlManager.SetSharedDisplayBounds(matched?.Bounds ?? null);
         },
     });
