@@ -210,6 +210,7 @@ export function ParseTaskInputPayload(taskID: string, raw: string | null | undef
     }
 }
 import { IsReinvokeCapReached, MAX_REINVOKE_DEPTH, ParseTaskGraphParentMetadata, TASK_TYPE_NAME, type TaskGraphParentMetadata } from './TaskGraphService';
+import { SaveAsTaskGraph } from './TaskGraphWriteScope';
 import {
     DEFAULT_DISPATCHER_CONFIG,
     ProviderFactory,
@@ -1436,7 +1437,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 const entity = graph.entityById.get(taskID);
                 if (!entity) continue;
                 entity.Status = 'Blocked';
-                if (await entity.Save()) {
+                if (await SaveAsTaskGraph(entity)) {
                     const node = graph.nodes.find((n) => n.id === taskID);
                     if (node) node.status = 'Blocked';
                     LogStatus(`[TaskGraphDispatcher] Blocked '${entity.Name}' (${taskID}) — a dependency can never be satisfied.`);
@@ -2985,7 +2986,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 task.ErrorMessage = 'Nobody answered this step before its request expired.';
             }
 
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 LogError(
                     `[TaskGraphDispatcher] Could not settle human task ${task.ID}: ` +
                     `${task.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -3081,7 +3082,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 `replaced it; asking again.`,
             );
             task.ClaimedBy = null;
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 LogError(
                     `[TaskGraphDispatcher] Could not re-open cancelled human task ${task.ID}: ` +
                     `${task.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -5058,7 +5059,7 @@ export class TaskGraphDispatcher implements IShutdownable {
 
             await Promise.all(
                 tasksToSave.map(async (task) => {
-                    if (!(await task.Save())) {
+                    if (!(await SaveAsTaskGraph(task))) {
                         LogError(`[TaskGraphDispatcher] Could not save computed layout for ${task.ID}: ${task.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                     }
                 }),
