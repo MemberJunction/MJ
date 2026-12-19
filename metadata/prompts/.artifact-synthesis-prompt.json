@@ -8,6 +8,7 @@
       "Status": "Active",
       "ResponseFormat": "JSON",
       "OutputType": "object",
+      "OutputExample": "@file:output/artifacts/multi-artifact-synthesis.example.json",
       "ValidationBehavior": "None",
       "SelectionStrategy": "Specific",
       "PowerPreference": "Balanced",

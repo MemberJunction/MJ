@@ -8,6 +8,7 @@
       "Status": "Active",
       "ResponseFormat": "JSON",
       "OutputType": "object",
+      "OutputExample": "@file:output/system/search-openai-rerank-judge.example.json",
       "ValidationBehavior": "None",
       "SelectionStrategy": "Specific",
       "PowerPreference": "Lowest",
