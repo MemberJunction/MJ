@@ -46,18 +46,17 @@ echo ""
 echo "=== MJ Open App CLI Smoke Tests ==="
 echo ""
 
-# Detect CLI path
-MJ_CLI="mj"
-if ! command -v mj &> /dev/null; then
-    # Try local build path
-    LOCAL_CLI="$(dirname "$0")/../../packages/MJOpenApp/CLI/dist/index.js"
-    if [ -f "$LOCAL_CLI" ]; then
-        MJ_CLI="node $LOCAL_CLI"
-        echo "Using local CLI: $LOCAL_CLI"
-    else
-        echo "WARNING: 'mj' CLI not found in PATH and no local build found."
-        echo "  Attempting tests anyway..."
-    fi
+# Detect CLI path (prefer local repo CLI, matching test-e2e-install.sh)
+LOCAL_CLI="$(dirname "$0")/../../packages/MJCLI/bin/run.js"
+if [ -f "$LOCAL_CLI" ]; then
+    MJ_CLI="node $LOCAL_CLI"
+    echo "Using local CLI: $LOCAL_CLI"
+elif command -v mj &> /dev/null; then
+    MJ_CLI="mj"
+else
+    MJ_CLI="mj"
+    echo "WARNING: 'mj' CLI not found in PATH and no local build found at $LOCAL_CLI."
+    echo "  Attempting tests anyway..."
 fi
 
 echo "▸ Help Commands"

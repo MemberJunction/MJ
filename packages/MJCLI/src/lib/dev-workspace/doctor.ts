@@ -19,19 +19,19 @@
  *
  * @module lib/dev-workspace/doctor
  */
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import type { Dirent } from 'node:fs';
 import { CollectOpenAppClientPackages, IndexWorkspacePackages, SENTINEL_MARKER } from './build.js';
 import { CollectBuildOutputCensus } from './build-output.js';
 import { LOCKFILE_NAME, NODE_MODULES_NAME } from './clean.js';
-import { DetectCandidates } from './detect.js';
+import { DetectCandidates, LoadRepo, ParseWorkspacePackagesGlobs } from './detect.js';
 import { DescribeDirSource } from './dir-flag.js';
 import { DescribePrebundleRecords, FindPrebundleDrift, PrebundleRecordsOf } from './prebundle.js';
 import { CollectWorkspaceStatus } from './status.js';
 import { SENTINEL_FILE_NAME } from './write.js';
-import type { BuildOutputEntry, ClientPackageCensus, DirSource, WorkspaceStatus } from './types.js';
+import type { BuildOutputEntry, CandidateRepo, ClientPackageCensus, DirSource, WorkspaceStatus } from './types.js';
 
 /**
  * Packages that MUST resolve to exactly one copy across a joined workspace.
@@ -51,6 +51,10 @@ export const SINGLETON_PACKAGES: readonly string[] = [
 
 /** Hard cap on virtual-store entries the census will read; exceeding it throws rather than truncating. */
 const MAX_STORE_ENTRIES = 100_000;
+/** Longest parent pnpm-workspace.yaml doctor will read (matches detect.ts cap against rogue blobs). */
+const MAX_PARENT_WORKSPACE_YAML_BYTES = 1_000_000;
+/** Most missing member globs named per repo before summarizing the rest as a count. */
+const MAX_LISTED_MISSING_GLOBS = 5;
 
 /** The pnpm virtual store, relative to the workspace parent. */
 const STORE_REL_PATH = path.join(NODE_MODULES_NAME, '.pnpm');
@@ -321,6 +325,87 @@ function checkPnpmVersion(status: WorkspaceStatus): DoctorCheck {
     Name: 'pnpm version',
     Severity: 'warn',
     Detail: `pinned ${pinned}, active ${status.ActivePnpmVersion} — MISMATCH; run \`corepack enable\` so the pin is honored`,
+  };
+}
+
+/** One member whose own workspace globs are missing from the parent `pnpm-workspace.yaml`. */
+export interface WorkspaceGlobDrift {
+  Member: string;
+  Missing: string[];
+}
+
+/** Prefixes a member's relative workspace globs with its directory name (negations keep `!` outside). */
+function expectedMemberGlobs(member: Pick<CandidateRepo, 'Name' | 'WorkspaceGlobs'>): string[] {
+  return member.WorkspaceGlobs.map((glob) => (glob.startsWith('!') ? `!${member.Name}/${glob.slice(1)}` : `${member.Name}/${glob}`));
+}
+
+/**
+ * Compares the parent `pnpm-workspace.yaml` `packages:` list against each included member's own
+ * workspace globs. Detects both pre-#3795 workspaces (only `MJ/packages/*`) and stale parents
+ * missing newly added nested globs in a member's `pnpm-workspace.yaml`. Pure.
+ */
+export function FindWorkspaceGlobDrift(
+  parentGlobs: readonly string[],
+  members: ReadonlyArray<Pick<CandidateRepo, 'Name' | 'WorkspaceGlobs'>>
+): WorkspaceGlobDrift[] {
+  const present = new Set(parentGlobs);
+  const drift: WorkspaceGlobDrift[] = [];
+  for (const member of members) {
+    const missing = expectedMemberGlobs(member).filter((glob) => !present.has(glob));
+    if (missing.length > 0) {
+      drift.push({ Member: member.Name, Missing: missing });
+    }
+  }
+  return drift;
+}
+
+/** Formats one member's missing-glob drift for doctor output, capping the listed sample. */
+function formatGlobDrift(entry: WorkspaceGlobDrift): string {
+  const sample = entry.Missing.slice(0, MAX_LISTED_MISSING_GLOBS).join(', ');
+  const extra = entry.Missing.length - MAX_LISTED_MISSING_GLOBS;
+  const suffix = extra > 0 ? `, and ${extra} more` : '';
+  return `${entry.Member} (missing ${entry.Missing.length}: ${sample}${suffix})`;
+}
+
+/**
+ * Every included member's own `pnpm-workspace.yaml` globs must be represented in the parent
+ * `pnpm-workspace.yaml`. Missing nested globs (e.g. a pre-#3795 parent with only `MJ/packages/*`,
+ * or new nested subsystems added after the parent was generated) cause those packages to silently
+ * fall back to registry copies instead of workspace-linking local source.
+ */
+function checkWorkspaceGlobs(parentDir: string, status: WorkspaceStatus): DoctorCheck {
+  const name = 'workspace globs';
+  if (status.Members.length === 0) {
+    return { Name: name, Severity: 'skip', Detail: 'no pnpm-workspace.yaml — no member globs to check' };
+  }
+  const yamlPath = path.join(parentDir, 'pnpm-workspace.yaml');
+  if (!existsSync(yamlPath)) {
+    return { Name: name, Severity: 'skip', Detail: 'no pnpm-workspace.yaml — no member globs to check' };
+  }
+  if (statSync(yamlPath).size > MAX_PARENT_WORKSPACE_YAML_BYTES) {
+    return { Name: name, Severity: 'warn', Detail: `pnpm-workspace.yaml exceeds ${MAX_PARENT_WORKSPACE_YAML_BYTES} bytes — skipped glob drift check` };
+  }
+  const parentGlobs = ParseWorkspacePackagesGlobs(readFileSync(yamlPath, 'utf8'));
+  const loadedMembers: CandidateRepo[] = [];
+  for (const memberName of status.Members) {
+    if (!existsSync(path.join(parentDir, memberName))) continue;
+    const loaded = LoadRepo(parentDir, memberName);
+    if (loaded !== null) loadedMembers.push(loaded);
+  }
+  if (loadedMembers.length === 0) {
+    return { Name: name, Severity: 'skip', Detail: 'no loadable member directories on disk to compare globs against' };
+  }
+  const drift = FindWorkspaceGlobDrift(parentGlobs, loadedMembers);
+  if (drift.length === 0) {
+    return { Name: name, Severity: 'pass', Detail: `all ${loadedMembers.length} member(s) workspace globs present in parent pnpm-workspace.yaml` };
+  }
+  return {
+    Name: name,
+    Severity: 'fail',
+    Detail:
+      `parent pnpm-workspace.yaml is missing nested globs declared by ${drift.map(formatGlobDrift).join('; ')} — ` +
+      `missing globs cause those packages to fall back to registry installs instead of linking local source. ` +
+      `Fix: re-run \`mj dev workspace --force\`, then \`pnpm install\` at the parent.`,
   };
 }
 
@@ -613,6 +698,7 @@ export function CollectDoctorReport(
       checkPrebundleExcludes(parentDir, status),
       checkPnpmVersion(status),
       checkMemberDirs(status),
+      checkWorkspaceGlobs(parentDir, status),
       checkCandidates(status),
       checkStandaloneInstalls(status),
       checkOneCopyCensus(census),

@@ -4,6 +4,8 @@
 #   UUIDCompliance + MultiProviderCompliance
 #     + FieldSecurityEgressCompliance
 #     + PlatformStringCompliance
+#     + StaticNumericLiteralCompliance
+#     + RawSqlPoolCompliance
 #     + PromptRunWriterCompliance             (packages/MJGlobal; the "Source guards" job)
 #   PrimaryKeyCompliance                      (packages/MJCore; the "Source guards" job)
 #   check:manifest-registrations              (an entity subclass missing from the committed manifests)
