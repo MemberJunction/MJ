@@ -1037,6 +1037,9 @@ export class BaseEntityResult {
      * because a row-level security policy hides it from this login. The row may be stored, so a caller
      * that repeats the create can store it twice. Set on the server that ran the statement; not sent to
      * clients, and not set for an item of a transaction group.
+     *
+     * A create inside a transaction that is then rolled back is not stored, whatever this says. An IS-A
+     * chain is saved in one, so a parent's or child's value is not copied to the entity that was saved.
      */
     CreatedRowNotReturned?: boolean;
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { InMemoryLocalStorageProvider, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
-import { IntegrationCheckRegistry, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
+import { IntegrationCheckRegistry, IsCheckSkip, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 // Side effect: evaluates EVERY checks module so the auto-derived guard at the bottom of this
 // file sees the complete registry (the explicit imports below cover only the hand-pinned
@@ -1663,6 +1663,16 @@ describe('skip allowlist', () => {
             .filter(e => e.Transport !== undefined && e.Transport !== 'server' && e.Transport !== 'client')
             .map(e => e.CheckId);
         expect(invalidTransports).toEqual([]);
+    });
+
+    it.each(['TX28', 'TX29', 'TX30'])('task-graph-execution.%s skips on PostgreSQL before it writes anything, and may', async (check) => {
+        const reg = IntegrationCheckRegistry.Instance;
+        const id = `task-graph-execution.${check}`;
+        // Only the platform is there to read, so a check that went on to do its work would fail differently.
+        const ctx = { Provider: { PlatformKey: 'postgresql' } } as unknown as IntegrationCheckContext;
+        const outcome = await reg.Get(id)!.Fn(ctx).then(() => 'passed', (e: Error) => e);
+        expect(IsCheckSkip(outcome), String(outcome)).toBe(true);
+        expect(reg.GetAllowedSkip(id)?.Gate).toBe('not-applicable');
     });
 
     it('pins every RequiresMutation check whose body calls SkipCheck without a SKIP_ALLOWLIST entry (PR-vs-nightly asymmetry guard)', () => {

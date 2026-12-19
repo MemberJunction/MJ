@@ -424,6 +424,21 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Gate: 'credentials',
         Reason: 'Creates and drops an Open App schema, so it needs a login that can (db_owner, or CREATE on the database on PostgreSQL). CI runs the tier as sa; a least-privilege local login skips it.'
     },
+    {
+        CheckId: 'task-graph-execution.TX28',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
+    {
+        CheckId: 'task-graph-execution.TX29',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
+    {
+        CheckId: 'task-graph-execution.TX30',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
 ];
 
 for (const entry of SKIP_ALLOWLIST) {

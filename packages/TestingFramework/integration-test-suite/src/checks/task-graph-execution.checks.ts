@@ -54,7 +54,7 @@ import {
     TaskGraphSubmissionSuppressedBecause,
 } from '@memberjunction/ai-core-plus';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual, settle } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, SkipCheck, settle } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -632,84 +632,147 @@ async function countStarted(ctx: IntegrationCheckContext, parentID: string): Pro
 /** How long to let a dispatcher poll when the assertion is that it does NOT keep trying. */
 const NO_REPEAT_WINDOW_MS = 5_000;
 
-/** One predicate of the enabled security policy on `AIAgentRequest`, as `sys.security_predicates` has it. */
-type RequestPolicyPredicate = { PolicyName: string; FunctionName: string; Columns: string[] };
+/** Why TX28-TX30 skip on PostgreSQL. */
+const SQL_SERVER_POLICIES_ONLY = 'the fixture puts its rule in a SQL Server security policy; PostgreSQL row security is not exercised here';
+
+/** What every function and policy the fixture below creates is named after, so a leftover can be found. */
+const TEST_RULE_PREFIX = 'IT7921_';
+
+/** One security predicate on `AIAgentRequest`, as `sys.security_predicates` has it. */
+type RequestPredicate = {
+    PolicyName: string;
+    IsEnabled: boolean;
+    Kind: 'BLOCK' | 'FILTER';
+    Operation: string | null;
+    Definition: string;
+};
+
+/** True where the security-policy fixture works. */
+function hasSecurityPolicies(ctx: IntegrationCheckContext): boolean {
+    return (ctx.Provider as unknown as DatabaseProviderBase).PlatformKey === 'sqlserver';
+}
 
 /**
- * Runs `work` while SQL Server security refuses (`Block`) or hides (`Filter`) one task's agent requests.
+ * Runs `work` while SQL Server security refuses (`BLOCK`) or hides (`FILTER`) one task's agent requests.
  *
  * A table takes one enabled policy, and by default `AIAgentRequest` has MJ's own, so the rule is put in
  * that policy: its predicate is swapped for one that applies the original AND this rule, and swapped back
  * afterwards. MJ's rule is in force throughout. A database without a policy on the table gets one for the
- * duration. If the process dies in between, `mj rls reconcile` restores the policy.
+ * duration.
  *
- * @returns false, without running `work`, on a platform other than SQL Server
+ * A process that dies in between leaves the swap behind. `mj rls reconcile` cannot repair that, because
+ * the test function is schema-bound to MJ's, and a server that enforces the policy refuses to start on it.
+ * Running any check that uses this fixture again does repair it: it clears leftovers before it starts.
  */
 async function withRequestSecurityPolicy(
     ctx: IntegrationCheckContext,
-    kind: 'Block' | 'Filter',
+    kind: RequestPredicate['Kind'],
     taskID: string,
     work: () => Promise<void>,
-): Promise<boolean> {
-    const db = ctx.Provider as unknown as DatabaseProviderBase;
-    if (db.PlatformKey !== 'sqlserver') return false;
-    const schema = `[${db.MJCoreSchemaName}]`;
-    const table = `${schema}.[AIAgentRequest]`;
-    const suffix = `IT7921_${taskID.replace(/-/g, '')}`;
-    const testFunction = `${schema}.[fn${suffix}]`;
-    const testPolicy = `${schema}.[sp${suffix}]`;
-    const keyword = kind === 'Block' ? 'BLOCK' : 'FILTER';
-    const target = `ON ${table}${kind === 'Block' ? ' AFTER INSERT' : ''}`;
-    const run = (sql: string) => db.ExecuteSQL(
-        sql, undefined, MarkInternalRLSSessionStampSkip({ isMutation: true, ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
+): Promise<void> {
+    await removeTestSecurityRules(ctx);
+    const before = await requestPredicates(ctx);
+    const existing = before.find((p) => p.IsEnabled && p.Kind === kind && (p.Operation ?? 'AFTER INSERT') === 'AFTER INSERT');
+    const original = existing ? parsePredicate(existing.Definition) : null;
 
-    const existing = await findRequestPolicyPredicate(ctx, table, keyword);
-    const columns = existing?.Columns ?? [];
+    const schema = `[${schemaName(ctx)}]`;
+    const suffix = `${TEST_RULE_PREFIX}${taskID.replace(/-/g, '')}`;
+    const testFunction = `${schema}.[fn${suffix}]`;
+    const columns = original?.Columns ?? [];
     const parameters = columns.map((_, i) => `@P${i}`);
-    const usePredicate = (functionCall: string) =>
-        run(`ALTER SECURITY POLICY ${existing!.PolicyName} ALTER ${keyword} PREDICATE ${functionCall} ${target}`);
-    const testPredicate = `${testFunction}(${['[OriginatingTaskID]', ...columns].join(', ')})`;
+    const predicate = `${kind} PREDICATE ${testFunction}(${['[OriginatingTaskID]', ...columns].join(', ')}) ` +
+        `ON ${schema}.[AIAgentRequest]${kind === 'BLOCK' ? ' AFTER INSERT' : ''}`;
     try {
-        await run(
+        await runSecurityDDL(ctx,
             `CREATE FUNCTION ${testFunction}(${['@TaskID', ...parameters].map((p) => `${p} UNIQUEIDENTIFIER`).join(', ')}) ` +
             `RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS [Allowed] ` +
-            `${existing ? `FROM ${existing.FunctionName}(${parameters.join(', ')}) ` : ''}` +
+            `${original ? `FROM ${original.FunctionName}(${parameters.join(', ')}) ` : ''}` +
             `WHERE @TaskID IS NULL OR @TaskID <> '${taskID}'`,
         );
-        if (existing) await usePredicate(testPredicate);
-        else await run(`CREATE SECURITY POLICY ${testPolicy} ADD ${keyword} PREDICATE ${testPredicate} ${target} WITH (STATE = ON)`);
+        await runSecurityDDL(ctx, existing
+            ? `ALTER SECURITY POLICY ${existing.PolicyName} ALTER ${predicate}`
+            : `CREATE SECURITY POLICY ${schema}.[sp${suffix}] ADD ${predicate} WITH (STATE = ON)`);
         await work();
     } finally {
-        if (existing) await usePredicate(`${existing.FunctionName}(${columns.join(',')})`);
-        else await run(`DROP SECURITY POLICY IF EXISTS ${testPolicy}`);
-        await run(`DROP FUNCTION IF EXISTS ${testFunction}`);
+        await removeTestSecurityRules(ctx);
     }
-    return true;
+    AssertEqual(JSON.stringify(await requestPredicates(ctx)), JSON.stringify(before),
+        'the fixture did not put the security policy on agent requests back as it found it');
 }
 
-/** The predicate an enabled policy already has for reading (`FILTER`) or inserting (`BLOCK`) requests, or null. */
-async function findRequestPolicyPredicate(
-    ctx: IntegrationCheckContext,
-    table: string,
-    keyword: 'BLOCK' | 'FILTER',
-): Promise<RequestPolicyPredicate | null> {
-    const db = ctx.Provider as unknown as DatabaseProviderBase;
-    const rows = await db.ExecuteSQL<{ PolicyName: string; Definition: string }>(
-        `SELECT QUOTENAME(SCHEMA_NAME(p.schema_id)) + '.' + QUOTENAME(p.name) AS [PolicyName], sp.predicate_definition AS [Definition] ` +
+/**
+ * Takes every rule of {@link withRequestSecurityPolicy} off `AIAgentRequest`, whichever run left it there:
+ * drops the fixture's own policies, gives a swapped predicate back the function it wraps, then drops the
+ * test functions. Does nothing on a clean database.
+ */
+async function removeTestSecurityRules(ctx: IntegrationCheckContext): Promise<void> {
+    const schema = `[${schemaName(ctx)}]`;
+    for (const found of await requestPredicates(ctx)) {
+        if (!found.Definition.includes(`[fn${TEST_RULE_PREFIX}`)) continue;
+        if (found.PolicyName.includes(`[sp${TEST_RULE_PREFIX}`)) {
+            await runSecurityDDL(ctx, `DROP SECURITY POLICY ${found.PolicyName}`);
+            continue;
+        }
+        let { FunctionName, Columns } = parsePredicate(found.Definition);
+        // Two overlapping runs wrap each other, so unwrap until what is left is not the fixture's.
+        while (FunctionName.includes(`[fn${TEST_RULE_PREFIX}`)) {
+            FunctionName = await wrappedFunction(ctx, FunctionName);
+            Columns = Columns.slice(1);
+        }
+        await runSecurityDDL(ctx,
+            `ALTER SECURITY POLICY ${found.PolicyName} ALTER ${found.Kind} PREDICATE ${FunctionName}(${Columns.join(', ')}) ` +
+            `ON ${schema}.[AIAgentRequest]${found.Operation ? ` ${found.Operation}` : ''}`);
+    }
+    // Newest first: a function that wraps another was created after it, and blocks dropping it.
+    const functions = await readCatalog<{ Name: string }>(ctx,
+        `SELECT QUOTENAME(name) AS [Name] FROM sys.objects WHERE schema_id = SCHEMA_ID('${schemaName(ctx)}') ` +
+        `AND type = 'IF' AND name LIKE 'fn${TEST_RULE_PREFIX.replace('_', '[_]')}%' ORDER BY create_date DESC, object_id DESC`);
+    for (const { Name } of functions) await runSecurityDDL(ctx, `DROP FUNCTION IF EXISTS ${schema}.${Name}`);
+}
+
+/** The function a test function applies besides its own rule. */
+async function wrappedFunction(ctx: IntegrationCheckContext, testFunction: string): Promise<string> {
+    const rows = await readCatalog<{ Name: string }>(ctx,
+        `SELECT QUOTENAME(referenced_schema_name) + '.' + QUOTENAME(referenced_entity_name) AS [Name] ` +
+        `FROM sys.sql_expression_dependencies WHERE referencing_id = OBJECT_ID('${testFunction}')`);
+    if (rows.length !== 1) {
+        throw new Error(`${testFunction} stands in for a security rule on agent requests but wraps ${rows.length} functions, so the rule cannot be put back`);
+    }
+    return rows[0].Name;
+}
+
+/** Every security predicate on `AIAgentRequest`, in a stable order. */
+async function requestPredicates(ctx: IntegrationCheckContext): Promise<RequestPredicate[]> {
+    return readCatalog<RequestPredicate>(ctx,
+        `SELECT QUOTENAME(SCHEMA_NAME(p.schema_id)) + '.' + QUOTENAME(p.name) AS [PolicyName], p.is_enabled AS [IsEnabled], ` +
+        `sp.predicate_type_desc AS [Kind], sp.operation_desc AS [Operation], sp.predicate_definition AS [Definition] ` +
         `FROM sys.security_predicates sp INNER JOIN sys.security_policies p ON p.object_id = sp.object_id ` +
-        `WHERE p.is_enabled = 1 AND sp.target_object_id = OBJECT_ID('${table}') AND sp.predicate_type_desc = '${keyword}' ` +
-        `AND (sp.operation_desc IS NULL OR sp.operation_desc = 'AFTER INSERT')`,
-        undefined, MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User,
-    );
-    if (rows.length === 0) return null;
-    // Stored as `([schema].[function]([Column],[Column]))`.
-    const parsed = /^\(?(\[[^\]]+\]\.\[[^\]]+\])\(([^()]*)\)\)?$/.exec(rows[0].Definition);
-    if (!parsed) throw new Error(`The ${keyword} predicate on ${table} has a form this fixture cannot wrap: ${rows[0].Definition}`);
-    return {
-        PolicyName: rows[0].PolicyName,
-        FunctionName: parsed[1],
-        Columns: parsed[2].split(',').map((c) => c.trim()).filter((c) => c.length > 0),
-    };
+        `WHERE sp.target_object_id = OBJECT_ID('[${schemaName(ctx)}].[AIAgentRequest]') ` +
+        `ORDER BY p.name, sp.predicate_type_desc, sp.operation_desc, sp.predicate_definition`);
+}
+
+/** Splits a stored predicate, `([schema].[function]([Column],[Column]))`, into its function and columns. */
+function parsePredicate(definition: string): { FunctionName: string; Columns: string[] } {
+    const parsed = /^\(?(\[[^\]]+\]\.\[[^\]]+\])\(([^()]*)\)\)?$/.exec(definition);
+    if (!parsed) throw new Error(`A security predicate on agent requests has a form this fixture cannot wrap: ${definition}`);
+    return { FunctionName: parsed[1], Columns: parsed[2].split(',').map((c) => c.trim()).filter((c) => c.length > 0) };
+}
+
+/** The schema MJ's own tables are in. */
+function schemaName(ctx: IntegrationCheckContext): string {
+    return (ctx.Provider as unknown as DatabaseProviderBase).MJCoreSchemaName;
+}
+
+/** Reads SQL Server's catalog, outside the session stamping that row-level security adds. */
+async function readCatalog<T>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
+    return (ctx.Provider as unknown as DatabaseProviderBase).ExecuteSQL<T>(
+        sql, undefined, MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
+}
+
+/** Runs one security DDL statement, outside the session stamping that row-level security adds. */
+async function runSecurityDDL(ctx: IntegrationCheckContext, sql: string): Promise<void> {
+    await (ctx.Provider as unknown as DatabaseProviderBase).ExecuteSQL(
+        sql, undefined, MarkInternalRLSSessionStampSkip({ isMutation: true, ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
 }
 
 /** Lets the dispatchers poll, then reports how many steps have started. */
@@ -1812,6 +1875,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
         Name: 'TX28: a request the database refuses fails the human step once, and a retry asks again',
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext) => {
+            if (!hasSecurityPolicies(ctx)) SkipCheck(SQL_SERVER_POLICIES_ONLY);
             // #7921. A native security policy refused every insert for hours, and the step was raised again
             // on every poll because nothing about the failure was written to it. Run against a real policy:
             // what has to be recognised is the database's own error, after the provider has wrapped it.
@@ -1824,7 +1888,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
 
             const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx28');
             try {
-                const ran = await withRequestSecurityPolicy(ctx, 'Block', taskID, async () => {
+                await withRequestSecurityPolicy(ctx, 'BLOCK', taskID, async () => {
                     await dispatcher.Start();
                     await waitFor(() => statusOf(ctx, taskID), (s) => s === 'Failed', 'the refused step was never failed');
                     await settle(NO_REPEAT_WINDOW_MS);
@@ -1833,10 +1897,6 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                     Assert((failed.ErrorMessage ?? '').includes('block predicate'),
                         `the step does not say why nobody was asked: ${failed.ErrorMessage}`);
                 });
-                if (!ran) {
-                    console.log('      → not run: native security policies are exercised on SQL Server only');
-                    return;
-                }
 
                 const retried = await new TaskGraphService().RetryTask(taskID, {
                     EnvironmentID: await resolveEnvironmentID(ctx),
@@ -1864,6 +1924,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
         Name: 'TX29: a human step already asked is left waiting while its request cannot be seen',
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext) => {
+            if (!hasSecurityPolicies(ctx)) SkipCheck(SQL_SERVER_POLICIES_ONLY);
             // #7921. A policy that hides the request makes a healthy waiting step look like one whose request
             // was cancelled. Re-opening it on that evidence asked the person a second time.
             const run = await createRun(ctx, 'Paused');
@@ -1879,17 +1940,13 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER, 'the step was never asked');
                 const original = (await openRequests(ctx, taskID))[0];
 
-                const ran = await withRequestSecurityPolicy(ctx, 'Filter', taskID, async () => {
+                await withRequestSecurityPolicy(ctx, 'FILTER', taskID, async () => {
                     AssertEqual(await openRequestCount(ctx, taskID), 0, 'the fixture policy did not hide the request');
                     await settle(NO_REPEAT_WINDOW_MS);
                     const waiting = await loadTask(ctx, taskID);
                     AssertEqual(waiting.Status, 'Pending', 'a healthy waiting step was moved');
                     AssertEqual(waiting.ClaimedBy, HUMAN_TASK_NOTIFIED_MARKER, 'a healthy waiting step was re-opened');
                 });
-                if (!ran) {
-                    console.log('      → not run: native security policies are exercised on SQL Server only');
-                    return;
-                }
 
                 const requests = await openRequests(ctx, taskID);
                 AssertEqual(requests.length, 1, 'the person was asked again for the same step');
@@ -1906,6 +1963,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
         Name: 'TX30: a human step whose request is stored but hidden fails once, and a retry uses that request',
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext) => {
+            if (!hasSecurityPolicies(ctx)) SkipCheck(SQL_SERVER_POLICIES_ONLY);
             // #7921. With reads hidden and inserts allowed, every insert commits and every save reports a
             // failure, so each further attempt would leave the person one more request.
             const run = await createRun(ctx, 'Paused');
@@ -1917,15 +1975,11 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
 
             const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx30');
             try {
-                const ran = await withRequestSecurityPolicy(ctx, 'Filter', taskID, async () => {
+                await withRequestSecurityPolicy(ctx, 'FILTER', taskID, async () => {
                     await dispatcher.Start();
                     await waitFor(() => attemptsOf(ctx, taskID), (n) => n > 0, 'the failed raise was never recorded');
                     await settle(NO_REPEAT_WINDOW_MS);
                 });
-                if (!ran) {
-                    console.log('      → not run: native security policies are exercised on SQL Server only');
-                    return;
-                }
                 const failed = await loadTask(ctx, taskID);
                 const stored = await openRequests(ctx, taskID);
                 AssertEqual(stored.length, 1, 'the person was asked more than once');

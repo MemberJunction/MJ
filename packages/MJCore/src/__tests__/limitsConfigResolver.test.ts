@@ -37,6 +37,7 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(CODE_FALLBACK_LIMITS.MaxTasksPerGraph).toBe(100_000);
         expect(CODE_FALLBACK_LIMITS.BriefingContributorTimeoutMs).toBe(10_000);
         expect(CODE_FALLBACK_LIMITS.BriefingMaxContributorChars).toBe(32_768);
+        expect(CODE_FALLBACK_LIMITS.ResourceGuards.MaxHumanRequestRaiseAttempts).toBe(10);
 
         expect(CODE_FALLBACK_LIMITS.Budgets.PerRun.MaxCostUsd).toBeNull();
         expect(CODE_FALLBACK_LIMITS.Budgets.PerRun.MaxWallClockMs).toBe(7_200_000);
