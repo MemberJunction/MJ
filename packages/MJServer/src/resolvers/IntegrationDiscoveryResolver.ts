@@ -995,20 +995,37 @@ class SyncHistoryOutput {
 }
 
 @ObjectType()
+class MapProgressOutput {
+    @Field() EntityMapID: string;
+    @Field() EntityName: string;
+    @Field(() => Int) Processed: number;
+    @Field(() => Int) Created: number;
+    @Field(() => Int) Updated: number;
+    @Field(() => Int) Deleted: number;
+    @Field(() => Int) Skipped: number;
+    @Field(() => Int) Errored: number;
+    @Field() Completed: boolean;
+}
+
+@ObjectType()
 class OperationProgressOutput {
     @Field() Success: boolean;
     @Field() Message: string;
     @Field({ nullable: true }) OperationType?: string; // 'sync' | 'rsu' | 'none'
     @Field({ nullable: true }) IsRunning?: boolean;
+    @Field({ nullable: true }) RunID?: string;
+    @Field({ nullable: true }) Status?: string;
     @Field({ nullable: true }) CurrentEntity?: string;
     @Field({ nullable: true }) EntityMapsTotal?: number;
     @Field({ nullable: true }) EntityMapsCompleted?: number;
     @Field({ nullable: true }) RecordsProcessed?: number;
     @Field({ nullable: true }) RecordsCreated?: number;
     @Field({ nullable: true }) RecordsUpdated?: number;
+    @Field({ nullable: true }) RecordsDeleted?: number;
     @Field({ nullable: true }) RecordsErrored?: number;
     /** Records the sync chose not to write because the content hash matched. */
     @Field({ nullable: true }) RecordsSkipped?: number;
+    @Field(() => [MapProgressOutput], { nullable: true }) Maps?: MapProgressOutput[];
     @Field({ nullable: true }) RSUStep?: string;
     @Field({ nullable: true }) RSURunning?: boolean;
     /** U11 — 1-based index of the current RSU step (determinate stepper). */
@@ -1038,6 +1055,7 @@ class ActiveOperationOutput {
     @Field(() => Int, { nullable: true }) StepTotal?: number;
     @Field(() => Int, { nullable: true }) RecordsCreated?: number;
     @Field(() => Int, { nullable: true }) RecordsUpdated?: number;
+    @Field(() => Int, { nullable: true }) RecordsDeleted?: number;
     @Field(() => Int, { nullable: true }) RecordsSkipped?: number;
     @Field(() => Int, { nullable: true }) RecordsErrored?: number;
     /** Only a sync can be cancelled, and only from the process running it. */
@@ -6019,19 +6037,24 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             // progress is visible from ANY process — not just the one executing the sync.
             const syncProgress = await IntegrationEngine.GetSyncProgressAsync(companyIntegrationID, user, provider);
             if (syncProgress) {
+                const statusLabel = syncProgress.Status === 'Queued' ? 'Sync queued' : 'Sync in progress';
                 return {
                     Success: true,
-                    Message: `Sync in progress (${syncProgress.TriggerType})`,
+                    Message: `${statusLabel} (${syncProgress.TriggerType})`,
                     OperationType: 'sync',
                     IsRunning: true,
+                    RunID: syncProgress.RunID,
+                    Status: syncProgress.Status,
                     CurrentEntity: syncProgress.CurrentEntity,
                     EntityMapsTotal: syncProgress.EntityMapsTotal,
                     EntityMapsCompleted: syncProgress.EntityMapsCompleted,
                     RecordsProcessed: syncProgress.RecordsProcessed,
                     RecordsCreated: syncProgress.RecordsCreated,
                     RecordsUpdated: syncProgress.RecordsUpdated,
+                    RecordsDeleted: syncProgress.RecordsDeleted,
                     RecordsErrored: syncProgress.RecordsErrored,
                     RecordsSkipped: syncProgress.RecordsSkipped,
+                    Maps: syncProgress.Maps,
                     StartedAt: syncProgress.StartedAt.toISOString(),
                     ElapsedMs: Date.now() - syncProgress.StartedAt.getTime(),
                 };
@@ -6155,21 +6178,22 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             const ops: ActiveOperationOutput[] = [];
 
             // ── the sync, from the DURABLE snapshot so any process can answer ──
-            // GetSyncProgressAsync prefers the durable run-row snapshot and falls back to this
-            // process's own — necessary because the ProgressJSON column arrives in MJ 6.1.x and
-            // every tenant here is 5.51, where the durable read silently finds nothing.
-            const syncProgress = await IntegrationEngine.GetSyncProgressAsync(companyIntegrationID, user);
+            const provider = GetReadOnlyProvider(ctx.providers, { allowFallbackToReadWrite: true }) as unknown as IMetadataProvider;
+            const syncProgress = await IntegrationEngine.GetSyncProgressAsync(companyIntegrationID, user, provider);
             if (syncProgress) {
+                const syncLabel = syncProgress.Status === 'Queued' ? 'Sync queued' : `Syncing ${syncProgress.CurrentEntity || 'data'}`;
                 ops.push({
                     Kind: 'sync',
                     Scope: 'connection',
-                    Label: `Syncing ${syncProgress.CurrentEntity || 'data'}`,
+                    Label: syncLabel,
+                    RunID: syncProgress.RunID,
                     StartedAt: syncProgress.StartedAt,
                     StepLabel: syncProgress.CurrentEntity || undefined,
                     StepIndex: syncProgress.EntityMapsCompleted,
                     StepTotal: syncProgress.EntityMapsTotal,
                     RecordsCreated: syncProgress.RecordsCreated,
                     RecordsUpdated: syncProgress.RecordsUpdated,
+                    RecordsDeleted: syncProgress.RecordsDeleted,
                     RecordsSkipped: syncProgress.RecordsSkipped,
                     RecordsErrored: syncProgress.RecordsErrored,
                     Cancellable: true,

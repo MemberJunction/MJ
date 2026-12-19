@@ -47,6 +47,11 @@ describe('run-target.mjs collect and summary', () => {
         expect(summary).toContain('## next');
         expect(summary).toContain('| Passed | 1 | — |');
         expect(summary).toContain('Result: exit 0, no test failed two times.');
+
+        const htmlOut = join(out, 'index.html');
+        cli(['report', '--dir', out, '--out', htmlOut]);
+        expect(existsSync(htmlOut)).toBe(true);
+        expect(readFileSync(htmlOut, 'utf8')).toContain('<!doctype html>');
     });
 
     it('collects from the folder that --source names', () => {
