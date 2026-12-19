@@ -20,6 +20,7 @@ vi.mock('type-graphql', () => {
 });
 
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { RunAIPromptResolver } from '../resolvers/RunAIPromptResolver.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -266,5 +267,89 @@ describe('selectModelForSimplePrompt (#3532)', () => {
 
     expect(m.DriverClass).toBeNull();
     expect(m.APIName).toBeNull();
+  });
+});
+
+describe('RunAIPromptResolver.executeAIPrompt (effortLevel, multimodal messages, modelName)', () => {
+  it('forwards effortLevel and multimodal screenshot messages to AIPromptRunner and returns modelName', async () => {
+    vi.restoreAllMocks();
+    const resolver = new RunAIPromptResolver();
+    const capturedParams: Array<{ effortLevel?: number | string; conversationMessages?: unknown }> = [];
+    vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockImplementation(async (params) => {
+      capturedParams.push({
+        effortLevel: params.effortLevel,
+        conversationMessages: params.conversationMessages,
+      });
+      return {
+        success: true,
+        rawResult: '{"action":"done","summary":"ok"}',
+        result: { action: 'done', summary: 'ok' },
+        tokensUsed: 42,
+        modelInfo: { modelId: 'm-helium', modelName: 'Gemini Helium' },
+      } as unknown as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>;
+    });
+
+    const fakePrompt = {
+      ID: '0979949B-3043-4E77-B918-61F5586E4588',
+      Name: 'Desktop Control - Vision Planner',
+      IsSaved: true,
+      Status: 'Active',
+      ResponseFormat: 'JSON',
+      Load: vi.fn(async () => true),
+    };
+    const fakeProvider = {
+      GetEntityObject: vi.fn(async () => fakePrompt),
+    };
+    vi.spyOn(resolver as unknown as { GetUserFromPayload: () => unknown }, 'GetUserFromPayload').mockReturnValue({
+      ID: 'user-1',
+      Email: 'user@example.com',
+    });
+
+    const messages = JSON.stringify([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', content: 'Goal: Open Displays' },
+          { type: 'image_url', content: 'data:image/jpeg;base64,AAAA', mimeType: 'image/jpeg' },
+        ],
+      },
+    ]);
+
+    const result = await (
+      resolver as unknown as {
+        executeAIPrompt: (...args: unknown[]) => Promise<{ success: boolean; modelName?: string; parsedResult?: string }>;
+      }
+    ).executeAIPrompt(
+      fakeProvider,
+      fakePrompt.ID,
+      { email: 'user@example.com' },
+      undefined, // data
+      undefined, // overrideModelId
+      undefined, // overrideVendorId
+      undefined, // configurationId
+      undefined, // skipValidation
+      undefined, // templateData
+      'JSON',    // responseFormat
+      undefined, // temperature
+      undefined, // topP
+      undefined, // topK
+      undefined, // minP
+      undefined, // frequencyPenalty
+      undefined, // presencePenalty
+      undefined, // seed
+      undefined, // stopSequences
+      undefined, // includeLogProbs
+      undefined, // topLogProbs
+      messages,  // messages
+      undefined, // rerunFromPromptRunID
+      undefined, // systemPromptOverride
+      'low'      // effortLevel
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.modelName).toBe('Gemini Helium');
+    expect(capturedParams).toHaveLength(1);
+    expect(capturedParams[0].effortLevel).toBe('low');
+    expect(capturedParams[0].conversationMessages).toEqual(JSON.parse(messages));
   });
 });

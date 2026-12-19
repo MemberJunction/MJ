@@ -143,7 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
-    BuildRealtimeAppControlGuidance,
+    BuildInteractiveSurfaceFraming,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -156,6 +156,7 @@ import {
     LEGACY_NARRATION_PROMPT_NAME,
     ResolveNarrationInstructionsTemplate
 } from './realtime-narration';
+import { ResolveDesktopControlNoteTemplate } from './realtime-prompts';
 import {
     BuildVoiceMannerSection,
     BuildAppRealtimeOverridesJson,
@@ -536,6 +537,12 @@ export interface RealtimeClientSessionPrepResult {
      * built-in narration instruction text.
      */
     NarrationInstructionsTemplate?: string;
+    /**
+     * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`
+     * prompt's `TemplateText`). `undefined` when that prompt is not present in metadata —
+     * Electron desktop clients fall back to their concise built-in note.
+     */
+    DesktopControlNoteTemplate?: string;
     /**
      * The RESOLVED effective realtime configuration for this session (type defaults ← agent
      * config ← runtime overrides, deep-merged + normalized). Present on success — `{}` when no
@@ -1244,6 +1251,7 @@ export class RealtimeClientSessionService {
             ModelName: resolution.ModelName,
             DriverClass: resolution.DriverClass,
             NarrationInstructionsTemplate: this.resolveNarrationInstructionsTemplate() ?? undefined,
+            DesktopControlNoteTemplate: this.resolveDesktopControlNoteTemplate() ?? undefined,
             EffectiveConfig: effectiveConfig,
             ClientPolicy: clientPolicy,
             NarrationPaceMs: GetNarrationPaceMs(effectiveConfig) ?? undefined,
@@ -3622,6 +3630,14 @@ export class RealtimeClientSessionService {
     }
 
     /**
+     * Resolves the DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control
+     * Note`) from cached metadata. Overridable test seam mirroring {@link resolveNarrationInstructionsTemplate}.
+     */
+    protected resolveDesktopControlNoteTemplate(): string | null {
+        return ResolveDesktopControlNoteTemplate();
+    }
+
+    /**
      * Builds the {@link RealtimeSessionParams} for the client-direct session: the companion system
      * prompt plus the registered realtime tool set.
      *
@@ -3967,46 +3983,7 @@ export class RealtimeClientSessionService {
      * @returns The exception clause (leading space included), or '' when there are no extra tools.
      */
     protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[], supportsDesktopControl = false): string {
-        if (!extraTools || extraTools.length === 0) {
-            return '';
-        }
-        const hasContextTool = extraTools.some(t => t.Name === 'ContextTool');
-        const otherSurfaces = extraTools.filter(t => t.Name !== 'ContextTool');
-        let clause = '';
-
-        if (otherSurfaces.length > 0) {
-            clause += ` ONE EXCEPTION: besides '${INVOKE_TARGET_AGENT_TOOL_NAME}' you have been given ` +
-                `interactive-surface tools (for example 'browser_*' to drive a LIVE web browser the user can ` +
-                `watch, or 'Whiteboard_*' to draw on a shared board). Those surfaces are operated by YOU, ` +
-                `directly — when the user asks to use one (e.g. "open/show a browser", "go to a site", "add ` +
-                `to the whiteboard"), call the matching tool yourself immediately and narrate what you're ` +
-                `doing. NEVER route an interactive-surface request through '${INVOKE_TARGET_AGENT_TOOL_NAME}', ` +
-                `and never claim you lack a session — calling the tool is all that's needed.`;
-        }
-
-        if (hasContextTool) {
-            clause += ` You ALSO have a 'ContextTool' that lets you ACT IN THE APPLICATION the user is currently ` +
-                `in — navigate to apps and records, switch tabs/views, and run the actions available on the ` +
-                `current screen. The set of actions available RIGHT NOW (their names + what they do) is given to you ` +
-                `in your CURRENT APP CONTEXT and updated as the user moves around. To use one, call 'ContextTool' ` +
-                `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
-                `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
-                `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
-                BuildRealtimeAppControlGuidance(supportsDesktopControl) +
-                `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
-                `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
-                `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +
-                `When a channel note lists interactive channels you can use, 'ContextTool' also addresses ONE of ` +
-                `them: add "target": { "channel": "<channel name>" } and use that channel's action names (for example, ` +
-                `in 'ArtifactWorkspace' call ContextTool with action 'open' and params { "artifactId": "<id>" } or ` +
-                `{ "name": "<title>" }; call action 'navigate_to_anchor' with params { "artifactId"?: "<id>", ` +
-                `"sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<section>", "blockId"?: "<id>", ` +
-                `"slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> } to jump the user's viewer straight to a cell, section, slide, ` +
-                `or element; and call action 'set_view_mode' with params { "artifactId"?: "<id>", "mode": "edit" | "suggest" | "diff" | "present" } to ` +
-                `switch viewer mode. Watch 'selection_changed' context events to see what the user highlighted).`;
-        }
-
-        return clause;
+        return BuildInteractiveSurfaceFraming(extraTools, supportsDesktopControl);
     }
 
     /**

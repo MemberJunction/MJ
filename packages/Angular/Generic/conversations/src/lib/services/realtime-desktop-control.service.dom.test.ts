@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { BehaviorSubject } from 'rxjs';
 import {
+  FALLBACK_DESKTOP_CONTROL_NOTE,
   RealtimeDesktopControlService,
   ResolveDesktopControlBridge,
   type DesktopControlBridgeLike,
@@ -14,13 +15,14 @@ interface FakeSessionHarness {
   ConnectionState$: BehaviorSubject<string>;
   CurrentAgentSessionId: string | null;
   CurrentAgentName: string;
+  DesktopControlNoteTemplate: string | null;
   RegisterAppClientTools: ReturnType<typeof vi.fn>;
   UnregisterAppClientTools: ReturnType<typeof vi.fn>;
   SendContextNote: ReturnType<typeof vi.fn>;
   GetHandler: () => (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
-function createFakeSession(): FakeSessionHarness {
+function createFakeSession(desktopControlNoteTemplate: string | null = null): FakeSessionHarness {
   let handler: ((params: Record<string, unknown>) => Promise<Record<string, unknown>>) | null = null;
   const register = vi.fn((tools: ReadonlyArray<{ Name: string; Handler: (p: Record<string, unknown>) => Promise<Record<string, unknown>> }>) => {
     handler = tools[0]?.Handler ?? null;
@@ -34,6 +36,7 @@ function createFakeSession(): FakeSessionHarness {
     ConnectionState$: new BehaviorSubject('connecting'),
     CurrentAgentSessionId: 'session-123',
     CurrentAgentName: 'Support Agent',
+    DesktopControlNoteTemplate: desktopControlNoteTemplate,
     RegisterAppClientTools: register,
     UnregisterAppClientTools: vi.fn(),
     SendContextNote: vi.fn(),
@@ -156,6 +159,33 @@ describe('RealtimeDesktopControlService', () => {
     session.Active$.next(false);
     expect(session.UnregisterAppClientTools).toHaveBeenCalledWith('realtime.desktop-control');
     expect(bridge.Stop).toHaveBeenCalledWith('session-ended');
+    service.ngOnDestroy();
+  });
+
+  it('sends server-resolved DesktopControlNoteTemplate verbatim when provided by metadata', () => {
+    const bridge = createFakeBridge();
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const customNote = 'Metadata-driven desktop control instructions for ControlDesktop.';
+    const session = createFakeSession(customNote);
+    const service = createService(session);
+
+    session.Active$.next(true);
+    session.ConnectionState$.next('listening');
+
+    expect(session.SendContextNote).toHaveBeenCalledWith(customNote, { StateKey: 'desktop-control' });
+    service.ngOnDestroy();
+  });
+
+  it('falls back to FALLBACK_DESKTOP_CONTROL_NOTE when server DesktopControlNoteTemplate is absent or whitespace', () => {
+    const bridge = createFakeBridge();
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession('   ');
+    const service = createService(session);
+
+    session.Active$.next(true);
+    session.ConnectionState$.next('listening');
+
+    expect(session.SendContextNote).toHaveBeenCalledWith(FALLBACK_DESKTOP_CONTROL_NOTE, { StateKey: 'desktop-control' });
     service.ngOnDestroy();
   });
 });
