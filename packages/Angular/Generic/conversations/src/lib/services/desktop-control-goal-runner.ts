@@ -90,8 +90,8 @@ export interface DesktopGoalBridge {
   ExecuteAction(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
-/** Structured action returned by the vision planner model. */
-export interface DesktopPlannerAction {
+/** Structured action returned by the vision planner model (matches wire JSON schema). */
+interface DesktopPlannerAction {
   action: 'click' | 'double_click' | 'move_mouse' | 'drag' | 'type_text' | 'key_press' | 'scroll' | 'wait' | 'done' | 'needs_user';
   x?: number;
   y?: number;
