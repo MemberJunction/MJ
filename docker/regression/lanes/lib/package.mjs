@@ -43,7 +43,7 @@ export function BrowserErrors(logText, testNumber) {
 
 /** The folder of a test's screenshots and step data inside a run folder. */
 export function ScreenshotFolder(testName) {
-    return testName.replace(/ /g, '_');
+    return testName.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 function actionText(action) {
