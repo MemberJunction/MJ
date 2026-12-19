@@ -170,6 +170,19 @@ describe('RunForEachLoop', () => {
 });
 
 describe('RunWhileLoop', () => {
+    it.each([
+        { keepGoing: true, onExhausted: 'fail', success: false },
+        { keepGoing: true, onExhausted: 'complete', success: true },
+        { keepGoing: false, onExhausted: 'fail', success: true },
+    ] as const)('checks convergence at the boundary: %o', async ({ keepGoing, onExhausted, success }) => {
+        const { invoke, seen } = recorder();
+        const result = await RunWhileLoop({ condition: 'x', maxIterations: 1, onExhausted },
+            (i) => ({ Success: true, Value: i === 0 || keepGoing }), invoke);
+        expect(seen).toHaveLength(1);
+        expect(result.Success).toBe(success);
+        expect(result.Output.exhausted).toBe(keepGoing);
+    });
+
     it('runs while the condition holds', async () => {
         const { seen, invoke } = recorder();
         const op: WhileOperation = { condition: 'n < 3' };
