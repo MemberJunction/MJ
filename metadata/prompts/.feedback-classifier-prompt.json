@@ -1,0 +1,52 @@
+[
+  {
+    "fields": {
+      "Name": "Feedback Classifier",
+      "Description": "Classifies user feedback into a category (bug, feature, question, other) and severity (critical, major, minor, trivial) as JSON. Used by FeedbackResolver as the chat-prompt fallback when the Default Decision prompt cannot answer or decisionMode is set to prompt.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/feedback-classifier.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "OutputType": "object",
+      "ValidationBehavior": "None",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Lowest",
+      "ParallelizationMode": "None",
+      "MaxRetries": 1,
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-OSS-120B",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "739A3E95-8F4E-41F3-BED2-7CD36CDD7FF0"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6 Luna",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "94868126-1CC5-440F-B67D-6395EE607840"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "01C0C645-6462-4472-8530-D9D79A6064DA"
+    }
+  }
+]
