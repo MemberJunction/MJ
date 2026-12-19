@@ -324,13 +324,13 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['jsontype-live-sync', JSONTypeLiveSyncChecks, 9], // JL1-JL9 live JSONType accessor round trip, server tier (IT95)
         ['jsontype-live-sync-client', JSONTypeLiveSyncClientChecks, 9], // JL1-JL9 same, GraphQL wire (IT100)
         ['task-graph-orchestration', TaskGraphOrchestrationChecks, 18], // TG1-TG18 submission, validation and trigger bindings (IT71)
-        // TX1-TX29, the dispatcher actually running graphs (IT74). TX8-TX11 landed with Round 1
+        // TX1-TX30, the dispatcher actually running graphs (IT74). TX8-TX11 landed with Round 1
         // (#3745), TX12-TX17 with Round 2, TX18-TX26 with Round 3, TX27 with the two-instance exercise,
-        // and TX28-TX29 with the bounded human-request raise (#7921). TX14 arrived in a substituted
+        // and TX28-TX30 with the bounded human-request raise (#7921). TX14 arrived in a substituted
         // shape: the plan named an injected `Save()` failure, which is unreachable from the bundle,
         // so it triggers the same run-half `defer` verdict through an unreadable run instead. Every
         // move of this count has been deliberate, which is what the guard is for.
-        ['task-graph-execution', TaskGraphExecutionChecks, 29],
+        ['task-graph-execution', TaskGraphExecutionChecks, 30],
         ['task-graph-waiting-steps', TaskGraphWaitingStepChecks, 7], // WS1-WS7 External / Wait / provider-Human steps on the live dispatcher (IT180)
         ['task-graph-durable-retry', TaskGraphDurableRetryChecks, 3], // DR1-DR3 durable step retry across dispatcher instances (IT181)
         ['entity-actions', EntityActionChecks, 8], // EA1-EA8 the entity-action substrate end to end (IT75)
@@ -808,7 +808,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'subq-mercury-decisions': 8,
         'subscription-isolation': 2,
         'systemone-kev': 10,
-        'task-graph-execution': 29,
+        'task-graph-execution': 30,
         'task-graph-orchestration': 18,
         'task-graph-security': 10,
         'task-graph-waiting-steps': 7,
@@ -1446,6 +1446,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'task-graph-execution.TX28',
         'task-graph-execution.TX29',
         'task-graph-execution.TX3',
+        'task-graph-execution.TX30',
         'task-graph-execution.TX4',
         'task-graph-execution.TX5',
         'task-graph-execution.TX6',

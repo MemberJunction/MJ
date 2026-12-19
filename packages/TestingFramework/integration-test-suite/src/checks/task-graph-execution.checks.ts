@@ -632,10 +632,16 @@ async function countStarted(ctx: IntegrationCheckContext, parentID: string): Pro
 /** How long to let a dispatcher poll when the assertion is that it does NOT keep trying. */
 const NO_REPEAT_WINDOW_MS = 5_000;
 
+/** One predicate of the enabled security policy on `AIAgentRequest`, as `sys.security_predicates` has it. */
+type RequestPolicyPredicate = { PolicyName: string; FunctionName: string; Columns: string[] };
+
 /**
- * Runs `work` while a native SQL Server security policy applies to one task's agent requests, then
- * removes the policy. `Block` refuses inserting them; `Filter` hides them from every read. Limited to
- * that one task, so nothing else on the database is affected even if the process dies before cleanup.
+ * Runs `work` while SQL Server security refuses (`Block`) or hides (`Filter`) one task's agent requests.
+ *
+ * A table takes one enabled policy, and by default `AIAgentRequest` has MJ's own, so the rule is put in
+ * that policy: its predicate is swapped for one that applies the original AND this rule, and swapped back
+ * afterwards. MJ's rule is in force throughout. A database without a policy on the table gets one for the
+ * duration. If the process dies in between, `mj rls reconcile` restores the policy.
  *
  * @returns false, without running `work`, on a platform other than SQL Server
  */
@@ -647,26 +653,63 @@ async function withRequestSecurityPolicy(
 ): Promise<boolean> {
     const db = ctx.Provider as unknown as DatabaseProviderBase;
     if (db.PlatformKey !== 'sqlserver') return false;
-    const suffix = `IT7921_${taskID.replace(/-/g, '')}`;
     const schema = `[${db.MJCoreSchemaName}]`;
+    const table = `${schema}.[AIAgentRequest]`;
+    const suffix = `IT7921_${taskID.replace(/-/g, '')}`;
+    const testFunction = `${schema}.[fn${suffix}]`;
+    const testPolicy = `${schema}.[sp${suffix}]`;
+    const keyword = kind === 'Block' ? 'BLOCK' : 'FILTER';
+    const target = `ON ${table}${kind === 'Block' ? ' AFTER INSERT' : ''}`;
     const run = (sql: string) => db.ExecuteSQL(
         sql, undefined, MarkInternalRLSSessionStampSkip({ isMutation: true, ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
-    const predicate = `${kind === 'Block' ? 'BLOCK' : 'FILTER'} PREDICATE ${schema}.[fn${suffix}]([OriginatingTaskID])`;
+
+    const existing = await findRequestPolicyPredicate(ctx, table, keyword);
+    const columns = existing?.Columns ?? [];
+    const parameters = columns.map((_, i) => `@P${i}`);
+    const usePredicate = (functionCall: string) =>
+        run(`ALTER SECURITY POLICY ${existing!.PolicyName} ALTER ${keyword} PREDICATE ${functionCall} ${target}`);
+    const testPredicate = `${testFunction}(${['[OriginatingTaskID]', ...columns].join(', ')})`;
     try {
         await run(
-            `CREATE FUNCTION ${schema}.[fn${suffix}](@TaskID UNIQUEIDENTIFIER) RETURNS TABLE WITH SCHEMABINDING AS ` +
-            `RETURN SELECT 1 AS [Allowed] WHERE @TaskID IS NULL OR @TaskID <> '${taskID}'`,
+            `CREATE FUNCTION ${testFunction}(${['@TaskID', ...parameters].map((p) => `${p} UNIQUEIDENTIFIER`).join(', ')}) ` +
+            `RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS [Allowed] ` +
+            `${existing ? `FROM ${existing.FunctionName}(${parameters.join(', ')}) ` : ''}` +
+            `WHERE @TaskID IS NULL OR @TaskID <> '${taskID}'`,
         );
-        await run(
-            `CREATE SECURITY POLICY ${schema}.[sp${suffix}] ADD ${predicate} ON ${schema}.[AIAgentRequest]` +
-            `${kind === 'Block' ? ' AFTER INSERT' : ''} WITH (STATE = ON)`,
-        );
+        if (existing) await usePredicate(testPredicate);
+        else await run(`CREATE SECURITY POLICY ${testPolicy} ADD ${keyword} PREDICATE ${testPredicate} ${target} WITH (STATE = ON)`);
         await work();
     } finally {
-        await run(`DROP SECURITY POLICY IF EXISTS ${schema}.[sp${suffix}]`);
-        await run(`DROP FUNCTION IF EXISTS ${schema}.[fn${suffix}]`);
+        if (existing) await usePredicate(`${existing.FunctionName}(${columns.join(',')})`);
+        else await run(`DROP SECURITY POLICY IF EXISTS ${testPolicy}`);
+        await run(`DROP FUNCTION IF EXISTS ${testFunction}`);
     }
     return true;
+}
+
+/** The predicate an enabled policy already has for reading (`FILTER`) or inserting (`BLOCK`) requests, or null. */
+async function findRequestPolicyPredicate(
+    ctx: IntegrationCheckContext,
+    table: string,
+    keyword: 'BLOCK' | 'FILTER',
+): Promise<RequestPolicyPredicate | null> {
+    const db = ctx.Provider as unknown as DatabaseProviderBase;
+    const rows = await db.ExecuteSQL<{ PolicyName: string; Definition: string }>(
+        `SELECT QUOTENAME(SCHEMA_NAME(p.schema_id)) + '.' + QUOTENAME(p.name) AS [PolicyName], sp.predicate_definition AS [Definition] ` +
+        `FROM sys.security_predicates sp INNER JOIN sys.security_policies p ON p.object_id = sp.object_id ` +
+        `WHERE p.is_enabled = 1 AND sp.target_object_id = OBJECT_ID('${table}') AND sp.predicate_type_desc = '${keyword}' ` +
+        `AND (sp.operation_desc IS NULL OR sp.operation_desc = 'AFTER INSERT')`,
+        undefined, MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User,
+    );
+    if (rows.length === 0) return null;
+    // Stored as `([schema].[function]([Column],[Column]))`.
+    const parsed = /^\(?(\[[^\]]+\]\.\[[^\]]+\])\(([^()]*)\)\)?$/.exec(rows[0].Definition);
+    if (!parsed) throw new Error(`The ${keyword} predicate on ${table} has a form this fixture cannot wrap: ${rows[0].Definition}`);
+    return {
+        PolicyName: rows[0].PolicyName,
+        FunctionName: parsed[1],
+        Columns: parsed[2].split(',').map((c) => c.trim()).filter((c) => c.length > 0),
+    };
 }
 
 /** Lets the dispatchers poll, then reports how many steps have started. */
@@ -683,6 +726,11 @@ async function statusOf(ctx: IntegrationCheckContext, taskID: string): Promise<s
 /** Who holds one task's claim; for an asked Human step, the notified marker. */
 async function claimedByOf(ctx: IntegrationCheckContext, taskID: string): Promise<string | null> {
     return (await loadTask(ctx, taskID)).ClaimedBy;
+}
+
+/** How many times one task has been tried. */
+async function attemptsOf(ctx: IntegrationCheckContext, taskID: string): Promise<number> {
+    return (await loadTask(ctx, taskID)).AttemptCount;
 }
 
 /** True once the graph records that a BREAKPOINT paused it, rather than a person. */
@@ -1850,6 +1898,57 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 await dispatcher.Stop();
             }
             console.log('      → nobody was asked twice, and the original request stands');
+        }
+    },
+
+    {
+        Id: 'task-graph-execution.TX30',
+        Name: 'TX30: a human step whose request is stored but hidden fails once, and a retry uses that request',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            // #7921. With reads hidden and inserts allowed, every insert commits and every save reports a
+            // failure, so each further attempt would leave the person one more request.
+            const run = await createRun(ctx, 'Paused');
+            const parentID = await submitGraph(ctx, {
+                workflowName: 'mj-it-exec-raise-hidden (safe to delete)',
+                tasks: [humanTask('a', 'RU One')],
+            }, run.ID);
+            const taskID = (await loadChildren(ctx, parentID)).get('RU One')!.ID;
+
+            const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx30');
+            try {
+                const ran = await withRequestSecurityPolicy(ctx, 'Filter', taskID, async () => {
+                    await dispatcher.Start();
+                    await waitFor(() => attemptsOf(ctx, taskID), (n) => n > 0, 'the failed raise was never recorded');
+                    await settle(NO_REPEAT_WINDOW_MS);
+                });
+                if (!ran) {
+                    console.log('      → not run: native security policies are exercised on SQL Server only');
+                    return;
+                }
+                const failed = await loadTask(ctx, taskID);
+                const stored = await openRequests(ctx, taskID);
+                AssertEqual(stored.length, 1, 'the person was asked more than once');
+                AssertEqual(failed.Status, 'Failed', 'a raise that cannot be confirmed was left to be tried again');
+                Assert((failed.ErrorMessage ?? '').includes('may be stored'),
+                    `the step does not say that the request may exist: ${failed.ErrorMessage}`);
+
+                const retried = await new TaskGraphService().RetryTask(taskID, {
+                    EnvironmentID: await resolveEnvironmentID(ctx),
+                    ConversationDetailID: null,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(retried.Success, `the failed step could not be retried: ${retried.ErrorMessage}`);
+                await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER,
+                    'the retried step was never marked as asked');
+                const standing = await openRequests(ctx, taskID);
+                AssertEqual(standing.length, 1, 'the retry asked the person again');
+                Assert(UUIDsEqual(standing[0].ID, stored[0].ID), 'the retry did not use the request that was already stored');
+            } finally {
+                await dispatcher.Stop();
+            }
+            console.log('      → stored once, failed with the reason, and the retry used the same request');
         }
     },
 

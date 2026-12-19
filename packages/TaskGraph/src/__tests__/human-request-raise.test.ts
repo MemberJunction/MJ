@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as core from '@memberjunction/core';
 import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { HUMAN_TASK_NOTIFIED_MARKER, TaskGraphDispatcher } from '../TaskGraphDispatcher';
+import { NotificationEngine } from '@memberjunction/notifications';
 import { BuildTaskGraphParentInputPayload } from '../TaskGraphService';
 import type { TaskAgentRunner, TaskGraphEvent } from '../types';
 
@@ -55,16 +56,27 @@ function taskRow(id: string, extra: Record<string, unknown> = {}): Row {
 type World = {
     /** Why an insert of a request is refused, or null when it succeeds. */
     InsertError: string | null;
+    /** The unique or foreign key an insert breaks, or null. */
+    BreaksConstraint: boolean;
     /** True while a policy hides every request row from reads (the read succeeds, with no rows). */
     HideRequests: boolean;
     /** True while reading requests fails outright. */
     FailRequestReads: boolean;
     /** True while the procedure that records a failed raise cannot run. */
     FailRecordWrites: boolean;
+    /** True while the procedure that marks a step as asked cannot run. */
+    FailMarkerWrites: boolean;
+    /** True when another server marks the step as asked just before this one tries to. */
+    MarkedByAnotherServer: boolean;
+    /** True while orphaned steps cannot be read. */
+    FailOrphanReads: boolean;
 };
 
 function build(options: { Steps?: Row[]; Requests?: RequestRow[]; ParentAgentID?: string | null; OtherTasks?: Row[] } = {}) {
-    const world: World = { InsertError: null, HideRequests: false, FailRequestReads: false, FailRecordWrites: false };
+    const world: World = {
+        InsertError: null, BreaksConstraint: false, HideRequests: false, FailRequestReads: false, FailRecordWrites: false,
+        FailMarkerWrites: false, MarkedByAnotherServer: false, FailOrphanReads: false,
+    };
     const steps = options.Steps ?? [taskRow(STEP_ID)];
     const requests: RequestRow[] = options.Requests ?? [];
     const insertTimes: number[] = [];
@@ -92,6 +104,7 @@ function build(options: { Steps?: Row[]; Requests?: RequestRow[]; ParentAgentID?
             if (params.EntityName === 'MJ: AI Agent Requests') return readRequests(filter);
             if (params.EntityName === 'MJ: Tasks' && filter === `ParentID='${GRAPH_ID}'`) return { Success: true, Results: steps };
             if (params.EntityName === 'MJ: Tasks' && filter.includes('ClaimedBy IS NULL')) {
+                if (world.FailOrphanReads) return { Success: false, ErrorMessage: 'connection reset', Results: [] };
                 // Every task in the database, the graph's own row and tasks outside workflows included.
                 return { Success: true, Results: [parent as Row, ...steps, ...(options.OtherTasks ?? [])].filter((s) =>
                     s.Status === 'In Progress' && !s.ClaimedBy && !!(s.AgentID || s.ActionID || s.PromptID)
@@ -121,7 +134,19 @@ function build(options: { Steps?: Row[]; Requests?: RequestRow[]; ParentAgentID?
                     request.LatestResult = { CompleteMessage: world.InsertError, AccessDenied: core.ParseAccessDenied(world.InsertError) };
                     return false;
                 }
+                if (world.BreaksConstraint) {
+                    request.LatestResult = {
+                        CompleteMessage: 'One of the values refers to a record that does not exist.',
+                        ConstraintViolation: { Kind: 'missing-reference', FieldNames: [], RelatedEntityName: null },
+                    };
+                    return false;
+                }
                 requests.push(request as unknown as RequestRow);
+                if (world.HideRequests) {
+                    // The insert commits; the provider then finds no row to load the entity from.
+                    request.LatestResult = { CompleteMessage: 'Error creating new record, no rows returned from SQL:', CreatedRowNotReturned: true };
+                    return false;
+                }
                 return true;
             },
         };
@@ -151,6 +176,9 @@ function build(options: { Steps?: Row[]; Requests?: RequestRow[]; ParentAgentID?
             pollOnce(): Promise<void>;
             reconcileOnce(): Promise<void>;
             claims: Record<string, unknown>;
+            unrecordedRaises: { Size: number };
+            reportedNoRunner: { Size: number };
+            reportedRequestNotSeen: { Size: number };
         };
         internals.cachedWorkflowTaskTypeID = WORKFLOW_TYPE_ID;
         internals.running = true;
@@ -170,6 +198,8 @@ function build(options: { Steps?: Row[]; Requests?: RequestRow[]; ParentAgentID?
                 await dispatcher.pollOnce();
             }
         },
+        /** How many steps this process still remembers something about. */
+        Remembered: () => dispatcher.unrecordedRaises.Size + dispatcher.reportedNoRunner.Size + dispatcher.reportedRequestNotSeen.Size,
         Reconcile: async (passes: number) => {
             for (let i = 0; i < passes; i++) await dispatcher.reconcileOnce();
         },
@@ -185,6 +215,9 @@ function installGuardedWrites(claims: Record<string, unknown>, steps: Row[], wor
         TrySettleParent: async () => true,
         TryClaimContinuation: async () => false,
         TryMarkHumanNotified: async (_p: IMetadataProvider, id: string, marker: string) => {
+            Object.defineProperty(claims, 'LastWriteFailed', { value: world.FailMarkerWrites, configurable: true });
+            if (world.FailMarkerWrites) return false;
+            if (world.MarkedByAnotherServer) Object.assign(pendingUnclaimed(id) ?? {}, { ClaimedBy: marker });
             const row = pendingUnclaimed(id);
             if (!row) return false;
             Object.assign(row, { ClaimedBy: marker, AttemptCount: 0, NextAttemptAt: null, ErrorMessage: null });
@@ -269,6 +302,29 @@ describe('a Human step whose request cannot be raised', () => {
         expect(String(h.steps[0].ErrorMessage)).toContain('block predicate');
     });
 
+    it('fails the step at once when the insert breaks a constraint', async () => {
+        const h = build();
+        h.world.BreaksConstraint = true;
+        await h.Poll(HOUR_OF_POLLS);
+        expect(h.insertTimes.length).toBe(1);
+        expect(h.steps[0].Status).toBe('Failed');
+    });
+
+    it('asks once when the request is stored but cannot be read back, and a retry uses that request', async () => {
+        const h = build();
+        h.world.HideRequests = true;
+        await h.Poll(HOUR_OF_POLLS);
+        expect(h.requests).toHaveLength(1);
+        expect(h.steps[0].Status).toBe('Failed');
+        expect(String(h.steps[0].ErrorMessage)).toContain('may be stored');
+
+        h.world.HideRequests = false;
+        Object.assign(h.steps[0], { Status: 'Pending', AttemptCount: 0, ErrorMessage: null });
+        await h.Poll(3);
+        expect(h.requests).toHaveLength(1);
+        expect(h.steps[0].ClaimedBy).toBe(HUMAN_TASK_NOTIFIED_MARKER);
+    });
+
     it('asks the person once the fault clears, and leaves no trace of it on the step', async () => {
         const h = build();
         h.world.InsertError = 'Timeout';
@@ -296,6 +352,62 @@ describe('a Human step whose request cannot be raised', () => {
         h.world.FailRecordWrites = true;
         await h.Poll(HOUR_OF_POLLS);
         expect(h.insertTimes.length).toBeLessThanOrEqual(12); // one per five-minute back-off
+    });
+});
+
+describe('telling the person they were asked', () => {
+    const assigned = () => taskRow(STEP_ID, { UserID: USER.ID });
+    const notifications = () => {
+        const send = vi.fn(async () => undefined);
+        vi.spyOn(NotificationEngine, 'Instance', 'get').mockReturnValue(
+            { Config: async () => undefined, SendNotification: send } as unknown as NotificationEngine);
+        return send;
+    };
+
+    it('is done by the server that marked the step as asked', async () => {
+        const send = notifications();
+        await build({ Steps: [assigned()] }).Poll(3);
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not done by a server that lost the marker to another one', async () => {
+        const send = notifications();
+        const h = build({ Steps: [assigned()] });
+        h.world.MarkedByAnotherServer = true;
+        await h.Poll(3);
+        expect(send).not.toHaveBeenCalled();
+        expect(h.events.filter((e) => e.Kind === 'TaskAwaitingHuman')).toHaveLength(0);
+    });
+
+    it('is not repeated, and the step is left alone for a while, when the marker cannot be written', async () => {
+        const send = notifications();
+        const h = build({ Steps: [assigned()] });
+        h.world.FailMarkerWrites = true;
+        await h.Poll(2);
+        expect(h.Remembered()).toBe(1);
+        await h.Poll(HOUR_OF_POLLS);
+        expect(send).not.toHaveBeenCalled();
+        expect(h.requests).toHaveLength(1);
+    });
+});
+
+describe('what a server remembers about a step', () => {
+    it.each<[string, () => ReturnType<typeof build>]>([
+        ['a raise that could not be recorded', () => {
+            const h = build();
+            h.world.InsertError = 'Timeout';
+            h.world.FailRecordWrites = true;
+            return h;
+        }],
+        ['a step with no runner', () => build({ Steps: [taskRow(STEP_ID, { StepType: 'Agent' })] })],
+        ['an asked step whose request is not visible', () => build({ Steps: [taskRow(STEP_ID, { ClaimedBy: HUMAN_TASK_NOTIFIED_MARKER })] })],
+    ])('%s is forgotten once its workflow is no longer active', async (_name, arrange) => {
+        const h = arrange();
+        await h.Poll(2);
+        expect(h.Remembered()).toBe(1);
+        h.steps[0].Status = 'Complete';
+        await h.Poll(2);
+        expect(h.Remembered()).toBe(0);
     });
 });
 
@@ -337,6 +449,16 @@ describe('a step In Progress that no dispatcher owns', () => {
         await h.Reconcile(30);
         expect(errorLines('Draft')).toHaveLength(1);
         expect(vi.mocked(core.LogStatus).mock.calls.filter(([m]) => String(m).includes('Reconciliation:'))).toHaveLength(1);
+    });
+
+    it('is not reported again after a pass that could not read the orphans', async () => {
+        const h = build({ Steps: [orphan()] });
+        await h.Reconcile(1);
+        h.world.FailOrphanReads = true;
+        await h.Reconcile(1);
+        h.world.FailOrphanReads = false;
+        await h.Reconcile(1);
+        expect(errorLines('Draft')).toHaveLength(1);
     });
 
     it('is named for what happened, and says what to do', async () => {

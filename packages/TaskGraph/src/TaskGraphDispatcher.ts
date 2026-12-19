@@ -668,15 +668,22 @@ export class TaskGraphDispatcher implements IShutdownable {
     /**
      * Human steps whose raise outcome could not be written to their row, and when this instance may
      * try each again. The row is where attempts are counted, so while it cannot be written nothing
-     * durable stops the next poll from raising again; this does. Dropped when the time is reached.
+     * durable stops the next poll from raising again; this does. Dropped when the time is reached, or
+     * once the graph is no longer active.
      */
-    private readonly unrecordedRaises = new UUIDMap<{ RetryAt: number }>();
+    private readonly unrecordedRaises = new UUIDMap<{ GraphID: string | null; RetryAt: number }>();
 
-    /** Steps already reported as having no runner and not being a person's. A restart reports them again. */
-    private readonly reportedNoRunner = new UUIDSet();
+    /**
+     * Steps already reported as having no runner and not being a person's. Forgotten once the graph is
+     * no longer active; a restart reports them again.
+     */
+    private readonly reportedNoRunner = new UUIDMap<{ GraphID: string | null }>();
 
-    /** Asked steps already reported as having no request this instance can see; forgotten once one is seen. */
-    private readonly reportedRequestNotSeen = new UUIDSet();
+    /**
+     * Asked steps already reported as having no request this instance can see. Forgotten once one is
+     * seen, or once the graph is no longer active.
+     */
+    private readonly reportedRequestNotSeen = new UUIDMap<{ GraphID: string | null }>();
 
     /** Orphaned steps already reported ({@link reportOrphans}); forgotten once they are no longer orphaned. */
     private readonly reportedOrphans = new UUIDSet();
@@ -1713,6 +1720,11 @@ export class TaskGraphDispatcher implements IShutdownable {
             }
             for (const [id, failure] of [...this.sagaRowWriteFailures]) {
                 if (!active.Has(failure.GraphID)) this.sagaRowWriteFailures.Delete(id);
+            }
+            for (const remembered of [this.unrecordedRaises, this.reportedNoRunner, this.reportedRequestNotSeen]) {
+                for (const [stepID, { GraphID }] of [...remembered]) {
+                    if (!active.Has(GraphID)) remembered.Delete(stepID);
+                }
             }
             for (const id of this.idleGraphs.TrackedGraphIDs()) {
                 if (!active.Has(id)) this.idleGraphs.Forget(id);
@@ -3412,7 +3424,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                         // Neither a runner nor a person: nothing can ever move this. Loud, because
                         // the alternative is a graph that waits forever on nobody.
                         if (!this.reportedNoRunner.Has(entity.ID)) {
-                            this.reportedNoRunner.Add(entity.ID);
+                            this.reportedNoRunner.Set(entity.ID, { GraphID: entity.ParentID });
                             LogError(
                                 `[TaskGraphDispatcher] Task '${entity.Name}' (${entity.ID}) has no runner ` +
                                 `assignment and is not a human step — nothing can execute it. The graph will stall.`,
@@ -3594,7 +3606,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         // Rowcount 0 is ordinary: another instance marked it, or the task is no longer Pending.
         // Either way this instance has nothing left to do about the notification. A write that never
         // ran is different: the row still says nobody was asked.
-        if (this.claims.LastWriteFailed) this.backOffRaise(task.ID);
+        if (this.claims.LastWriteFailed) this.backOffRaise(task);
         return false;
     }
 
@@ -3621,7 +3633,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             // Refused means another instance recorded it or the step moved on: nothing to say. A write
             // that never ran is logged by the store, without the reason this instance was writing it.
             if (!this.claims.LastWriteFailed) return;
-            this.backOffRaise(task.ID);
+            this.backOffRaise(task);
             LogError(`[TaskGraphDispatcher] Task ${task.ID}: ${reason} This could not be recorded on the step, so it is tried again later.`);
             return;
         }
@@ -3646,8 +3658,8 @@ export class TaskGraphDispatcher implements IShutdownable {
     }
 
     /** Leaves a step's raise alone on this instance for a while, because its row could not be written. */
-    private backOffRaise(taskID: string): void {
-        this.unrecordedRaises.Set(taskID, { RetryAt: Date.now() + FAILED_GRAPH_BACKOFF_MS });
+    private backOffRaise(task: MJTaskEntity): void {
+        this.unrecordedRaises.Set(task.ID, { GraphID: task.ParentID, RetryAt: Date.now() + FAILED_GRAPH_BACKOFF_MS });
     }
 
     /** True while {@link backOffRaise} still holds for the step. Forgets it once it does not. */
@@ -3704,7 +3716,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     `and visible in the Tasks UI; it will not be retried.`,
                 );
                 // Said here, so the sweep that finds it waiting without a request does not say it again.
-                this.reportedRequestNotSeen.Add(task.ID);
+                this.reportedRequestNotSeen.Set(task.ID, { GraphID: task.ParentID });
                 return { Outcome: 'no-asker' };
             }
             request.AgentID = owningAgentID;
@@ -3746,6 +3758,15 @@ export class TaskGraphDispatcher implements IShutdownable {
             // A security policy or a broken reference refuses the next attempt too. Anything else may
             // pass (a timeout, a dropped connection), and the attempt limit bounds it if it does not.
             const result = request.LatestResult;
+            if (result?.CreatedRowNotReturned) {
+                // The insert may well have committed, and the open-request check above cannot see it
+                // either, so each further attempt would ask the person again. A retry, once the rows
+                // can be read, finds the stored request and uses it.
+                return {
+                    Outcome: 'permanent-failure',
+                    Message: 'the database returned no row for it. It may be stored where this server cannot read it, for example behind a security policy',
+                };
+            }
             return {
                 Outcome: IsAccessDenied(result) || IsConstraintViolation(result) ? 'permanent-failure' : 'transient-failure',
                 Message: result?.CompleteMessage || 'the save was refused without a reason',
@@ -4046,7 +4067,7 @@ export class TaskGraphDispatcher implements IShutdownable {
     /** Says once that an asked step is left waiting although its request cannot be seen, and why. */
     private reportRequestNotSeenOnce(task: MJTaskEntity, why: string): void {
         if (this.reportedRequestNotSeen.Has(task.ID)) return;
-        this.reportedRequestNotSeen.Add(task.ID);
+        this.reportedRequestNotSeen.Set(task.ID, { GraphID: task.ParentID });
         LogError(
             `[TaskGraphDispatcher] Human step '${task.Name}' (${task.ID}) is waiting for a person, but ${why}. ` +
             `It is left waiting and is not asked again. If there is no request, complete the step or cancel its workflow.`,

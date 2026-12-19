@@ -74,6 +74,18 @@ function proc(name: string): string {
     return MIGRATION.slice(start, end);
 }
 
+/** One function's UPDATE in the PostgreSQL twin of the raise-failure migration, on one line. */
+function postgresUpdate(name: string): string {
+    const dir = join(__dirname, '../../../../migrations-pg/v6');
+    const file = readdirSync(dir).find((f) => f.endsWith('__TaskGraph_Record_Raise_Failure.pg.sql'));
+    if (!file) throw new Error(`No PostgreSQL raise-failure migration found in ${dir}`);
+    const text = readFileSync(join(dir, file), 'utf8');
+    const start = text.indexOf(`FUNCTION __mj."${name}"(`);
+    expect(start, `function ${name} is missing from ${file}`).toBeGreaterThan(-1);
+    const update = text.indexOf('UPDATE ', start);
+    return text.slice(update, text.indexOf('GET DIAGNOSTICS', update)).replace(/\s+/g, ' ').trim();
+}
+
 /** The migration with its comments stripped — the SQL that actually runs. */
 function sqlOnly(text: string): string {
     return text.split('\n').filter((line) => !line.trim().startsWith('--')).join('\n');
@@ -344,6 +356,29 @@ describe('TryRecordRaiseFailure — a Human step is never claimed, so its guard 
         expect(where).toContain("[Status] = 'Pending'");
         expect(where).toContain('[ClaimedBy] IS NULL');
         expect(where).toContain('[AttemptCount] = @ExpectedAttemptCount');
+    });
+
+    it('counts the attempt and keeps the reason, and fails the step only when there is no further attempt', () => {
+        const set = setClause('spTaskGraphRecordRaiseFailure');
+        expect(set).toContain('[AttemptCount] = [AttemptCount] + 1');
+        expect(set).toContain('[ErrorMessage] = @ErrorMessage');
+        expect(set).toContain("[Status] = CASE WHEN @DelayMilliseconds IS NULL THEN 'Failed' ELSE [Status] END");
+        expect(set).toContain('[CompletedAt] = CASE WHEN @DelayMilliseconds IS NULL THEN SYSDATETIMEOFFSET() ELSE [CompletedAt] END');
+        expect(set).toContain('[NextAttemptAt] = DATEADD(MILLISECOND, @DelayMilliseconds, SYSDATETIMEOFFSET())');
+    });
+
+    it('writes and guards the same columns on PostgreSQL', () => {
+        const record = postgresUpdate('spTaskGraphRecordRaiseFailure');
+        expect(record).toContain(`"AttemptCount" = "t"."AttemptCount" + 1`);
+        expect(record).toContain(`"ErrorMessage" = p_ErrorMessage`);
+        expect(record).toContain(`"Status" = CASE WHEN p_DelayMilliseconds IS NULL THEN 'Failed' ELSE "t"."Status" END`);
+        expect(record).toContain(`"CompletedAt" = CASE WHEN p_DelayMilliseconds IS NULL THEN NOW() ELSE "t"."CompletedAt" END`);
+        expect(record).toContain(`"NextAttemptAt" = NOW() + make_interval(secs => p_DelayMilliseconds / 1000.0)`);
+        expect(record).toContain(`WHERE "t"."ID" = p_TaskID AND "t"."Status" = 'Pending' AND "t"."ClaimedBy" IS NULL AND "t"."AttemptCount" = p_ExpectedAttemptCount;`);
+
+        const mark = postgresUpdate('spTaskGraphMarkHumanNotified');
+        expect(mark).toContain(`SET "ClaimedBy" = p_Marker, "AttemptCount" = 0, "NextAttemptAt" = NULL, "ErrorMessage" = NULL WHERE`);
+        expect(mark).toContain(`WHERE "t"."ID" = p_TaskID AND "t"."Status" = 'Pending' AND "t"."ClaimedBy" IS NULL;`);
     });
 
     it('sends the delay, or null when there is no further attempt', async () => {
