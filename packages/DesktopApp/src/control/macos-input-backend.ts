@@ -461,11 +461,10 @@ function run(argv) {
 `.trim();
 
 const MACOS_CURSOR_POS_JXA = `
-ObjC.import('AppKit');
-const pt = $.NSEvent.mouseLocation;
-const screen = $.NSScreen.mainScreen;
-const h = screen ? screen.frame.size.height : 0;
-JSON.stringify({ X: Math.round(pt.x), Y: Math.round(h - pt.y) });
+ObjC.import('CoreGraphics');
+const ev = $.CGEventCreate(null);
+const pt = $.CGEventGetLocation(ev);
+JSON.stringify({ X: Math.round(pt.x), Y: Math.round(pt.y) });
 `.trim();
 
 const MACOS_MOUSE_JXA = `

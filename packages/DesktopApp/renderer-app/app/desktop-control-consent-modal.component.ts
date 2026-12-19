@@ -63,13 +63,14 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
   template: `
     <div
       class="mj-dc-backdrop"
+      [class.mj-dc-backdrop--standalone]="Standalone"
       role="dialog"
       aria-modal="true"
       aria-labelledby="mj-dc-consent-title"
       data-testid="desktop-control-consent-modal"
       (click)="OnBackdropClick($event)"
     >
-      <div class="mj-dc-dialog">
+      <div class="mj-dc-dialog" [class.mj-dc-dialog--standalone]="Standalone">
         <header class="mj-dc-header">
           <div class="mj-dc-title-group">
             <span class="mj-dc-shield" aria-hidden="true">
@@ -207,17 +208,32 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
       padding: 20px;
     }
 
+    .mj-dc-backdrop--standalone {
+      padding: 0;
+      background: var(--mj-bg-surface);
+      align-items: stretch;
+      justify-content: stretch;
+    }
+
     .mj-dc-dialog {
       width: 100%;
       max-width: 580px;
       border-radius: 14px;
       background: var(--mj-bg-surface-elevated);
       border: 1px solid var(--mj-border-strong);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.38);
+      box-shadow: var(--mj-shadow-xl);
       color: var(--mj-text-primary);
       display: flex;
       flex-direction: column;
       overflow: hidden;
+    }
+
+    .mj-dc-dialog--standalone {
+      max-width: none;
+      height: 100vh;
+      border-radius: 0;
+      border: 0;
+      box-shadow: none;
     }
 
     .mj-dc-header {
@@ -289,6 +305,9 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
       display: flex;
       flex-direction: column;
       gap: 14px;
+      flex: 1;
+      overflow-y: auto;
+      min-height: 0;
     }
 
     .mj-dc-reason {
@@ -482,17 +501,12 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
 
     .mj-dc-btn-allow {
       border: none;
-      background: var(--mj-status-error-text);
-      color: var(--mj-text-inverse, #ffffff);
-    }
-
-    :host-context([data-theme='dark']) .mj-dc-btn-allow {
-      background: var(--mj-status-error-border);
-      color: var(--mj-text-primary);
+      background: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
     }
 
     .mj-dc-btn-allow:hover {
-      filter: brightness(1.08);
+      background: var(--mj-brand-primary-hover, var(--mj-brand-primary));
     }
   `],
 })
@@ -515,6 +529,8 @@ export class DesktopControlConsentModalComponent implements AfterViewInit {
   @Input() public MdmPermissionCeiling: SupportPermissionLevel | null = null;
   @Input() public MdmMaxLeaseDurationMs: number | null = null;
   @Input() public Platform: 'darwin' | 'win32' | 'linux' = 'darwin';
+  /** When true, fills the standalone Electron consent window edge-to-edge without an outer dark backdrop frame. */
+  @Input() public Standalone = false;
 
   @Output() public Approved = new EventEmitter<{
     readonly RequestId: string;

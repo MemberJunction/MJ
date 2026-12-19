@@ -12,6 +12,7 @@
   var windowsEl = document.getElementById('windows');
   var audioRow = document.getElementById('audio-row');
   var audioBox = document.getElementById('share-audio');
+  var controlBox = document.getElementById('allow-control');
   var shareBtn = document.getElementById('share-btn');
   var cancelBtn = document.getElementById('cancel-btn');
 
@@ -128,7 +129,8 @@
     settled = true;
     shareBtn.disabled = true;
     var includeAudio = !audioRow.hidden && audioBox instanceof HTMLInputElement && audioBox.checked === true;
-    bridge.Share(activeRequestId, selectedSourceId, includeAudio);
+    var allowControl = controlBox instanceof HTMLInputElement && controlBox.checked === true;
+    bridge.Share(activeRequestId, selectedSourceId, includeAudio, allowControl);
   });
 
   cancelBtn.addEventListener('click', cancelActive);
@@ -149,6 +151,9 @@
     audioRow.hidden = !audioRequested;
     if (audioBox instanceof HTMLInputElement) {
       audioBox.checked = false;
+    }
+    if (controlBox instanceof HTMLInputElement) {
+      controlBox.checked = false;
     }
     var groups = readSources(payload);
     renderGroup(screensEl, groups.screens, 'No screens available');
