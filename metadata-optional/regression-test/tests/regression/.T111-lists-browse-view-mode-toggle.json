@@ -34,8 +34,7 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t111-lists-browse-view-mode-toggle.json"
+      }
     },
     "Status": "Active",
     "Tags": "P2,regression,lists",

@@ -2,8 +2,8 @@
   "TestId": "DABE4B5A-608A-4C9B-BA3A-412FF1EDF4F9",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "82258aa4",
-  "RecordedAt": "2026-12-02T08:44:03.397Z",
+  "GoalHash": "21659a36",
+  "RecordedAt": "2026-12-19T01:47:48.464Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to the File Browser application.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "On the Home page. I need to open the application switcher dropdown next to the logo (chevron beside Home) and choose Library.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher is open and File Browser is in the interactive elements list at index 38. I will click it to switch to File Browser.",
+      "Instruction": "The application switcher is open and 'Library' is visible at index 7. I will click it to switch to the Library application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -50,14 +47,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "link",
-          "Name": "File Browser",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[34]",
+          "Name": "Library",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[3]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 1167,
-            "XMax": 492,
-            "YMax": 1246
+            "XMin": 788,
+            "YMin": 201,
+            "XMax": 1063,
+            "YMax": 280
           }
         }
       },
@@ -67,12 +64,40 @@
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+        "UrlPattern": "http://localhost:4200/app/library/Library"
       }
     },
     {
-      "Instruction": "File Browser -> Browse Files is open and the three-panel Finder shell (storage accounts sidebar, folders panel, and file listing area) is rendered. Setting checkpointReached to 'finder-layout' and typ",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "We are in the Library application. I will click the 'File Browser' tab (index 4) to open the File Browser.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "File Browser",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 361,
+            "YMin": 13,
+            "XMax": 510,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
+      }
+    },
+    {
+      "Instruction": "The File Browser tab is open and displays the Mac-Finder-style three-panel shell: left storage-accounts sidebar ('No storage accounts configured'), folder-tree/breadcrumb panel ('FOLDERS', 'Path: /'),",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "type",
         "Text": "test",
@@ -92,15 +117,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       },
       "CheckpointsSeen": [
         "finder-layout"
       ]
     },
     {
-      "Instruction": "Typed 'test' into 'Search files...', and the listing responded ('0 items (filtered)') with the 'Clear search' (x) button appearing at index 16. Setting checkpointReached to 'name-filter', clicking 'Cl",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "Typing 'test' into 'Search files...' narrowed the listing to '0 items (filtered)' and revealed the 'Clear search' (x) button (index 16). This completes the 'name-filter' checkpoint. I will now click '",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -120,15 +145,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       },
       "CheckpointsSeen": [
         "name-filter"
       ]
     },
     {
-      "Instruction": "Typed 'test' into 'Search files...', and the listing responded ('0 items (filtered)') with the 'Clear search' (x) button appearing at index 16. Setting checkpointReached to 'name-filter', clicking 'Cl",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "The search filter was cleared. Now I will click the 'New Folder' button (index 20) to open the 'Create New Folder' dialog.",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -147,12 +172,13 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     },
     {
-      "Instruction": "The 'Create New Folder' dialog is open with the folder name input and Create/Cancel buttons. Setting checkpointReached to 'new-folder-dialog', clicking Cancel (index 25) to close the dialog, and then ",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "The 'Create New Folder' dialog is open with a folder name input, Cancel, and Create buttons, satisfying the 'new-folder-dialog' checkpoint. I will now click 'Cancel' (index 25) to close the dialog.",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -172,12 +198,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     },
     {
-      "Instruction": "The 'Create New Folder' dialog is open with the folder name input and Create/Cancel buttons. Setting checkpointReached to 'new-folder-dialog', clicking Cancel (index 25) to close the dialog, and then ",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "The Create New Folder dialog is closed. Now I will click the 'All Accounts' button ('Search across all storage accounts', index 17) to open the multi-provider search panel.",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -196,12 +222,13 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     },
     {
-      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' list. Setting checkpointReached to 'multi-provider-search', closing the panel ",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' list, satisfying the 'multi-provider-search' checkpoint. I will now click the ",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -221,12 +248,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
-      }
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
+      },
+      "CheckpointsSeen": [
+        "multi-provider-search"
+      ]
     },
     {
-      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' list. Setting checkpointReached to 'multi-provider-search', closing the panel ",
-      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Instruction": "The 'Search Across Storage Accounts' panel is closed. Now for the final checkpoint 'view-toggle', 'List View' is currently highlighted, so I will click 'Grid View' (index 19) to toggle the view.",
+      "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -245,20 +275,20 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "UrlPattern": "http://localhost:4200/app/library/File%20Browser",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
     "view-toggle",
-    "new-folder-dialog",
-    "multi-provider-search"
+    "new-folder-dialog"
   ]
 }

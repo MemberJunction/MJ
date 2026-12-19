@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "152db935",
-  "RecordedAt": "2026-12-02T00:23:06.122Z",
+  "RecordedAt": "2026-12-19T01:11:13.444Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,42 +14,79 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click Data Explorer to open it and find the Employees entity.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click 'Open Data Explorer' to navigate to Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "Name": "Open Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-component-part[1]/div[1]/mj-home-quick-access-widget[1]/div[1]/section[1]/div[1]/mj-card[6]",
           "BoundingBox": {
-            "XMin": 364,
-            "YMin": 581,
-            "XMax": 634,
-            "YMax": 668
+            "XMin": 32,
+            "YMin": 479,
+            "XMax": 266,
+            "YMax": 566
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "We are in Data Explorer. Navigating directly to the Employees entity grid URL is fast and deterministic.",
+      "Instruction": "We are in Data Explorer. I will type 'Employees' into the left sidebar filter box [13] to find the Employees entity.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
-        "Method": "navigate",
-        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+        "Method": "type",
+        "Text": "Employees",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter 816 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The sidebar filter shows 'Employees' under 'Admin (Deprecated)'. I will click [23] to open the Employees entity grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "A list of employees across all units of your organization",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 36,
+            "YMin": 368,
+            "XMax": 269,
+            "YMax": 396
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       },
@@ -58,7 +95,7 @@
       }
     },
     {
-      "Instruction": "The Employees grid is now open. I will type 'Park' into the 'Filter records...' box (index 14) to find Gideon Park.",
+      "Instruction": "The Employees grid is open. I will type 'Park' into the grid's quick filter box [26] to find Gideon Park.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -66,13 +103,13 @@
         "PressEnter": true,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter records... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Name": "Quick filter rows... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 491,
-            "YMin": 121,
-            "XMax": 1091,
-            "YMax": 159
+            "XMin": 712,
+            "YMin": 68,
+            "XMax": 1132,
+            "YMax": 99
           }
         }
       },
@@ -83,7 +120,7 @@
       }
     },
     {
-      "Instruction": "The grid is filtered to 'Park' and shows Gideon Park's row (index 28). I will click this row to open its preview.",
+      "Instruction": "Gideon Park's row is visible at index [48]. I will click it to open the record preview, then click 'Open Full Record'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -91,13 +128,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "B94EB0AE-364E-47D7-BFE9-ADDF37C5DBA9\nGideon\nPark\nDispatcher\ngideon.park@bluewater-logistics.example\n—\nGideon Park\nCarlos",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "B94EB0AE-364E-47D7-BFE9-ADDF37C5DBA9\nGideon\nPark\nDispatcher\ngideon.park@bluewater-logistics.example\n—\nGideon Park",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 50,
-            "YMin": 406,
-            "XMax": 1450,
-            "YMax": 446
+            "XMin": 288,
+            "YMin": 320,
+            "XMax": 1688,
+            "YMax": 360
           }
         }
       },
@@ -108,35 +145,35 @@
       }
     },
     {
-      "Instruction": "The preview panel for Gideon Park is open. I will click 'Open Full Record' (index 57) to open the full record form.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
+      "Instruction": "The record preview drawer for Gideon Park is open. I will click 'Open full record' [61] to open the full editable form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Open full record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/header[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
+            "XMin": 1210,
+            "YMin": 219,
+            "XMax": 1236,
+            "YMax": 245
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "We are on the Overview section of Gideon Park's full record. I will click 'Details' (index 24) to view the record's fields including 'Active'.",
+      "Instruction": "The full record for Gideon Park is open. The Overview shows Employment Status 'Active'. I need to find the 'Active' field in the Details section and toggle it. Clicking 'Details' in the left panel sho",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -162,7 +199,7 @@
       }
     },
     {
-      "Instruction": "We are on the Details section of Gideon Park's record, and the fields are currently read-only. I will click 'Edit this Record' (index 15) to enter edit mode.",
+      "Instruction": "We are on the Details tab of Gideon Park's record, and the form is currently in read-only mode (the Active checkbox [29] is disabled). I will click 'Edit this Record' [16] to enter edit mode.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -187,14 +224,14 @@
       }
     },
     {
-      "Instruction": "We are now in edit mode on Gideon Park's Details section. I will scroll down to locate the 'Active' checkbox.",
+      "Instruction": "Edit mode is on. The Active field is lower in the Details section, so I need to scroll the form to reveal it.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
         "DeltaY": 288,
-        "PointX": 640,
-        "PointY": 432
+        "PointX": 896,
+        "PointY": 360
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -203,7 +240,7 @@
       }
     },
     {
-      "Instruction": "The 'Active' checkbox (index 38) is now visible and checked. I will click it to uncheck it, then click 'Save Changes' (index 15) in the top banner.",
+      "Instruction": "The Active checkbox [36] is visible and currently checked ('on'). I will click it to uncheck it, then click 'Save Changes' [16] in the top banner.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -227,7 +264,7 @@
       }
     },
     {
-      "Instruction": "The 'Active' checkbox (index 38) is now visible and checked. I will click it to uncheck it, then click 'Save Changes' (index 15) in the top banner.",
+      "Instruction": "The Active checkbox [36] is visible and currently checked ('on'). I will click it to uncheck it, then click 'Save Changes' [16] in the top banner.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -251,7 +288,7 @@
       }
     },
     {
-      "Instruction": "The save succeeded with no error, and 'Active' is now unchecked. I will click 'Edit this Record' (index 15) to re-enter edit mode so I can toggle 'Active' back to checked and save again.",
+      "Instruction": "The first save succeeded with no error, and Active is now unchecked. I need to click 'Edit this Record' [16] to enter edit mode again, then toggle Active back on and save.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -276,7 +313,7 @@
       }
     },
     {
-      "Instruction": "We are in edit mode on Gideon Park's Details section, and 'Active' is currently unchecked. I will click the 'Active' checkbox (index 38) to check it back to its original value, then click 'Save Change",
+      "Instruction": "We are in edit mode on Gideon Park's record and the Active checkbox [35] is unchecked. I will click it to restore its original checked state, then click 'Save Changes' [16].",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -300,7 +337,7 @@
       }
     },
     {
-      "Instruction": "We are in edit mode on Gideon Park's Details section, and 'Active' is currently unchecked. I will click the 'Active' checkbox (index 38) to check it back to its original value, then click 'Save Change",
+      "Instruction": "We are in edit mode on Gideon Park's record and the Active checkbox [35] is unchecked. I will click it to restore its original checked state, then click 'Save Changes' [16].",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",

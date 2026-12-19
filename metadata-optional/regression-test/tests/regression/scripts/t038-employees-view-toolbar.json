@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "0be28531",
-  "RecordedAt": "2026-12-02T00:29:21.654Z",
+  "RecordedAt": "2026-12-19T01:17:53.118Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to Data Explorer.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher button next to the logo to switch to Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher is open and Data Explorer is visible at index 7. Click it to open Data Explorer.",
+      "Instruction": "The application switcher is open and Data Explorer is visible at index 11. I will click it to open Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 201,
-            "XMax": 1063,
-            "YMax": 280
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
           }
         }
       },
@@ -71,14 +68,51 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer -> Data. Navigate directly to the Employees entity URL as instructed to open the Employees records grid reliably.",
+      "Instruction": "We are in Data Explorer -> Data. I will type 'Employees' into the left sidebar filter box (index 13) to find the Employees entity.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
-        "Method": "navigate",
-        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+        "Method": "type",
+        "Text": "Employees",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter 816 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The filter worked and 'Employees' is now visible in the left sidebar at index 23. I will click it to open the Employees records grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "A list of employees across all units of your organization",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 36,
+            "YMin": 368,
+            "XMax": 269,
+            "YMax": 396
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       },
@@ -87,7 +121,7 @@
       }
     },
     {
-      "Instruction": "The Employees records grid is loaded. To start the first checkpoint (cards-view), I will click the 'Grid View' dropdown button (index 20) to see the available view types.",
+      "Instruction": "The Employees records grid is loaded. I will click the 'Grid View' dropdown button (index 30) to switch to Cards view for the 'cards-view' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -96,12 +130,12 @@
         "Target": {
           "Role": "button",
           "Name": "Grid View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1182,
-            "YMin": 264,
-            "XMax": 1264,
-            "YMax": 296
+            "XMin": 1188,
+            "YMin": 116,
+            "XMax": 1270,
+            "YMax": 148
           }
         }
       },
@@ -112,21 +146,21 @@
       }
     },
     {
-      "Instruction": "The Grid view-type dropdown is open, and the grid toolbar is covering the Cards option, while Timeline (index 23) is clearly visible and unobstructed. I will click Timeline (index 23) to switch to a l",
+      "Instruction": "The view-type switcher dropdown is open. I will click 'Cards' (index 31) to switch the Employees records to Cards view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Timeline",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[3]",
+          "Role": "menuitem",
+          "Name": "Cards",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 1089,
-            "YMin": 367,
-            "XMax": 1259,
-            "YMax": 398
+            "XMin": 1091,
+            "YMin": 188,
+            "XMax": 1265,
+            "YMax": 219
           }
         }
       },
@@ -137,7 +171,7 @@
       }
     },
     {
-      "Instruction": "The Employees records are now displayed in the Timeline layout, completing the cards-view checkpoint. Next, I will open the saved-view selector (index 17) to begin the view-selector-select section.",
+      "Instruction": "The Employees records are now displayed in Cards view, completing the 'cards-view' checkpoint. Next, I will open the saved-view selector (index 26) to begin 'view-selector-select'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -146,12 +180,12 @@
         "Target": {
           "Role": "button",
           "Name": "Select a saved view",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 64,
-            "YMin": 265,
-            "XMax": 204,
-            "YMax": 294
+            "XMin": 296,
+            "YMin": 118,
+            "XMax": 436,
+            "YMax": 147
           }
         }
       },
@@ -165,7 +199,7 @@
       ]
     },
     {
-      "Instruction": "The Saved Views panel is open and lists '(Default) Personal Layout' (index 47). I will click it to apply the default view and mark the view-selector-select checkpoint.",
+      "Instruction": "The Saved Views panel is open and lists the '(Default) Personal Layout' entry at index 57. I will click it to apply and mark the 'view-selector-select' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -174,12 +208,12 @@
         "Target": {
           "Role": "div",
           "Name": "(Default)\nPersonal Layout\nAll records with your personal default columns & sort order",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 71,
-            "YMin": 417,
-            "XMax": 497,
-            "YMax": 475
+            "XMin": 303,
+            "YMin": 269,
+            "XMax": 729,
+            "YMax": 328
           }
         }
       },
@@ -190,7 +224,7 @@
       }
     },
     {
-      "Instruction": "The (Default) view has been applied and the Saved Views panel closed. Now I will open the saved-view selector (index 17) again to click '+ New Saved View' for the create-saved-view section.",
+      "Instruction": "The (Default) view has been applied and the Saved Views panel closed, completing 'view-selector-select'. Now I will reopen the saved-view selector (index 26) to click '+ New Saved View' for 'create-sa",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -199,12 +233,12 @@
         "Target": {
           "Role": "button",
           "Name": "Select a saved view",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 64,
-            "YMin": 265,
-            "XMax": 204,
-            "YMax": 294
+            "XMin": 296,
+            "YMin": 118,
+            "XMax": 436,
+            "YMax": 147
           }
         }
       },
@@ -212,10 +246,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
+      },
+      "CheckpointsSeen": [
+        "view-selector-select"
+      ]
     },
     {
-      "Instruction": "The Saved Views panel is open. I will click '+ New Saved View' (index 20) to open the View Studio and create a new saved view.",
+      "Instruction": "The Saved Views panel is open. I will click '+ New Saved View' (index 29) to open the View Studio and create a new saved view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -224,12 +261,12 @@
         "Target": {
           "Role": "button",
           "Name": "Create a new saved view in the View Studio",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[2]/div[1]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[2]/div[1]/div[4]/button[1]",
           "BoundingBox": {
-            "XMin": 77,
-            "YMin": 658,
-            "XMax": 280,
-            "YMax": 694
+            "XMin": 309,
+            "YMin": 511,
+            "XMax": 512,
+            "YMax": 547
           }
         }
       },
@@ -240,7 +277,7 @@
       }
     },
     {
-      "Instruction": "The View Studio is open. I will type 'CU Grid Test 4821' into the view name input (index 31) and click 'Create View' (index 49).",
+      "Instruction": "View Studio is open. I will type 'CU Grid Test 4821' into the view name input (index 42) and click 'Create View' (index 76).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -249,7 +286,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Enter a name for this view (e.g., Active Records)...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[1]/div[2]/div[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[1]/div[2]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 20,
             "YMin": 119,
@@ -265,7 +302,7 @@
       }
     },
     {
-      "Instruction": "The View Studio is open. I will type 'CU Grid Test 4821' into the view name input (index 31) and click 'Create View' (index 49).",
+      "Instruction": "View Studio is open. I will type 'CU Grid Test 4821' into the view name input (index 42) and click 'Create View' (index 76).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -274,7 +311,7 @@
         "Target": {
           "Role": "button",
           "Name": "Create View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 20,
             "YMin": 673,
@@ -289,7 +326,7 @@
       }
     },
     {
-      "Instruction": "The new saved view 'CU Grid Test 4821' is now active on the saved-view selector, completing the create-saved-view checkpoint. Next, I will open the view-type switcher (index 22) to proceed to the time",
+      "Instruction": "The new saved view 'CU Grid Test 4821' is now active on the saved-view selector, completing the 'create-saved-view' checkpoint. Next, I will open the view-type switcher ('Cards View', index 33) to swi",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -297,13 +334,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Timeline View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
+          "Name": "Cards View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1154,
-            "YMin": 264,
-            "XMax": 1264,
-            "YMax": 296
+            "XMin": 1179,
+            "YMin": 125,
+            "XMax": 1270,
+            "YMax": 157
           }
         }
       },
@@ -317,21 +354,21 @@
       ]
     },
     {
-      "Instruction": "The view-type switcher is open and Timeline is available (and currently showing). I will select Timeline (index 25) and mark the timeline-view checkpoint.",
+      "Instruction": "The view-type switcher dropdown is open and 'Timeline' is visible at index 36. I will click 'Timeline' to switch the view type.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
+          "Role": "menuitem",
           "Name": "Timeline",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[3]",
           "BoundingBox": {
-            "XMin": 1089,
-            "YMin": 367,
-            "XMax": 1259,
-            "YMax": 398
+            "XMin": 1091,
+            "YMin": 228,
+            "XMax": 1265,
+            "YMax": 259
           }
         }
       },
@@ -339,13 +376,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}"
-      },
-      "CheckpointsSeen": [
-        "timeline-view"
-      ]
+      }
     },
     {
-      "Instruction": "The saved view 'CU Grid Test 4821' is active and the Timeline view is displayed. Next, I will click the 'Open this view in a new tab' button (index 18) to open the saved view in its own workspace tab.",
+      "Instruction": "The Employees records are now displayed in a chronological Timeline layout, completing the 'timeline-view' checkpoint. Next, I will click 'Open this view in a new tab' (index 27) next to the active 'C",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -354,12 +388,12 @@
         "Target": {
           "Role": "button",
           "Name": "Open this view in a new tab",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 241,
-            "YMin": 264,
-            "XMax": 273,
-            "YMax": 296
+            "XMin": 473,
+            "YMin": 125,
+            "XMax": 505,
+            "YMax": 157
           }
         }
       },
@@ -370,10 +404,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/view/{uuid}"
-      }
+      },
+      "CheckpointsSeen": [
+        "timeline-view"
+      ]
     },
     {
-      "Instruction": "The saved view 'CU Grid Test 4821' has opened in its own workspace tab showing the entity's records, completing the view-open-in-tab checkpoint. Next, I will click the 'Data' tab (index 22) to return ",
+      "Instruction": "The saved view 'CU Grid Test 4821' is now open in its own workspace tab showing the Employees records, completing the 'view-open-in-tab' checkpoint. Next, I will click the 'Data' tab (index 53) to go ",
       "UrlBefore": "http://localhost:4200/app/home/view/{uuid}",
       "Action": {
         "Method": "click",
@@ -404,7 +441,7 @@
       ]
     },
     {
-      "Instruction": "We are back on the Employees records in the Data tab, currently showing the 'CU Grid Test 4821' view in Timeline layout. I will open the saved-view selector (index 21) to select '(Default)' for the re",
+      "Instruction": "I am on the Data tab showing Employees records in Timeline view. I will click the 'Timeline View' dropdown (index 37) to switch to Grid view as the first part of the reset-view step.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -412,13 +449,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Select a saved view",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[1]/button[1]",
+          "Name": "Timeline View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 64,
-            "YMin": 303,
-            "XMax": 237,
-            "YMax": 332
+            "XMin": 1160,
+            "YMin": 163,
+            "XMax": 1270,
+            "YMax": 195
           }
         }
       },
@@ -429,7 +466,57 @@
       }
     },
     {
-      "Instruction": "The Saved Views panel is open. I will click the '(Default)' entry (index 64) to revert the view to default and complete the reset-view section.",
+      "Instruction": "The view-type switcher dropdown is open. I will click 'Grid' (index 38) to change the view type, then open the saved-view selector to revert to '(Default)'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Grid",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1091,
+            "YMin": 204,
+            "XMax": 1265,
+            "YMax": 235
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The view type is now switched to Grid. Next, I will open the saved-view selector (index 30, showing 'CU Grid Test 4821') so I can select '(Default)' and complete the 'reset-view' checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Select a saved view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 296,
+            "YMin": 165,
+            "XMax": 469,
+            "YMax": 194
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Saved Views panel is open and shows '(Default) Personal Layout' at index 118. I will click it to reset the view to Default.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&viewId={uuid}",
       "Action": {
         "Method": "click",
@@ -438,12 +525,12 @@
         "Target": {
           "Role": "div",
           "Name": "(Default)\nPersonal Layout\nAll records with your personal default columns & sort order",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 71,
-            "YMin": 455,
-            "XMax": 497,
-            "YMax": 513
+            "XMin": 303,
+            "YMin": 316,
+            "XMax": 729,
+            "YMax": 375
           }
         }
       },
@@ -454,10 +541,7 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      },
-      "CheckpointsSeen": [
-        "view-selector-select"
-      ]
+      }
     }
   ],
   "GoalPostconditions": [
