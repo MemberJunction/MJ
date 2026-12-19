@@ -163,6 +163,12 @@
   color: var(--mj-text-muted);
 }
 
+.wnb-search-input::-webkit-search-cancel-button,
+.wnb-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .wnb-search-clear {
   display: inline-flex;
   align-items: center;
@@ -364,9 +370,13 @@
 
 .wnb-compact-top-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   gap: var(--mj-space-2);
+}
+
+.wnb-compact-top-row .wnb-seg-group {
+  align-self: flex-start;
 }
 
 .wnb-root-pills {

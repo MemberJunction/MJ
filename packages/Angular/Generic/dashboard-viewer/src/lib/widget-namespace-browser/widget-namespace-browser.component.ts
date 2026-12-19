@@ -616,6 +616,7 @@ export class WidgetNamespaceBrowserComponent extends BaseAngularComponent implem
         if (this.destroyed || seq !== this.searchRequestSeq) return;
         this.remoteSearchResult = result;
         this.IsSemanticSearching = false;
+        this.SelectedEntryId = null;
         this.recomputeView();
     }
 
