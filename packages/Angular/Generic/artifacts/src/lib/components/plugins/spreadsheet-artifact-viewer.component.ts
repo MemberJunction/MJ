@@ -1249,7 +1249,7 @@ export interface ResolvedSheetsToolbarItem {
                                         <i class="fa-solid fa-comment-dots"></i>
                                         {{ thread.Messages[0]?.UserName || 'Comment' }}
                                       </span>
-                                      <span class="mj-sheets-comment-bubble-anchor">{{ thread.AnchorLabel }}</span>
+                                      <span class="mj-sheets-comment-bubble-anchor">{{ FormatFriendlyAnchorLabel(thread.AnchorLabel, thread.AnchorKey) }}</span>
                                     </div>
                                     <div class="mj-sheets-comment-bubble-body">
                                       <mj-comment-mention-text
@@ -1723,105 +1723,34 @@ export interface ResolvedSheetsToolbarItem {
               </div>
 
               @if (CanComment) {
-                <div class="mj-sheets-new-comment-box">
+                <div
+                  class="mj-sheets-new-comment-box"
+                  [class.is-compact]="!IsNewCommentComposerExpanded"
+                  (focusin)="OnNewCommentComposerFocusIn()"
+                  (focusout)="OnNewCommentComposerFocusOut($event)"
+                >
                   <mj-comment-composer
                     [Provider]="ProviderToUse"
                     [InputId]="'sheet-comment-input'"
                     [Placeholder]="'Comment on ' + ActiveSheet.Name + '!' + SelectedRange + '… (@ for Agent or Person)'"
                     [SubmitLabel]="'Post'"
+                    [Compact]="!IsNewCommentComposerExpanded"
                     [ShowAgentMode]="true"
                     [DefaultAgentMode]="'suggest'"
-                    [Rows]="2"
+                    [Rows]="IsNewCommentComposerExpanded ? 2 : 1"
                     [DraftText]="NewCommentText"
-                    [HintText]="'Enter to send · Shift+Enter for newline'"
+                    [HintText]="IsNewCommentComposerExpanded ? 'Enter to send · Shift+Enter for newline' : ''"
                     (DraftChange)="NewCommentText = $event"
                     (Submitted)="CreateAnchoredSheetRangeComment($event)"
                     data-testid="sheet-new-comment-composer"
                   ></mj-comment-composer>
-                  <span class="mj-sheets-anchor-preview">
-                    Anchor: <code>{{ ActiveSheet.SheetID }}:{{ SelectedRange }}</code>
+                  <span class="mj-sheets-anchor-preview" data-testid="sheet-anchor-preview">
+                    Anchor: <code>{{ FormatFriendlyAnchorKey(ActiveSheet.SheetID + ':' + SelectedRange) }}</code>
                   </span>
                 </div>
               }
 
               <div class="mj-sheets-threads-list" data-testid="sheet-threads-list">
-                @if (CellSuggestions.length > 0 || CanComment) {
-                  <div class="mj-sheets-suggestions-section" data-testid="sheet-suggestions-section">
-                    <div class="mj-sheets-suggestions-header">
-                      <strong>
-                        <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
-                        Cell Suggestions ({{ PendingSuggestionCount }})
-                      </strong>
-                      @if (CanComment) {
-                        <button
-                          type="button"
-                          class="mj-sheets-mini-btn"
-                          data-testid="sheet-open-propose-suggestion-btn"
-                          (click)="OpenProposeSuggestionModal(SelectedRange || ActiveCellAddress)"
-                        >
-                          <i class="fa-solid fa-plus"></i> Suggest Edit
-                        </button>
-                      }
-                    </div>
-                    @for (sug of CellSuggestions; track sug.SuggestionID) {
-                      @let cardDelta = GetSuggestionNumericDeltaBadge(sug);
-                      <div
-                        class="mj-sheets-margin-card mj-sheets-suggestion-card"
-                        [class.is-focused]="FocusedSuggestionID === sug.SuggestionID"
-                        [attr.data-status]="sug.Status"
-                        [attr.data-suggestion-id]="sug.SuggestionID"
-                        [attr.data-testid]="'sheet-suggestion-card-' + sug.SuggestionID"
-                      >
-                        <div class="mj-sheets-suggestion-meta">
-                          <span class="mj-sheets-thread-anchor-chip" (click)="FocusRangeFromAnchorKey(sug.SheetID + ':' + sug.Range)">
-                            {{ sug.Range }}
-                          </span>
-                          <span class="mj-sheets-suggestion-author">
-                            @if (sug.IsAgent) {
-                              <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
-                            }
-                            {{ sug.AuthorName }}
-                          </span>
-                          <span class="mj-sheets-suggestion-status-pill" [attr.data-status]="sug.Status.toLowerCase()">
-                            {{ sug.Status | titlecase }}
-                          </span>
-                        </div>
-                        <div class="mj-sheets-suggestion-diff">
-                          <del class="mj-sheets-diff-del">{{ sug.CurrentDisplayValue || '(empty)' }}</del>
-                          <i class="fa-solid fa-arrow-right mj-sheets-diff-arrow" aria-hidden="true"></i>
-                          <ins class="mj-sheets-diff-add">{{ sug.ProposedValue }}</ins>
-                          @if (cardDelta) {
-                            <span class="mj-sheets-cell-suggestion-delta">{{ cardDelta }}</span>
-                          }
-                        </div>
-                        @if (sug.Rationale) {
-                          <p class="mj-sheets-suggestion-rationale">{{ sug.Rationale }}</p>
-                        }
-                        @if (sug.Status.toLowerCase() === 'pending' && CanEdit) {
-                          <div class="mj-sheets-suggestion-actions">
-                            <button
-                              type="button"
-                              class="mj-sheets-mini-btn mj-sheets-btn-accept"
-                              [attr.data-testid]="'sheet-accept-suggestion-' + sug.SuggestionID"
-                              (click)="AcceptCellSuggestion(sug)"
-                            >
-                              <i class="fa-solid fa-check"></i> Accept
-                            </button>
-                            <button
-                              type="button"
-                              class="mj-sheets-mini-btn mj-sheets-btn-reject"
-                              [attr.data-testid]="'sheet-reject-suggestion-' + sug.SuggestionID"
-                              (click)="RejectCellSuggestion(sug)"
-                            >
-                              <i class="fa-solid fa-xmark"></i> Reject
-                            </button>
-                          </div>
-                        }
-                      </div>
-                    }
-                  </div>
-                }
-
                 @for (thread of FilteredAnchoredThreads; track thread.ConversationID) {
                   <div
                     class="mj-sheets-margin-card mj-sheets-thread-card"
@@ -1832,7 +1761,7 @@ export interface ResolvedSheetsToolbarItem {
                   >
                     <div class="mj-sheets-thread-header">
                       <span class="mj-sheets-thread-anchor-chip" (click)="FocusRangeFromAnchorKey(thread.AnchorKey)">
-                        {{ thread.AnchorLabel }}
+                        {{ FormatFriendlyAnchorLabel(thread.AnchorLabel, thread.AnchorKey) }}
                       </span>
                       <div class="mj-sheets-thread-header-right">
                         <span class="mj-sheets-msg-time">{{ FormatRelativeTime(thread.CreatedAt) }}</span>
@@ -1919,6 +1848,87 @@ export interface ResolvedSheetsToolbarItem {
                           (Submitted)="ReplyToAnchoredThread(thread, $event)"
                           [attr.data-testid]="'sheet-reply-composer-' + thread.ConversationID"
                         ></mj-comment-composer>
+                      </div>
+                    }
+                  </div>
+                }
+
+                @if (CellSuggestions.length > 0 || CanComment) {
+                  <div
+                    class="mj-sheets-suggestions-section"
+                    [class.has-threads-above]="FilteredAnchoredThreads.length > 0"
+                    data-testid="sheet-suggestions-section"
+                  >
+                    <div class="mj-sheets-suggestions-header">
+                      <strong>
+                        <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
+                        Cell Suggestions ({{ PendingSuggestionCount }})
+                      </strong>
+                      @if (CanComment) {
+                        <button
+                          type="button"
+                          class="mj-sheets-mini-btn"
+                          data-testid="sheet-open-propose-suggestion-btn"
+                          (click)="OpenProposeSuggestionModal(SelectedRange || ActiveCellAddress)"
+                        >
+                          <i class="fa-solid fa-plus"></i> Suggest Edit
+                        </button>
+                      }
+                    </div>
+                    @for (sug of CellSuggestions; track sug.SuggestionID) {
+                      @let cardDelta = GetSuggestionNumericDeltaBadge(sug);
+                      <div
+                        class="mj-sheets-margin-card mj-sheets-suggestion-card"
+                        [class.is-focused]="FocusedSuggestionID === sug.SuggestionID"
+                        [attr.data-status]="sug.Status"
+                        [attr.data-suggestion-id]="sug.SuggestionID"
+                        [attr.data-testid]="'sheet-suggestion-card-' + sug.SuggestionID"
+                      >
+                        <div class="mj-sheets-suggestion-meta">
+                          <span class="mj-sheets-thread-anchor-chip" (click)="FocusRangeFromAnchorKey(sug.SheetID + ':' + sug.Range)">
+                            {{ sug.Range }}
+                          </span>
+                          <span class="mj-sheets-suggestion-author">
+                            @if (sug.IsAgent) {
+                              <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
+                            }
+                            {{ sug.AuthorName }}
+                          </span>
+                          <span class="mj-sheets-suggestion-status-pill" [attr.data-status]="sug.Status.toLowerCase()">
+                            {{ sug.Status | titlecase }}
+                          </span>
+                        </div>
+                        <div class="mj-sheets-suggestion-diff">
+                          <del class="mj-sheets-diff-del">{{ sug.CurrentDisplayValue || '(empty)' }}</del>
+                          <i class="fa-solid fa-arrow-right mj-sheets-diff-arrow" aria-hidden="true"></i>
+                          <ins class="mj-sheets-diff-add">{{ sug.ProposedValue }}</ins>
+                          @if (cardDelta) {
+                            <span class="mj-sheets-cell-suggestion-delta">{{ cardDelta }}</span>
+                          }
+                        </div>
+                        @if (sug.Rationale) {
+                          <p class="mj-sheets-suggestion-rationale">{{ sug.Rationale }}</p>
+                        }
+                        @if (sug.Status.toLowerCase() === 'pending' && CanEdit) {
+                          <div class="mj-sheets-suggestion-actions">
+                            <button
+                              type="button"
+                              class="mj-sheets-mini-btn mj-sheets-btn-accept"
+                              [attr.data-testid]="'sheet-accept-suggestion-' + sug.SuggestionID"
+                              (click)="AcceptCellSuggestion(sug)"
+                            >
+                              <i class="fa-solid fa-check"></i> Accept
+                            </button>
+                            <button
+                              type="button"
+                              class="mj-sheets-mini-btn mj-sheets-btn-reject"
+                              [attr.data-testid]="'sheet-reject-suggestion-' + sug.SuggestionID"
+                              (click)="RejectCellSuggestion(sug)"
+                            >
+                              <i class="fa-solid fa-xmark"></i> Reject
+                            </button>
+                          </div>
+                        }
                       </div>
                     }
                   </div>
@@ -4638,8 +4648,8 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-comments-drawer {
-        width: 350px;
-        min-width: 350px;
+        width: 368px;
+        min-width: 368px;
         border-left: 1px solid var(--mj-border-default);
         background: var(--mj-bg-surface-card);
         display: flex;
@@ -4692,10 +4702,17 @@ export interface ResolvedSheetsToolbarItem {
         background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
         box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mj-status-success) 65%, transparent);
         cursor: pointer;
+        height: auto;
+        min-height: 44px;
+        vertical-align: middle;
       }
 
       .mj-sheets-cell.has-pending-suggestion .mj-sheets-cell-content {
-        padding: 2px 7px;
+        padding: 5px 8px;
+        height: auto;
+        min-height: 42px;
+        white-space: normal;
+        overflow: visible;
       }
 
       .mj-sheets-cell-suggestion-stack {
@@ -4704,8 +4721,8 @@ export interface ResolvedSheetsToolbarItem {
         align-items: flex-start;
         justify-content: center;
         width: 100%;
-        line-height: 1.15;
-        gap: 1px;
+        line-height: 1.25;
+        gap: 2px;
         min-width: 0;
       }
 
@@ -4714,13 +4731,14 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-cell-suggestion-del {
-        font-size: 10px;
-        color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-text-muted));
+        font-size: 10.5px;
+        line-height: 1.2;
+        color: var(--mj-text-muted);
         text-decoration: line-through;
-        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 60%, var(--mj-text-muted));
-        text-decoration-thickness: 1.5px;
-        opacity: 0.82;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 85%, transparent);
+        text-decoration-thickness: 1.25px;
         max-width: 100%;
+        white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
@@ -4734,9 +4752,12 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-cell-suggestion-ins {
+        font-size: 12px;
+        line-height: 1.25;
         font-weight: 600;
         color: var(--mj-status-success);
         text-decoration: none;
+        white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
@@ -4756,7 +4777,7 @@ export interface ResolvedSheetsToolbarItem {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 10px 12px;
+        padding: 8px 10px;
         border-bottom: 1px solid var(--mj-border-default);
       }
 
@@ -4778,7 +4799,7 @@ export interface ResolvedSheetsToolbarItem {
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 8px 12px;
+        padding: 6px 10px;
         border-bottom: 1px solid var(--mj-border-subtle);
         background: var(--mj-bg-surface);
       }
@@ -4808,25 +4829,31 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-new-comment-box {
-        padding: 10px 12px;
+        padding: 8px 10px;
         border-bottom: 1px solid var(--mj-border-subtle);
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 4px;
+      }
+
+      .mj-sheets-new-comment-box.is-compact {
+        padding: 6px 10px;
+        gap: 3px;
       }
 
       .mj-sheets-anchor-preview {
-        font-size: 11px;
+        font-size: 10.5px;
+        line-height: 1.2;
         color: var(--mj-text-muted);
       }
 
       .mj-sheets-threads-list {
         flex: 1;
         overflow-y: auto;
-        padding: 10px 12px;
+        padding: 8px 10px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 8px;
       }
 
       .mj-sheets-margin-card {
@@ -4859,10 +4886,10 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-thread-card {
-        padding: 10px 12px;
+        padding: 8px 10px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
       }
 
       .mj-sheets-thread-card.resolved {
@@ -4904,7 +4931,7 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-thread-msg {
-        padding: 6px 8px;
+        padding: 5px 8px;
         border-radius: 8px;
         background: var(--mj-bg-surface-sunken);
         font-size: 12px;
@@ -5375,10 +5402,12 @@ export interface ResolvedSheetsToolbarItem {
       .mj-sheets-suggestions-section {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        margin-bottom: 10px;
-        padding-bottom: 10px;
-        border-bottom: 1px solid var(--mj-border-subtle);
+        gap: 6px;
+      }
+
+      .mj-sheets-suggestions-section.has-threads-above {
+        padding-top: 8px;
+        border-top: 1px solid var(--mj-border-subtle);
       }
 
       .mj-sheets-suggestions-header {
@@ -5391,8 +5420,8 @@ export interface ResolvedSheetsToolbarItem {
       .mj-sheets-suggestion-card {
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        padding: 10px 12px;
+        gap: 5px;
+        padding: 8px 10px;
         font-size: 12px;
       }
 
@@ -5454,10 +5483,10 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-diff-del {
-        color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-text-muted));
+        color: var(--mj-text-muted);
         text-decoration: line-through;
-        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 60%, var(--mj-text-muted));
-        text-decoration-thickness: 1.5px;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 85%, transparent);
+        text-decoration-thickness: 1.25px;
       }
 
       .mj-sheets-diff-add {
@@ -5721,6 +5750,7 @@ export class SpreadsheetArtifactViewerComponent
   public FocusedConversationID: string | null = null;
   public FocusedSuggestionID: string | null = null;
   public NewCommentText = '';
+  public IsNewCommentComposerFocused = false;
   public AnchoredThreads: DocumentAnchoredThread[] = [];
   public ThreadReplyDrafts: Record<string, string> = {};
   public CellSuggestions: SpreadsheetCellSuggestionSpec[] = [];
@@ -12090,6 +12120,77 @@ export class SpreadsheetArtifactViewerComponent
     }
   }
 
+  public get IsNewCommentComposerExpanded(): boolean {
+    return this.IsNewCommentComposerFocused || this.NewCommentText.trim().length > 0;
+  }
+
+  public OnNewCommentComposerFocusIn(): void {
+    this.IsNewCommentComposerFocused = true;
+  }
+
+  public OnNewCommentComposerFocusOut(event: FocusEvent): void {
+    const container = event.currentTarget as HTMLElement | null;
+    const nextTarget = event.relatedTarget as Node | null;
+    if (container && nextTarget && container.contains(nextTarget)) {
+      return;
+    }
+    this.IsNewCommentComposerFocused = false;
+  }
+
+  private resolveWorksheetByKey(sheetKey: string | null | undefined): WorksheetSpec | undefined {
+    const trimmed = (sheetKey ?? '').trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    const lower = trimmed.toLowerCase();
+    return this.Workbook?.Worksheets?.find(
+      (ws) => UUIDsEqual(ws.SheetID, trimmed) || (ws.Name ?? '').trim().toLowerCase() === lower,
+    );
+  }
+
+  public FormatFriendlyAnchorKey(anchorKey: string | undefined): string {
+    const trimmed = (anchorKey ?? '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    const bangIdx = trimmed.indexOf('!');
+    if (bangIdx > 0) {
+      const sheetPart = trimmed.slice(0, bangIdx).trim();
+      const rangePart = trimmed.slice(bangIdx + 1).trim();
+      const sheet = this.resolveWorksheetByKey(sheetPart);
+      return `${sheet ? sheet.Name : sheetPart}!${rangePart}`;
+    }
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx > 0) {
+      const prefix = trimmed.slice(0, colonIdx).trim();
+      const remainder = trimmed.slice(colonIdx + 1).trim();
+      const sheet = this.resolveWorksheetByKey(prefix);
+      if (sheet) {
+        return `${sheet.Name}!${remainder}`;
+      }
+      if (prefix.startsWith('sheet-') || ParseCellAddress(prefix) === null) {
+        return `${prefix}:${remainder}`;
+      }
+    }
+    return trimmed;
+  }
+
+  public FormatFriendlyAnchorLabel(label: string | undefined, anchorKey: string | undefined): string {
+    const trimmedLabel = (label ?? '').trim();
+    if (trimmedLabel && trimmedLabel !== 'Sheet Range') {
+      return this.FormatFriendlyAnchorKey(trimmedLabel);
+    }
+    const formattedKey = this.FormatFriendlyAnchorKey(anchorKey);
+    return formattedKey || trimmedLabel || 'Sheet Range';
+  }
+
+  private resolveConversationDetailAuthorName(detail: MJConversationDetailEntity): string {
+    if (detail.Role === 'AI') {
+      return detail.Agent?.trim() || 'AI Assistant';
+    }
+    return detail.User?.trim() || 'Unknown User';
+  }
+
   private async loadPersistedSheetRangeComments(): Promise<void> {
     if (this.isGuestSnapshotMode) {
       return;
@@ -12159,7 +12260,7 @@ export class SpreadsheetArtifactViewerComponent
         const rawDetails = detailsByConvId.get(conv.ID) ?? [];
         const messages = rawDetails.map((d) => ({
           DetailID: d.ID,
-          UserName: d.User || (d.Role === 'AI' ? 'AI Assistant' : 'Unknown User'),
+          UserName: this.resolveConversationDetailAuthorName(d),
           Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
           Message: d.Message,
           CreatedAt: d.__mj_CreatedAt
@@ -12170,10 +12271,11 @@ export class SpreadsheetArtifactViewerComponent
 
         const meta = ParseAnchorMetadataRecord(conv.AnchorMetadata);
         const isResolved = ReadThreadResolvedState(conv, meta);
+        const anchorKey = conv.AnchorKey || `${this.ActiveSheet.SheetID}:A1`;
         threads.push({
           ConversationID: conv.ID,
-          AnchorKey: conv.AnchorKey || `${this.ActiveSheet.SheetID}:A1`,
-          AnchorLabel: conv.Name || conv.AnchorKey || 'Sheet Range',
+          AnchorKey: anchorKey,
+          AnchorLabel: this.FormatFriendlyAnchorLabel(conv.Name ?? undefined, anchorKey),
           QuotedText: '',
           Status: isResolved ? 'Resolved' : 'Open',
           AgentMode: 'suggest',
@@ -12300,6 +12402,7 @@ export class SpreadsheetArtifactViewerComponent
     };
 
     this.NewCommentText = '';
+    this.IsNewCommentComposerFocused = false;
     this.AnchoredThreads = [thread, ...this.AnchoredThreads];
     this.cdr.markForCheck();
 
@@ -12638,8 +12741,9 @@ export class SpreadsheetArtifactViewerComponent
 
   public FocusRangeFromAnchorKey(anchorKey: string): void {
     const parsed = this.ParseCollaboratorSheetRanges(anchorKey);
-    if (parsed.SheetID && this.Workbook.Worksheets.some((w) => w.SheetID === parsed.SheetID)) {
-      this.Workbook.ActiveSheetID = parsed.SheetID;
+    const targetSheet = parsed.SheetID ? this.resolveWorksheetByKey(parsed.SheetID) : undefined;
+    if (targetSheet) {
+      this.Workbook.ActiveSheetID = targetSheet.SheetID;
     }
     if (parsed.Ranges.length > 0) {
       this.SelectedRanges = [...parsed.Ranges];
@@ -12660,11 +12764,22 @@ export class SpreadsheetArtifactViewerComponent
       return [];
     }
     const activeSheetId = this.ActiveSheet?.SheetID;
+    const activeSheetNameLower = (this.ActiveSheet?.Name ?? '').trim().toLowerCase();
     const matches: DocumentAnchoredThread[] = [];
     for (const thread of this.AnchoredThreads) {
       const parsed = this.ParseCollaboratorSheetRanges(thread.AnchorKey);
-      if (parsed.SheetID !== null && parsed.SheetID !== activeSheetId) {
-        continue;
+      if (parsed.SheetID !== null) {
+        const targetSheet = this.resolveWorksheetByKey(parsed.SheetID);
+        if (targetSheet) {
+          if (!UUIDsEqual(targetSheet.SheetID, activeSheetId)) {
+            continue;
+          }
+        } else if (
+          !UUIDsEqual(parsed.SheetID, activeSheetId) &&
+          parsed.SheetID.trim().toLowerCase() !== activeSheetNameLower
+        ) {
+          continue;
+        }
       }
       if (parsed.Ranges.some((segment) => this.isCellInsideRangeString(rowIndex, colIndex, segment))) {
         matches.push(thread);

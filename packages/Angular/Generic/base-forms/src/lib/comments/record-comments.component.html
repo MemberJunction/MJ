@@ -207,7 +207,7 @@
                                                 <div class="mj-record-comments__message-content">
                                                     <div class="mj-record-comments__message-meta">
                                                         <span class="mj-record-comments__author">
-                                                            {{ msg.Role === 'AI' ? 'AI Assistant' : (msg.User || 'User') }}
+                                                            {{ FormatAuthorName(msg) }}
                                                         </span>
                                                         <span class="mj-record-comments__timestamp">
                                                             {{ FormatRelativeTime(msg.__mj_CreatedAt) }}
@@ -446,7 +446,7 @@
                                     <div class="mj-record-comments__message-content">
                                         <div class="mj-record-comments__message-meta">
                                             <span class="mj-record-comments__author">
-                                                {{ msg.Role === 'AI' ? 'AI Assistant' : (msg.User || 'User') }}
+                                                {{ FormatAuthorName(msg) }}
                                             </span>
                                             <span class="mj-record-comments__timestamp">
                                                 {{ FormatRelativeTime(msg.__mj_CreatedAt) }}

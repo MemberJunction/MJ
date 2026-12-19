@@ -2319,5 +2319,173 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       expect(reopenedMeta['status']).toBe('Open');
       expect(reopenedMeta['restrictedFields']).toEqual(['Salary']);
     });
+
+    it('keeps composer compact until focused, renders anchored threads above cell suggestions, resolves friendly sheet names, and resolves d.Agent for AI messages', async () => {
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ForecastWorkbook');
+      const ws = wb.Worksheets[0];
+      ws.SheetID = 'sheet-forecast';
+      ws.Name = 'Forecast';
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C2', { Value: 441000 }, false);
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C3', { Value: 270400 }, true);
+
+      const now = new Date();
+      const mockConv = makeMockConversation({
+        ID: 'conv-forecast-1',
+        Name: 'sheet-forecast:C2:C3',
+        UserID: 'user-1',
+        LinkedEntityID: '',
+        LinkedRecordID: '',
+        AnchorType: 'SheetRange',
+        AnchorKey: 'sheet-forecast:C2:C3',
+        AnchorMetadata: null,
+        AnchorMetadataObject: null,
+        IsResolved: false,
+        IsArchived: false,
+        __mj_CreatedAt: now,
+      });
+      const aiDetail = makeMockDetail({
+        ID: 'det-ai-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'AI',
+        User: 'Amith',
+        Message: 'Proposed +12% uplift on C2 and +9% on C3.',
+        __mj_CreatedAt: now,
+      });
+      Object.defineProperty(aiDetail, 'Agent', { value: 'Sage', enumerable: true });
+
+      const userDetail = makeMockDetail({
+        ID: 'det-user-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'User',
+        User: 'Amith',
+        Message: '@{"type":"agent","id":"ag-sage","name":"Sage"} check C2:C3',
+        __mj_CreatedAt: now,
+      });
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [mockConv], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [userDetail, aiDetail], RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'ForecastWorkbook', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      await (f.componentInstance as { loadPersistedSheetRangeComments: () => Promise<void> }).loadPersistedSheetRangeComments();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.SelectedRange = 'C2:C3';
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c2',
+          SheetID: 'Forecast',
+          Range: 'C2',
+          ProposedValue: '=B2*1.12',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Renewal lift',
+          AuthorName: 'Sage',
+          AuthorUserID: 'ag-sage',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+      ];
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. Real agent name resolved from d.Agent when Role === 'AI' (does not fall back to d.User or 'AI Assistant')
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(1);
+      expect(f.componentInstance.AnchoredThreads[0].Messages[1].UserName).toBe('Sage');
+      expect(f.componentInstance.AnchoredThreads[0].AnchorLabel).toBe('Forecast!C2:C3');
+
+      // 2. Friendly anchor chip shown in composer preview, thread card, and hover bubble
+      const anchorPreview = query(f, '[data-testid="sheet-anchor-preview"]') as HTMLElement;
+      expect(anchorPreview.textContent).toContain('Forecast!C2:C3');
+      expect(anchorPreview.textContent).not.toContain('sheet-forecast:');
+      const threadCard = query(f, '[data-testid="sheet-thread-conv-forecast-1"]') as HTMLElement;
+      expect(threadCard.querySelector('.mj-sheets-thread-anchor-chip')?.textContent?.trim()).toBe('Forecast!C2:C3');
+
+      // 3. Anchored comment thread sits ABOVE paired Cell Suggestions section
+      const threadsList = query(f, '[data-testid="sheet-threads-list"]') as HTMLElement;
+      const sugSection = query(f, '[data-testid="sheet-suggestions-section"]') as HTMLElement;
+      expect(threadsList.contains(threadCard)).toBe(true);
+      expect(threadsList.contains(sugSection)).toBe(true);
+      expect(
+        Boolean(threadCard.compareDocumentPosition(sugSection) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+
+      // 4. Compact unfocused/empty composer expands on focusin and collapses on focusout
+      const composerBox = query(f, '.mj-sheets-new-comment-box') as HTMLElement;
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+      composerBox.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(false);
+      composerBox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+
+      // 5. Cell C2 matches suggestion by sheet name and displays <del>, <ins>, and warning comment corner triangle
+      const cellC2 = query(f, '[data-testid="sheet-cell-C2"]') as HTMLElement;
+      expect(cellC2.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC2.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC2.querySelector('ins')?.textContent?.trim()).toBe('=B2*1.12');
+      expect(cellC2.querySelector('[data-testid="sheet-comment-corner-C2"]')).not.toBeNull();
+      expect(cellC2.querySelector('.mj-sheets-comment-bubble-anchor')?.textContent?.trim()).toBe('Forecast!C2:C3');
+    });
   });
 });

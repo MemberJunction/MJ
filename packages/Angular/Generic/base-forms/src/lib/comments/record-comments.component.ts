@@ -252,7 +252,7 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
                 const escapedConv = activeThreadId.replace(/["\\]/g, '\\$&');
                 target = hostEl.querySelector(`[data-conversation-id="${escapedConv}"]`);
             }
-            target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+            target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
         }, 80);
     }
 
@@ -1118,9 +1118,34 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
             .join('');
     }
 
+    public FormatAuthorName(detail: MJConversationDetailEntity): string {
+        if (detail.Role === 'AI') {
+            const agentName = detail.Agent?.trim();
+            if (agentName) {
+                return agentName;
+            }
+            if (detail.ConversationID) {
+                const workingAgent = this.Coordinator?.GetWorkingAgentName?.(detail.ConversationID)?.trim();
+                if (workingAgent) {
+                    return workingAgent;
+                }
+            }
+            return 'AI Assistant';
+        }
+        return detail.User?.trim() || 'User';
+    }
+
     public FormatAuthorInitials(detail: MJConversationDetailEntity): string {
         if (detail.Role === 'AI') {
-            return 'AI';
+            const agentName = detail.Agent?.trim();
+            if (!agentName) {
+                return 'AI';
+            }
+            const words = agentName.split(/\s+/).filter(Boolean);
+            if (words.length >= 2) {
+                return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
+            }
+            return agentName.slice(0, 2).toUpperCase();
         }
         const name = (detail.User || 'User').trim();
         const words = name.split(/\s+/).filter(Boolean);

@@ -1981,10 +1981,11 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
   align-items: center;
   gap: 6px;
   margin-top: 4px;
-  padding: 5px 9px;
+  padding: 5px 10px;
   border-radius: var(--mj-radius-sm, 6px);
-  border: 1px dashed color-mix(in srgb, var(--mj-status-success) 45%, var(--mj-border-default));
-  background: color-mix(in srgb, var(--mj-status-success) 7%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-status-success) 40%, var(--mj-border-default));
+  border-left: 3px solid var(--mj-status-success);
+  background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
   font-size: 12px;
   line-height: 1.35;
 }
@@ -1994,13 +1995,14 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 }
 
 .mj-forms-field__inline-suggestion-icon {
-  color: var(--mj-status-success);
+  color: var(--mj-status-success-text);
   font-size: 11px;
   flex-shrink: 0;
 }
 
 .mj-forms-field__inline-suggestion-diff {
   display: inline-flex;
+  flex: 1 1 180px;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
@@ -2008,7 +2010,7 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 }
 
 .mj-forms-field__inline-suggestion-current {
-  color: var(--mj-text-muted);
+  color: var(--mj-text-secondary);
   text-decoration: line-through;
   word-break: break-word;
 }
@@ -2019,7 +2021,7 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 }
 
 .mj-forms-field__inline-suggestion-proposed {
-  color: var(--mj-status-success);
+  color: var(--mj-status-success-text);
   font-weight: 600;
   word-break: break-word;
 }
@@ -2028,7 +2030,7 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 .mj-forms-field__inline-suggestion-more {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: var(--mj-radius-full, 9999px);
   font-size: 10.5px;
   font-weight: 600;
@@ -2036,8 +2038,9 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 }
 
 .mj-forms-field__inline-suggestion-confidence {
-  background: color-mix(in srgb, var(--mj-status-success) 14%, var(--mj-bg-surface));
-  color: var(--mj-status-success);
+  background: color-mix(in srgb, var(--mj-status-success) 16%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-status-success) 32%, transparent);
+  color: var(--mj-status-success-text);
 }
 
 .mj-forms-field__inline-suggestion-more {
@@ -2088,10 +2091,10 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 .mj-forms-field__inline-suggestion-review-btn {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--mj-radius-sm, 5px);
+  padding: 2px 9px;
+  border-radius: var(--mj-radius-full, 9999px);
   border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 35%, var(--mj-border-default));
-  background: var(--mj-bg-surface);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
   color: var(--mj-brand-primary);
   font-family: inherit;
   font-size: 11px;

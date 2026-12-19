@@ -2,7 +2,7 @@ import { Component, ChangeDetectionStrategy, HostListener, Input, Output, EventE
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import { CompositeKey, DataSnapshot, LogError, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MentionSuggestion } from '@memberjunction/ng-composer';
-import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ApplyDocumentDesignConfigToMarkdown,
   ArtifactMetadataEngine,
@@ -288,6 +288,12 @@ export interface DocsMarginCardGroup {
 export interface DocsInlineRedlineSegmentPart {
   Text: string;
   Highlighted: boolean;
+}
+
+export interface DocsInlineRedlineDisplay {
+  Prefix: string;
+  Spans: DocumentWordDiffResult['Spans'];
+  Suffix: string;
 }
 
 export interface DocsSelectionSnapshot {
@@ -1530,7 +1536,7 @@ interface DocsInlineToken {
                       @if (seg.Kind === 'markdown') {
                         @if (ShouldRenderInlineRedlineInBlock(seg)) {
                           @let activeSug = GetPrimaryPendingSuggestionForBlock(seg.SegmentID)!;
-                          @if (GetSuggestionWordDiff(activeSug); as inlineDiff) {
+                          @if (GetInlineRedlineDisplayForSegment(seg, activeSug); as inlineRedline) {
                             <div
                               class="mj-docs-wysiwyg-redline-block"
                               [class.mj-docs-wysiwyg-redline-block--heading]="seg.BlockKind === 'heading'"
@@ -1542,7 +1548,16 @@ interface DocsInlineToken {
                               (contextmenu)="OnDocsSuggestionContextMenu($event, activeSug)"
                             >
                               <p class="mj-docs-wysiwyg-prose">
-                                @for (span of inlineDiff.Spans; track $index) {
+                                @if (inlineRedline.Prefix) {
+                                  @for (part of SplitProseByOpenQuotes(inlineRedline.Prefix, seg.SegmentID); track $index) {
+                                    @if (part.Highlighted) {
+                                      <mark class="mj-docs-wysiwyg-anchor-hl">{{ part.Text }}</mark>
+                                    } @else {
+                                      <span>{{ part.Text }}</span>
+                                    }
+                                  }
+                                }
+                                @for (span of inlineRedline.Spans; track $index) {
                                   @if (span.Type === 'equal') {
                                     @for (part of SplitProseByOpenQuotes(span.Text, seg.SegmentID); track $index) {
                                       @if (part.Highlighted) {
@@ -1555,6 +1570,15 @@ interface DocsInlineToken {
                                     <del class="mj-docs-wysiwyg-del">{{ span.Text }}</del>
                                   } @else {
                                     <ins class="mj-docs-wysiwyg-ins">{{ span.Text }}</ins>
+                                  }
+                                }
+                                @if (inlineRedline.Suffix) {
+                                  @for (part of SplitProseByOpenQuotes(inlineRedline.Suffix, seg.SegmentID); track $index) {
+                                    @if (part.Highlighted) {
+                                      <mark class="mj-docs-wysiwyg-anchor-hl">{{ part.Text }}</mark>
+                                    } @else {
+                                      <span>{{ part.Text }}</span>
+                                    }
                                   }
                                 }
                               </p>
@@ -2450,11 +2474,19 @@ interface DocsInlineToken {
             </div>
 
             <!-- New Anchored Comment / Unified @User + @Agent Composer -->
-            <div class="mj-docs-comment-composer mj-docs-margin-card" data-testid="anchored-comment-composer">
-              <div class="mj-docs-comment-composer__anchor">
-                <i class="fa-solid fa-crosshairs"></i>
-                <span>Anchor: <strong>{{ SelectedAnchorLabel || SelectedAnchorKey || 'Document Root' }}</strong></span>
-              </div>
+            <div
+              class="mj-docs-comment-composer mj-docs-margin-card"
+              [class.mj-docs-comment-composer--collapsed]="IsTopComposerCollapsed"
+              data-testid="anchored-comment-composer"
+              (focusin)="OnTopComposerFocusIn()"
+              (focusout)="OnTopComposerFocusOut($event)"
+            >
+              @if (!IsTopComposerCollapsed) {
+                <div class="mj-docs-comment-composer__anchor">
+                  <i class="fa-solid fa-crosshairs"></i>
+                  <span>Anchor: <strong>{{ SelectedAnchorLabel || SelectedAnchorKey || 'Document Root' }}</strong></span>
+                </div>
+              }
               @if (SelectedAnchorQuote) {
                 <blockquote class="mj-docs-comment-composer__quote">"{{ SelectedAnchorQuote }}"</blockquote>
               }
@@ -2462,11 +2494,11 @@ interface DocsInlineToken {
                 [Provider]="ProviderToUse"
                 [ShowAgentMode]="true"
                 [Compact]="true"
-                [Rows]="2"
+                [Rows]="1"
                 [Disabled]="IsPostingComment"
                 [DefaultAgentMode]="NewCommentAgentMode"
                 [DraftText]="NewCommentText"
-                Placeholder="Add a comment… type @ for Agent or Person"
+                Placeholder="Add a comment… @ for Agent or Person"
                 SubmitLabel="Post"
                 (DraftChange)="NewCommentText = $event"
                 (Submitted)="OnNewCommentComposerSubmitted($event)"
@@ -2609,7 +2641,10 @@ interface DocsInlineToken {
                           </div>
 
                           @if (cardSummary.HasChange) {
-                            <div class="mj-docs-suggestion-summary">
+                            <div
+                              class="mj-docs-suggestion-summary"
+                              [attr.data-testid]="'suggestion-inline-redline-' + sug.SuggestionID"
+                            >
                               @if (cardSummary.OriginalPreview) {
                                 <div class="mj-docs-suggestion-summary__old">{{ cardSummary.OriginalPreview }}</div>
                               }
@@ -2617,43 +2652,40 @@ interface DocsInlineToken {
                                 <div class="mj-docs-suggestion-summary__new">{{ cardSummary.ProposedPreview }}</div>
                               }
                             </div>
+                          } @else {
+                            <div
+                              class="mj-docs-suggestion-summary"
+                              [attr.data-testid]="'suggestion-inline-redline-' + sug.SuggestionID"
+                            >
+                              @for (span of wordDiff.Spans; track $index) {
+                                @if (span.Type === 'equal') {
+                                  <span class="mj-docs-redline-eq">{{ span.Text }}</span>
+                                } @else if (span.Type === 'delete') {
+                                  <del class="mj-docs-redline-del">{{ span.Text }}</del>
+                                } @else {
+                                  <ins class="mj-docs-redline-ins">{{ span.Text }}</ins>
+                                }
+                              }
+                            </div>
                           }
 
-                          <!-- Inline redline detail inside margin card (compact & preserves test selectors) -->
-                          <div
-                            class="mj-docs-inline-redline"
-                            [attr.data-testid]="'suggestion-inline-redline-' + sug.SuggestionID"
-                          >
-                            @for (span of wordDiff.Spans; track $index) {
-                              @if (span.Type === 'equal') {
-                                <span class="mj-docs-redline-eq">{{ span.Text }}</span>
-                              } @else if (span.Type === 'delete') {
-                                <del class="mj-docs-redline-del">{{ span.Text }}</del>
-                              } @else {
-                                <ins class="mj-docs-redline-ins">{{ span.Text }}</ins>
-                              }
-                            }
-                          </div>
-
                           <!-- Expandable Granular Word/Phrase Hunks when multiple edits exist -->
-                          @if (wordDiff.Hunks.length > 0) {
+                          @if (wordDiff.Hunks.length > 1) {
                             <div class="mj-docs-hunks-wrap">
-                              @if (wordDiff.Hunks.length > 1) {
-                                <button
-                                  type="button"
-                                  class="mj-docs-hunks-toggle"
-                                  [attr.aria-expanded]="IsSuggestionHunksExpanded(sug.SuggestionID)"
-                                  [attr.data-testid]="'toggle-hunks-btn-' + sug.SuggestionID"
-                                  (click)="ToggleSuggestionHunksExpanded(sug.SuggestionID); $event.stopPropagation()"
-                                >
-                                  <i
-                                    class="fa-solid"
-                                    [ngClass]="IsSuggestionHunksExpanded(sug.SuggestionID) ? 'fa-chevron-down' : 'fa-chevron-right'"
-                                  ></i>
-                                  <span>{{ wordDiff.Hunks.length }} word/phrase edits</span>
-                                </button>
-                              }
-                              @if (wordDiff.Hunks.length === 1 || IsSuggestionHunksExpanded(sug.SuggestionID)) {
+                              <button
+                                type="button"
+                                class="mj-docs-hunks-toggle"
+                                [attr.aria-expanded]="IsSuggestionHunksExpanded(sug.SuggestionID)"
+                                [attr.data-testid]="'toggle-hunks-btn-' + sug.SuggestionID"
+                                (click)="ToggleSuggestionHunksExpanded(sug.SuggestionID); $event.stopPropagation()"
+                              >
+                                <i
+                                  class="fa-solid"
+                                  [ngClass]="IsSuggestionHunksExpanded(sug.SuggestionID) ? 'fa-chevron-down' : 'fa-chevron-right'"
+                                ></i>
+                                <span>{{ wordDiff.Hunks.length }} word/phrase edits</span>
+                              </button>
+                              @if (IsSuggestionHunksExpanded(sug.SuggestionID)) {
                                 <div class="mj-docs-hunk-list" [attr.data-testid]="'suggestion-hunks-' + sug.SuggestionID">
                                   @for (hunk of wordDiff.Hunks; track hunk.HunkID) {
                                     <div class="mj-docs-hunk-item" [attr.data-testid]="'suggestion-hunk-' + hunk.HunkID">
@@ -2672,7 +2704,7 @@ interface DocsInlineToken {
                                         }
                                       </div>
 
-                                      @if (sug.Status === 'Pending' && CanUserEdit && wordDiff.Hunks.length > 1) {
+                                      @if (sug.Status === 'Pending' && CanUserEdit) {
                                         <div class="mj-docs-hunk-item__actions">
                                           <button
                                             type="button"
@@ -2713,7 +2745,7 @@ interface DocsInlineToken {
                                 (click)="AcceptSuggestion(sug); $event.stopPropagation()"
                               >
                                 <i class="fa-solid fa-check"></i>
-                                {{ wordDiff.Hunks.length > 1 ? 'Accept All (' + wordDiff.Hunks.length + ')' : 'Accept edit' }}
+                                Accept edit
                               </button>
                               <button
                                 type="button"
@@ -2723,7 +2755,7 @@ interface DocsInlineToken {
                                 (click)="RejectSuggestion(sug); $event.stopPropagation()"
                               >
                                 <i class="fa-solid fa-xmark"></i>
-                                {{ wordDiff.Hunks.length > 1 ? 'Reject All' : 'Reject' }}
+                                Reject
                               </button>
                             </div>
                           }
@@ -5327,11 +5359,11 @@ interface DocsInlineToken {
       }
 
       .mj-docs-wysiwyg-del {
-        color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-text-muted));
+        color: var(--mj-text-muted);
         text-decoration: line-through;
-        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 60%, var(--mj-text-muted));
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 80%, transparent);
         text-decoration-thickness: 1.5px;
-        opacity: 0.8;
+        opacity: 0.88;
         padding: 0 1px;
         transition: opacity 180ms ease;
       }
@@ -5421,8 +5453,8 @@ interface DocsInlineToken {
       }
 
       .mj-docs-suggestion-card {
-        padding: 12px 14px;
-        border: 1px solid color-mix(in srgb, var(--mj-status-success) 38%, var(--mj-border-default));
+        padding: 9px 12px;
+        border: 1px solid color-mix(in srgb, var(--mj-status-success) 30%, var(--mj-border-subtle));
         border-radius: 12px;
         background: var(--mj-bg-surface);
         cursor: pointer;
@@ -5430,7 +5462,7 @@ interface DocsInlineToken {
       }
 
       .mj-docs-suggestion-card:hover {
-        border-color: color-mix(in srgb, var(--mj-status-success) 68%, var(--mj-border-default));
+        border-color: color-mix(in srgb, var(--mj-status-success) 58%, var(--mj-border-subtle));
       }
 
       .mj-docs-suggestion-card__header {
@@ -5478,25 +5510,27 @@ interface DocsInlineToken {
 
       .mj-docs-suggestion-summary {
         margin-bottom: 8px;
-        padding: 6px 9px;
+        padding: 8px 10px;
         border-radius: 8px;
         background: var(--mj-bg-surface-sunken);
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 11px;
-        line-height: 1.5;
+        font-family: inherit;
+        font-size: 12px;
+        line-height: 1.52;
         display: flex;
         flex-direction: column;
-        gap: 2px;
+        gap: 3px;
       }
 
       .mj-docs-suggestion-summary__old {
-        color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-text-muted));
+        color: var(--mj-text-muted);
         text-decoration: line-through;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 75%, transparent);
         word-break: break-word;
       }
 
       .mj-docs-suggestion-summary__new {
         color: var(--mj-status-success);
+        font-weight: 500;
         word-break: break-word;
       }
 
@@ -5576,9 +5610,9 @@ interface DocsInlineToken {
       }
 
       .mj-docs-redline-del {
-        color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-text-muted));
+        color: var(--mj-text-muted);
         text-decoration: line-through;
-        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 60%, var(--mj-text-muted));
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 78%, transparent);
         padding: 0 2px;
         border-radius: 3px;
         font-weight: 500;
@@ -5740,9 +5774,9 @@ interface DocsInlineToken {
         display: flex;
         flex-direction: column;
         gap: 10px;
-        padding: 12px;
-        background: var(--mj-bg-surface-sunken);
-        border-left: 1px solid var(--mj-border-default);
+        padding: 12px 14px;
+        background: var(--mj-bg-page);
+        border-left: 1px solid var(--mj-border-subtle);
         overflow-y: auto;
         box-sizing: border-box;
       }
@@ -5823,9 +5857,9 @@ interface DocsInlineToken {
 
       .mj-docs-margin-card {
         background: var(--mj-bg-surface);
-        border: 1px solid var(--mj-border-default);
+        border: 1px solid var(--mj-border-subtle);
         border-radius: 12px;
-        box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-text-primary) 5%, transparent);
+        box-shadow: 0 2px 12px color-mix(in srgb, var(--mj-text-primary) 5%, transparent);
         transition: border-color 160ms ease, box-shadow 160ms ease;
       }
 
@@ -5837,19 +5871,92 @@ interface DocsInlineToken {
       .mj-docs-margin-pair {
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 8px;
       }
 
       .mj-docs-margin-pair--active > .mj-docs-margin-card {
-        border-color: color-mix(in srgb, var(--mj-brand-primary) 55%, var(--mj-border-default));
-        box-shadow: 0 6px 20px color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 42%, var(--mj-border-subtle));
+        box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-brand-primary) 9%, transparent);
       }
 
       .mj-docs-comment-composer {
-        padding: 10px 12px;
+        padding: 9px 11px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
+      }
+
+      .mj-docs-comment-composer--collapsed {
+        padding: 4px 8px;
+        gap: 0;
+        background: var(--mj-bg-surface-card);
+        box-shadow: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer {
+        padding: 2px 0 0;
+        gap: 6px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer:focus-within {
+        border-color: transparent;
+        box-shadow: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__textarea {
+        font-size: 12px;
+        line-height: 1.45;
+        min-height: 24px;
+        padding: 2px 0;
+        resize: none;
+      }
+
+      :host ::ng-deep .mj-docs-comment-composer--collapsed .mj-comment-composer {
+        padding: 0;
+        gap: 0;
+      }
+
+      :host ::ng-deep .mj-docs-comment-composer--collapsed .mj-comment-composer__footer {
+        display: none;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__footer {
+        flex-wrap: nowrap;
+        gap: 6px;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__footer-left {
+        width: 100%;
+        flex-wrap: nowrap;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__submit-btn {
+        padding: 4px 9px;
+        font-size: 11px;
+        gap: 4px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__mode-toggle {
+        flex-wrap: nowrap;
+        flex-shrink: 1;
+        min-width: 0;
+        padding: 2px;
+        gap: 1px;
+      }
+
+      :host ::ng-deep .mj-docs-comments-drawer .mj-comment-composer__mode-pill {
+        padding: 2px 6px;
+        font-size: 10.5px;
+        gap: 3px;
+        white-space: nowrap;
       }
 
       .mj-docs-comment-composer__anchor {
@@ -5888,10 +5995,10 @@ interface DocsInlineToken {
       }
 
       .mj-docs-thread-card {
-        padding: 12px 14px;
+        padding: 9px 12px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 7px;
       }
 
       .mj-docs-thread-card--resolved {
@@ -6036,24 +6143,26 @@ interface DocsInlineToken {
         align-items: center;
         gap: 6px;
         align-self: flex-start;
-        padding: 4px 10px;
+        padding: 4px 11px;
         border-radius: 999px;
         font-size: 11px;
         font-weight: 600;
+        letter-spacing: 0.01em;
         color: var(--mj-brand-primary);
-        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 28%, transparent);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-subtle));
         background: linear-gradient(
           90deg,
-          color-mix(in srgb, var(--mj-brand-primary) 10%, transparent) 0%,
-          color-mix(in srgb, var(--mj-brand-primary) 24%, transparent) 50%,
-          color-mix(in srgb, var(--mj-brand-primary) 10%, transparent) 100%
+          color-mix(in srgb, var(--mj-brand-primary) 7%, var(--mj-bg-surface)) 0%,
+          color-mix(in srgb, var(--mj-brand-primary) 18%, var(--mj-bg-surface)) 50%,
+          color-mix(in srgb, var(--mj-brand-primary) 7%, var(--mj-bg-surface)) 100%
         );
         background-size: 200% 100%;
-        animation: mjDocsShimmerMove 1.4s infinite linear;
+        animation: mjDocsShimmerMove 1.6s infinite linear;
       }
 
       .mj-docs-agent-working-pill__sparkle {
         font-size: 11px;
+        line-height: 1;
       }
 
       @keyframes mjDocsShimmerMove {
@@ -6938,10 +7047,8 @@ interface DocsInlineToken {
       }
 
       .mj-docs-thread-reply {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-top: 8px;
+        display: block;
+        margin-top: 2px;
         padding-top: 8px;
         border-top: 1px solid var(--mj-border-subtle);
       }
@@ -7064,10 +7171,12 @@ export class MarkdownArtifactViewerComponent
   public HighlightedConversationID: string | null = null;
   public HighlightedSuggestionID: string | null = null;
   public WorkingAgentByConversationId = new Map<string, string>();
+  public IsTopComposerFocused = false;
   private commentsDrawerUserExplicitlyClosed = false;
   private readonly agentCompletionCleanups = new Map<string, () => void>();
   private readonly expandedSuggestionHunkIds = new Set<string>();
   private highlightPulseTimer: ReturnType<typeof setTimeout> | null = null;
+  private topComposerBlurTimer: ReturnType<typeof setTimeout> | null = null;
   public ShowFormattingRibbon = false;
   public ShowMoreToolsMenu = false;
   public ShowDesignPopover = false;
@@ -7601,19 +7710,30 @@ export class MarkdownArtifactViewerComponent
     const threads = this.FilteredThreads;
 
     for (const thread of threads) {
-      const matchingSuggestions = this.Suggestions.filter(
-        (sug) =>
-          !pairedSuggestionIds.has(sug.SuggestionID) &&
-          sug.BlockID === thread.AnchorKey &&
-          (this.CommentFilter === 'all' ||
-            (this.CommentFilter === 'open' ? sug.Status === 'Pending' : sug.Status !== 'Pending')),
-      );
+      const effectiveThreadAnchor = this.resolveEffectiveSegmentIdForThread(thread);
+      const matchingSuggestions = this.Suggestions.filter((sug) => {
+        if (pairedSuggestionIds.has(sug.SuggestionID)) {
+          return false;
+        }
+        const matchesFilter =
+          this.CommentFilter === 'all' ||
+          (this.CommentFilter === 'open' ? sug.Status === 'Pending' : sug.Status !== 'Pending');
+        if (!matchesFilter) {
+          return false;
+        }
+        const effectiveSugAnchor = this.resolveEffectiveSegmentIdForSuggestion(sug);
+        return (
+          sug.BlockID === thread.AnchorKey ||
+          (effectiveSugAnchor.length > 0 && effectiveSugAnchor === effectiveThreadAnchor) ||
+          this.suggestionMatchesThreadQuote(sug, thread)
+        );
+      });
       for (const sug of matchingSuggestions) {
         pairedSuggestionIds.add(sug.SuggestionID);
       }
       groups.push({
         GroupKey: `thread:${thread.ConversationID}`,
-        AnchorKey: thread.AnchorKey,
+        AnchorKey: effectiveThreadAnchor,
         Thread: thread,
         Suggestions: matchingSuggestions,
       });
@@ -7628,7 +7748,7 @@ export class MarkdownArtifactViewerComponent
     for (const sug of unmatchedSuggestions) {
       groups.push({
         GroupKey: `suggestion:${sug.SuggestionID}`,
-        AnchorKey: sug.BlockID,
+        AnchorKey: this.resolveEffectiveSegmentIdForSuggestion(sug),
         Thread: null,
         Suggestions: [sug],
       });
@@ -7696,6 +7816,10 @@ export class MarkdownArtifactViewerComponent
     this.clearPendingSocketSaveTimeout();
     this.clearAgentCompletionWatchers();
     this.clearHighlightPulseTimer();
+    if (this.topComposerBlurTimer) {
+      clearTimeout(this.topComposerBlurTimer);
+      this.topComposerBlurTimer = null;
+    }
     this.detachTouchPointerListeners();
     this.touchMenuMonitor.Destroy();
     this.stopMoreMenuDocumentListeners();
@@ -9057,8 +9181,181 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  public get IsTopComposerCollapsed(): boolean {
+    return (
+      !this.IsTopComposerFocused &&
+      !this.NewCommentText.trim() &&
+      !this.SelectedAnchorQuote.trim()
+    );
+  }
+
+  public OnTopComposerFocusIn(): void {
+    if (this.topComposerBlurTimer) {
+      clearTimeout(this.topComposerBlurTimer);
+      this.topComposerBlurTimer = null;
+    }
+    if (!this.IsTopComposerFocused) {
+      this.IsTopComposerFocused = true;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnTopComposerFocusOut(event: FocusEvent): void {
+    const container = event.currentTarget as HTMLElement | null;
+    const nextFocused = event.relatedTarget as Node | null;
+    if (container && nextFocused && container.contains(nextFocused)) {
+      return;
+    }
+    if (this.topComposerBlurTimer) {
+      clearTimeout(this.topComposerBlurTimer);
+    }
+    this.topComposerBlurTimer = setTimeout(() => {
+      this.topComposerBlurTimer = null;
+      if (!this.isComponentDestroyed) {
+        this.IsTopComposerFocused = false;
+        this.cdr.markForCheck();
+      }
+    }, 120);
+  }
+
+  private normalizeMatchText(text: string): string {
+    return (text ?? '').replace(/\s+/g, ' ').trim();
+  }
+
+  private segmentMatchesNeedle(seg: DocumentRenderSegment, needle: string): boolean {
+    if (seg.Kind !== 'markdown' || !needle) {
+      return false;
+    }
+    if (seg.RawMarkdown.includes(needle)) {
+      return true;
+    }
+    const normalizedNeedle = this.normalizeMatchText(needle);
+    if (!normalizedNeedle) {
+      return false;
+    }
+    return this.normalizeMatchText(seg.RawMarkdown).includes(normalizedNeedle);
+  }
+
+  private findMatchingSegmentForText(
+    needle: string,
+    heading: string | undefined,
+    segments: DocumentRenderSegment[],
+  ): DocumentRenderSegment | undefined {
+    const trimmed = needle.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    if (heading) {
+      const targetHeading = heading.trim().toLowerCase();
+      const headingIdx = segments.findIndex(
+        (s) => s.HeadingText && s.HeadingText.trim().toLowerCase() === targetHeading,
+      );
+      if (headingIdx >= 0) {
+        const headingLevel = segments[headingIdx].HeadingLevel ?? 6;
+        for (let i = headingIdx; i < segments.length; i++) {
+          const seg = segments[i];
+          if (i > headingIdx && seg.HeadingLevel && seg.HeadingLevel <= headingLevel) {
+            break;
+          }
+          if (this.segmentMatchesNeedle(seg, trimmed)) {
+            return seg;
+          }
+        }
+      }
+    }
+    let best: DocumentRenderSegment | undefined;
+    for (const seg of segments) {
+      if (this.segmentMatchesNeedle(seg, trimmed)) {
+        if (!best || seg.RawMarkdown.length < best.RawMarkdown.length) {
+          best = seg;
+        }
+      }
+    }
+    return best;
+  }
+
+  private resolveEffectiveSegmentIdForSuggestion(sug: DocumentSuggestionItem): string {
+    const segments = this.DocumentSegments;
+    if (sug.BlockID && segments.some((s) => s.SegmentID === sug.BlockID)) {
+      return sug.BlockID;
+    }
+    const needle = (sug.OriginalMarkdown || sug.Quote || '').trim();
+    const match = this.findMatchingSegmentForText(needle, sug.Heading, segments);
+    return match ? match.SegmentID : sug.BlockID;
+  }
+
+  private resolveEffectiveSegmentIdForThread(thread: DocumentAnchoredThread): string {
+    const segments = this.DocumentSegments;
+    if (thread.AnchorKey && segments.some((s) => s.SegmentID === thread.AnchorKey)) {
+      return thread.AnchorKey;
+    }
+    const quote = (thread.QuotedText ?? '').trim();
+    if (quote) {
+      const match = this.findMatchingSegmentForText(quote, undefined, segments);
+      if (match) {
+        return match.SegmentID;
+      }
+    }
+    const label = (thread.AnchorLabel ?? '').trim().toLowerCase();
+    if (label) {
+      const headingMatch = segments.find(
+        (s) => s.HeadingText && s.HeadingText.trim().toLowerCase() === label,
+      );
+      if (headingMatch) {
+        return headingMatch.SegmentID;
+      }
+    }
+    return thread.AnchorKey;
+  }
+
+  private suggestionMatchesThreadQuote(
+    sug: DocumentSuggestionItem,
+    thread: DocumentAnchoredThread,
+  ): boolean {
+    const quote = this.normalizeMatchText(thread.QuotedText).toLowerCase();
+    if (quote.length < 4) {
+      return false;
+    }
+    const orig = this.normalizeMatchText(sug.OriginalMarkdown).toLowerCase();
+    const prop = this.normalizeMatchText(sug.ProposedMarkdown).toLowerCase();
+    return orig.includes(quote) || prop.includes(quote);
+  }
+
   public GetPrimaryPendingSuggestionForBlock(blockId: string): DocumentSuggestionItem | null {
-    return this.Suggestions.find((s) => s.BlockID === blockId && s.Status === 'Pending') ?? null;
+    return (
+      this.Suggestions.find(
+        (s) => s.Status === 'Pending' && this.resolveEffectiveSegmentIdForSuggestion(s) === blockId,
+      ) ?? null
+    );
+  }
+
+  public GetInlineRedlineDisplayForSegment(
+    seg: DocumentRenderSegment,
+    sug: DocumentSuggestionItem,
+  ): DocsInlineRedlineDisplay {
+    const wordDiff = this.GetSuggestionWordDiff(sug);
+    const raw = seg.RawMarkdown ?? '';
+    const original = sug.OriginalMarkdown ?? '';
+    if (!raw || !original || raw === original) {
+      return { Prefix: '', Spans: wordDiff.Spans, Suffix: '' };
+    }
+    let idx = raw.indexOf(original);
+    let matchLen = original.length;
+    if (idx === -1) {
+      const trimmed = original.trim();
+      if (trimmed) {
+        idx = raw.indexOf(trimmed);
+        matchLen = trimmed.length;
+      }
+    }
+    if (idx === -1) {
+      return { Prefix: '', Spans: wordDiff.Spans, Suffix: '' };
+    }
+    return {
+      Prefix: raw.slice(0, idx),
+      Spans: wordDiff.Spans,
+      Suffix: raw.slice(idx + matchLen),
+    };
   }
 
   public HasPendingSuggestionForBlock(blockId: string): boolean {
@@ -9066,7 +9363,9 @@ export class MarkdownArtifactViewerComponent
   }
 
   public HasOpenThreadsForBlock(blockId: string): boolean {
-    return this.AnchoredThreads.some((t) => t.AnchorKey === blockId && t.Status === 'Open');
+    return this.AnchoredThreads.some(
+      (t) => t.Status === 'Open' && this.resolveEffectiveSegmentIdForThread(t) === blockId,
+    );
   }
 
   public ShouldRenderInlineRedlineInBlock(seg: DocumentRenderSegment): boolean {
@@ -9098,8 +9397,10 @@ export class MarkdownArtifactViewerComponent
     this.SelectedAnchorKey = blockId;
     this.ShowCommentsDrawer = true;
     this.commentsDrawerUserExplicitlyClosed = false;
-    const thread = this.AnchoredThreads.find((t) => t.AnchorKey === blockId && t.Status === 'Open')
-      ?? this.AnchoredThreads.find((t) => t.AnchorKey === blockId);
+    const thread =
+      this.AnchoredThreads.find(
+        (t) => this.resolveEffectiveSegmentIdForThread(t) === blockId && t.Status === 'Open',
+      ) ?? this.AnchoredThreads.find((t) => this.resolveEffectiveSegmentIdForThread(t) === blockId);
     if (thread) {
       this.SelectedAnchorLabel = thread.AnchorLabel;
       this.HighlightedConversationID = thread.ConversationID;
@@ -9169,7 +9470,12 @@ export class MarkdownArtifactViewerComponent
       return [];
     }
     const quotes = this.AnchoredThreads
-      .filter((t) => t.AnchorKey === blockId && t.Status === 'Open' && t.QuotedText.trim().length > 0)
+      .filter(
+        (t) =>
+          this.resolveEffectiveSegmentIdForThread(t) === blockId &&
+          t.Status === 'Open' &&
+          t.QuotedText.trim().length > 0,
+      )
       .map((t) => t.QuotedText.trim());
     if (quotes.length === 0) {
       return [{ Text: text, Highlighted: false }];
@@ -14168,40 +14474,24 @@ export class MarkdownArtifactViewerComponent
     sug: DocumentSuggestionItem,
     segments: DocumentRenderSegment[],
   ): string {
-    if (sug.BlockID) {
+    if (sug.BlockID && segments.some((s) => s.SegmentID === sug.BlockID)) {
       return sug.BlockID;
     }
     const needle = (sug.OriginalMarkdown || sug.Quote || '').trim();
+    const matched = this.findMatchingSegmentForText(needle, sug.Heading, segments);
+    if (matched) {
+      return matched.SegmentID;
+    }
     if (sug.Heading) {
       const targetHeading = sug.Heading.trim().toLowerCase();
-      const headingIdx = segments.findIndex(
-        (s) =>
-          s.HeadingText &&
-          s.HeadingText.trim().toLowerCase() === targetHeading,
+      const headingSeg = segments.find(
+        (s) => s.HeadingText && s.HeadingText.trim().toLowerCase() === targetHeading,
       );
-      if (headingIdx >= 0) {
-        const headingLevel = segments[headingIdx].HeadingLevel ?? 6;
-        if (needle) {
-          for (let i = headingIdx; i < segments.length; i++) {
-            const seg = segments[i];
-            if (i > headingIdx && seg.HeadingLevel && seg.HeadingLevel <= headingLevel) {
-              break;
-            }
-            if (seg.RawMarkdown.includes(needle)) {
-              return seg.SegmentID;
-            }
-          }
-        }
-        return segments[headingIdx].SegmentID;
+      if (headingSeg) {
+        return headingSeg.SegmentID;
       }
     }
-    if (needle) {
-      const matchingSeg = segments.find((s) => s.RawMarkdown.includes(needle));
-      if (matchingSeg) {
-        return matchingSeg.SegmentID;
-      }
-    }
-    return '';
+    return sug.BlockID || '';
   }
 
   public get EffectiveAncestorArtifactIDs(): ReadonlySet<string> {
@@ -16208,7 +16498,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public GetSuggestionsForBlock(blockId: string): DocumentSuggestionItem[] {
-    return this.Suggestions.filter((s) => s.BlockID === blockId);
+    return this.Suggestions.filter((s) => this.resolveEffectiveSegmentIdForSuggestion(s) === blockId);
   }
 
   /**
@@ -17163,10 +17453,22 @@ export class MarkdownArtifactViewerComponent
   }
 
   public GetThreadCountForAnchor(anchorKey: string): number {
-    return this.AnchoredThreads.filter((t) => t.AnchorKey === anchorKey && t.Status === 'Open').length;
+    return this.AnchoredThreads.filter(
+      (t) => this.resolveEffectiveSegmentIdForThread(t) === anchorKey && t.Status === 'Open',
+    ).length;
   }
 
   public FocusAnchorBlock(anchorKey: string): void {
+    const matchedThread = this.AnchoredThreads.find((t) => t.AnchorKey === anchorKey);
+    if (matchedThread) {
+      this.FocusSegmentByAnchorKey(this.resolveEffectiveSegmentIdForThread(matchedThread));
+      return;
+    }
+    const matchedSug = this.Suggestions.find((s) => s.BlockID === anchorKey);
+    if (matchedSug) {
+      this.FocusSegmentByAnchorKey(this.resolveEffectiveSegmentIdForSuggestion(matchedSug));
+      return;
+    }
     this.FocusSegmentByAnchorKey(anchorKey);
   }
 
@@ -18599,27 +18901,21 @@ export class MarkdownArtifactViewerComponent
       }
 
       const convIds = convRows.filter((c) => Boolean(c.ID)).map((c) => `'${EscapeSQLString(c.ID)}'`);
-      const detailsByConv = new Map<
-        string,
-        Array<{
-          ID: string;
-          ConversationID: string;
-          User?: string | null;
-          Role: string;
-          Message: string;
-          __mj_CreatedAt?: string;
-        }>
-      >();
+      type HydratedDetailRow = {
+        ID: string;
+        ConversationID: string;
+        User?: string | null;
+        AgentID?: string | null;
+        Agent?: string | null;
+        Role: string;
+        Message: string;
+        __mj_CreatedAt?: string;
+      };
+      const detailsByConv = new Map<string, HydratedDetailRow[]>();
+      let allDetailRows: HydratedDetailRow[] = [];
 
       if (convIds.length > 0) {
-        const detailRes = await rv.RunView<{
-          ID: string;
-          ConversationID: string;
-          User?: string | null;
-          Role: string;
-          Message: string;
-          __mj_CreatedAt?: string;
-        }>(
+        const detailRes = await rv.RunView<HydratedDetailRow>(
           {
             EntityName: 'MJ: Conversation Details',
             ExtraFilter: `ConversationID IN (${convIds.join(',')})`,
@@ -18632,11 +18928,21 @@ export class MarkdownArtifactViewerComponent
         if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
           return;
         }
-        for (const d of detailRes.Results ?? []) {
+        allDetailRows = detailRes.Results ?? [];
+        for (const d of allDetailRows) {
           const list = detailsByConv.get(d.ConversationID) ?? [];
           list.push(d);
           detailsByConv.set(d.ConversationID, list);
         }
+      }
+
+      const agentNameById = await this.resolveAgentNamesForHydratedDetails(
+        allDetailRows,
+        rv,
+        user,
+      );
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
       }
 
       this.AnchoredThreads = convRows.map((c) => {
@@ -18650,9 +18956,14 @@ export class MarkdownArtifactViewerComponent
           { IsResolved: Boolean(c.IsResolved), IsArchived: Boolean(c.IsArchived) },
           meta,
         );
-        const msgs = (detailsByConv.get(c.ID) ?? []).map((d) => ({
+        const convDetails = detailsByConv.get(c.ID) ?? [];
+        const anchorKey = c.AnchorKey || 'doc-root';
+        const msgs = convDetails.map((d) => ({
           DetailID: d.ID,
-          UserName: d.Role === 'AI' ? 'AI Assistant' : d.User || 'Unknown User',
+          UserName:
+            d.Role === 'AI'
+              ? this.resolveHydratedAgentDisplayName(d, convDetails, agentNameById, anchorKey, quote)
+              : d.User || 'Unknown User',
           Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
           Message: d.Message,
           CreatedAt: d.__mj_CreatedAt ?? new Date().toISOString(),
@@ -18661,7 +18972,7 @@ export class MarkdownArtifactViewerComponent
 
         return {
           ConversationID: c.ID,
-          AnchorKey: c.AnchorKey || 'doc-root',
+          AnchorKey: anchorKey,
           AnchorLabel: label || c.Name.replace(/^DocComment:\s*/i, '') || c.AnchorKey || 'Document Block',
           QuotedText: quote,
           Status: isResolved ? 'Resolved' : 'Open',
@@ -18674,6 +18985,88 @@ export class MarkdownArtifactViewerComponent
     } catch (err) {
       LogError(err);
     }
+  }
+
+  private async resolveAgentNamesForHydratedDetails(
+    details: Array<{ Role: string; Agent?: string | null; AgentID?: string | null }>,
+    rv: RunView,
+    user: NonNullable<ReturnType<MarkdownArtifactViewerComponent['getSafeCurrentUser']>>,
+  ): Promise<UUIDMap<string>> {
+    const agentNameById = new UUIDMap<string>();
+    const missingIds: string[] = [];
+    for (const d of details) {
+      if (d.Role === 'AI' && !d.Agent?.trim() && d.AgentID && IsValidUUID(d.AgentID)) {
+        if (!agentNameById.Has(d.AgentID) && !missingIds.some((id) => UUIDsEqual(id, d.AgentID!))) {
+          missingIds.push(d.AgentID);
+        }
+      }
+    }
+    if (missingIds.length === 0) {
+      return agentNameById;
+    }
+    try {
+      const idFilter = missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+      const agentRes = await rv.RunView<{ ID: string; Name: string }>(
+        {
+          EntityName: 'MJ: AI Agents',
+          Fields: ['ID', 'Name'],
+          ExtraFilter: `ID IN (${idFilter})`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (agentRes.Success) {
+        for (const row of agentRes.Results ?? []) {
+          if (row.ID && row.Name?.trim()) {
+            agentNameById.Set(row.ID, row.Name.trim());
+          }
+        }
+      }
+    } catch {
+      // Fall back to mention handle / suggestion author when agent lookup is unavailable
+    }
+    return agentNameById;
+  }
+
+  private resolveHydratedAgentDisplayName(
+    detail: { Agent?: string | null; AgentID?: string | null },
+    convDetails: Array<{ Role: string; Message: string }>,
+    agentNameById: UUIDMap<string>,
+    anchorKey: string,
+    quote: string,
+  ): string {
+    const directAgent = detail.Agent?.trim();
+    if (directAgent) {
+      return directAgent;
+    }
+    if (detail.AgentID) {
+      const lookedUp = agentNameById.Get(detail.AgentID);
+      if (lookedUp) {
+        return lookedUp;
+      }
+    }
+    for (const msg of convDetails) {
+      if (msg.Role === 'User' && msg.Message) {
+        const { AgentMentions } = ExtractCommentMentionsByType(msg.Message);
+        const firstStructured = AgentMentions[0]?.Name?.trim();
+        if (firstStructured) {
+          return firstStructured;
+        }
+      }
+    }
+    const normalizedQuote = this.normalizeMatchText(quote).toLowerCase();
+    const matchedSuggestion = this.Suggestions.find(
+      (s) =>
+        s.AuthorName?.trim() &&
+        (s.BlockID === anchorKey ||
+          (normalizedQuote.length >= 4 &&
+            (this.normalizeMatchText(s.OriginalMarkdown).toLowerCase().includes(normalizedQuote) ||
+              this.normalizeMatchText(s.ProposedMarkdown).toLowerCase().includes(normalizedQuote)))),
+    );
+    if (matchedSuggestion?.AuthorName?.trim()) {
+      return matchedSuggestion.AuthorName.trim();
+    }
+    return 'AI Assistant';
   }
 
   private async persistAnchoredThreadToServer(thread: DocumentAnchoredThread): Promise<boolean> {

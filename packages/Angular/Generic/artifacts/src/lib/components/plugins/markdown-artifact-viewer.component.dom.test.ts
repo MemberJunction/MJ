@@ -2754,4 +2754,152 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(comp.HighlightedConversationID).toBe('conv-deep-1');
     expect(root.querySelector('[data-testid="anchored-thread-conv-deep-1"]')).not.toBeNull();
   });
+
+  it('UX Polish Pass 1: matches stale BlockID substring suggestions inline while preserving full prose, avoids duplicate diff, shows Accept edit, collapses idle composer, and hydrates real agent names', async () => {
+    const fullParagraph =
+      "At digitalNow 2026, I opened my keynote with a question. Who would you trust to protect your association's most important data for the next twenty years?";
+    const mock = createDocsMockProvider();
+    const origRunView = mock.provider.RunView.bind(mock.provider);
+    mock.provider.RunView = async (params: RunViewParams, user?: UserInfo) => {
+      if (params.EntityName === 'MJ: Conversations') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: 'conv-hydrate-agent-1',
+              Name: 'DocComment: Opening',
+              LinkedEntityID: 'ent-artifacts',
+              LinkedRecordID: 'artifact-1',
+              AnchorType: 'DocBlock',
+              AnchorKey: 'blk-intro',
+              AnchorMetadata: JSON.stringify({
+                label: 'Opening Paragraph',
+                quote: 'keynote with a question',
+                agentMode: 'suggest',
+                status: 'Open',
+              }),
+              IsResolved: false,
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+          ],
+          TotalRowCount: 1,
+          RowCount: 1,
+          StartTime: 0,
+          EndTime: 0,
+          ErrorMessage: '',
+        } as unknown as RunViewResult<unknown>;
+      }
+      if (params.EntityName === 'MJ: Conversation Details') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: 'det-user-1',
+              ConversationID: 'conv-hydrate-agent-1',
+              User: 'Amith Nagarajan',
+              Role: 'User',
+              Message: '@{"type":"agent","id":"11111111-1111-1111-1111-111111111111","name":"Sage"} drop the year',
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+            {
+              ID: 'det-ai-1',
+              ConversationID: 'conv-hydrate-agent-1',
+              Role: 'AI',
+              Agent: 'Sage',
+              Message: 'I suggested dropping the year.',
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+            {
+              ID: 'det-ai-2',
+              ConversationID: 'conv-hydrate-agent-1',
+              Role: 'AI',
+              Agent: null,
+              AgentID: '22222222-2222-2222-2222-222222222222',
+              Message: 'Checked tone consistency.',
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+          ],
+          TotalRowCount: 3,
+          RowCount: 3,
+          StartTime: 0,
+          EndTime: 0,
+          ErrorMessage: '',
+        } as unknown as RunViewResult<unknown>;
+      }
+      if (params.EntityName === 'MJ: AI Agents') {
+        return {
+          Success: true,
+          Results: [{ ID: '22222222-2222-2222-2222-222222222222', Name: 'Clio' }],
+          TotalRowCount: 1,
+          RowCount: 1,
+          StartTime: 0,
+          EndTime: 0,
+          ErrorMessage: '',
+        } as unknown as RunViewResult<unknown>;
+      }
+      return origRunView(params, user);
+    };
+
+    const f = await renderDocsViewer(fullParagraph, false, mock.provider);
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    // Hydrate thread from server and ensure real agent name ('Sage') resolves instead of 'AI Assistant'
+    const hydrateFn = (comp as unknown as {
+      hydrateAnchoredThreadsFromServer: (
+        artifactId: string,
+        user: UserInfo,
+        provider: IMetadataProvider,
+      ) => Promise<void>;
+    }).hydrateAnchoredThreadsFromServer.bind(comp);
+    await hydrateFn('artifact-1', mock.user, mock.provider);
+
+    // Suggestion with stale BlockID ('blk-intro') targeting only the first sentence
+    const sug = comp.CreateOrUpdatePendingSuggestion(
+      'blk-intro',
+      'At digitalNow 2026, I opened my keynote with a question.',
+      'I once opened a digitalNow keynote with a question.',
+      'Drop dated year',
+      'Sage',
+    );
+    f.detectChanges();
+
+    // 1. Inline redline renders inside Paragraph 1 AND preserves the second sentence + amber quote highlight
+    const inlineRedline = root.querySelector(`[data-testid="inline-wysiwyg-redline-${seg.SegmentID}"]`);
+    expect(inlineRedline).not.toBeNull();
+    expect(inlineRedline?.querySelectorAll('ins.mj-docs-wysiwyg-ins').length).toBeGreaterThan(0);
+    expect(inlineRedline?.querySelectorAll('del.mj-docs-wysiwyg-del').length).toBeGreaterThan(0);
+    expect(inlineRedline?.textContent).toContain('Who would you trust to protect');
+    expect(inlineRedline?.querySelector('mark.mj-docs-wysiwyg-anchor-hl')?.textContent).toContain(
+      'keynote with a question',
+    );
+
+    // 2. Thread + Suggestion pair together in one margin group & display real agent name 'Sage'
+    expect(comp.MarginCardGroups).toHaveLength(1);
+    expect(comp.MarginCardGroups[0].Thread?.ConversationID).toBe('conv-hydrate-agent-1');
+    expect(comp.MarginCardGroups[0].Suggestions[0]?.SuggestionID).toBe(sug.SuggestionID);
+    const threadCard = root.querySelector('[data-testid="anchored-thread-conv-hydrate-agent-1"]');
+    expect(threadCard).not.toBeNull();
+    expect(threadCard?.textContent).toContain('Sage');
+    expect(threadCard?.textContent).toContain('Clio');
+    expect(threadCard?.textContent).not.toContain('AI Assistant');
+
+    // 3. Single compact diff block (no duplicate .mj-docs-inline-redline) & clean 'Accept edit' label
+    const sugCard = root.querySelector(`[data-testid="suggestion-card-${sug.SuggestionID}"]`)!;
+    expect(sugCard.querySelectorAll('.mj-docs-suggestion-summary').length).toBe(1);
+    expect(sugCard.querySelectorAll('.mj-docs-inline-redline').length).toBe(0);
+    const acceptBtn = sugCard.querySelector(`[data-testid="accept-suggestion-btn-${sug.SuggestionID}"]`)!;
+    expect(acceptBtn.textContent?.trim()).toBe('Accept edit');
+    const rejectBtn = sugCard.querySelector(`[data-testid="reject-suggestion-btn-${sug.SuggestionID}"]`)!;
+    expect(rejectBtn.textContent?.trim()).toBe('Reject');
+    expect(sugCard.querySelector(`[data-testid="suggestion-hunks-${sug.SuggestionID}"]`)).toBeNull();
+
+    // 4. Idle top composer starts collapsed and expands on focus
+    const topComposer = root.querySelector<HTMLElement>('[data-testid="anchored-comment-composer"]')!;
+    expect(topComposer.classList.contains('mj-docs-comment-composer--collapsed')).toBe(true);
+    topComposer.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    f.detectChanges();
+    expect(topComposer.classList.contains('mj-docs-comment-composer--collapsed')).toBe(false);
+  });
 });

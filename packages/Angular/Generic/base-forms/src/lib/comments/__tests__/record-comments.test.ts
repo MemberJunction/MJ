@@ -929,4 +929,48 @@ describe('MjRecordCommentsComponent', () => {
         expect(payload.AgentMode).toBe('suggest');
         expect(payload.PlainText).toBe('Looping in @Alice Smith and @Sage to check this');
     });
+
+    it('FormatAuthorName and FormatAuthorInitials display the real Agent name when Role is AI', () => {
+        const comp = Object.assign(Object.create(MjRecordCommentsComponent.prototype), {
+            Coordinator: {
+                GetWorkingAgentName: (convId: string) => (convId === 'conv-working' ? 'Researcher Agent' : null)
+            }
+        }) as unknown as MjRecordCommentsComponent;
+
+        const sageReply = {
+            Role: 'AI',
+            Agent: 'Sage',
+            ConversationID: 'conv-1',
+            User: null
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(sageReply)).toBe('Sage');
+        expect(comp.FormatAuthorInitials(sageReply)).toBe('SA');
+
+        const workingFallback = {
+            Role: 'AI',
+            Agent: null,
+            ConversationID: 'conv-working',
+            User: null
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(workingFallback)).toBe('Researcher Agent');
+        expect(comp.FormatAuthorInitials(workingFallback)).toBe('AI');
+
+        const anonAi = {
+            Role: 'AI',
+            Agent: null,
+            ConversationID: 'conv-anon',
+            User: null
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(anonAi)).toBe('AI Assistant');
+        expect(comp.FormatAuthorInitials(anonAi)).toBe('AI');
+
+        const humanMsg = {
+            Role: 'User',
+            Agent: null,
+            ConversationID: 'conv-1',
+            User: 'Sarah Chen'
+        } as unknown as MJConversationDetailEntity;
+        expect(comp.FormatAuthorName(humanMsg)).toBe('Sarah Chen');
+        expect(comp.FormatAuthorInitials(humanMsg)).toBe('SC');
+    });
 });

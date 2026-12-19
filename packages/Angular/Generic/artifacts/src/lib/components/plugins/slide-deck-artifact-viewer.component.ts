@@ -2661,6 +2661,7 @@ export interface ResolvedSlidesToolbarItem {
       .mj-slides-fullscreen .mj-slide-canvas-stage {
         max-width: min(1440px, 94vw);
         max-height: calc(100vh - 110px);
+        overflow-y: auto;
         box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
       }
       .mj-slides-stage-overlay {
@@ -3429,6 +3430,8 @@ export interface ResolvedSlidesToolbarItem {
         width: 100%;
         max-width: 1120px;
         aspect-ratio: 16 / 9;
+        height: auto;
+        min-height: 0;
         margin: 0 auto;
         background: var(--deck-bg, var(--mj-bg-surface-card));
         color: var(--deck-text, var(--mj-text-primary));
@@ -3440,7 +3443,7 @@ export interface ResolvedSlidesToolbarItem {
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        overflow: hidden;
+        overflow: visible;
         position: relative;
       }
       .mj-slide-canvas-stage[data-bg-style='gradient'] {
@@ -3459,6 +3462,7 @@ export interface ResolvedSlidesToolbarItem {
         left: 0;
         right: 0;
         height: 5px;
+        border-radius: 12px 12px 0 0;
         background: linear-gradient(90deg, var(--deck-primary, #4f46e5), var(--deck-accent, #0ea5e9));
       }
       .mj-slide-canvas-stage[data-transition='fade'] {
@@ -3538,16 +3542,20 @@ export interface ResolvedSlidesToolbarItem {
         grid-template-columns: 1fr;
         gap: 14px;
         min-height: 0;
-        overflow-y: auto;
+        overflow: visible;
         margin: 6px 0;
+        align-items: stretch;
       }
       .mj-slide-regions-grid[data-layout='TwoColumn'],
+      .mj-slide-regions-grid[data-layout='two-column'],
       .mj-slide-regions-grid[data-layout='Comparison'],
       .mj-slide-regions-grid[data-layout='LiveDataSlide'],
       .mj-slide-regions-grid[data-layout='ChartAndText'],
       .mj-slide-regions-grid[data-layout='BigNumber'] {
         grid-template-columns: 1fr 1fr;
       }
+      .mj-slide-regions-grid[data-layout='three-column'],
+      .mj-slide-regions-grid[data-layout='ThreeColumn'],
       .mj-slide-regions-grid[data-layout='KpiStrip'] {
         grid-template-columns: repeat(3, minmax(0, 1fr));
       }
@@ -3572,16 +3580,21 @@ export interface ResolvedSlidesToolbarItem {
         grid-column: 1 / -1;
       }
       .mj-slide-region-card {
+        position: relative;
         background: var(--deck-surface, var(--mj-bg-surface));
         border: 1px solid var(--mj-border-default);
         border-radius: var(--deck-card-radius, 12px);
-        padding: 12px 16px;
+        padding: 14px 16px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 10px;
         min-height: 120px;
-        overflow: auto;
-        transition: opacity 0.25s ease, transform 0.25s ease, box-shadow 0.2s ease;
+        overflow: visible;
+        transition: opacity 0.25s ease, transform 0.25s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+      }
+      .mj-slide-region-card:hover,
+      .mj-slide-region-card:focus-within {
+        z-index: 20;
       }
       .mj-slide-canvas-stage[data-card-elevation='soft'] .mj-slide-region-card {
         box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
@@ -3608,21 +3621,47 @@ export interface ResolvedSlidesToolbarItem {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        flex-wrap: wrap;
         gap: 6px;
         padding-bottom: 6px;
-        border-bottom: 1px dashed var(--mj-border-subtle);
+        border-bottom: 1px solid color-mix(in srgb, var(--deck-muted, var(--mj-border-subtle)) 22%, transparent);
         font-size: 11px;
+        min-height: 22px;
       }
       .mj-slide-region-label {
-        font-weight: 600;
+        font-weight: 700;
+        letter-spacing: 0.02em;
         color: var(--deck-muted, var(--mj-text-secondary));
       }
       .mj-slide-region-actions {
+        position: absolute;
+        bottom: calc(100% - 2px);
+        right: 0;
+        z-index: 25;
         display: inline-flex;
         align-items: center;
         flex-wrap: wrap;
         gap: 4px;
+        max-width: min(620px, 85vw);
+        width: max-content;
+        padding: 4px 6px;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-elevated);
+        border: 1px solid var(--mj-border-default);
+        box-shadow: var(--mj-shadow-md);
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(4px);
+        transition: opacity 160ms ease, transform 160ms ease;
+      }
+      .mj-slide-region-card:first-child .mj-slide-region-actions {
+        left: 0;
+        right: auto;
+      }
+      .mj-slide-region-card:hover .mj-slide-region-actions,
+      .mj-slide-region-card:focus-within .mj-slide-region-actions {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
       }
       .mj-slides-mini-btn {
         border: 1px solid var(--mj-border-default);
@@ -4144,30 +4183,41 @@ export interface ResolvedSlidesToolbarItem {
         background: var(--mj-status-success);
       }
       .mj-wysiwyg-ins {
-        color: var(--mj-status-success);
+        color: var(--mj-status-success-text, var(--mj-status-success));
         text-decoration: underline;
         text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, transparent);
         text-underline-offset: 3px;
         text-decoration-thickness: 1.5px;
-        background: color-mix(in srgb, var(--mj-status-success) 10%, transparent);
+        background: color-mix(in srgb, var(--mj-status-success) 12%, transparent);
         border-radius: 3px;
         padding: 0 2px;
         transition: all 200ms ease;
       }
       .mj-wysiwyg-del {
-        color: color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-text-muted));
+        color: var(--mj-text-muted);
         text-decoration: line-through;
-        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 60%, var(--mj-text-muted));
+        text-decoration-color: color-mix(in srgb, var(--mj-status-error) 55%, var(--mj-text-muted));
         text-decoration-thickness: 1.5px;
-        opacity: 0.78;
+        opacity: 0.85;
         padding: 0 2px;
         transition: all 200ms ease;
+      }
+      .mj-slide-canvas-stage .mj-wysiwyg-ins {
+        color: color-mix(in srgb, var(--mj-status-success) 68%, var(--deck-text, var(--mj-text-primary)));
+        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, var(--deck-text, var(--mj-text-primary)));
+        background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+        font-weight: 600;
+      }
+      .mj-slide-canvas-stage .mj-wysiwyg-del {
+        color: var(--deck-muted, var(--mj-text-muted));
+        text-decoration-color: color-mix(in srgb, var(--mj-status-error) 62%, var(--deck-muted, var(--mj-text-muted)));
+        opacity: 0.85;
       }
       .mj-slide-title-redline-wrap {
         padding: 8px 12px;
         border-radius: 10px;
-        background: color-mix(in srgb, var(--mj-status-success) 7%, var(--mj-bg-surface));
-        border: 1.5px solid color-mix(in srgb, var(--mj-status-success) 52%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        border: 1.5px solid color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-border-default));
         box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-status-success) 14%, transparent);
         display: flex;
         flex-direction: column;
@@ -4175,10 +4225,11 @@ export interface ResolvedSlidesToolbarItem {
       }
       .mj-slide-title-redline {
         margin: 0;
+        color: var(--deck-text, var(--mj-text-primary));
       }
       .mj-slide-region-card.mj-slide-region--has-suggestion {
-        background: color-mix(in srgb, var(--mj-status-success) 6%, var(--mj-bg-surface));
-        border: 1.5px solid color-mix(in srgb, var(--mj-status-success) 52%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        border: 1.5px solid color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-border-default));
         box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-status-success) 14%, transparent);
       }
       .mj-slide-redline-meta-bar {
@@ -4196,8 +4247,12 @@ export interface ResolvedSlidesToolbarItem {
         border-radius: 9999px;
         font-size: 11px;
         font-weight: 600;
-        background: color-mix(in srgb, var(--mj-status-success) 14%, transparent);
-        color: var(--mj-status-success);
+        background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+        color: var(--mj-status-success-text, var(--mj-status-success));
+      }
+      .mj-slide-canvas-stage .mj-slide-redline-pill {
+        background: color-mix(in srgb, var(--mj-status-success) 16%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        color: color-mix(in srgb, var(--mj-status-success) 68%, var(--deck-text, var(--mj-text-primary)));
       }
       .mj-slide-redline-inline-actions {
         display: inline-flex;
@@ -4226,6 +4281,7 @@ export interface ResolvedSlidesToolbarItem {
       .mj-slide-region-redline-body {
         font-size: 14px;
         line-height: 1.55;
+        color: var(--deck-text, var(--mj-text-primary));
         white-space: pre-wrap;
         word-break: break-word;
       }
@@ -4234,7 +4290,7 @@ export interface ResolvedSlidesToolbarItem {
         padding: 10px;
         border-radius: 8px;
         border: 1px solid color-mix(in srgb, var(--mj-status-success) 45%, var(--mj-border-default));
-        background: color-mix(in srgb, var(--mj-status-success) 5%, var(--mj-bg-surface));
+        background: color-mix(in srgb, var(--mj-status-success) 8%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -4245,7 +4301,7 @@ export interface ResolvedSlidesToolbarItem {
         gap: 6px;
         font-size: 11px;
         font-weight: 600;
-        color: var(--mj-status-success);
+        color: color-mix(in srgb, var(--mj-status-success) 68%, var(--deck-text, var(--mj-text-primary)));
       }
       .mj-slide-suggest-composer-actions {
         display: flex;
@@ -4426,6 +4482,7 @@ export interface ResolvedSlidesToolbarItem {
         padding-left: 28px;
         font-size: 12px;
         line-height: 1.5;
+        color: var(--mj-text-primary);
         white-space: pre-wrap;
         word-break: break-word;
       }
@@ -11783,6 +11840,7 @@ export class SlideDeckArtifactViewerComponent
           ID: string;
           ConversationID: string;
           User?: string | null;
+          Agent?: string | null;
           Role: string;
           Message: string;
           __mj_CreatedAt?: string;
@@ -11794,6 +11852,7 @@ export class SlideDeckArtifactViewerComponent
           ID: string;
           ConversationID: string;
           User?: string | null;
+          Agent?: string | null;
           Role: string;
           Message: string;
           __mj_CreatedAt?: string;
@@ -11824,7 +11883,7 @@ export class SlideDeckArtifactViewerComponent
         const meta = ParseAnchorMetadataRecord(c.AnchorMetadata);
         const msgs = (detailsByConv.get(c.ID) ?? []).map((d) => ({
           DetailID: d.ID,
-          UserName: d.Role === 'AI' ? 'AI Assistant' : d.User || 'Unknown User',
+          UserName: d.Role === 'AI' ? (d.Agent || d.User || 'AI Assistant') : d.User || 'Unknown User',
           Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
           Message: d.Message,
           CreatedAt: d.__mj_CreatedAt ?? new Date().toISOString(),

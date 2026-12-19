@@ -249,10 +249,12 @@
 }
 
 .mj-field-suggestion-card__value-code {
-  font-family: var(--mj-font-mono, monospace);
-  font-size: 12px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
   color: var(--mj-text-secondary);
   word-break: break-word;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
