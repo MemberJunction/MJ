@@ -7,19 +7,16 @@ import {
 } from './desktop-control-goal-runner';
 import { RealtimeSessionService } from './realtime-session.service';
 
-const DESKTOP_CONTROL_NOTE =
+/**
+ * Minimal fallback sent only when the server did not supply `Realtime Co-Agent - Desktop Control Note`
+ * from metadata (e.g. older server or DB-less unit test). Canonical wording lives in
+ * `metadata/prompts/templates/realtime/desktop-control-session-note.template.md`.
+ */
+export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'This user is running inside the MemberJunction Desktop app, which supports opt-in OS desktop control. ' +
-  'Always invoke ContextTool with action "ControlDesktop" (no target field — never target "ScreenShare#1") and always include params.operation ' +
-  '(never pass empty params {}). Never call action "request_accessibility" directly; always pass { action: "ControlDesktop", params: { operation: "request_accessibility" } }. ' +
-  'Never say you cannot control the desktop before calling ControlDesktop with { operation: "status" }. ' +
-  'To operate the computer: (1) call status, (2) if screenShareActive is false, open channel "ScreenShare" so the user can share, ' +
-  '(3) if accessibilityGranted is false, call ControlDesktop { operation: "request_accessibility" }, (4) re-check status: if ActiveLease.Status is ALREADY "active" ' +
-  '(for example, because the user enabled control in the screen-share picker), do NOT call request_control again; otherwise call ' +
-  'ControlDesktop { operation: "request_control", level: "ActSupervised", durationMinutes: 5, reason: "..." } ' +
-  '(only the user can approve the consent dialog), and (5) once the lease is active, ALWAYS prefer ' +
-  'ControlDesktop { operation: "run_goal", goal: "<clear goal description>" } so the vision planner takes one screenshot per step, ' +
-  'executes accurately on the shared monitor, and verifies visually until done. NEVER narrate clicks or claim a task succeeded unless the tool result confirms it. ' +
-  'If an action or run_goal reports the lease is paused, tell the user their mouse move paused control and wait for them to resume.';
+  'Always invoke ContextTool with action "ControlDesktop" (no target field) and params.operation: ' +
+  'start with { operation: "status" }, open ScreenShare and request_accessibility if needed, ' +
+  'call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." }.';
 
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
@@ -371,7 +368,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
       return;
     }
     this.announcedSessionId = key;
-    this.session.SendContextNote(DESKTOP_CONTROL_NOTE, { StateKey: 'desktop-control' });
+    const serverNote = this.session.DesktopControlNoteTemplate?.trim();
+    const note = serverNote && serverNote.length > 0 ? serverNote : FALLBACK_DESKTOP_CONTROL_NOTE;
+    this.session.SendContextNote(note, { StateKey: 'desktop-control' });
   }
 
   private onSessionState(active: boolean, screenOn: boolean): void {
