@@ -17,6 +17,7 @@ export * from './main/notifications-and-deeplinks.js';
 export * from './main/tray-and-pinned-widgets.js';
 export * from './main/notetaker-capture-controller.js';
 export * from './main/desktop-media-permissions.js';
+export * from './main/desktop-standalone-screen-picker.js';
 export * from './main/desktop-companion-windows.js';
 export * from './main/desktop-menu.js';
 export * from './main/desktop-app-shell.js';

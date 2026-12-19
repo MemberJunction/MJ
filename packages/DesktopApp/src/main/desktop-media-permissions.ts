@@ -55,6 +55,7 @@ export const DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES: readonly string[] = Object.
     'MemberJunction Quick Chat & Voice',
     'MemberJunction Tray',
     'MemberJunction Realtime Mini-Bar',
+    'Share your screen',
 ]);
 
 /** Snapshot of OS-level media permission states across microphone, camera, and screen recording. */
@@ -328,11 +329,16 @@ export class DesktopMediaPermissionsManager {
         }
         try {
             const rawSources = await this.fetchRawSources();
+            this.warnWhenCaptureSourcesUnavailable(null, rawSources.length);
             return SanitizeDesktopCapturerSources(rawSources, {
                 ExcludedWindowTitles: this.excludedWindowTitles,
             });
-        } catch {
+        } catch (err) {
             // macOS throws "Failed to get sources." from desktopCapturer when Screen Recording TCC is ungranted.
+            this.warnWhenCaptureSourcesUnavailable(
+                err instanceof Error ? err : { message: 'desktopCapturer.getSources failed' },
+                0
+            );
             return [];
         }
     }
@@ -409,7 +415,11 @@ export class DesktopMediaPermissionsManager {
         let rawSources: readonly RawDesktopCaptureSource[];
         try {
             rawSources = await this.fetchRawSources();
-        } catch {
+        } catch (err) {
+            this.warnWhenCaptureSourcesUnavailable(
+                err instanceof Error ? err : { message: 'desktopCapturer.getSources failed' },
+                0
+            );
             respond({});
             return;
         }
@@ -419,6 +429,9 @@ export class DesktopMediaPermissionsManager {
         });
         if (sanitized.length === 0 || !this.onDisplayPickerRequested) {
             // Never silently capture an arbitrary screen without an explicit user picker choice.
+            if (sanitized.length === 0) {
+                this.warnWhenCaptureSourcesUnavailable(null, rawSources.length);
+            }
             respond({});
             return;
         }
@@ -475,6 +488,28 @@ export class DesktopMediaPermissionsManager {
 
     private supportsLoopbackAudio(): boolean {
         return this.platform === 'win32' || this.platform === 'darwin';
+    }
+
+    /**
+     * Surfaces Screen Recording failures that used to return an empty list with no log.
+     * A granted empty enumeration (no matching windows after filtering) stays quiet.
+     */
+    private warnWhenCaptureSourcesUnavailable(error: { readonly message: string } | null, sourceCount: number): void {
+        const screenStatus = this.GetMediaAccessStatus('screen');
+        const permissionBlocked =
+            this.platform === 'darwin' &&
+            (screenStatus === 'denied' || screenStatus === 'restricted' || screenStatus === 'not-determined');
+        if (error === null && !(permissionBlocked && sourceCount === 0)) {
+            return;
+        }
+        const detail = error === null ? 'desktopCapturer returned no sources' : error.message;
+        if (permissionBlocked) {
+            console.warn(
+                `[DesktopMedia] Screen capture is unavailable (${detail}). macOS Screen Recording permission is "${screenStatus}". Open System Settings > Privacy & Security > Screen Recording, enable this application, then try Share Screen again.`
+            );
+            return;
+        }
+        console.warn(`[DesktopMedia] Screen capture source enumeration failed: ${detail}`);
     }
 }
 
