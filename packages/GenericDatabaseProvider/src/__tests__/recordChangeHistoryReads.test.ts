@@ -23,6 +23,7 @@ import {
     EntityInfo,
     UserInfo,
     ReadStoredRecordChangePayloads,
+    SetSystemUserLookup,
     type DeleteSQLResult,
     type IMetadataProvider,
     type RunViewParams,
@@ -129,7 +130,10 @@ const user = () => new UserInfo(null as unknown as IMetadataProvider, { ID: 'U1'
 
 describe('GenericDatabaseProvider — Record Changes reads', () => {
     beforeEach(() => ClearAllDataHooks());
-    afterEach(() => ClearAllDataHooks());
+    afterEach(() => {
+        ClearAllDataHooks();
+        SetSystemUserLookup(null);
+    });
 
     it('masks encrypted field values in a RunView of history', async () => {
         const provider = new HistoryTestProvider([recordChangesEntity(), secretsEntity()], [storedRow()]);
@@ -184,5 +188,39 @@ describe('GenericDatabaseProvider — Record Changes reads', () => {
         const result = await provider.RunViewAs(params, user());
 
         expect(result.Results[0].FullRecordJSON).toBe(storedRow().FullRecordJSON);
+    });
+
+    it('refuses aggregates on history for a caller other than the system user', async () => {
+        const provider = new HistoryTestProvider([recordChangesEntity(), secretsEntity()], [storedRow()]);
+        const params = { EntityName: 'MJ: Record Changes', Aggregates: [{ expression: 'MAX(FullRecordJSON)', alias: 'Latest' }] } as RunViewParams;
+
+        const result = await provider.RunViewAs(params, user());
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain("Aggregates are not available on entity 'MJ: Record Changes'");
+        expect(provider.ExecutedSQL).toHaveLength(0);
+    });
+
+    it('refuses aggregates on history through the cache-check read', async () => {
+        const provider = new HistoryTestProvider([recordChangesEntity(), secretsEntity()], [storedRow()]);
+        const params = { EntityName: 'MJ: Record Changes', Aggregates: [{ expression: 'MAX(FullRecordJSON)', alias: 'Latest' }] } as RunViewParams;
+
+        const response = await provider.RunViewsWithCacheCheck([{ params }], user());
+
+        expect(response.results[0].status).toBe('error');
+        expect(response.results[0].errorMessage).toContain("Aggregates are not available on entity 'MJ: Record Changes'");
+        expect(provider.ExecutedSQL.join('\n')).not.toContain('MAX(');
+    });
+
+    it('runs aggregates on history for the system user', async () => {
+        const system = user();
+        SetSystemUserLookup(() => system);
+        const provider = new HistoryTestProvider([recordChangesEntity(), secretsEntity()], [storedRow()]);
+        const params = { EntityName: 'MJ: Record Changes', Aggregates: [{ expression: 'COUNT(*)', alias: 'Total' }] } as RunViewParams;
+
+        const result = await provider.RunViewAs(params, system);
+
+        expect(result.ErrorMessage ?? '').not.toContain('Aggregates are not available');
+        expect(provider.ExecutedSQL.some(sql => sql.includes('COUNT(*)'))).toBe(true);
     });
 });

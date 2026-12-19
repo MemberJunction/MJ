@@ -1654,6 +1654,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            this.assertRecordChangesAggregatesAllowed(params, entityInfo, user);
 
             // ── External data source dispatch ──
             // Entities backed by an external data source are proxied live through a
@@ -2014,6 +2015,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
         }
+    }
+
+    /** Aggregates on `MJ: Record Changes` run for the system user only; other callers read its rows. */
+    private assertRecordChangesAggregatesAllowed(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo): void {
+        if (!params.Aggregates?.length || !IsRecordChangesEntity(entityInfo)) return;
+        if (ClientClauseScreen.IsSystemUser(user)) return;
+        throw new Error(`Aggregates are not available on entity '${entityInfo.Name}'; read its rows with RunView`);
     }
 
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {

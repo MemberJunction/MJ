@@ -83,6 +83,16 @@ describe('assertFullQueryUsesReadableEntityViews', () => {
         expect(() => new Probe().Screen('SELECT ID, UserID FROM public.vwFoo', provider)).toThrow(/row-level-security/);
     });
 
+    it('requires RunView for MJ: Record Changes', () => {
+        const provider = fakeProvider([PUBLIC_FOO, { Name: 'MJ: Record Changes', SchemaName: '__mj', BaseView: 'vwRecordChanges' }]);
+        expect(() => new Probe().Screen('SELECT ChangesJSON FROM [__mj].[vwRecordChanges]', provider)).toThrow(
+            /entity 'MJ: Record Changes' must be read with RunView/,
+        );
+        expect(() => new Probe().Screen('SELECT ID FROM public.vwFoo WHERE ID IN (SELECT RecordID FROM __mj.vwRecordChanges)', provider)).toThrow(
+            /must be read with RunView/,
+        );
+    });
+
     it('applies the scope check to every reference, including joins and subqueries', () => {
         const provider = fakeProvider([PUBLIC_FOO, { Name: 'Bar', SchemaName: 'public', BaseView: 'vwBar', rowFilter: '(1=0)' }]);
         expect(() =>
