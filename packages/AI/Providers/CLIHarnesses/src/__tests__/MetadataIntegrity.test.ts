@@ -59,6 +59,7 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             DriverClass: string;
             APIName: string;
         }> = [
+            { ModelName: 'Gemini Helium', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-helium' },
             { ModelName: 'Gemini 4 Neon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-neon' },
             { ModelName: 'Gemini 4 Carbon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-carbon' },
             { ModelName: 'Gemini 4 Hydrogen', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-hydrogen' },

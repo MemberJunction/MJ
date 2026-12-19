@@ -25,6 +25,9 @@ export * from './lib/layout-preview/dashboard-layout-preview-node.component';
 export * from './lib/dashboard-card/dashboard-card.component';
 export * from './lib/dashboard-card/dashboard-card.helpers';
 
+// Namespace-aware Widget Picker & Studio Palette
+export * from './lib/widget-namespace-browser/widget-namespace-browser.component';
+
 // Generic Dialogs
 export * from './lib/dialogs/part-dialog/dashboard-part-dialog.component';
 export * from './lib/dialogs/dashboard-name-dialog/dashboard-name-dialog.component';
@@ -56,6 +59,7 @@ export * from './lib/parts/component-part.component';
 export * from './lib/models/dashboard-types';
 export * from './lib/models/card-grid-layout';
 export * from './lib/models/widget-discovery';
+export * from './lib/models/widget-namespace-tree';
 export * from './lib/models/dashboard-layout-editor';
 export * from './lib/models/remove-part-confirm';
 export * from './lib/models/dashboard-properties';
