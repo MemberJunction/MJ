@@ -21,6 +21,7 @@ Security fix in secret value handling (#6781).
 - GraphQL reads send a value of an encrypted field that is not yet encrypted only when the field allows decryption in the API; otherwise they send its ciphertext (when configured) or the sentinel.
 - Security fix in the REST entity and view endpoints, the MCP entity tools and A2A entity operations. REST view endpoints return plain rows.
 - Security fix in GraphQL cached view reads, the GraphQL delete response and transaction group results, and in Record Changes reads by saved view.
+- Aggregates and ad-hoc SQL over `MJ: Record Changes` are refused for non-system callers; read change history with RunView.
 - Action Execution Logs do not store the values of secret-named parameters or of secret-named keys inside object parameters.
 - A message marked `ContainsSecrets` is logged without its body; magic-link invites and identity-claim emails set it.
 - Agent harness runs read granted credentials through the credential engine.

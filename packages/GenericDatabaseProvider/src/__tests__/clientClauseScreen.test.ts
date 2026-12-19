@@ -8,6 +8,7 @@ import type { EntityInfo, UserInfo } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { SQLParser } from '@memberjunction/sql-parser';
 import { ClientClauseScreen, IsClientClauseScreeningProvider, type ClientViewClauseSet, type StatementRelation } from '../clientClauseScreen';
+import { SystemUserID } from '../systemUser';
 
 const MSSQL = new SQLServerDialect();
 const PG = new PostgreSQLDialect();
@@ -94,6 +95,22 @@ describe('ClientClauseScreen.AssertClauseUsesEntityBaseViews', () => {
         expect(leave('COUNT(*)')).not.toThrow();
         expect(leave("COUNT(*) AS [a'] ; SELECT 1 AS [b'], COUNT(*)")).toThrow(/multiple statements/);
         expect(leave('COUNT(*) + (SELECT COUNT(*) FROM __mj.[User])')).toThrow(/entity base view/);
+    });
+});
+
+describe('ClientClauseScreen — Record Changes base view', () => {
+    const entities = [...ENTITIES, entity('MJ: Record Changes', '__mj', 'vwRecordChanges')];
+    const subquery = `ID IN (SELECT RecordID FROM [__mj].[vwRecordChanges] WHERE FullRecordJSON LIKE '%x%')`;
+
+    it('refuses a subquery over the Record Changes view in another entity filter for non-system users', () => {
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(subquery, 'ExtraFilter', entities, MSSQL, USER)).toThrow(
+            /entity 'MJ: Record Changes' must be read with RunView/,
+        );
+    });
+
+    it('allows that subquery for the system user', () => {
+        const systemUser = { ID: SystemUserID } as UserInfo;
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(subquery, 'ExtraFilter', entities, MSSQL, systemUser)).not.toThrow();
     });
 });
 

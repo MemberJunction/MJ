@@ -74,6 +74,7 @@ import {
     ExternalDataSourceReadRouter,
     resolveQueryResultEnricher,
     QueryInfo,
+    RecordChangeFieldSecurityProjector,
 } from '@memberjunction/core';
 
 import { EscapeSQLString, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
@@ -109,6 +110,7 @@ import { ActionResult, BuildEntityChangeContext } from '@memberjunction/actions-
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { IsSystemUser } from './systemUser.js';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
@@ -1943,6 +1945,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            const aggregateRefusal = this.recordChangesAggregateRefusal(params, entityInfo, user);
+            if (aggregateRefusal) throw new Error(aggregateRefusal);
 
             // ── External data source dispatch ──
             // Entities backed by an external data source are proxied live through a
@@ -2929,6 +2933,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return Math.abs(clientDate.getTime() - serverDate.getTime()) < 1000;
     }
 
+    /**
+     * The refusal message for a view request with `Aggregates` on `MJ: Record Changes` from any
+     * caller except the system user, or null when the request may run. Read change history with
+     * RunView rows.
+     */
+    protected recordChangesAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo): string | null {
+        if (!params.Aggregates?.length || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo) || IsSystemUser(user)) {
+            return null;
+        }
+        return `Access denied: aggregates are not available on entity '${entityInfo.Name}'; read it with RunView.`;
+    }
+
     /**************************************************************************/
     // RunViewsWithCacheCheck — Shared Implementation
     /**************************************************************************/
@@ -3048,6 +3064,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // path a user lacking permission could receive rows another user warmed into the cache.
                 try {
                     this.CheckUserReadPermissions(entityInfo.Name, user);
+                    const aggregateRefusal = this.recordChangesAggregateRefusal(item.params, entityInfo, user);
+                    if (aggregateRefusal) throw new Error(aggregateRefusal);
                 } catch (e) {
                     errorResults.push({ viewIndex: i, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
                     continue;
