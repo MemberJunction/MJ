@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import {
-  BaseCommunicationPrincipal,
   BaseCommunicationSuppressionPolicy,
   CommunicationEngineBase,
   type ConsentChangeEvent,
@@ -19,7 +18,6 @@ import type {
   MJCommunicationConsentAuditLogEntity,
   MJCommunicationEndpointEntity,
   MJCommunicationLogEntity,
-  MJCommunicationPrincipalEntity,
   MJCommunicationPrincipalPreferenceEntity,
   MJCommunicationProviderEventEntity,
   MJCommunicationSuppressionEntity,
@@ -35,6 +33,7 @@ import {
   UUIDsEqual,
 } from '@memberjunction/global';
 import { NotifyConsentBridgesBatch } from './ConsentService';
+import { CreatePrincipalDriver } from './PrincipalDriver';
 import {
   BuildPrincipalRecordIdSqlFilter,
   ComputeEndpointHash,
@@ -1347,17 +1346,17 @@ export class CommsActivityWorker {
     }
 
     for (const [entityID, entityEvents] of byEntity) {
-      const driver = this.getPrincipalDriver(entityID);
-      if (driver) {
-        try {
-          await driver.OnActivity(entityEvents, contextUser);
-        } catch (err) {
-          LogError(
-            `CommsActivityWorker principal driver hook failed (${entityID}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
+      try {
+        // Inside the try: a driver this server does not have throws. The events are already committed,
+        // so that must not fail the batch, and it must not go unreported either.
+        const driver = CreatePrincipalDriver(entityID);
+        await driver?.OnActivity(entityEvents, contextUser);
+      } catch (err) {
+        LogError(
+          `CommsActivityWorker principal driver hook failed (${entityID}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
 
@@ -1409,18 +1408,6 @@ export class CommsActivityWorker {
         );
       }
     }
-  }
-
-  private getPrincipalDriver(entityID: string): BaseCommunicationPrincipal | undefined {
-    const principal: MJCommunicationPrincipalEntity | undefined =
-      CommunicationEngineBase.Instance.Principals.find(
-        (p) => p.Status === 'Active' && UUIDsEqual(p.EntityID, entityID),
-      );
-    const driverClass = principal?.DriverClass ?? 'DefaultCommunicationPrincipal';
-    return MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationPrincipal>(
-      BaseCommunicationPrincipal,
-      driverClass,
-    );
   }
 
   private async findEndpointForErasure(
