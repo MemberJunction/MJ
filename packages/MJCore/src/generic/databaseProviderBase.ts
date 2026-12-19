@@ -727,10 +727,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         try {
             const recordDependencies: RecordDependency[] = [];
 
-            const entityDependencies: EntityDependency[] = await this.GetEntityDependencies(entityName);
-            if (entityDependencies.length === 0) return recordDependencies;
+            const allEntityDependencies: EntityDependency[] = await this.GetEntityDependencies(entityName);
+            if (allEntityDependencies.length === 0) return recordDependencies;
 
-            const hardSQL = this.BuildHardLinkDependencySQL(entityDependencies, compositeKey);
+            const entityDependencies = allEntityDependencies.filter(dep => this.canReadDependencyEntity(dep.RelatedEntityName, contextUser));
+            const hardSQL = entityDependencies.length > 0 ? this.BuildHardLinkDependencySQL(entityDependencies, compositeKey) : '';
             const softSQL = this.BuildSoftLinkDependencySQL(entityName, compositeKey);
             const sSQL = [hardSQL, softSQL].filter(s => s.length > 0).join(' UNION ALL ');
 
@@ -739,11 +740,23 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const result = await this.ExecuteSQL<Record<string, unknown>>(sSQL, undefined, undefined, contextUser);
             if (!result || result.length === 0) return recordDependencies;
 
-            return this.parseRecordDependencyResults(result);
+            return this.parseRecordDependencyResults(result).filter(dep => this.canReadDependencyEntity(dep.RelatedEntityName, contextUser));
         } catch (e) {
             LogError(e);
             throw e;
         }
+    }
+
+    /**
+     * Whether a related entity is included in a record dependency scan for `contextUser`:
+     * with a user, only entities that user can read; with no user, every entity.
+     */
+    protected canReadDependencyEntity(relatedEntityName: string, contextUser?: UserInfo): boolean {
+        const relatedEntity = this.EntityByName(relatedEntityName);
+        if (!contextUser || !relatedEntity || !relatedEntity.Permissions || relatedEntity.Permissions.length === 0) {
+            return true;
+        }
+        return relatedEntity.GetUserPermisions(contextUser)?.CanRead === true;
     }
 
     /**
