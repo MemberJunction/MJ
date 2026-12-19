@@ -434,6 +434,17 @@ export abstract class BaseRealtimeClient {
     }
 
     /**
+     * Maximum safe base64 payload bytes per encoded video frame allowed by the active transport
+     * (excluding framing/envelope overhead), or `undefined` when unbounded.
+     *
+     * Frame samplers read this dynamically so transports with negotiated message ceilings
+     * (such as WebRTC SCTP data channels) receive frames that fit without silent drops.
+     */
+    public get MaxInboundVideoFrameBytes(): number | undefined {
+        return undefined;
+    }
+
+    /**
      * Whether the model takes inbound video on this session: the driver declared an inbound video track it supports when it
      * negotiated tracks, and a stream limit above zero. No video track need be live; one is added when a capture starts
      * ({@link AddTrack}). `false` before tracks are negotiated, and for a driver that does not negotiate them.
