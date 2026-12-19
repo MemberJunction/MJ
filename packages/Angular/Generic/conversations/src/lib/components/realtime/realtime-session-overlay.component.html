@@ -237,6 +237,23 @@
       <div class="call-controls" #callControls>
         @if (!Ui.surfaceOnly && !IsReviewing) {
           @let visibleSources = VisibleVideoSources;
+          @if (floating && PendingScreenShareAsk; as ask) {
+            <div class="floating-share floating-share-ask" role="alertdialog" aria-label="Screen share request" data-mj-tab-control-exclude>
+              <div class="floating-share-ask__body">
+                <i class="fa-solid fa-display" aria-hidden="true"></i>
+                <span>
+                  <strong>{{ AgentName }} asked to see your screen</strong>
+                  @if (ask.Reason) {
+                    <span class="floating-share-ask__reason">{{ ask.Reason }}</span>
+                  }
+                </span>
+              </div>
+              <div class="floating-share-ask__actions">
+                <button type="button" mjButton Size="sm" Variant="primary" (click)="OnApproveScreenShareAsk()">Share screen</button>
+                <button type="button" mjButton Size="sm" Variant="secondary" (click)="OnDeclineScreenShareAsk()">Not now</button>
+              </div>
+            </div>
+          }
           @if (floating && (Sharing || visibleSources.length)) {
             <div class="floating-share" data-mj-tab-control-exclude>
               <div class="floating-source">
@@ -287,7 +304,30 @@
             </div>
           }
           <ng-template #permission>
-          @if (CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && control
+          @let desktopControlState = DesktopControl.State$ | async;
+          @if (desktopControlState?.Available && CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && CaptureStates.Screen.Surface !== 'tab') {
+            <div class="tab-control desktop-control" data-mj-tab-control-exclude>
+              @if (desktopControlState?.LeaseStatus === 'active' || desktopControlState?.LeaseStatus === 'paused') {
+                <span>
+                  Desktop control {{ desktopControlState?.LeaseStatus === 'paused' ? 'paused' : 'active' }}
+                  <span class="tab-control-message" role="status">This agent can act on your desktop until you stop or the timer expires.</span>
+                </span>
+                <button type="button" mjButton Size="sm" Variant="danger" (click)="DesktopControl.StopControl()">Stop control</button>
+              } @else {
+                <span>
+                  Allow desktop control
+                  <span class="tab-control-message" role="status">
+                    {{ desktopControlState?.Pending ? 'Waiting for consent dialog…' : 'Open the desktop control consent prompt so this agent can help outside this app.' }}
+                  </span>
+                </span>
+                <button type="button" mjButton Size="sm" Variant="primary"
+                        [disabled]="desktopControlState?.Pending"
+                        (click)="DesktopControl.RequestControl()">
+                  {{ desktopControlState?.LeaseStatus === 'pending' ? 'Consent open…' : 'Allow desktop control' }}
+                </button>
+              }
+            </div>
+          } @else if (CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && control
                && (control.Enabled || control.Available || control.Message)) {
             @let controlLabel = 'Allow control of ' + (control.Label || 'this MJ tab');
             <div class="tab-control" data-mj-tab-control-exclude>
@@ -332,6 +372,7 @@
             (OpenChanged)="OnComposerOpenChanged($event)"
             [AllowTyping]="Ui.allowTyping"
             [ShowEnd]="Ui.showEnd"
+            [Ending]="EndingCall"
             [ShowCaptionsControl]="Ui.showCaptionsControl"
             [CaptionsOn]="ShowCaptions"
             [IsMuted]="Muted"
