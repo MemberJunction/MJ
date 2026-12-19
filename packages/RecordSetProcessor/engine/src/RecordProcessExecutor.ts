@@ -86,12 +86,29 @@ export type RecordProcessSpendCeilingScope =
       };
 
 /**
+ * Aggregate expression used by the daily spend-ceiling gate on `MJ: AI Agent Runs`.
+ * Falls back from `NULL` or `0` `TotalCostRollup` to `TotalCost` so standalone
+ * `AgentRunner` runs (outside `TaskGraph`) are counted consistently with
+ * `LimitsOperations` and `BudgetEnforcementGuard`.
+ */
+export const SPEND_CEILING_AGGREGATE_EXPRESSION = 'SUM(COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0))';
+
+/**
  * Daily spend-ceiling configuration parsed from `MJ: Record Processes.Configuration.runtime.spendCeiling`.
  *
- * **Agent-run accounting:** This ceiling aggregates `TotalCostRollup` across top-level
- * `MJ: AI Agent Runs` (`ParentRunID IS NULL`) in the current UTC day. It only tracks work types
+ * **Agent-run accounting:** This ceiling aggregates
+ * `SUM(COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0))` across top-level
+ * `MJ: AI Agent Runs` (`ParentRunID IS NULL`) in the current UTC day. Falling back from
+ * `NULL` or `0` `TotalCostRollup` to `TotalCost` matches `LimitsOperations` and
+ * `BudgetEnforcementGuard` so standalone `AgentRunner` runs (which leave `TotalCostRollup`
+ * `NULL` outside `TaskGraph`) are counted instead of summing to `$0.00`. It only tracks work types
  * that produce `MJ: AI Agent Runs` (such as `WorkType = 'Agent'` or an `Action` that invokes
  * tracked agent runs); work types that do not create agent runs will observe `$0.00` spend.
+ *
+ * **Known limit (`ParentRunID IS NULL`):** For a standalone (non-`TaskGraph`) `AgentRunner` run
+ * that spawns child sub-agents, `TotalCostRollup` is `NULL` on the parent and only the parent's
+ * direct `TotalCost` is summed; child sub-agent runs are not included here so `TaskGraph` trees
+ * (where the root's `TotalCostRollup` already includes descendants) are not double-counted.
  *
  * **Primary-scope attribution (`WorkType = 'Agent'`):** A `primary-scope` ceiling on an `Agent`
  * process requires a matching `Configuration.runtime.scope` so created agent runs carry the same
@@ -478,8 +495,10 @@ export class RecordProcessExecutor {
     /**
      * Builds the fail-closed spend-ceiling gate invoked before and after each batch.
      *
-     * Sums `TotalCostRollup` directly in the database via `RunViewParams.Aggregates` (`ResultType: 'count_only'`)
-     * under System user authority (never the caller's RLS scope) so:
+     * Sums `COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0)` directly in the database via
+     * `RunViewParams.Aggregates` (`ResultType: 'count_only'`) under System user authority (never
+     * the caller's RLS scope) so:
+     * - standalone `AgentRunner` runs (where `TotalCostRollup` is `NULL` or `0`) are counted via `TotalCost`,
      * - entity `UserViewMaxRows` caps (e.g., 1,000 rows) can never truncate the spend sum at volume, and
      * - runs owned by other users in the same spend scope cannot be hidden and cause the ceiling to fail open.
      * Always catches its own errors and returns `{ Continue: false, Reason }` so neither `OnBeforeBatch`
@@ -517,7 +536,7 @@ export class RecordProcessExecutor {
                     {
                         EntityName: 'MJ: AI Agent Runs',
                         ExtraFilter: `ParentRunID IS NULL AND StartedAt >= '${EscapeSQLString(utcDayStartIso)}' AND ${scopeClause}`,
-                        Aggregates: [{ expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd' }],
+                        Aggregates: [{ expression: SPEND_CEILING_AGGREGATE_EXPRESSION, alias: 'TotalUsd' }],
                         ResultType: 'count_only',
                     },
                     systemUser,
@@ -531,7 +550,7 @@ export class RecordProcessExecutor {
 
                 const agg = res.AggregateResults?.[0];
                 if (!agg) {
-                    const reason = 'Spend ceiling check failed: database did not return SUM(TotalCostRollup) aggregate result';
+                    const reason = `Spend ceiling check failed: database did not return ${SPEND_CEILING_AGGREGATE_EXPRESSION} aggregate result`;
                     LogError(`RecordProcessExecutor: ${reason}`);
                     return { Continue: false, Reason: reason };
                 }
