@@ -10,19 +10,23 @@
  * the LLM also can't identify one, the verdict comes back `none` and the
  * pipeline drops the IO (only for `MetadataSource='Discovered'`).
  *
- * Model selection: highest-priority active LanguageModel from AIEngine.
- * API key: resolved via the central AIAPIKeys registry (no AI vendor key
- * reading happens in this file — `GetAIAPIKeyGlobal` is the central
- * server-side gate).
+ * Prompt governance: executes `Integration Primary Key Inference`
+ * (`metadata/prompts/.integration-pk-inference-prompt.json`) through
+ * `AIPromptRunner`, keeping the table fields and optional sample rows in the
+ * user message and the schema-expert instructions in the governed system template.
  *
- * If AIEngine has no active language model, or the model's driver can't be
- * resolved, the callback returns a `nominee: null, confidence: 0`
- * (skip-the-LLM-tier) result — never a fabricated PK.
+ * Model selection: highest-`PowerRank` active LanguageModel from AIEngine
+ * passed via `AIPromptParams.override`.
+ * API key: resolved via the central AIAPIKeys registry (`GetAIAPIKeyGlobal`).
+ *
+ * If AIEngine has no active language model, the prompt is missing, or the
+ * model's driver has no API key, the callback returns `null` (skip the LLM tier)
+ * — never a fabricated PK.
  */
 import { LogError, LogStatus, type UserInfo } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
-import { BaseLLM, ChatParams, ChatResult } from '@memberjunction/ai';
 import { GetAIAPIKeyGlobal } from '@memberjunction/ai';
+import { AIPromptParams } from '@memberjunction/ai-core-plus';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
 import type {
     LLMOneShotCallback,
@@ -30,10 +34,69 @@ import type {
     LLMResponse,
 } from '@memberjunction/integration-pk-classifier';
 
+/** Name of the governed `MJ: AI Prompts` record used by {@link BuildIntegrationLLMPKCallback}. */
+export const INTEGRATION_PK_INFERENCE_PROMPT_NAME = 'Integration Primary Key Inference';
+
+/** Category of the governed `MJ: AI Prompts` record used by {@link BuildIntegrationLLMPKCallback}. */
+export const INTEGRATION_PK_INFERENCE_PROMPT_CATEGORY = 'MJ: System';
+
+/** Builds the user-role message listing the table, fields, sample rows, and JSON contract. */
+function formatUserMessage(prompt: LLMPrompt): string {
+    const fieldLines = prompt.fields
+        .map(
+            (f) =>
+                `  - ${f.name}` +
+                `${f.type ? ` (${f.type})` : ''}` +
+                `${f.length != null ? ` length=${f.length}` : ''}` +
+                `${f.isUnique ? ' UNIQUE' : ''}`,
+        )
+        .join('\n');
+
+    return (
+        `Table: ${prompt.objectName}\n` +
+        `Fields (${prompt.fields.length}):\n` +
+        fieldLines +
+        (prompt.sampleSnippet
+            ? `\n\nSample rows (JSON, may be truncated):\n${prompt.sampleSnippet}`
+            : '') +
+        `\n\nReturn STRICT JSON ONLY with this exact shape:\n` +
+        `{"nominee": "<field-name-or-null>", "confidence": <0..1>, "reason": "<one-line>"}`
+    );
+}
+
+/** Validates and clamps the parsed LLM response against the table's known fields. */
+function normalizePkResponse(
+    parsedResult: Partial<LLMResponse> | undefined,
+    rawResult: string | undefined,
+    prompt: LLMPrompt,
+): LLMResponse {
+    let parsed: Partial<LLMResponse>;
+    if (parsedResult && typeof parsedResult === 'object' && !Array.isArray(parsedResult)) {
+        parsed = parsedResult;
+    } else {
+        if (!rawResult) {
+            return { nominee: null, confidence: 0, reason: 'LLM returned no content.' };
+        }
+        parsed = JSON.parse(rawResult) as Partial<LLMResponse>;
+    }
+
+    const nominee =
+        parsed.nominee && prompt.fields.some((f) => f.name === parsed.nominee)
+            ? parsed.nominee
+            : null;
+    const confidence =
+        typeof parsed.confidence === 'number'
+            ? Math.max(0, Math.min(1, parsed.confidence))
+            : 0;
+    const reason = typeof parsed.reason === 'string' ? parsed.reason : 'LLM verdict.';
+    return { nominee, confidence, reason };
+}
+
 /**
- * Builds an `LLMOneShotCallback` that calls a server-side LLM to infer a PK.
- * Returns `null` if AIEngine isn't loadable or no language model is active —
- * pipeline silently skips the LLM tier in that case (verdict cascades to `none`).
+ * Builds an `LLMOneShotCallback` that runs the governed `Integration Primary Key Inference`
+ * prompt via `AIPromptRunner` to infer a PK.
+ * Returns `null` if AIEngine isn't loadable, the prompt is missing, no language model is active,
+ * or no API key is registered — pipeline silently skips the LLM tier in that case.
  */
 export async function BuildIntegrationLLMPKCallback(
     contextUser: UserInfo,
@@ -45,7 +108,19 @@ export async function BuildIntegrationLLMPKCallback(
         return null;
     }
 
-    const models = AIEngine.Instance.LanguageModels.filter(m => m.IsActive === true);
+    const promptEntity = (AIEngine.Instance.Prompts ?? []).find(
+        (p) =>
+            p.Name === INTEGRATION_PK_INFERENCE_PROMPT_NAME &&
+            p.Category === INTEGRATION_PK_INFERENCE_PROMPT_CATEGORY,
+    );
+    if (!promptEntity) {
+        LogStatus(
+            `[IntegrationLLMPKCallback] Governed prompt "${INTEGRATION_PK_INFERENCE_PROMPT_NAME}" (${INTEGRATION_PK_INFERENCE_PROMPT_CATEGORY}) not found; LLM PK tier disabled.`,
+        );
+        return null;
+    }
+
+    const models = AIEngine.Instance.LanguageModels.filter((m) => m.IsActive === true);
     if (models.length === 0) {
         LogStatus(`[IntegrationLLMPKCallback] No active language model registered; LLM PK tier disabled.`);
         return null;
@@ -70,73 +145,30 @@ export async function BuildIntegrationLLMPKCallback(
         return null;
     }
 
-    const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
-        BaseLLM,
-        driverClass,
-        apiKey,
-    );
-    if (!llm) {
-        LogStatus(`[IntegrationLLMPKCallback] ClassFactory could not instantiate BaseLLM driver "${driverClass}"; LLM PK tier disabled.`);
-        return null;
-    }
-
     LogStatus(`[IntegrationLLMPKCallback] LLM PK tier active using ${driverClass} / ${apiName}.`);
 
     return async function llmPKInference(prompt: LLMPrompt): Promise<LLMResponse> {
-        const systemMsg =
-            `You are a database schema expert. Given a table's field list (and optional sample rows), ` +
-            `identify the single field most likely to be the primary key. ` +
-            `A primary key is unique, non-null, and immutable. ` +
-            `Common patterns: an "Id"/"<TableName>Id"/"UUID"/"GUID" field, ` +
-            `a system-generated identifier, or an int/long that's required + read-only + unique. ` +
-            `If no field plausibly qualifies (e.g. all fields are descriptive text, the table looks like a view or value list), ` +
-            `return nominee=null. NEVER guess a non-existent field name.`;
-
-        const userMsg =
-            `Table: ${prompt.objectName}\n` +
-            `Fields (${prompt.fields.length}):\n` +
-            prompt.fields
-                .map(
-                    f =>
-                        `  - ${f.name}` +
-                        `${f.type ? ` (${f.type})` : ''}` +
-                        `${f.length != null ? ` length=${f.length}` : ''}` +
-                        `${f.isUnique ? ' UNIQUE' : ''}`,
-                )
-                .join('\n') +
-            (prompt.sampleSnippet
-                ? `\n\nSample rows (JSON, may be truncated):\n${prompt.sampleSnippet}`
-                : '') +
-            `\n\nReturn STRICT JSON ONLY with this exact shape:\n` +
-            `{"nominee": "<field-name-or-null>", "confidence": <0..1>, "reason": "<one-line>"}`;
-
-        const params: ChatParams = {
-            model: apiName,
-            messages: [
-                { role: 'system', content: systemMsg },
-                { role: 'user', content: userMsg },
-            ],
-            temperature: 0.1,
-            responseFormat: 'JSON',
+        const params = new AIPromptParams();
+        params.prompt = promptEntity;
+        params.contextUser = contextUser;
+        params.apiKeys = [{ driverClass, apiKey }];
+        params.override = { modelId: model.ID };
+        params.data = {
+            fieldCount: prompt.fields.length,
+            hasSampleRows: Boolean(prompt.sampleSnippet),
         };
+        params.conversationMessages = [{ role: 'user', content: formatUserMessage(prompt) }];
+        params.templateMessageRole = 'system';
+        params.templateAutoescape = false;
+        params.additionalParameters = { temperature: 0.1 };
 
         try {
-            const result: ChatResult = await llm.ChatCompletion(params);
+            const result = await new AIPromptRunner().ExecutePrompt<Partial<LLMResponse>>(params);
             if (!result.success) {
                 LogStatus(`[IntegrationLLMPKCallback] LLM call for "${prompt.objectName}" failed: ${result.errorMessage}`);
                 return { nominee: null, confidence: 0, reason: `LLM call failed: ${result.errorMessage ?? 'unknown'}` };
             }
-            const content = result.data.choices?.[0]?.message?.content;
-            if (!content) {
-                return { nominee: null, confidence: 0, reason: 'LLM returned no content.' };
-            }
-            const parsed = JSON.parse(content) as Partial<LLMResponse>;
-            const nominee = parsed.nominee && prompt.fields.some(f => f.name === parsed.nominee)
-                ? parsed.nominee
-                : null;
-            const confidence = typeof parsed.confidence === 'number' ? Math.max(0, Math.min(1, parsed.confidence)) : 0;
-            const reason = typeof parsed.reason === 'string' ? parsed.reason : 'LLM verdict.';
-            return { nominee, confidence, reason };
+            return normalizePkResponse(result.result, result.rawResult, prompt);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             LogStatus(`[IntegrationLLMPKCallback] LLM call threw for "${prompt.objectName}": ${msg}`);
