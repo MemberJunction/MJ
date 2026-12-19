@@ -45,7 +45,7 @@ import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
 import { RealtimeSurfaceStageModel } from './realtime-surface-stage.model';
 import { AgentOrbStateFor, RealtimeAgentOrbComponent, type RealtimeAgentOrbState } from './realtime-agent-orb.component';
-import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
+import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeCaptureChannel, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
 import { RealtimeCameraCheckCardComponent } from './capture/realtime-camera-check-card.component';
 import { SURFACE_PIP_PREF_KEY, SURFACE_PLACEMENT_PREF_KEY } from './realtime-surface-placement-prefs';
 import { RealtimeChannelPaneComponent } from './channels/realtime-channel-pane.component';
@@ -992,6 +992,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   private subs: Subscription[] = [];
   private readonly cardsChannelSubs = new Map<RealtimeCardsChannel, Subscription>();
+  private readonly captureChannelSubs = new Map<RealtimeCaptureChannel, Subscription>();
   private inFlightClientTools: readonly string[] = [];
   private thinkingStartedAtMs: number | null = null;
 
@@ -1162,6 +1163,22 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Whether a share is on or starting: the composer's Share button reads as sharing. */
   public get Sharing(): boolean {
     return isCapturing(this.CaptureStates.Screen);
+  }
+
+  /**
+   * True when any active capture channel (`ScreenShare` or `Camera`) has a standing user consent
+   * prompt (`Status === 'asked'`), so a compact floating call card expands to show the PiP prompt.
+   */
+  public get HasPendingCapturePrompt(): boolean {
+    if (this.IsReviewing || this.Ui.surfaceOnly) {
+      return false;
+    }
+    for (const channel of this.captureChannelSubs.keys()) {
+      if (channel.Model.View.Status === 'asked') {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -2267,6 +2284,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       sub.unsubscribe();
     }
     this.cardsChannelSubs.clear();
+    for (const sub of this.captureChannelSubs.values()) {
+      sub.unsubscribe();
+    }
+    this.captureChannelSubs.clear();
     this.disposeReviewModels();
     this.State.Detach();
   }
@@ -2343,8 +2364,38 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   private onActiveChannelsChanged(channels: BaseRealtimeChannelClient[]): void {
     this.SurfaceStage.KeepOnly(channels);
     this.syncCardsChannelSubscriptions(channels);
+    this.syncCaptureChannelSubscriptions(channels);
     this.recomputeUi();
     this.registerChannelTabs(channels);
+  }
+
+  /** Subscribes to capture-channel view status transitions so consent prompts expand/collapse compact calls promptly. */
+  private syncCaptureChannelSubscriptions(channels: BaseRealtimeChannelClient[]): void {
+    const liveCaptureChannels = new Set<RealtimeCaptureChannel>();
+    for (const ch of channels) {
+      if (ch instanceof RealtimeCaptureChannel) {
+        liveCaptureChannels.add(ch);
+        if (!this.captureChannelSubs.has(ch)) {
+          let previousStatus = ch.Model.View.Status;
+          this.captureChannelSubs.set(
+            ch,
+            ch.Model.View$.subscribe((view) => {
+              if (view.Status === previousStatus) {
+                return;
+              }
+              previousStatus = view.Status;
+              this.ngZone.run(() => this.cdr.markForCheck());
+            })
+          );
+        }
+      }
+    }
+    for (const [ch, sub] of this.captureChannelSubs) {
+      if (!liveCaptureChannels.has(ch)) {
+        sub.unsubscribe();
+        this.captureChannelSubs.delete(ch);
+      }
+    }
   }
 
   /** Subscribes to router-free card navigation/action events from any active `RealtimeCardsChannel`. */

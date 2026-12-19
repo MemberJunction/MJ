@@ -12,7 +12,7 @@
        [class.floating-call]="floating"
        [class.compact-call]="floating && SmallOrb && ShowHero && !ShowConnectingScreen(state)
                             && !PresenterOnStage && !ChannelFocusMode && !ComposerOpen && !CameraOn
-                            && !PreviewOpened && !MicrophoneNotice && !AvatarNotice"
+                            && !PreviewOpened && !MicrophoneNotice && !AvatarNotice && !HasPendingCapturePrompt"
        [class.call-overlay--hidden]="Hidden"
        [class.call-overlay--review]="IsReviewing"
        [class.call-overlay--surface-only]="Ui.surfaceOnly"

@@ -690,4 +690,284 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
             await client.query(`DROP ROLE IF EXISTS "${customReaderRole}"`).catch(() => undefined);
         }
     });
+
+    it('preserves exact ACLs, owners, and owner-safe matview refresh across DO $vw_regen$ 42P16 CASCADE and refuses non-inheriting members before DROP', async () => {
+        const aclSchema = '_mj_vw_regen_acl_test';
+        const pctSchema = '_mj_pct%s_test';
+        const migRole = '_mj_vwr_mig';
+        const ownerRole = '_mj_vwr_owner';
+        const noInheritRole = '_mj_vwr_noinherit';
+        const readerRole = '_mj_vwr_reader';
+        const defPrivRole = '_mj_vwr_defpriv';
+        const provider = new PostgreSQLCodeGenProvider();
+
+        interface CatalogAclSnapshot {
+            owner: string;
+            acl: string[];
+        }
+
+        const readRelationSnapshot = async (schemaName: string, relName: string): Promise<CatalogAclSnapshot & { oid: string; relispopulated: boolean }> => {
+            const meta = await client.query<{ oid: string; owner: string; relispopulated: boolean }>(
+                `SELECT c.oid::text AS oid, pg_catalog.pg_get_userbyid(c.relowner) AS owner, c.relispopulated
+                 FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1 AND c.relname = $2`,
+                [schemaName, relName]
+            );
+            const acl = await client.query<{ entry: string }>(
+                `SELECT (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(g.grantee) END)
+                        || ':' || g.privilege_type || ':' || g.is_grantable::text AS entry
+                 FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+                 WHERE n.nspname = $1 AND c.relname = $2 AND g.grantee <> c.relowner
+                 ORDER BY 1`,
+                [schemaName, relName]
+            );
+            return {
+                oid: meta.rows[0]?.oid ?? '',
+                owner: meta.rows[0]?.owner ?? '',
+                relispopulated: Boolean(meta.rows[0]?.relispopulated),
+                acl: acl.rows.map((r) => r.entry),
+            };
+        };
+
+        const readRoutineSnapshot = async (schemaName: string, procName: string): Promise<CatalogAclSnapshot> => {
+            const meta = await client.query<{ owner: string }>(
+                `SELECT pg_catalog.pg_get_userbyid(p.proowner) AS owner
+                 FROM pg_catalog.pg_proc p
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname = $1 AND p.proname = $2`,
+                [schemaName, procName]
+            );
+            const acl = await client.query<{ entry: string }>(
+                `SELECT (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(g.grantee) END)
+                        || ':' || g.privilege_type || ':' || g.is_grantable::text AS entry
+                 FROM pg_catalog.pg_proc p
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                 CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) g
+                 WHERE n.nspname = $1 AND p.proname = $2 AND g.grantee <> p.proowner
+                 ORDER BY 1`,
+                [schemaName, procName]
+            );
+            return {
+                owner: meta.rows[0]?.owner ?? '',
+                acl: acl.rows.map((r) => r.entry),
+            };
+        };
+
+        const makeWidgetEntity = (schemaName: string, viewName: string): EntityInfo =>
+            new EntityInfo({
+                ID: '90000020-0000-4000-8000-000000000001',
+                Name: 'RegenWidgets',
+                SchemaName: schemaName,
+                BaseTable: 'Widget',
+                BaseTableCodeName: 'Widget',
+                BaseView: viewName,
+                BaseViewGenerated: true,
+                DeleteType: 'Hard',
+                EntityFields: [
+                    { ID: 'rw1', Name: 'ID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: true, AllowsNull: false, IsVirtual: false, AllowUpdateAPI: false, AutoIncrement: false, Sequence: 1 },
+                    { ID: 'rw2', Name: 'Name', Type: 'nvarchar', Length: 100, IsPrimaryKey: false, AllowsNull: false, IsVirtual: false, AllowUpdateAPI: true, AutoIncrement: false, Sequence: 2 },
+                ],
+            });
+
+        const buildRegenSQL = (schemaName: string, viewName: string): string =>
+            provider.generateBaseView({
+                entity: makeWidgetEntity(schemaName, viewName),
+                relatedFieldsSelect: '',
+                relatedFieldsJoins: '',
+                parentFieldsSelect: '',
+                parentJoins: '',
+                rootFieldsSelect: '',
+                rootJoins: '',
+            });
+
+        const runAsRole = async (roleName: string, sql: string): Promise<string | null> => {
+            await client.query('BEGIN');
+            try {
+                await client.query(`SET LOCAL ROLE "${roleName}"`);
+                await client.query(sql);
+                await client.query('COMMIT');
+                return null;
+            } catch (err) {
+                await client.query('ROLLBACK');
+                return err instanceof Error ? err.message : String(err);
+            }
+        };
+
+        try {
+            await client.query(`DROP SCHEMA IF EXISTS "${aclSchema}" CASCADE`);
+            await client.query(`DROP SCHEMA IF EXISTS "${pctSchema}" CASCADE`);
+            for (const role of [migRole, ownerRole, noInheritRole, readerRole, defPrivRole]) {
+                await client.query(`
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN
+                            CREATE ROLE "${role}" NOLOGIN ${role === noInheritRole ? 'NOINHERIT ' : ''}NOSUPERUSER NOBYPASSRLS;
+                        END IF;
+                    END $$;
+                `);
+            }
+            // migRole inherits ownerRole (USAGE + SET); noInheritRole is a MEMBER without USAGE (NOINHERIT).
+            await client.query(`GRANT "${ownerRole}" TO "${migRole}"`);
+            await client.query(`GRANT "${ownerRole}" TO "${noInheritRole}"`);
+
+            await client.query(`CREATE SCHEMA "${aclSchema}" AUTHORIZATION "${ownerRole}"`);
+            await client.query(`GRANT ALL ON SCHEMA "${aclSchema}" TO "${migRole}", "${noInheritRole}"`);
+            await client.query(`GRANT USAGE ON SCHEMA "${aclSchema}" TO "${readerRole}", "${defPrivRole}"`);
+
+            await client.query(`
+                CREATE TABLE "${aclSchema}"."Widget" (
+                    "ID" UUID PRIMARY KEY,
+                    "Name" TEXT NOT NULL
+                );
+                ALTER TABLE "${aclSchema}"."Widget" OWNER TO "${ownerRole}";
+                INSERT INTO "${aclSchema}"."Widget" ("ID", "Name")
+                VALUES ('90000021-0000-4000-8000-000000000001', 'Alpha');
+            `);
+
+            // Create initial target view with an extra literal column so generateBaseView hits 42P16.
+            await client.query(`
+                CREATE VIEW "${aclSchema}"."vwWidgets" AS
+                SELECT w."ID", w."Name", 'legacy'::text AS "OldCol" FROM "${aclSchema}"."Widget" AS w;
+                ALTER VIEW "${aclSchema}"."vwWidgets" OWNER TO "${ownerRole}";
+            `);
+
+            // Create default-ACL (proacl IS NULL) routine BEFORE enabling default privileges.
+            await client.query(`
+                CREATE FUNCTION "${aclSchema}"."fnDefaultAcl"()
+                RETURNS SETOF "${aclSchema}"."vwWidgets"
+                LANGUAGE sql AS $$ SELECT * FROM "${aclSchema}"."vwWidgets"; $$;
+                ALTER FUNCTION "${aclSchema}"."fnDefaultAcl"() OWNER TO "${ownerRole}";
+            `);
+
+            // Enable ALTER DEFAULT PRIVILEGES for migRole (mimicking MJ schema defaults).
+            await client.query(`
+                ALTER DEFAULT PRIVILEGES FOR ROLE "${migRole}" IN SCHEMA "${aclSchema}"
+                    GRANT SELECT ON TABLES TO "${defPrivRole}";
+                ALTER DEFAULT PRIVILEGES FOR ROLE "${migRole}" IN SCHEMA "${aclSchema}"
+                    GRANT EXECUTE ON FUNCTIONS TO "${defPrivRole}";
+            `);
+
+            // Dependent view with WITH GRANT OPTION and no defPrivRole access.
+            await client.query(`
+                CREATE VIEW "${aclSchema}"."vwWidgetChild" AS
+                SELECT "ID", "Name" FROM "${aclSchema}"."vwWidgets";
+                ALTER VIEW "${aclSchema}"."vwWidgetChild" OWNER TO "${ownerRole}";
+                REVOKE ALL ON TABLE "${aclSchema}"."vwWidgetChild" FROM PUBLIC, "${defPrivRole}";
+                GRANT SELECT ON TABLE "${aclSchema}"."vwWidgetChild" TO "${readerRole}" WITH GRANT OPTION;
+            `);
+
+            // Populated matview owned by ownerRole recording current_user at population time.
+            await client.query(`
+                CREATE MATERIALIZED VIEW "${aclSchema}"."mvWidgetSnap" AS
+                SELECT "ID", current_user::text AS "BuiltAs" FROM "${aclSchema}"."vwWidgets" WITH NO DATA;
+                ALTER MATERIALIZED VIEW "${aclSchema}"."mvWidgetSnap" OWNER TO "${ownerRole}";
+                REFRESH MATERIALIZED VIEW "${aclSchema}"."mvWidgetSnap";
+                REVOKE ALL ON TABLE "${aclSchema}"."mvWidgetSnap" FROM PUBLIC, "${defPrivRole}";
+                GRANT SELECT ON TABLE "${aclSchema}"."mvWidgetSnap" TO "${readerRole}";
+            `);
+
+            // Restricted function with a DEFAULT parameter (tests pg_get_function_identity_arguments vs pg_get_function_arguments).
+            await client.query(`
+                CREATE FUNCTION "${aclSchema}"."fnRestricted"(p_id UUID DEFAULT NULL)
+                RETURNS SETOF "${aclSchema}"."vwWidgets"
+                LANGUAGE sql AS $$ SELECT * FROM "${aclSchema}"."vwWidgets" WHERE p_id IS NULL OR "ID" = p_id; $$;
+                ALTER FUNCTION "${aclSchema}"."fnRestricted"(UUID) OWNER TO "${ownerRole}";
+                REVOKE ALL ON FUNCTION "${aclSchema}"."fnRestricted"(UUID) FROM PUBLIC, "${defPrivRole}";
+                GRANT EXECUTE ON FUNCTION "${aclSchema}"."fnRestricted"(UUID) TO "${readerRole}" WITH GRANT OPTION;
+            `);
+
+            // Dependent SQL-standard procedure (prokind = 'p', OUT parameter) tracked via pg_depend.
+            await client.query(`
+                CREATE PROCEDURE "${aclSchema}"."prWidgetProc"(IN p_id UUID, OUT p_cnt INT)
+                LANGUAGE sql
+                BEGIN ATOMIC
+                    SELECT COUNT(*)::int FROM "${aclSchema}"."vwWidgets" WHERE "ID" = p_id;
+                END;
+                ALTER PROCEDURE "${aclSchema}"."prWidgetProc"(UUID, INT) OWNER TO "${ownerRole}";
+                REVOKE ALL ON PROCEDURE "${aclSchema}"."prWidgetProc"(UUID, INT) FROM PUBLIC, "${defPrivRole}";
+                GRANT EXECUTE ON PROCEDURE "${aclSchema}"."prWidgetProc"(UUID, INT) TO "${readerRole}";
+            `);
+
+            const regenSQL = buildRegenSQL(aclSchema, 'vwWidgets');
+
+            // 1. Non-inheriting member (MEMBER without USAGE) owns target view, while dependents are owned by ownerRole:
+            //    must refuse BEFORE DROP CASCADE and leave every OID, owner, and ACL intact.
+            await client.query(`ALTER VIEW "${aclSchema}"."vwWidgets" OWNER TO "${noInheritRole}"`);
+            const oidBeforeRefusal = (await readRelationSnapshot(aclSchema, 'vwWidgets')).oid;
+            const refusalErr = await runAsRole(noInheritRole, regenSQL);
+            expect(refusalErr).toMatch(/refusing 42P16 CASCADE/i);
+            expect(refusalErr).toContain('vwWidgetChild');
+            expect(refusalErr).toContain('fnRestricted');
+            expect(refusalErr).toContain('prWidgetProc');
+            expect((await readRelationSnapshot(aclSchema, 'vwWidgets')).oid).toBe(oidBeforeRefusal);
+
+            // Restore target view owner to ownerRole for the full inheriting-member 42P16 pass.
+            await client.query(`ALTER VIEW "${aclSchema}"."vwWidgets" OWNER TO "${ownerRole}"`);
+            const beforeTarget = await readRelationSnapshot(aclSchema, 'vwWidgets');
+            const beforeChild = await readRelationSnapshot(aclSchema, 'vwWidgetChild');
+            const beforeMatview = await readRelationSnapshot(aclSchema, 'mvWidgetSnap');
+            const beforeRestricted = await readRoutineSnapshot(aclSchema, 'fnRestricted');
+            const beforeDefaultAcl = await readRoutineSnapshot(aclSchema, 'fnDefaultAcl');
+            const beforeProc = await readRoutineSnapshot(aclSchema, 'prWidgetProc');
+
+            expect(beforeDefaultAcl.acl).toEqual(['PUBLIC:EXECUTE:false']);
+            expect(beforeChild.acl).toEqual([`${readerRole}:SELECT:true`]);
+            expect(beforeRestricted.acl).toEqual([`${readerRole}:EXECUTE:true`]);
+            expect(beforeProc.acl).toEqual([`${readerRole}:EXECUTE:false`]);
+
+            // 2. Inheriting member runs DO $vw_regen$: triggers 42P16 CASCADE and restores exact ACLs & owners.
+            const migErr = await runAsRole(migRole, regenSQL);
+            expect(migErr).toBeNull();
+
+            const afterTarget = await readRelationSnapshot(aclSchema, 'vwWidgets');
+            const afterChild = await readRelationSnapshot(aclSchema, 'vwWidgetChild');
+            const afterMatview = await readRelationSnapshot(aclSchema, 'mvWidgetSnap');
+            const afterRestricted = await readRoutineSnapshot(aclSchema, 'fnRestricted');
+            const afterDefaultAcl = await readRoutineSnapshot(aclSchema, 'fnDefaultAcl');
+            const afterProc = await readRoutineSnapshot(aclSchema, 'prWidgetProc');
+
+            // Confirm 42P16 drop-and-recreate path actually executed.
+            expect(afterTarget.oid).not.toBe(beforeTarget.oid);
+            expect(afterTarget.owner).toBe(ownerRole);
+
+            expect(afterChild.owner).toBe(beforeChild.owner);
+            expect(afterChild.acl).toEqual(beforeChild.acl);
+
+            expect(afterMatview.owner).toBe(beforeMatview.owner);
+            expect(afterMatview.acl).toEqual(beforeMatview.acl);
+            expect(afterMatview.relispopulated).toBe(true);
+            const mvRow = await client.query<{ BuiltAs: string }>(`SELECT "BuiltAs" FROM "${aclSchema}"."mvWidgetSnap"`);
+            expect(mvRow.rows[0]?.BuiltAs).toBe(ownerRole);
+
+            expect(afterRestricted.owner).toBe(beforeRestricted.owner);
+            expect(afterRestricted.acl).toEqual(beforeRestricted.acl);
+
+            expect(afterDefaultAcl.owner).toBe(beforeDefaultAcl.owner);
+            expect(afterDefaultAcl.acl).toEqual(beforeDefaultAcl.acl);
+
+            expect(afterProc.owner).toBe(beforeProc.owner);
+            expect(afterProc.acl).toEqual(beforeProc.acl);
+
+            // 3. Schema and view names containing '%' compile and execute cleanly through 42P16.
+            await client.query(`CREATE SCHEMA "${pctSchema}"`);
+            await client.query(`CREATE TABLE "${pctSchema}"."Widget" ("ID" UUID PRIMARY KEY, "Name" TEXT NOT NULL)`);
+            await client.query(`CREATE VIEW "${pctSchema}"."vwWidget%1" AS SELECT w."ID", w."Name", 'x'::text AS "OldCol" FROM "${pctSchema}"."Widget" AS w`);
+            const pctSQL = buildRegenSQL(pctSchema, 'vwWidget%1');
+            await expect(client.query(pctSQL)).resolves.toBeDefined();
+        } finally {
+            await client.query(`DROP SCHEMA IF EXISTS "${aclSchema}" CASCADE`).catch(() => undefined);
+            await client.query(`DROP SCHEMA IF EXISTS "${pctSchema}" CASCADE`).catch(() => undefined);
+            await client.query(`
+                ALTER DEFAULT PRIVILEGES FOR ROLE "${migRole}" IN SCHEMA public
+                    REVOKE ALL ON TABLES FROM "${defPrivRole}"
+            `).catch(() => undefined);
+            for (const role of [noInheritRole, migRole, ownerRole, readerRole, defPrivRole]) {
+                await client.query(`DROP OWNED BY "${role}"`).catch(() => undefined);
+                await client.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
+            }
+        }
+    });
 });
