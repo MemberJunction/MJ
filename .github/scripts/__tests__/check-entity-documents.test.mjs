@@ -11,9 +11,10 @@ const SCRIPT = resolve(HERE, '..', 'check-entity-documents.mjs');
 const REPO_METADATA = resolve(HERE, '..', '..', '..', 'metadata');
 const SEARCH_TYPE_ID = 'A0BB24BB-4C77-4C48-9EE5-4D873E6568B9';
 
-const TYPES = [{ file: '.search-type.json', record: { fields: { Name: 'Search' }, primaryKey: { ID: SEARCH_TYPE_ID } } }];
-const TYPE_IDS = { 'Record Duplicate': '22222222-2222-4222-8222-222222222222', Canon: '33333333-3333-4333-8333-333333333333', Context: '44444444-4444-4444-8444-444444444444' };
-TYPES.push(...Object.entries(TYPE_IDS).map(([Name, ID]) => ({ file: '.types.json', record: { fields: { Name }, primaryKey: { ID } } })));
+const RECORD_DUPLICATE_TYPE_ID = 'ACAECCEC-6A37-EF11-86D4-000D3A4E707E';
+
+// The types this repository ships, so a type the guard cannot resolve fails here as it would in CI.
+const TYPES = loadRecords(join(REPO_METADATA, 'entity-document-types'));
 const INDEXED = { VectorIndexID: '@lookup:index', VectorDatabaseID: '@lookup:db', AIModelID: '@lookup:model' };
 const NO_INDEX = { VectorIndexID: null, VectorDatabaseID: null, AIModelID: null };
 
@@ -33,6 +34,17 @@ describe('findEntityDocumentViolations', () => {
         const found = problems([document('A', 'MJ: Entities', type, NO_INDEX)]);
         expect(found).toHaveLength(1);
         expect(found[0]).toContain('without VectorIndexID, VectorDatabaseID, AIModelID');
+    });
+
+    it.each(['Record Duplicate', 'record duplicate'])('knows type "%s", which the baseline migration seeds and metadata/ does not hold', (type) => {
+        expect(problems([document('A', 'MJ: Entities', type)])).toEqual([]);
+        expect(problems([document('A', 'MJ: Entities', type, { ...INDEXED, TypeID: RECORD_DUPLICATE_TYPE_ID })])).toEqual([]);
+    });
+
+    it('checks a document with no Status, which the database makes Active', () => {
+        for (const Status of [undefined, null, '']) {
+            expect(problems([document('A', 'MJ: Entities', 'Search', { ...NO_INDEX, Status })])).toHaveLength(1);
+        }
     });
 
     it.each(['Seach', 'Search?create', 'Search&Description=x'])('flags type "%s", which would otherwise switch the rules off', (type) => {

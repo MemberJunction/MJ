@@ -178,13 +178,15 @@ describe('ProviderBase.SearchEntity / SearchEntities', () => {
             return JSON.stringify(semanticPass.mock.calls[0]);
         }
 
-        it('is the document with a vector index, whichever row the database returns first (#7923)', async () => {
-            for (const rows of [[SEARCH_DOC, NO_INDEX_DOC], [NO_INDEX_DOC, SEARCH_DOC]]) {
-                const call = await documentSearched(rows);
-                expect(call).toContain('doc-search');
-                expect(call).toContain('model-1');
-                expect(call).not.toContain('doc-no-index');
-            }
+        // One test per order: a second pass on the same provider can read the first pass's recorded call.
+        it.each([
+            ['first', [SEARCH_DOC, NO_INDEX_DOC]],
+            ['last', [NO_INDEX_DOC, SEARCH_DOC]],
+        ])('is the document with a vector index when the database returns it %s (#7923)', async (_position, rows) => {
+            const call = await documentSearched(rows);
+            expect(call).toContain('doc-search');
+            expect(call).toContain('model-1');
+            expect(call).not.toContain('doc-no-index');
         });
     });
 

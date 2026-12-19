@@ -19,9 +19,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 const registry = vi.hoisted(() => ({ VectorIndexes: null as MockVectorIndex[] | null, TryGetCachedRecords: vi.fn() }));
 
 vi.mock('@memberjunction/core', async () => {
-    const { HasVectorStore } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+    const { HasVectorStore, PickPreferredEntityDocument } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
     return {
         HasVectorStore,
+        PickPreferredEntityDocument,
         BaseEngineRegistry: { Instance: { TryGetCachedRecords: registry.TryGetCachedRecords } },
         BaseEngine: class MockBaseEngine {
             // Minimal stand-in for BaseEngine.DataChange$ so the engine constructor's
@@ -210,6 +211,38 @@ describe('KnowledgeHubMetadataEngine', () => {
 
             const result = engine.GetEntitiesWithDocuments();
             expect(result).toEqual(['Valid']);
+        });
+    });
+
+    // ================================================================
+    // GetPreferredEntityDocument
+    // ================================================================
+
+    describe('GetPreferredEntityDocument', () => {
+        const setDocuments = (documents: MockEntityDocument[]) => {
+            (engine as unknown as Record<string, MockEntityDocument[]>)['_entityDocuments'] = documents;
+        };
+        const canon = createMockEntityDocument({ ID: 'ED-CANON', VectorIndexID: null, VectorDatabaseID: null });
+        const search = createMockEntityDocument({ ID: 'ED-SEARCH' });
+
+        it('prefers the document with a vector index, whichever is cached first', () => {
+            for (const documents of [[canon, search], [search, canon]]) {
+                setDocuments(documents);
+                expect(engine.GetPreferredEntityDocument('contacts')?.ID).toBe('ED-SEARCH');
+            }
+        });
+
+        it('passes over inactive documents and those of other entities', () => {
+            setDocuments([
+                createMockEntityDocument({ ID: 'ED-OFF', Status: 'Inactive' }),
+                createMockEntityDocument({ ID: 'ED-OTHER', Entity: 'Accounts' }),
+                canon,
+            ]);
+            expect(engine.GetPreferredEntityDocument('Contacts')?.ID).toBe('ED-CANON');
+        });
+
+        it('returns null when the entity has no active document', () => {
+            expect(engine.GetPreferredEntityDocument('Nope')).toBeNull();
         });
     });
 

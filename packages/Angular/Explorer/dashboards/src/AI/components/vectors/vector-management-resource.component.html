@@ -110,7 +110,7 @@
                         class="schedule-btn"
                         [disabled]="!row.CanSync"
                         (click)="OpenScheduleSyncDialog(row.EntityDocumentID)"
-                        title="Schedule recurring sync">
+                        [title]="row.CanSync ? 'Schedule recurring sync' : 'This document has no vector index, so a sync cannot be scheduled'">
                         <i class="fa-regular fa-clock"></i>
                       </button>
                       <button

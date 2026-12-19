@@ -21,7 +21,8 @@
  * A document whose vectors another subsystem writes, or that needs none, belongs in its own type
  * (`Canon`, `Context`), not in one of these with the index left out.
  *
- * And for every Active document, whatever its type: TypeID names a shipped type and EntityID is set.
+ * And for every Active document, whatever its type: TypeID names a shipped type (one in
+ * entity-document-types/, or one the baseline migration seeds) and EntityID is set.
  * A name that matches no shipped type is reported, not skipped: a misspelled "Search" would
  * otherwise turn both rules off for that document.
  *
@@ -39,6 +40,11 @@ const TYPE_LOOKUP_PREFIX = '@lookup:MJ: Entity Document Types.Name=';
 const SEARCH_TYPE = 'search';
 /** Types the `Vectorize Entity` action is run for, so every Active document of one must be vectorizable. */
 const VECTORIZED_TYPES = new Set([SEARCH_TYPE, 'record duplicate']);
+/**
+ * Types the baseline migration seeds, with no record in metadata/entity-document-types: lower-cased
+ * name by upper-cased ID.
+ */
+const BASELINE_TYPES = [['ACAECCEC-6A37-EF11-86D4-000D3A4E707E', 'record duplicate']];
 const REQUIRED_FIELDS = ['VectorIndexID', 'VectorDatabaseID', 'AIModelID'];
 
 /** Every record MetadataSync reads from a directory tree: dot-prefixed JSON, minus its own config and backups. */
@@ -71,14 +77,15 @@ function resolveTypeName(typeID, typeNameByID) {
  * @returns {{ file: string, name: string, problem: string }[]}
  */
 export function findEntityDocumentViolations(documents, types) {
-    const typeNameByID = new Map(types
+    const typeNameByID = new Map([...BASELINE_TYPES, ...types
         .filter((t) => t.record.primaryKey?.ID)
-        .map((t) => [t.record.primaryKey.ID.toUpperCase(), String(t.record.fields.Name).trim().toLowerCase()]));
+        .map((t) => [t.record.primaryKey.ID.toUpperCase(), String(t.record.fields.Name).trim().toLowerCase()])]);
     const violations = [];
     const searchDocumentByEntity = new Map();
     for (const { file, record } of documents) {
         const f = record.fields;
-        if (f.Status !== 'Active') continue;
+        // The column defaults to Active, so a document that leaves Status out is Active too.
+        if (!isBlank(f.Status) && f.Status !== 'Active') continue;
         const report = (problem) => violations.push({ file, name: String(f.Name), problem });
 
         const type = resolveTypeName(f.TypeID, typeNameByID);

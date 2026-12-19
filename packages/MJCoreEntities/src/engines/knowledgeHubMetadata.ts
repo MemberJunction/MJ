@@ -1,4 +1,4 @@
-import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, HasVectorStore, IMetadataProvider, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, HasVectorStore, IMetadataProvider, PickPreferredEntityDocument, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
 import {
     MJEntityDocumentEntity,
@@ -234,6 +234,14 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
         if (!entityName) return [];
         const lower = entityName.trim().toLowerCase();
         return this._entityDocuments.filter(d => d.Entity?.trim().toLowerCase() === lower);
+    }
+
+    /**
+     * The active document to use for an entity when the user names none, chosen by
+     * {@link PickPreferredEntityDocument}; null when the entity has no active document.
+     */
+    public GetPreferredEntityDocument(entityName: string): MJEntityDocumentEntity | null {
+        return PickPreferredEntityDocument(this.GetEntityDocumentsForEntity(entityName).filter(d => d.Status === 'Active'));
     }
 
     /** Find a vector index by ID (case-insensitive UUID comparison). Proxies the `AIEngineBase` cache — see {@link VectorIndexes}. */

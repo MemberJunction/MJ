@@ -479,6 +479,14 @@ describe('DuplicateRecordDetector.CheckRecordValues', () => {
             expect(mocks.QueryIndex).not.toHaveBeenCalled();
         });
 
+        it('fails, rather than find nothing, when the only document is a Search one with no vector store', async () => {
+            const search = entityDocument({ ID: 'doc-search', Type: 'Search', VectorIndexID: null, VectorDatabaseID: null, AIModelID: null });
+            for (const documents of [[search], [canon(), search]]) {
+                mocks.GetEntityDocumentsForEntity.mockReturnValue(documents);
+                await expect(find()).rejects.toThrow(/doc-search.*cannot be used for duplicate detection/);
+            }
+        });
+
         it('prefers a Record Duplicate document over an older Search one', async () => {
             mocks.GetEntityDocumentsForEntity.mockReturnValue([
                 entityDocument({ ID: 'doc-search', Type: 'Search', VectorIndexID: 'vi-search', __mj_CreatedAt: OLD }),

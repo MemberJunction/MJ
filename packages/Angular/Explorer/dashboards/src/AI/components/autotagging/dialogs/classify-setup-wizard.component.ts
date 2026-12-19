@@ -14,7 +14,7 @@
  * `ProviderToUse`.
  */
 import { Component, ChangeDetectorRef, EventEmitter, Output, inject } from '@angular/core';
-import { PickPreferredEntityDocument, RunView } from '@memberjunction/core';
+import { RunView } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -448,9 +448,7 @@ export class ClassifySetupWizardComponent extends BaseAngularComponent {
         if (this.EntityDocID) return this.EntityDocID;
         const info = this.selectedEntityInfo;
         if (!info) return null;
-        const docs = KnowledgeHubMetadataEngine.Instance.GetActiveEntityDocuments()
-            .filter(d => d.Entity === info.Name);
-        return PickPreferredEntityDocument(docs)?.ID ?? null;
+        return KnowledgeHubMetadataEngine.Instance.GetPreferredEntityDocument(info.Name)?.ID ?? null;
     }
 
     /** Finish the wizard: persist the (final) source and emit Created. */

@@ -123,6 +123,9 @@ const RECORD_FILTER_TOPK_FACTOR = 3;
 /** Entity Document Type name of documents built for duplicate detection. */
 const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
 
+/** Entity Document Type name of documents built for `Provider.SearchEntity`. */
+const SEARCH_DOCUMENT_TYPE = 'Search';
+
 /**
  * The entity-document ReasoningModes that turn on the entry-time check. Both carry a typed
  * decision, which is fast enough to answer while a person types.
@@ -607,14 +610,17 @@ export class DuplicateRecordDetector extends VectorBase {
     /**
      * The document {@link FindCandidatesForValues} matches with when the caller names none: the
      * entity's `Record Duplicate` document, else any other with a vector store. A `Record Duplicate`
-     * document without one is still returned, so that the check fails with the reason: finding no
-     * candidates would let the caller create a duplicate.
+     * or `Search` document without one is misconfigured, and is still returned so that the check fails
+     * with the reason: finding no candidates would let the caller create a duplicate. A document of
+     * another type without one (`Canon`, `Context`) is complete as it is, and is passed over.
      */
     private findMatchingDocument(entityName: string): MJEntityDocumentEntity | null {
         const active = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
             .filter(d => d.Status === 'Active');
         const recordDuplicate = active.filter(d => d.Type === RECORD_DUPLICATE_DOCUMENT_TYPE);
-        return PickPreferredEntityDocument(recordDuplicate.length > 0 ? recordDuplicate : active.filter(HasVectorStore));
+        return PickPreferredEntityDocument(recordDuplicate.length > 0
+            ? recordDuplicate
+            : active.filter(d => d.Type === SEARCH_DOCUMENT_TYPE || HasVectorStore(d)));
     }
 
     /**
