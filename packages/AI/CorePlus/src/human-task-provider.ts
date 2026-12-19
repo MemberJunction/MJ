@@ -41,7 +41,7 @@
  * @module @memberjunction/ai-core-plus
  */
 import { LogError, LogStatus, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { BaseSingleton, MJGlobal } from '@memberjunction/global';
+import { BaseSingleton, MJGlobal, RequiresSubclass } from '@memberjunction/global';
 import { IsDefaultHumanTaskProvider } from './task-graph/task-graph-spec';
 
 /**
@@ -251,6 +251,7 @@ export function ResolveHumanStepProvider(stepProvider: string | null | undefined
 }
 
 /** Server-owned authority for one Human provider. Authored configuration never confers either right. */
+@RequiresSubclass()
 export abstract class BaseHumanReviewAuthority {
     /** Check the submitter, target, roles and originating agent run against current server records. */
     public abstract CanAssign(request: HumanAssignmentRequest): Promise<boolean>;
