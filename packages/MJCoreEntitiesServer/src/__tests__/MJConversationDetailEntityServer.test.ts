@@ -106,6 +106,8 @@ function makeDetail(opts: { userID: string; isSaved?: boolean; messageEdited?: b
     const props: Record<string, unknown> = {
         results: [],
         ConversationID: 'conversation-1',
+        Role: 'User',
+        UserID: null,
         IsSaved: !!opts.isSaved,
         Status: 'Complete',
         OriginalMessageChanged: false,

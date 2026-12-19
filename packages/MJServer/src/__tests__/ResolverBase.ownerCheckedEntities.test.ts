@@ -55,6 +55,10 @@ describe('ResolverBase.UpdateRecord for entities with owner checks on stored val
         expect(await new Probe().Baseline('MJ: User Routines')).toBe(STORED_ROW);
     });
 
+    it('always loads a conversation message, so its authorship rule compares against the stored row', async () => {
+        expect(await new Probe().Baseline('MJ: Conversation Details')).toBe(STORED_ROW);
+    });
+
     it('uses client OldValues for an untracked entity without such a rule', async () => {
         expect(await new Probe().Baseline('MJ: Probe Entity')).toBe(CLIENT_OLD_VALUES);
     });
