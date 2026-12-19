@@ -16,6 +16,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    ArtifactPermissionEngine,
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATIONS_RESOURCE_TYPE_ID,
     CONVERSATION_TYPE_CODES,
@@ -517,6 +518,164 @@ const ANCHOR_RESOLUTION_FIELDS = [
     'ResolvedAt',
 ] as const;
 
+const ANCHOR_RESOLUTION_ALLOWED_DIRTY_FIELDS = new Set<string>([
+    'isresolved',
+    'resolvedbyuserid',
+    'resolvedat',
+    'anchormetadata',
+]);
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+interface JsonObject {
+    [key: string]: JsonValue | undefined;
+}
+
+function parsePlainJsonObject(raw: object | string | null | undefined): JsonObject | null {
+    if (raw == null) {
+        return null;
+    }
+    if (typeof raw === 'object') {
+        return Array.isArray(raw) ? null : (raw as JsonObject);
+    }
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as JsonValue;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function stableJsonStringify(value: JsonValue | undefined): string {
+    if (value === undefined) {
+        return 'undefined';
+    }
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => stableJsonStringify(item)).join(',')}]`;
+    }
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(value[k])}`).join(',')}}`;
+}
+
+function isAnchorMetadataStatusOnlyChange(
+    oldRaw: object | string | null | undefined,
+    newRaw: object | string | null | undefined
+): boolean {
+    const oldMeta = parsePlainJsonObject(oldRaw);
+    const newMeta = parsePlainJsonObject(newRaw);
+    const oldIsEmpty = oldRaw == null || (typeof oldRaw === 'string' && oldRaw.trim() === '');
+    const newIsEmpty = newRaw == null || (typeof newRaw === 'string' && newRaw.trim() === '');
+    if ((!oldMeta && !oldIsEmpty) || (!newMeta && !newIsEmpty)) {
+        return false;
+    }
+    const stripStatus = (obj: JsonObject | null): JsonObject => {
+        if (!obj) {
+            return {};
+        }
+        const copy: JsonObject = { ...obj };
+        delete copy.status;
+        return copy;
+    };
+    return stableJsonStringify(stripStatus(oldMeta)) === stableJsonStringify(stripStatus(newMeta));
+}
+
+function readOldOrCurrentStringField(
+    entity: MJConversationEntityServer,
+    fieldName: 'AnchorType' | 'LinkedEntityID' | 'LinkedRecordID'
+): string | null {
+    const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName(fieldName) : undefined;
+    const raw = (field?.OldValue ?? entity[fieldName]) as string | null | undefined;
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+}
+
+function isOnlyAnchorResolutionUpdate(entity: MJConversationEntityServer): boolean {
+    const anchorType = readOldOrCurrentStringField(entity, 'AnchorType');
+    const linkedEntityId = readOldOrCurrentStringField(entity, 'LinkedEntityID');
+    const linkedRecordId = readOldOrCurrentStringField(entity, 'LinkedRecordID');
+    if (!anchorType || !linkedEntityId || !linkedRecordId) {
+        return false;
+    }
+    if (IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_BINDING_FIELDS, 'ID'])) {
+        return false;
+    }
+    if (!Array.isArray(entity.Fields)) {
+        return false;
+    }
+    const dirtyFields = entity.Fields.filter((f) => Boolean(f?.Dirty));
+    if (dirtyFields.length === 0) {
+        return false;
+    }
+    for (const field of dirtyFields) {
+        const lower = (field.Name ?? '').trim().toLowerCase();
+        if (!ANCHOR_RESOLUTION_ALLOWED_DIRTY_FIELDS.has(lower)) {
+            return false;
+        }
+        if (lower === 'anchormetadata') {
+            const oldVal = field.OldValue as object | string | null | undefined;
+            const newVal = (entity.AnchorMetadataObject ?? entity.AnchorMetadata) as
+                | object
+                | string
+                | null
+                | undefined;
+            if (!isAnchorMetadataStatusOnlyChange(oldVal, newVal)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+async function userCanResolveAnchoredComment(
+    entity: MJConversationEntityServer,
+    provider: IMetadataProvider,
+    user: NonNullable<MJConversationEntityServer['ContextCurrentUser']>
+): Promise<boolean> {
+    if (!isOnlyAnchorResolutionUpdate(entity)) {
+        return false;
+    }
+    const linkedEntityId = readOldOrCurrentStringField(entity, 'LinkedEntityID');
+    const linkedRecordId = readOldOrCurrentStringField(entity, 'LinkedRecordID');
+    if (!linkedEntityId || !linkedRecordId) {
+        return false;
+    }
+    const entityInfo =
+        (typeof provider.EntityByID === 'function' ? provider.EntityByID(linkedEntityId) : undefined) ??
+        provider.Entities?.find((e) => UUIDsEqual(e.ID, linkedEntityId)) ??
+        null;
+    if (!entityInfo) {
+        return false;
+    }
+    const entityNameLower = entityInfo.Name.trim().toLowerCase();
+    if (entityNameLower === 'mj: artifacts' || entityNameLower === 'mj: conversation artifacts') {
+        const artifactPerm = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            provider,
+            linkedRecordId,
+            user
+        );
+        return Boolean(artifactPerm?.CanEdit);
+    }
+    const recordAccess = await UserCanReadLinkedRecord(provider, user, linkedEntityId, linkedRecordId);
+    if (!recordAccess.Allowed || !recordAccess.EntityInfo) {
+        return false;
+    }
+    const perms = recordAccess.EntityInfo.GetUserPermisions(user);
+    return Boolean(perms?.CanUpdate);
+}
+
 /**
  * Blocks deferred `TransactionGroup` `'Use'` variables from setting anchor binding or
  * resolution fields on anchored conversations / comments / field suggestions after
@@ -693,6 +852,11 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
             ? (entity.GetFieldByName('UserID')?.OldValue as string | null | undefined)
             : undefined) ?? entity.UserID;
     if (ownerUserId && UUIDsEqual(ownerUserId, user.ID)) {
+        return null;
+    }
+    // Anchored comment threads may be resolved or reopened by editors of the linked artifact or record,
+    // strictly limited to resolution fields (and AnchorMetadata.status) with all bindings & restrictedFields unchanged.
+    if (await userCanResolveAnchoredComment(entity, provider, user)) {
         return null;
     }
     const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
