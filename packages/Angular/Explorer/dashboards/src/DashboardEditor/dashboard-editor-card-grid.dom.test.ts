@@ -28,6 +28,7 @@ import {
     DashboardPartDialogComponent,
     DashboardPropertiesDialogComponent,
     PropertyDefaultEditorComponent,
+    WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
     CardGridLayoutConfig,
@@ -492,6 +493,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
                 MJEmptyStateComponent,
                 StubLoadingComponent,
                 DashboardLayerBarComponent,
+                WidgetNamespaceBrowserComponent,
             ],
             declarations: [
                 DashboardEditorComponent,
@@ -767,38 +769,50 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         fixture.detectChanges();
         const galleryModal = Query(fixture, '.dashboard-editor-gallery');
         expect(galleryModal).not.toBeNull();
-        expect(galleryModal?.getAttribute('role')).toBe('dialog');
-        expect(galleryModal?.getAttribute('aria-modal')).toBe('true');
-        expect(galleryModal?.getAttribute('aria-label')).toBe('Part Gallery');
-        expect(Query(fixture, '.gallery-title')?.textContent).toContain('Part Gallery');
+        const galleryDialog = Query(fixture, '.dashboard-editor-gallery [role="dialog"]');
+        expect(galleryDialog).not.toBeNull();
+        expect(galleryDialog?.getAttribute('aria-modal')).toBe('true');
+        expect(galleryDialog?.getAttribute('aria-label')).toBe('Part Gallery');
+        expect(Query(fixture, '.wnb-title')?.textContent).toContain('Part Gallery');
         expect(Query(fixture, '.gallery-modal-backdrop')).not.toBeNull();
-        expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
-        expect(QueryAll(fixture, '.gallery-app-pill').length).toBeGreaterThanOrEqual(2);
-        // 4 built-in Data & Views parts + 1 discovered app widget = 5 cards in the Unified Part Gallery
-        expect(QueryAll(fixture, '.gallery-card[data-part-kind="data-view"]')).toHaveLength(4);
-        expect(QueryAll(fixture, '.gallery-card[data-widget-id]')).toHaveLength(1);
-        expect(QueryAll(fixture, '.gallery-card')).toHaveLength(5);
+        expect(Query(fixture, '[role="tree"]')).not.toBeNull();
+        // 4 built-in Data & Views parts + 1 discovered app widget = 5 cards in the Namespace-aware Part Gallery
+        expect(QueryAll(fixture, 'article.wnb-card[data-part-kind="data-view"]')).toHaveLength(4);
+        expect(QueryAll(fixture, 'article.wnb-card[data-widget-id]')).toHaveLength(1);
+        expect(QueryAll(fixture, 'article.wnb-card')).toHaveLength(5);
 
-        // Toggle subtle Advanced Filters button to reveal All Types | Compiled | Runtime
-        Click(fixture, '.gallery-advanced-btn');
+        // Filter by execution mode dropdown (All / Compiled / Runtime / Data & Views)
+        const modeSelect = Query(fixture, 'select[data-testid="wnb-kind-filter"]') as HTMLSelectElement;
+        expect(modeSelect).not.toBeNull();
+        modeSelect.value = 'compiled-angular';
+        modeSelect.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        expect(Query(fixture, '.gallery-advanced-row')).not.toBeNull();
-        expect(QueryAll(fixture, '.gallery-type-pill')).toHaveLength(3);
-        Click(fixture, '.gallery-advanced-btn');
+        expect(QueryAll(fixture, 'article.wnb-card')).toHaveLength(1);
+        modeSelect.value = 'all';
+        modeSelect.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
 
-        Click(fixture, '.gallery-card[data-widget-id] .gallery-add-btn');
+        Click(fixture, 'article.wnb-card[data-widget-id] .wnb-add-btn');
         await flushMicrotasks();
         fixture.detectChanges();
         expect(editor.OverrideBreakdown.AddedCount).toBe(1);
-        expect(Text(fixture, '.gallery-added-btn')).toContain('Added');
+        expect(Text(fixture, '.wnb-added-btn')).toContain('Added');
 
         // Pressing Escape closes the Widget Gallery modal cleanly
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
         await flushMicrotasks();
         fixture.detectChanges();
         expect(Query(fixture, '.dashboard-editor-gallery')).toBeNull();
+
+        // Open the collapsible Dashboard Studio left-rail Parts Palette and verify click-to-add & collapse
+        Click(fixture, 'button.dashboard-editor-palette-toggle');
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(Query(fixture, 'aside.dashboard-editor-palette')).not.toBeNull();
+        expect(Query(fixture, '[data-testid="wnb-palette"]')).not.toBeNull();
+        Click(fixture, '.wnb-palette-collapse-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, 'aside.dashboard-editor-palette')).toBeNull();
 
         // Drop another widget directly onto canvas via CardGridWidgetDropped
         viewer.CardGridWidgetDropped.emit({ widgetId: SAMPLE_COMPILED_WIDGET.WidgetId, targetIndex: 2 });
