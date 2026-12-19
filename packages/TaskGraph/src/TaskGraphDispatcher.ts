@@ -65,6 +65,8 @@ import {
 import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
 import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, NormalizeUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { createHash } from 'node:crypto';
+import { RunAuthorizedTaskAction } from './action-context';
+import { AdvanceChildFlow } from './child-flow';
 import { Subject, takeUntil } from 'rxjs';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import { ActionRunAuthorizer } from './ActionRunAuthorizer';
@@ -134,6 +136,7 @@ import {
     type CompensatableActionRow,
     IndexCompensationRows,
     IsCompensationTask,
+    IsFinallyAction,
     NextSagaStep,
     ReadActionCompensationMetadata,
     ReadTaskCompensationMetadata,
@@ -302,6 +305,9 @@ import {
  * the body returns — skipping what remains rather than treating an early finish as abandoned work.
  */
 type TaskBodyOutcome = {
+    ChildGraphRootTaskIDs?: Record<string, string>;
+    RetryAfterMs?: number;
+    TransientFailure?: boolean;
     Success: boolean;
     Paused?: boolean;
     PauseReason?: string;
@@ -1366,7 +1372,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 if (!this.running) break;
                 if (this.inFlight.size >= this.config.MaxConcurrentTasks) break;
                 const candidateGraphID = task.ParentID ?? task.ID;
-                if (this.governance.IsLocallyPaused(candidateGraphID)) continue;
+                if (this.governance.IsLocallyPaused(candidateGraphID) && !IsFinallyAction(task)) continue;
                 if (!(await this.claims.TryClaim(provider, task.ID, this.contextUser))) {
                     // A write that was REFUSED is not a lost race (#4575). Both return false, and
                     // reading the first as the second is what let a dispatcher skip every task in
@@ -1538,6 +1544,16 @@ export class TaskGraphDispatcher implements IShutdownable {
                 task,
                 result,
             );
+            const maxCost = this.parseConfiguration(task)?.policy?.maxCostUsd;
+            const byteLimit = this.config.MaxTaskPayloadBytes ?? DEFAULT_DISPATCHER_CONFIG.MaxTaskPayloadBytes!;
+            const output = result.Output == null ? null : JSON.stringify(result.Output);
+            if (output && Buffer.byteLength(output, 'utf8') > byteLimit) {
+                result = { ...result, Success: false, ResultCode: 'TASK_PAYLOAD_TOO_LARGE', Output: undefined,
+                    ErrorMessage: `Output exceeds ${byteLimit} bytes. Store the result as an artifact and return its ID.` };
+            } else if (maxCost !== undefined && attemptAccounting.CumulativeCostUsd > maxCost) {
+                result = { ...result, Success: false, ResultCode: 'TASK_COST_EXCEEDED',
+                    ErrorMessage: `Step cost ${attemptAccounting.CumulativeCostUsd} USD exceeded ${maxCost} USD.` };
+            }
             if (!result.Success) {
                 const retryOutcome = await this.scheduleRetryWithBillingAndGovernance(
                     provider,
@@ -1565,7 +1581,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 taskID,
                 {
                     Status: result.Success ? 'Complete' : 'Failed',
-                    OutputPayload: result.Output != null ? JSON.stringify(result.Output) : null,
+                    OutputPayload: result.Output != null ? output : null,
                     ErrorMessage: result.ErrorMessage ?? null,
                     AgentRunID: result.AgentRunID ?? null,
                     Configuration: this.configurationWithRuntime(
@@ -2325,7 +2341,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             const skipped: string[] = [];
             const claimedMeanwhile: string[] = [];
             for (const sibling of await this.loadChildTasks(provider, task.ParentID)) {
-                if (UUIDsEqual(sibling.ID, task.ID) || sibling.Status !== 'Pending') continue;
+                if (IsFinallyAction(sibling) || UUIDsEqual(sibling.ID, task.ID) || sibling.Status !== 'Pending') continue;
                 // GUARDED, not a full-row save against the snapshot above. A sibling claimed between
                 // that load and this write is mid-execution; overwriting it to `Skipped` discards a
                 // running step's outcome while its side effects have already fired. Rowcount is the
@@ -3175,6 +3191,30 @@ export class TaskGraphDispatcher implements IShutdownable {
      * complete" as a query is possible but would be a second, independently-maintained definition of
      * the same rule, free to drift from the one the in-run executor uses.
      */
+    private applyConcurrencyGroups(graph: GraphState, candidates: TaskGraphNode[]): TaskGraphNode[] {
+        // Every dispatcher picks the same IDs before claiming. A stale snapshot can only
+        // contend for those same slots, whose row claims are atomic.
+        const active = new Map<string, number>();
+        const admitted = new Set<string>();
+        const ordered = [...candidates].sort((a, b) => a.id.localeCompare(b.id));
+        for (const row of graph.entityById.values()) {
+            if (row.Status !== 'In Progress') continue;
+            const key = this.parseConfiguration(row)?.policy?.concurrencyGroup?.key;
+            if (key) active.set(key, (active.get(key) ?? 0) + 1);
+        }
+        for (const node of ordered) {
+            const row = graph.entityById.get(node.id);
+            const group = row && this.parseConfiguration(row)?.policy?.concurrencyGroup;
+            if (group) {
+                const count = active.get(group.key) ?? 0;
+                if (count >= group.maxActive) continue;
+                active.set(group.key, count + 1);
+            }
+            admitted.add(node.id);
+        }
+        return candidates.filter((n) => admitted.has(n.id));
+    }
+
     private async findClaimableTasks(
         provider: IMetadataProvider,
         limit: number,
@@ -3239,7 +3279,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             // vacuously eligible. That is the same race the XOR fix closed, reopened on the new
             // path: a branch the workflow decided against, claimed and executed irreversibly in the
             // window before it was marked.
-            const eligible = ComputeEligibleTasks(graph.nodes, graph.edges, graph.handledFailureIDs)
+            const candidates = ComputeEligibleTasks(graph.nodes, graph.edges, graph.handledFailureIDs)
                 .filter((n) =>
                     !graph.holdTaskIDs.has(n.id) &&
                     // CONFIRMED seeds, not raw ones (P1). Holding a decided loser out of claiming
@@ -3254,11 +3294,18 @@ export class TaskGraphDispatcher implements IShutdownable {
                     // own, because Skipped satisfies prerequisites — a window another instance can
                     // and does claim inside.
                     !graph.cascadeSkipTaskIDs.has(n.id));
+            const eligible = this.applyConcurrencyGroups(graph, candidates);
             stats.set(parentID, { eligible: eligible.length, held: graph.holdTaskIDs.size });
 
             // Check governance fail-closed barrier BEFORE the closed debug-gate early return so any
             // replacement dispatcher hydrates/flushes unpersisted checkpoints and never bypasses governance.
-            if (await this.governance.IsGraphBlockedByGovernance(provider, parentID, debug, graph.parent, this.contextUser, [...graph.entityById.values()])) {
+            // The finalizer frontier contains only previously authorized actions and is independent
+            // of the forward spend cap. Never release a forward task via this exception.
+            const cleanupOnly = eligible.length > 0 && eligible.every((node) => {
+                const row = graph.entityById.get(node.id);
+                return row && IsFinallyAction(row);
+            });
+            if (!cleanupOnly && await this.governance.IsGraphBlockedByGovernance(provider, parentID, debug, graph.parent, this.contextUser, [...graph.entityById.values()])) {
                 continue;
             }
             // THE DEBUG GATE — pause, single-step, breakpoints — decided by the pure function, with
@@ -3267,7 +3314,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             // in-flight work finishes and its completions land. That is also why the gate sits
             // BEFORE the runner checks and the human notification below: pausing a graph must not
             // keep notifying assignees — a notification is starting something.
-            const gate = DecideClaimGate(debug, eligible.map((n) => n.id));
+            const cleanupAfterBudgetPause = cleanupOnly && debug.pausedReason === 'governance:BudgetExceeded';
+            const gate = DecideClaimGate(cleanupAfterBudgetPause ? {} : debug, eligible.map((n) => n.id));
             if (gate.mode === 'closed') continue;
             let allowedTaskIDs: Set<string> | null = null;
             if (gate.mode === 'breakpoint') {
@@ -3319,7 +3367,11 @@ export class TaskGraphDispatcher implements IShutdownable {
                 if (allowedTaskIDs && !allowedTaskIDs.has(node.id)) continue;
                 const entity = graph.entityById.get(node.id);
                 if (!entity) continue;
-                if (sagaHolds && !IsCompensationTask(entity)) continue;
+                if (sagaHolds && !IsCompensationTask(entity)) {
+                    if (!IsFinallyAction(entity) || !['Compensated', 'CompensationFailed', 'CompensationEscalated'].includes(
+                        graph.parentMetadata?.sagaState ?? '',
+                    )) continue;
+                }
                 // A scheduled retry waits for its moment. The claim procedure enforces this on the
                 // database clock; skipping here only saves a claim attempt that would be refused.
                 if (entity.NextAttemptAt && new Date(entity.NextAttemptAt).getTime() > Date.now()) continue;
@@ -4281,7 +4333,13 @@ export class TaskGraphDispatcher implements IShutdownable {
         }
         this.emitGateDecisions(provider, parentTaskID, gateDecisions, entityById);
 
-        const nodes: TaskGraphNode[] = children.map((c) => ({ id: c.ID, status: c.Status as TaskGraphNodeStatus }));
+        const nodes: TaskGraphNode[] = children.map((c) => ({
+            id: c.ID, status: c.Status as TaskGraphNodeStatus, joinMode: this.parseConfiguration(c)?.joinMode,
+        }));
+        const cleanup = new Set(children.filter(IsFinallyAction).map((t) => t.ID));
+        if (cleanup.size && children.some((t) => !cleanup.has(t.ID) && !TERMINAL_TASK_STATUSES.has(t.Status))) {
+            for (const id of cleanup) heldByCondition.add(id);
+        }
 
         // THE CASCADE IS COMPUTED HERE, NOT ONLY AT SKIP TIME (R2-14).
         //
@@ -4308,7 +4366,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         // the decision and the skip writes.
         if (parentMeta.earlyFinishedAt) {
             for (const node of nodes) {
-                if (node.status === 'Pending') cascadeSkipTaskIDs.add(node.id);
+                if (node.status === 'Pending' && !cleanup.has(node.id)) cascadeSkipTaskIDs.add(node.id);
             }
         }
 
@@ -4520,6 +4578,13 @@ export class TaskGraphDispatcher implements IShutdownable {
 
     /** The task rows `taskID` depends on, from the loaded graph (no query). */
     private upstreamTasksInGraph(taskID: string, graph: GraphState): MJTaskEntity[] {
+        const target = graph.entityById.get(taskID);
+        if (target && IsFinallyAction(target)) {
+            // Cleanup sees the forward results (and their taint) even on failure. These are
+            // deliberately not gating edges, which would disable cleanup on cancellation.
+            return [...graph.entityById.values()].filter((row) => !IsFinallyAction(row) && !IsCompensationTask(row))
+                .sort((a, b) => (this.parseConfiguration(a)?.sequence ?? 0) - (this.parseConfiguration(b)?.sequence ?? 0));
+        }
         const upstream: MJTaskEntity[] = [];
         for (const dep of this.dependencyRowsOf(taskID, graph)) {
             const row = graph.entityById.get(dep.DependsOnTaskID);
@@ -4620,13 +4685,12 @@ export class TaskGraphDispatcher implements IShutdownable {
      */
     private extractDependencyOutputsFromGraph(taskID: string, graph: GraphState): Map<string, unknown> {
         const outputs = new Map<string, unknown>();
-        for (const dep of this.dependencyRowsOf(taskID, graph)) {
-            const upstream = graph.entityById.get(dep.DependsOnTaskID);
-            if (!upstream?.OutputPayload) continue;
+        for (const upstream of this.upstreamTasksInGraph(taskID, graph)) {
+            if (!upstream.OutputPayload) continue;
             try {
-                outputs.set(dep.DependsOnTaskID, JSON.parse(upstream.OutputPayload));
+                outputs.set(upstream.ID, JSON.parse(upstream.OutputPayload));
             } catch (e) {
-                LogError(`[TaskGraphDispatcher] Task ${dep.DependsOnTaskID} has malformed OutputPayload: ${e}`);
+                LogError(`[TaskGraphDispatcher] Task ${upstream.ID} has malformed OutputPayload: ${e}`);
             }
         }
         return outputs;
@@ -4701,12 +4765,18 @@ export class TaskGraphDispatcher implements IShutdownable {
             return { Success: false, ErrorMessage: message };
         }
 
-        const rawPayload = this.mergedPayload(inputPayload, dependencyOutputs);
+        const policy = this.parseConfiguration(task)?.policy;
+        const byStep = policy?.namespaceInputs
+            ? new Map(prehydrated?.upstreamTasks?.map((row) => [row.ID, this.parseConfiguration(row)?.stepId ?? row.ID]))
+            : undefined;
+        const rawPayload = this.mergedPayload(inputPayload, dependencyOutputs, byStep);
         // `data.*` / `context.*` resolve against the invocation that submitted the graph, exactly as
         // the in-run walker resolves them and as branch conditions already see them (R3-3). Without
         // it a mapping like `RecordID: data.ID` reached the action as the literal "data.ID".
         const context = await this.graphContext(provider, task, prehydrated);
-        const preDispatchBudget = this.governance
+        // Finalizers have a separate step cap. Exhausting the forward budget must not strand
+        // a leased resource. Authentication, taint, consent and action authorization still apply.
+        const preDispatchBudget = this.governance && !IsFinallyAction(task)
             ? await this.governance.CheckWorkflowBudgetBeforeDispatch({
                 Provider: provider,
                 ContextUser: context.ExecutionUser,
@@ -4807,7 +4877,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         onProgress?: TaskRunProgressCallback,
         parentTask?: MJTaskEntity | null,
     ): Promise<TaskBodyOutcome> {
-        const config = task.ConfigurationObject;
+        const config = task.ConfigurationObject as TaskStepConfiguration | null;
 
         // A loop's own step type decides how many times its body runs; the body itself is dispatched
         // through the very same runners as a one-shot step.
@@ -4861,6 +4931,17 @@ export class TaskGraphDispatcher implements IShutdownable {
             );
         }
 
+        if (task.StepType === 'Agent' && config?.agent?.subGraph) {
+            const child = await AdvanceChildFlow({
+                Step: task, Reference: config.agent.subGraph, Iteration: 0, Input: effectiveInput,
+                Provider: provider, User: context.ExecutionUser, RuntimeUser: this.contextUser, Envelope: effectiveEnvelope,
+                Budget: this.governance.GetWorkflowBudgetContext(task.ParentID ?? task.ID, parentTask ?? null),
+            });
+            return {
+                ...child, Paused: child.WaitingForChild, PayloadAtStart: payload,
+                ChildGraphRootTaskIDs: child.ChildGraphRootTaskID ? { 0: child.ChildGraphRootTaskID } : undefined,
+            };
+        }
         if (task.StepType === 'Prompt') {
             if (!this.promptRunner) {
                 // Not a failure: "nobody here can run this" is not "this ran and did not work".
@@ -4977,7 +5058,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
             return { Success: false, ErrorMessage: message };
         }
-        return this.actionRunner!.RunActionForTask(params);
+        return RunAuthorizedTaskAction(params, () => this.actionRunner!.RunActionForTask(params));
     }
 
     /** Resolves and memoizes the authorization refusal for `actionID` within a single `authorizer` instance. */
@@ -5245,7 +5326,11 @@ export class TaskGraphDispatcher implements IShutdownable {
         ownerUserID: string | null | undefined,
         attemptAccounting: Awaited<ReturnType<TaskGraphDispatcher['buildAttemptAccounting']>>,
     ): Promise<'scheduled' | 'not-retryable' | 'lost-ownership'> {
-        if (result.LimitExceeded || result.ResultCode === TAINTED_EGRESS_BLOCKED) return 'not-retryable';
+        if (result.LimitExceeded || result.ResultCode === TAINTED_EGRESS_BLOCKED ||
+            result.ResultCode === 'TASK_COST_EXCEEDED' || result.ResultCode === 'TASK_PAYLOAD_TOO_LARGE') return 'not-retryable';
+        const policy = this.parseConfiguration(task)?.policy;
+        if (policy?.retryTransientOnly && !IsTransientTaskFailure(result)) return 'not-retryable';
+        if (policy?.maxCostUsd !== undefined && attemptAccounting.CumulativeCostUsd >= policy.maxCostUsd) return 'not-retryable';
         const maxAttempts = await this.allowedRetries(provider, task);
         const attemptsSoFar = task.AttemptCount ?? 0;
         if (attemptsSoFar >= maxAttempts) return 'not-retryable';
@@ -5286,7 +5371,10 @@ export class TaskGraphDispatcher implements IShutdownable {
         });
 
         const nextAttempt = attemptsSoFar + 1;
-        const delay = RetryBackoffMs(nextAttempt, this.config.RetryBackoffBaseMs);
+        const backoff = RetryBackoffMs(nextAttempt, this.config.RetryBackoffBaseMs);
+        const delay = policy?.retryTransientOnly || result.RetryAfterMs !== undefined
+            ? Math.max(Math.ceil(backoff * (0.5 + Math.random())), result.RetryAfterMs ?? 0)
+            : backoff;
         const scheduled = await this.claims.TryScheduleRetry(
             provider, task.ID, maxAttempts, delay, result.ErrorMessage ?? null, this.contextUser,
         );
@@ -5317,6 +5405,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         const config = this.parseConfiguration(task) as TaskStepConfiguration | undefined;
         const compensation = ReadTaskCompensationMetadata(task.Configuration);
         const requested = Math.max(0, Math.floor(config?.policy?.retryCount ?? compensation?.retryCount ?? 0));
+        if (task.AgentID && task.StepType === 'Agent' && config?.policy?.retryTransientOnly === true) return requested;
         if (requested === 0 || task.AgentID) {
             // An agent's run may have called actions that must not run twice, and an agent carries
             // no idempotency flag that could say otherwise. A loop whose body is an agent included.
@@ -5397,7 +5486,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         if (!this.sagaHoldsForwardWork(graph)) {
             return { Graph: graph, Pending: false };
         }
-        const forwardTasks = [...graph.entityById.values()].filter((t) => !IsCompensationTask(t));
+        const forwardTasks = [...graph.entityById.values()].filter((t) => !IsCompensationTask(t) && !IsFinallyAction(t));
         const snapshotHolds = await this.skipRemainingForwardTasks(provider, graph, forwardTasks);
         // A forward step still running may yet complete — and then needs compensating too. One claimed
         // elsewhere since this pass loaded the graph still reads Pending here; the next pass sees it.
@@ -5405,7 +5494,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             return { Graph: graph, Pending: true };
         }
 
-        const completedActionIDs = forwardTasks.filter((t) => t.Status === 'Complete' && t.ActionID).map((t) => t.ActionID!);
+        const completedActionIDs = forwardTasks.filter((t) => (t.Status === 'Complete' || t.Status === 'Failed') && t.ActionID).map((t) => t.ActionID!);
         const actionDefaults = new UUIDMap<TaskCompensationStepMetadata>();
         for (const [id, row] of await this.actionRows(provider, completedActionIDs)) {
             const meta = ReadActionCompensationMetadata(row);
@@ -5449,7 +5538,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             return false;
         }
         return [...graph.entityById.values()].some(
-            (t) => !IsCompensationTask(t) && t.Status === 'Failed' && !graph.handledFailureIDs.has(t.ID),
+            (t) => !IsCompensationTask(t) && !IsFinallyAction(t) &&
+                (t.Status === 'Cancelled' || (t.Status === 'Failed' && !graph.handledFailureIDs.has(t.ID))),
         );
     }
 
@@ -6022,7 +6112,11 @@ export class TaskGraphDispatcher implements IShutdownable {
             return { CostUsd: iterCost, TokensUsed: iterTokens };
         };
 
-        const invokeBody: LoopBodyInvoker = async ({ Index, Bindings }) => {
+        const childRoots = { ...config?.runtime?.childGraphRootTaskIDs };
+        const invokeBody: LoopBodyInvoker = async ({ Index, Bindings, BatchSize }) => {
+            if (config?.policy?.maxCostUsd !== undefined && accumulatedCostUsd >= config.policy.maxCostUsd && !childRoots[Index]) {
+                return { Success: false, ErrorMessage: 'Loop cost budget exhausted.' };
+            }
             if (multiSteps && stepActionIds) {
                 const multiOutcome = await this.executeMultiStepLoopPass({
                     task,
@@ -6176,7 +6270,16 @@ export class TaskGraphDispatcher implements IShutdownable {
                 }, graphContext.ActionAuthorizer), resolved);
             }
 
-            const agentInput = Object.keys(resolved).length > 0 ? resolved : iterationPayload;
+            const agentInput = op.subAgent?.subGraph ? { ...iterationPayload, ...resolved } : Object.keys(resolved).length > 0 ? resolved : iterationPayload;
+            if (op.subAgent?.subGraph) {
+                const child = await AdvanceChildFlow({
+                    Step: task, Reference: op.subAgent.subGraph, Iteration: Index, Input: agentInput,
+                    Provider: executionProvider, User: graphContext.ExecutionUser, RuntimeUser: this.contextUser, Envelope: envelope,
+                    Budget: this.governance.GetWorkflowBudgetContext(graphID, parentTask ?? null), SpentUsd: accumulatedCostUsd, BatchSize,
+                });
+                if (child.ChildGraphRootTaskID) childRoots[Index] = child.ChildGraphRootTaskID;
+                return child.WaitingForChild ? child : absorb(child, agentInput);
+            }
             return absorb(await this.agentRunner.RunAgentForTask({
                 TaskID: task.ID,
                 AgentID: task.AgentID!,
@@ -6284,6 +6387,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 Success: false,
                 Paused: true,
                 PauseReason: outcome.PauseReason,
+                ChildGraphRootTaskIDs: op.subAgent?.subGraph ? childRoots : undefined,
                 AgentRunID: null,
                 ErrorMessage: outcome.ErrorMessage,
                 Iterations: iterationTrace.length > 0 ? iterationTrace : undefined,
@@ -6688,7 +6792,19 @@ export class TaskGraphDispatcher implements IShutdownable {
         const context = resolvedContext ?? await this.graphContext(provider, task);
         const presetName = (task.ConfigurationObject as TaskStepConfiguration | null)?.agent?.presetName?.trim() || undefined;
         const graphID = task.ParentID ?? task.ID;
-        const workflowBudget = this.governance?.GetWorkflowBudgetContext(graphID, null);
+        let workflowBudget = this.governance?.GetWorkflowBudgetContext(graphID, null);
+        const settings = this.parseConfiguration(task);
+        const maxCost = settings?.policy?.maxCostUsd;
+        if (maxCost !== undefined) {
+            const remaining = Math.min(maxCost - (settings?.runtime?.governanceCostUsd ?? 0),
+                workflowBudget?.RemainingCostUsd ?? maxCost);
+            if (remaining <= 0) return { Success: false, ResultCode: 'TASK_COST_EXCEEDED', ErrorMessage: 'Step cost budget exhausted.' };
+            const cumulative = workflowBudget?.CumulativeCostUsd ?? 0;
+            workflowBudget = {
+                ParentTaskID: graphID, WorkflowStartedAtMs: Date.now(), ...workflowBudget, CumulativeCostUsd: cumulative,
+                WorkflowMaxCostUsd: cumulative + remaining, RemainingCostUsd: remaining,
+            };
+        }
         const result = await this.agentRunner.RunAgentForTask({
             TaskID: task.ID,
             AgentID: task.AgentID!,
@@ -6704,7 +6820,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             OnProgress: onProgress,
             ...(securityEnvelope ? { SecurityEnvelope: securityEnvelope } : {}),
         });
-        if (result.LimitExceeded && this.governance) {
+        if (result.LimitExceeded && this.governance && !(maxCost !== undefined && result.LimitExceeded.Dimension === 'CostUsd')) {
             this.governance.RecordLimitExceededBreach(graphID, null, result.LimitExceeded);
         }
         return result;
@@ -7421,12 +7537,17 @@ export class TaskGraphDispatcher implements IShutdownable {
             result.LoopCursorState ?? null,
             combinedLoopEvents.length > 0 ? combinedLoopEvents : undefined,
         );
+        if (result.ChildGraphRootTaskIDs) {
+            const config: TaskStepConfiguration = JSON.parse(updatedConfig ?? freshTask.Configuration ?? '{}');
+            config.runtime = { ...config.runtime, childGraphRootTaskIDs: result.ChildGraphRootTaskIDs };
+            freshTask.Configuration = JSON.stringify(config);
+            freshTask.NextAttemptAt = new Date(Date.now() + this.config.PollIntervalSeconds * 1000);
+        } else if (updatedConfig !== undefined) {
+            freshTask.Configuration = updatedConfig;
+        }
         freshTask.Status = 'Pending';
         freshTask.ClaimedBy = null;
         freshTask.ClaimExpiresAt = null;
-        if (updatedConfig !== undefined) {
-            freshTask.Configuration = updatedConfig;
-        }
         const saved = await this.saveWithRuntimeAuthority(freshTask);
         if (!saved) {
             LogError(`[TaskGraphDispatcher] Failed to return paused loop task ${taskID} to Pending with cursor.`);
@@ -7509,10 +7630,10 @@ export class TaskGraphDispatcher implements IShutdownable {
      * this is called, and refusing to record its outcome because its definition is malformed would
      * discard the result of real work and leave the task claimed until the claim lapsed.
      */
-    private parseConfiguration(task: MJTaskEntity): MJTaskEntity_ITaskStepConfiguration | undefined {
+    private parseConfiguration(task: MJTaskEntity): TaskStepConfiguration | undefined {
         if (!task.Configuration) return undefined;
         try {
-            return JSON.parse(task.Configuration) as MJTaskEntity_ITaskStepConfiguration;
+            return JSON.parse(task.Configuration) as TaskStepConfiguration;
         } catch (e) {
             LogError(
                 `[TaskGraphDispatcher] Task ${task.ID} has unparseable Configuration; ` +
@@ -7538,13 +7659,16 @@ export class TaskGraphDispatcher implements IShutdownable {
      * re-checking it. `dependencyOutputs` is a separate input with no equivalent guard upstream, so
      * its per-entry object/array check stays here.
      */
-    private mergedPayload(inputPayload: Record<string, unknown> | null, dependencyOutputs: Map<string, unknown>): Record<string, unknown> {
+    private mergedPayload(
+        inputPayload: Record<string, unknown> | null, dependencyOutputs: Map<string, unknown>, byStep?: Map<string, string>,
+    ): Record<string, unknown> {
         const merged: Record<string, unknown> = {};
         for (const output of dependencyOutputs.values()) {
             if (output && typeof output === 'object' && !Array.isArray(output)) {
                 Object.assign(merged, output as Record<string, unknown>);
             }
         }
+        if (byStep) merged.byStep = Object.fromEntries([...dependencyOutputs].map(([id, value]) => [byStep.get(id) ?? id, value]));
         if (inputPayload) {
             const upstreamSnapshot = { ...merged };
             const resolvedInput = this.resolveInputValue(inputPayload, upstreamSnapshot, true) as Record<string, unknown>;
@@ -7716,4 +7840,10 @@ export class TaskGraphDispatcher implements IShutdownable {
         }
         return undefined;
     }
+}
+
+/** Retry explicit transport failures. Arbitrary agent or action failures may have side effects. */
+export function IsTransientTaskFailure(result: Pick<TaskBodyOutcome, 'TransientFailure' | 'ErrorMessage' | 'ResultCode'>): boolean {
+    return result.TransientFailure ?? /\b(429|502|503|504|ECONNRESET|ETIMEDOUT|EAI_AGAIN|RATE_LIMITED|SERVICE_UNAVAILABLE)\b/i
+        .test(result.ResultCode ?? result.ErrorMessage ?? '');
 }

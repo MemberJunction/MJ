@@ -249,3 +249,35 @@ export function ResolveHumanStepProvider(stepProvider: string | null | undefined
     if (named) return named;
     return defaultKey ?? undefined;
 }
+
+/** Server-owned authority for one Human provider. Authored configuration never confers either right. */
+export abstract class BaseHumanReviewAuthority {
+    /** Check the submitter, target, roles and originating agent run against current server records. */
+    public abstract CanAssign(request: HumanAssignmentRequest): Promise<boolean>;
+    /** Bind the entire decision to the waiting step, human, operation and current server records. */
+    public abstract VerifyDecision(request: HumanDecisionRequest): Promise<boolean>;
+}
+
+export interface HumanAssignmentRequest {
+    Provider: IMetadataProvider;
+    ContextUser: UserInfo;
+    AssignedUserID: string;
+    AgentRunID?: string | null;
+}
+
+export interface HumanDecisionRequest extends HumanAssignmentRequest {
+    StepID: string;
+    ParentTaskID: string;
+    CompletedByUserID: string;
+    Payload: Readonly<Record<string, unknown>>;
+    Input: Readonly<Record<string, unknown>>;
+}
+
+/** An absent registration, fallback registration or built-in inbox never grants cross-user authority. */
+export function ResolveHumanReviewAuthority(key?: string): BaseHumanReviewAuthority | null {
+    if (!key?.trim() || IsDefaultHumanTaskProvider(key)) return null;
+    const factory = MJGlobal.Instance.ClassFactory;
+    const registration = factory.GetRegistration(BaseHumanReviewAuthority, key.trim());
+    if (registration?.Key?.trim().toLowerCase() !== key.trim().toLowerCase()) return null;
+    return factory.CreateInstance<BaseHumanReviewAuthority>(BaseHumanReviewAuthority, key.trim());
+}

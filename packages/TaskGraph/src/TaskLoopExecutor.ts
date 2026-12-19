@@ -20,7 +20,7 @@
  *
  * @module @memberjunction/task-graph
  */
-import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogError, LogStatus, type MJLimitsConfig } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogStatus, type MJLimitsConfig } from '@memberjunction/core';
 import {
     ResolveAgentRunLimits,
     ResolveMappedInput,
@@ -39,6 +39,7 @@ export const DEFAULT_LOOP_MAX_CONCURRENCY = CODE_FALLBACK_LIMITS.ResourceGuards.
 
 /** One iteration's outcome, in the shape both task runners already return. */
 export type LoopIterationOutcome = {
+    WaitingForChild?: boolean;
     Success: boolean;
     Output?: unknown;
     ErrorMessage?: string;
@@ -50,6 +51,8 @@ export type LoopIterationOutcome = {
 export type LoopBodyInvoker = (iteration: {
     /** Zero-based iteration number. */
     Index: number;
+    /** Number of concurrent starts sharing the same remaining budget. */
+    BatchSize?: number;
     /** The current item, for ForEach. Undefined for While. */
     Item?: unknown;
     /** Variables bound for this iteration, ready to merge into the body's input. */
@@ -111,6 +114,7 @@ export type LoopExecutionResult = {
     LoopCursorSnapshot?: LoopCursorSnapshot;
     /** Persisted to `Task.OutputPayload` — what downstream steps and conditions can read. */
     Output: {
+        exhausted?: boolean;  // case-violation-ok-legacy-back-compat: persisted loop outputs are lower camel case and addressed by case-sensitive workflow expressions.
         iterations: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
         succeeded: number;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
         failed: number;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
@@ -242,6 +246,9 @@ export async function RunWhileLoop(
         if (!verdict.Value) break;
 
         const outcome = await invokeBody({ Index: index, Bindings: { [attemptVar]: index } });
+        if (outcome.WaitingForChild) {
+            return buildPausedLoopResult('While', index, completedIndices, results, succeeded, failed, 'Waiting for child flow');
+        }
         results.push(outcome.Output ?? null);
         completedIndices.push(index);
         if (outcome.Success) succeeded++;
@@ -272,13 +279,15 @@ export async function RunWhileLoop(
         if (op.delayBetweenIterationsMs) await delay(op.delayBetweenIterationsMs);
     }
 
-    if (index >= limit) {
-        // Hitting the ceiling is reported, not treated as normal completion: the condition was still
-        // true, so the work is unfinished and saying otherwise would hide it.
-        LogError(`[TaskLoopExecutor] While loop stopped at its ${limit}-iteration ceiling with its condition still true.`);
+    // The last allowed pass may itself have satisfied the exit condition.
+    const final = index >= limit ? evaluateCondition(index) : { Success: true, Value: false };
+    const exhausted = final.Success && Boolean(final.Value);
+    const Output = { iterations: index, succeeded, failed, results, exhausted };
+    if (!final.Success) return { Success: false, Output, ErrorMessage: final.ErrorMessage ?? 'Failed to evaluate the exit condition.' };
+    if (exhausted && op.onExhausted === 'fail') {
+        return { Success: false, Output, ErrorMessage: `While loop exhausted its ${limit}-iteration ceiling.` };
     }
-
-    return { Success: true, Output: { iterations: index, succeeded, failed, results } };
+    return { Success: true, Output };
 }
 
 /** Iterations in order, one at a time. */
@@ -319,6 +328,9 @@ async function runSequential(
         }
 
         const outcome = await invokeBody(iteration);
+        if (outcome.WaitingForChild) {
+            return buildPausedLoopResult('ForEach', iteration.Index, sortedIndices(completedSet), results, succeeded, failed, 'Waiting for child flow');
+        }
         if (iteration.Index < results.length) {
             results[iteration.Index] = outcome.Output ?? null;
         } else {
@@ -388,8 +400,10 @@ async function executeForEachParallel(
     let firstFailure: string | undefined;
 
     const pendingPlan = plan.filter((item) => !completedSet.has(item.Index));
-    for (let start = 0; start < pendingPlan.length; start += size) {
-        const batch = pendingPlan.slice(start, start + size);
+    for (let start = 0; start < pendingPlan.length;) {
+        // A resumed batch must finish before admitting a new one against its unspent budget.
+        const boundary = (Math.floor(pendingPlan[start].Index / size) + 1) * size;
+        const batch = pendingPlan.slice(start, start + size).filter((item) => item.Index < boundary);
         if (options?.OnIterationGovernance) {
             const gov = await options.OnIterationGovernance({
                 LoopType: 'ForEach',
@@ -402,10 +416,11 @@ async function executeForEachParallel(
             }
         }
 
-        const outcomes = await Promise.all(batch.map((iteration) => invokeBody(iteration)));
+        const outcomes = await Promise.all(batch.map((iteration) => invokeBody({ ...iteration, BatchSize: batch.length })));
         const batchOutcomes: LoopIterationBatchOutcome[] = [];
 
         outcomes.forEach((outcome, offset) => {
+            if (outcome.WaitingForChild) return;
             const iteration = batch[offset];
             results[iteration.Index] = outcome.Output ?? null;
             completedSet.add(iteration.Index);
@@ -420,12 +435,17 @@ async function executeForEachParallel(
         // Stop launching further batches once something has failed and the author asked to stop.
         // The in-flight batch is allowed to finish rather than abandoned: its work is already
         // running, and half-recorded results are worse than one extra batch.
+        const waiting = outcomes.findIndex((o) => o.WaitingForChild);
+        if (waiting >= 0) {
+            return buildPausedLoopResult('ForEach', batch[waiting].Index, sortedIndices(completedSet), results, succeeded, failed, 'Waiting for child flow');
+        }
         if (failed > 0 && !continueOnError) {
             return { Success: false, Output: { iterations: completedSet.size, succeeded, failed, results }, ErrorMessage: firstFailure };
         }
 
-        const hasMoreBatches = start + size < pendingPlan.length;
-        const nextIndex = hasMoreBatches ? pendingPlan[start + size].Index : plan.length;
+        start += batch.length;
+        const hasMoreBatches = start < pendingPlan.length;
+        const nextIndex = hasMoreBatches ? pendingPlan[start].Index : plan.length;
         if (options?.OnIterationGovernance) {
             const postGov = await options.OnIterationGovernance({
                 LoopType: 'ForEach',

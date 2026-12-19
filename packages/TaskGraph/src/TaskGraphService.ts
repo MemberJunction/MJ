@@ -41,6 +41,7 @@ import {
 } from '@memberjunction/core-entities';
 import {
     BuildEnqueueCorrelationKey,
+    ResolveHumanReviewAuthority,
     FormatValidationErrors,
     NormalizeDependency,
     ParseTaskSecurityEnvelope,
@@ -80,7 +81,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { AgentDecisionService } from '@memberjunction/ai-agents';
 import { ResolveRecordsByNameOrToolName } from './resolve-by-tool-name';
 import { HeldDecisionAnswers, type DecisionTaskRow, type TaskStepConfiguration } from './decision-node';
-import { CompensationFromSpec, IsCompensationTask, type SagaExecutionState } from './saga-compensation';
+import { CompensationFromSpec, IsFinallyAction, IsCompensationTask, type SagaExecutionState } from './saga-compensation';
 import { TaskClaimStore, type TaskGraphDebugFieldWrite } from './TaskClaimStore';
 import {
     IsGovernanceDebugPause,
@@ -110,6 +111,10 @@ export function ClampReinvokeDepth(value: unknown): number | undefined {
 
 /** Context a submission carries beyond the graph itself. */
 export type TaskGraphSubmitContext = {
+    /** Server-owned idempotency and cancellation link for a child flow. */
+    /** Trusted server launch identity. A collision fails insertion and never returns the existing graph. */
+    RootTaskID?: string;
+    ChildGraph?: { RootID: string; StepID: string; Iteration: number };
     /** Environment the tasks belong to. */
     EnvironmentID: string;
     /** Conversation this graph answers, when submitted from a conversational channel. */
@@ -276,6 +281,7 @@ export type TaskGraphParentMetadata = {
     limitsOverride?: MJLimitsOverride;
     /** Optional whole-workflow USD cost & wall-clock duration cap persisted on the parent graph. */
     workflowBudget?: WorkflowBudgetCapsConfig;
+    templateRef?: TaskGraphSpec['templateRef'];
     /** Explicit governance opt-in/opt-out flag persisted onto the parent graph (`false` disables governance). */
     governanceEnabled?: boolean;
     /** Execution isolation mode for tasks in this graph (`'InProcess' | 'Worker' | 'Process' | 'Container'`). */
@@ -413,6 +419,7 @@ export function BuildTaskGraphParentInputPayload(args: {
     startPaused?: boolean;
     limitsOverride?: MJLimitsOverride;
     workflowBudget?: WorkflowBudgetCapsConfig;
+    templateRef?: TaskGraphSpec['templateRef'];
     governanceEnabled?: boolean;
     isolation?: TaskGraphIsolationLevel;
     dispatchMode?: TaskGraphDispatchMode;
@@ -445,6 +452,7 @@ export function BuildTaskGraphParentInputPayload(args: {
             ? { invocation: { data: args.invocation.data, context: args.invocation.context } }
             : {}),
         ...(args.limitsOverride ? { limitsOverride: args.limitsOverride } : {}),
+        ...(args.templateRef ? { templateRef: args.templateRef } : {}),
         ...(args.workflowBudget ? { workflowBudget: args.workflowBudget } : {}),
         ...(args.governanceEnabled !== undefined
             ? { governanceEnabled: args.governanceEnabled }
@@ -594,6 +602,16 @@ export function NormalizeForEachCollectionPath(forEach: ForEachOperation): ForEa
 }
 
 /**
+ * Store cleanup as real tasks, so row claiming, retry, billing and restart recovery all apply.
+ * The dispatcher holds them until all forward work and compensation have settled.
+ */
+export function MaterializeFinallyActions(spec: TaskGraphSpec): TaskGraphSpec {
+    if (!spec.finallyTasks?.length) return spec;
+    const { finallyTasks, ...rest } = spec;
+    return { ...rest, tasks: [...spec.tasks, ...finallyTasks.map((t) => ({ ...t, isFinallyStep: true }))] };
+}
+
+/**
  * Projects a spec node onto the `Task.Configuration` bag.
  *
  * Everything the row cannot hold in a column of its own: the kind-specific settings, the payload
@@ -608,11 +626,14 @@ export function NormalizeForEachCollectionPath(forEach: ForEachOperation): ForEa
  */
 export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfiguration | null {
     const config: TaskStepConfiguration = {};
+    if (node.joinMode) config.joinMode = node.joinMode;
+    if (node.isFinallyStep) config.isFinallyStep = true;
 
     const agent = ConfigOf(node, 'Agent');
-    if (agent?.message || agent?.templateParameters || agent?.presetName) {
+    if (agent?.message || agent?.templateParameters || agent?.presetName || agent?.subGraph) {
         config.agent = {
             message: agent.message,
+            ...(agent.subGraph ? { subGraph: agent.subGraph } : {}),
             templateParameters: agent.templateParameters,
             ...(agent.presetName ? { presetName: agent.presetName } : {}),
         };
@@ -676,11 +697,7 @@ export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfigu
     if (compensation) config.compensation = compensation;
 
     if (node.policy) {
-        config.policy = {
-            timeoutSeconds: node.policy.timeoutSeconds,
-            retryCount: node.policy.retryCount,
-            onError: node.policy.onError,
-        };
+        config.policy = { ...node.policy };
     }
 
     // The author's own arrangement, carried through so a hand-drawn workflow runs — and appears in
@@ -804,24 +821,32 @@ export function FindUnrunnableKinds(spec: TaskGraphSpec): string | null {
 }
 
 /**
- * Reports human steps assigned to someone other than the submitter, or `null` when there are none.
- *
- * Cross-user assignment needs an authorization model (#3524) — deciding that A may put work in B's
- * inbox is a permissions question, not a graph question. Until it lands, a workflow can only ask the
- * person who started it.
- *
- * **Why refuse rather than reassign.** Persist wrote `task.UserID = submitter` unconditionally, so
- * an authored `assignToUserID` was overwritten in silence. Every layer above accepts the field —
- * the flow compiler reads it into the spec, the validator passes it, the spec type declares it — so
- * silence here is indistinguishable from support: the graph submits, a step appears in the WRONG
- * person's inbox, the named person is never told, and the author has no reason to suspect any of it.
- * Refusing while the graph is still the author's to edit is the only point at which saying so costs
- * nothing.
+ * Cross-user assignment is opt-in per provider and per step. Preserve the safe default for callers
+ * validating a graph without a trusted server-side context.
  */
-export function FindCrossUserAssignments(spec: TaskGraphSpec, submitterUserID: string): string | null {
+export async function AuthorizeHumanAssignments(spec: TaskGraphSpec, context: TaskGraphSubmitContext): Promise<string | null> {
+    const authorized = new Set<string>();
+    for (const node of spec.tasks) {
+        const human = ConfigOf(node, 'Human');
+        if (!human?.assignToUserID || UUIDsEqual(human.assignToUserID, context.ContextUser.ID)) continue;
+        const authority = ResolveHumanReviewAuthority(human.provider);
+        if (!authority) continue;
+        try {
+            if (await authority.CanAssign({
+                Provider: context.Provider, ContextUser: context.ContextUser,
+                AgentRunID: context.AgentRunID, AssignedUserID: human.assignToUserID,
+            }) === true) authorized.add(node.tempId);
+        } catch {
+            return 'Could not verify the requested Human assignment.';
+        }
+    }
+    return FindCrossUserAssignments(spec, context.ContextUser.ID, authorized);
+}
+
+export function FindCrossUserAssignments(spec: TaskGraphSpec, submitterUserID: string, authorized?: ReadonlySet<string>): string | null {
     const offenders = spec.tasks.filter((t) => {
         const assignTo = ConfigOf(t, 'Human')?.assignToUserID;
-        return !!assignTo && !UUIDsEqual(assignTo, submitterUserID);
+        return !!assignTo && !UUIDsEqual(assignTo, submitterUserID) && !authorized?.has(t.tempId);
     });
     if (offenders.length === 0) return null;
 
@@ -1021,10 +1046,11 @@ export class TaskGraphService {
         // 0. The install's default human-task provider, stamped onto every Human step that names none.
         //    Stamped here, once, rather than looked up when the step is reached: the row then records
         //    which provider was used, and a later change to the setting does not reroute a run in flight.
-        const spec = ApplyDefaultHumanTaskProvider(submitted, HumanTaskProviderDefaults.Instance.EffectiveKey);
+        const authored = ApplyDefaultHumanTaskProvider(submitted, HumanTaskProviderDefaults.Instance.EffectiveKey);
         // 1. Structural validation. Server-side is the source of truth even when a producer already
         //    validated client-side — the same function runs in both places, so they cannot disagree.
-        const validation = ValidateTaskGraphSpec(spec);
+        const validation = ValidateTaskGraphSpec(authored);
+        const spec = MaterializeFinallyActions(authored);
         if (!validation.Valid) {
             const message = `Task graph "${spec.workflowName}" is invalid:\n${FormatValidationErrors(validation.Errors)}`;
             LogError(`[TaskGraphService] ${message}`);
@@ -1040,12 +1066,8 @@ export class TaskGraphService {
             return { Success: false, ErrorMessage: unrunnable };
         }
 
-        // 1b-ii. Assignability. Same question, narrower: this dispatcher can only ask the person who
-        //        submitted the graph. Persist used to overwrite an authored `assignToUserID` with
-        //        the submitter and say nothing, so a step meant for someone else landed in the
-        //        wrong inbox and the named person was never told. The compiler accepts the field and
-        //        the validator passes it, which makes silence here indistinguishable from support.
-        const misassigned = FindCrossUserAssignments(spec, context.ContextUser.ID);
+        // Check each explicit cross-user assignment before persisting any steps.
+        const misassigned = await AuthorizeHumanAssignments(spec, context);
         if (misassigned) {
             LogError(`[TaskGraphService] ${misassigned}`);
             return { Success: false, ErrorMessage: misassigned };
@@ -1400,6 +1422,7 @@ export class TaskGraphService {
                 // The in-memory test is a cheap pre-filter; the one that MATTERS is in the statement
                 // (R3-9), because a child can settle between this snapshot and its own write, and
                 // the full-row save this replaces overwrote that outcome wholesale.
+                if (IsCompensationTask(child) || IsFinallyAction(child)) continue;
                 if (['Complete', 'Failed', 'Cancelled', 'Skipped'].includes(child.Status)) continue;
                 if (await this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser)) continue;
                 // A guarded write that FAILED (refused, connection lost) also returns false — it is not
@@ -1500,10 +1523,16 @@ export class TaskGraphService {
             return [];
         }
         const runIDs = [...new Set(children.map((c) => c.AgentRunID).filter((id): id is string => !!id))];
-        if (runIDs.length === 0) return [];
+        const childKeys = children.filter((task) => {
+            const config = task.ConfigurationObject as TaskStepConfiguration | null;
+            return config?.agent?.subGraph || config?.forEach?.subAgent?.subGraph || config?.while?.subAgent?.subGraph;
+        }).map((task) => task.ID).filter(IsValidUUID);
+        if (!runIDs.length && !childKeys.length) return [];
 
         const rv = RunView.FromMetadataProvider(context.Provider);
         const inList = runIDs.map((id) => `'${id}'`).join(',');
+        const sources = childKeys.map((id) => `CorrelationKey LIKE 'child:${id.toLowerCase()}:%'`);
+        if (runIDs.length) sources.push(`AgentRunID IN (${inList})`);
         // TYPE-SCOPED, like every other graph-mutating walk over this table (R3-10). `MJ: Tasks` is
         // general-purpose, and without the predicate any non-workflow root hierarchy that happens to
         // carry a cancelled run's ID gets `Cancelled` written over its children and its requests
@@ -1514,7 +1543,7 @@ export class TaskGraphService {
         const subGraphs = await rv.RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `TypeID='${typeID}' AND ParentID IS NULL AND AgentRunID IN (${inList})`,
+                ExtraFilter: `TypeID='${typeID}' AND ParentID IS NULL AND (${sources.join(' OR ')})`,
                 Fields: ['ID'],
                 ResultType: 'simple',
                 BypassCache: true,
@@ -2461,7 +2490,15 @@ export class TaskGraphService {
     /** Writes the parent task that represents the graph as a whole. */
     private async persistParent(spec: TaskGraphSpec, taskTypeID: string, context: TaskGraphSubmitContext): Promise<string> {
         const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.servicePersistenceUser(context));
+        const child = context.ChildGraph;
+        const rootID = child?.RootID ?? context.RootTaskID;
+        if (rootID !== undefined && !IsValidUUID(rootID)) throw new Error('Invalid workflow root ID.');
         parent.NewRecord();
+        if (rootID) parent.ID = rootID;
+        if (spec.templateRef?.releaseId && context.AgentID && UUIDsEqual(spec.templateRef.flowAgentId, context.AgentID)) {
+            parent.AgentID = context.AgentID;
+        }
+        if (child) parent.CorrelationKey = `child:${child.StepID.toLowerCase()}:${child.Iteration}`;
         parent.Name = spec.workflowName;
         parent.Description = spec.reasoning || 'Orchestrated workflow';
         parent.TypeID = taskTypeID;
@@ -2527,6 +2564,7 @@ export class TaskGraphService {
             startPaused: context.Debug?.paused === true,
             limitsOverride: context.LimitsOverride ?? spec.limitsOverride,
             workflowBudget: effectiveWorkflowBudget,
+            templateRef: spec.templateRef,
             governanceEnabled: context.EnableGovernance,
             isolation:
                 context.Isolation ??
@@ -2604,10 +2642,7 @@ export class TaskGraphService {
                         task.ActionID = actionIDsByName.get(ConfigOf(node, 'Action')!.actionName)!;
                         break;
                     case 'Human':
-                        // Assigned to the submitting user only — cross-user assignment stays rejected
-                        // until the authorization model in #3524 lands, and `findCrossUserAssignments`
-                        // has already refused any graph that asked for someone else.
-                        task.UserID = context.ContextUser.ID;
+                        task.UserID = ConfigOf(node, 'Human')?.assignToUserID || context.ContextUser.ID;
                         break;
                     case 'Prompt':
                         task.PromptID = promptIDsByName.get(ConfigOf(node, 'Prompt')!.promptName)!;
@@ -2837,7 +2872,15 @@ export class TaskGraphService {
         context: TaskGraphSubmitContext,
     ): Promise<string> {
         const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.servicePersistenceUser(context));
+        const child = context.ChildGraph;
+        const rootID = child?.RootID ?? context.RootTaskID;
+        if (rootID !== undefined && !IsValidUUID(rootID)) throw new Error('Invalid workflow root ID.');
         parent.NewRecord();
+        if (rootID) parent.ID = rootID;
+        if (spec.templateRef?.releaseId && context.AgentID && UUIDsEqual(spec.templateRef.flowAgentId, context.AgentID)) {
+            parent.AgentID = context.AgentID;
+        }
+        if (child) parent.CorrelationKey = `child:${child.StepID.toLowerCase()}:${child.Iteration}`;
         parent.Name = spec.workflowName;
         parent.Description = spec.reasoning || 'Queued orchestrated workflow';
         parent.TypeID = taskTypeID;
@@ -2895,6 +2938,7 @@ export class TaskGraphService {
             startPaused: context.Debug?.paused === true,
             limitsOverride: context.LimitsOverride ?? spec.limitsOverride,
             workflowBudget: effectiveWorkflowBudget,
+            templateRef: spec.templateRef,
             governanceEnabled: context.EnableGovernance,
             isolation,
             dispatchMode: 'Queue',
