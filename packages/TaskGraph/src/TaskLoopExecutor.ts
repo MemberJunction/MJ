@@ -20,6 +20,7 @@
  *
  * @module @memberjunction/task-graph
  */
+import { GetObjectiveLoopScope } from '@memberjunction/ai-agents';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogStatus, type MJLimitsConfig } from '@memberjunction/core';
 import {
     ResolveAgentRunLimits,
@@ -101,6 +102,8 @@ export interface LoopExecutionOptions {
     OnIterationGovernance?: LoopIterationGovernanceHook;
     /** Pre-resolved 5-tier limits from the caller (e.g., TaskGraphDispatcher / governance coordinator). */
     ResolvedLimits?: MJLimitsConfig;
+    /** Original or resumed payload consumed only by a trusted host's finite scope resolver. */
+    LivePayload?: Readonly<Record<string, unknown>>;
     /** Optional 5-tier limits resolution context used when `ResolvedLimits` is not already supplied. */
     LimitsResolutionInput?: ResolveAgentRunLimitsInput;
 }
@@ -162,7 +165,11 @@ export async function RunForEachLoop(
     }
 
     const resolvedLimits = resolveLoopLimits(options);
-    const limit = iterationLimit(op.maxIterations, resolvedLimits.ForEachMaxIterations);
+    const scope = GetObjectiveLoopScope(resolvedLimits);
+    const limit = iterationLimit(op.maxIterations, scope ? scope.ForEachCeiling ?? collection.length : resolvedLimits.ForEachMaxIterations);
+    if (scope && collection.length > limit) {
+        return failedLoop(`The required collection has ${collection.length} items, exceeding the approved limit of ${limit}. No subset was run.`);
+    }
     const items = collection.slice(0, limit);
     if (items.length < collection.length) {
         // Truncation is announced. A silent cap reads downstream as "the collection was that size".
@@ -204,7 +211,24 @@ export async function RunWhileLoop(
     options?: LoopExecutionOptions,
 ): Promise<LoopExecutionResult> {
     const resolvedLimits = resolveLoopLimits(options);
-    const limit = iterationLimit(op.maxIterations, resolvedLimits.WhileLoopMaxIterations);
+    const scope = GetObjectiveLoopScope(resolvedLimits);
+    let limit = iterationLimit(op.maxIterations, resolvedLimits.WhileLoopMaxIterations);
+    if (scope?.ApprovedWhileCount) {
+        let approved: number;
+        try {
+            approved = scope.ApprovedWhileCount(options?.LivePayload ?? {});
+        } catch {
+            approved = Number.NaN;
+        }
+        if (!Number.isSafeInteger(approved) || approved < 0) {
+            // Older pinned definitions may predate the work-count binding but have an explicit cap.
+            if (op.maxIterations == null || !Number.isSafeInteger(op.maxIterations) || op.maxIterations <= 0) {
+                return failedLoop('Missing verified work count. Republish the workflow with an approved While scope.');
+            }
+            approved = op.maxIterations;
+        }
+        limit = iterationLimit(op.maxIterations, Math.min(approved, scope.WhileCeiling ?? approved));
+    }
     const attemptVar = op.itemVariable || 'attempt';
     const resumed = options?.ResumeFromCursor;
     const startIndex = Math.max(0, resumed?.NextIterationIndex ?? options?.StartIndex ?? 0);
@@ -284,7 +308,7 @@ export async function RunWhileLoop(
     const exhausted = final.Success && Boolean(final.Value);
     const Output = { iterations: index, succeeded, failed, results, exhausted };
     if (!final.Success) return { Success: false, Output, ErrorMessage: final.ErrorMessage ?? 'Failed to evaluate the exit condition.' };
-    if (exhausted && op.onExhausted === 'fail') {
+    if (exhausted && (scope || op.onExhausted === 'fail')) {
         return { Success: false, Output, ErrorMessage: `While loop exhausted its ${limit}-iteration ceiling.` };
     }
     return { Success: true, Output };

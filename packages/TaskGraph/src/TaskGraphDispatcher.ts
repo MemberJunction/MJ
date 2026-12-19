@@ -6309,6 +6309,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         const evaluator = this.conditionEvaluator ?? new DispatcherConditionEvaluator();
         const loopOptions: LoopExecutionOptions = {
             ResolvedLimits: resolvedLoopLimits,
+            LivePayload: livePayload,
             ...(savedCursor?.Cursor ? { ResumeFromCursor: savedCursor.Cursor } : {}),
             OnIterationGovernance: async (info) => {
                 if (isParallelForEach && info.BatchOutcomes && info.BatchOutcomes.length > 0) {
