@@ -33,7 +33,7 @@ export interface EntityDocumentConfiguration {
     /** Controls which entity fields appear in vector metadata and how they're stored */
     metadata?: EntityDocumentMetadataConfig;
 
-    /** Scheduling settings for automated incremental sync */
+    /** Reserved: no code reads these settings yet. See {@link EntityDocumentSchedulingConfig}. */
     scheduling?: EntityDocumentSchedulingConfig;
 
     /** Pipeline tuning — batch sizes, concurrency, rate limiting */
@@ -150,6 +150,11 @@ export interface EntityDocumentFieldConfig {
 /*  Scheduling Configuration                                           */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Reserved per-document sync settings. **No code reads them yet**, so `enabled: false` does not keep a
+ * document out of a sync. The `Entity Vector Sync - Daily` job vectorizes every Active document of the
+ * type it names; what decides whether a document is in it is the document's Status and Type.
+ */
 export interface EntityDocumentSchedulingConfig {
     /**
      * Whether automated sync is enabled for this entity document.

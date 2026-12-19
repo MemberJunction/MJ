@@ -63,6 +63,9 @@ node .github/scripts/check-turbo-root-inputs.mjs || status=1
 # workspace's linked scopes are added by `mj dev workspace` and must not be committed.
 node .github/scripts/check-explorer-prebundle-exclude.mjs || status=1
 
+# Shipped Entity Documents fit their type (MJ#7923). Pure file reads.
+node .github/scripts/check-entity-documents.mjs || status=1
+
 # Regression suite parity: every test file is a suite member, numbers and sequences are unique, and
 # replay-script references resolve. Pure file reads.
 node .github/scripts/check-regression-suite.mjs || status=1
@@ -88,6 +91,7 @@ if [ "$status" -ne 0 ]; then
   echo "  node built-in / server pkg leak -> remove Node built-in or server-only @memberjunction/* import/dep from browser/isomorphic package (.github/scripts/check-isomorphic-node-imports.mjs)"
   echo "  root data not a turbo input     -> add \$TURBO_ROOT\$/<dir>/** to the package turbo.json (see the script header)"
   echo "  angular.json prebundle exclude  -> run mj dev workspace clean, or revert the file's prebundle change"
+  echo "  shipped Entity Document unfit   -> give it an index, or its own type (metadata/entity-document-types); see .github/scripts/check-entity-documents.mjs"
   echo "  regression suite parity         -> metadata-optional/regression-test/README.md (Adding a New Test)"
 fi
 

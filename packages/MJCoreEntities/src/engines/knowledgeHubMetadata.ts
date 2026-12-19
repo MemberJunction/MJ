@@ -1,4 +1,4 @@
-import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, HasVectorStore, IMetadataProvider, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
 import {
     MJEntityDocumentEntity,
@@ -162,6 +162,15 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
     /** Returns only entity documents with Status = 'Active' */
     public GetActiveEntityDocuments(): MJEntityDocumentEntity[] {
         return this._entityDocuments.filter(d => d.Status === 'Active');
+    }
+
+    /**
+     * The active entity documents whose vectors can be read through the document (see
+     * {@link HasVectorStore}). Use this, not {@link GetActiveEntityDocuments}, for anything that
+     * queries, clusters or compares vectors; the other is for uses that need only the template.
+     */
+    public GetVectorBackedEntityDocuments(): MJEntityDocumentEntity[] {
+        return this.GetActiveEntityDocuments().filter(HasVectorStore);
     }
 
     /**
