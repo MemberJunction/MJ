@@ -191,6 +191,11 @@ describe('MJTaskEntityServer: workflows', () => {
         expect(await asTaskGraph(() => task({}, { ParentID: WORKFLOW, StepType: 'Action' }, false).Save())).toBe(true);
     });
 
+    it('refuses a root task of the workflow type that carries a step type', async () => {
+        expect(await task({}, { TypeID: WORKFLOW_TYPE, StepType: 'Action' }, false).Save()).toBe(false);
+        expect(await task({ ParentID: null, TypeID: WORKFLOW_TYPE, StepType: 'Action' }, { InputPayload: '{}' }).Save()).toBe(false);
+    });
+
     it('refuses a task whose parent cannot be read', async () => {
         expect(await task({}, { ParentID: '55555555-5555-5555-5555-555555555555', TypeID: OTHER_TYPE }, false).Save()).toBe(false);
     });
@@ -210,14 +215,30 @@ describe('MJTaskEntityServer: other tasks', () => {
 });
 
 describe('MJTaskEntityServer: transaction variables', () => {
+    type Variable = { EntityObject: object; Type: 'Define' | 'Use'; Name: string; FieldName: string; IsProcessed?: boolean; ProcessedValue?: unknown };
+
     /** A group in which `target`'s `field` is set from `source`'s `ID`. */
-    function group(target: object, field: string, source: object) {
+    function group(target: object, field: string, source: object): { Variables: Variable[] } {
         return {
             Variables: [
                 { EntityObject: source, Type: 'Define', Name: 'v', FieldName: 'ID' },
                 { EntityObject: target, Type: 'Use', Name: 'v', FieldName: field },
             ],
         };
+    }
+
+    /** A new plain task, saved (and so checked) in a transaction group. */
+    async function plainGroupTask(): Promise<MJTaskEntityServer> {
+        const entity = task({}, { TypeID: OTHER_TYPE }, false);
+        (entity as unknown as Stub).TransactionGroup = { Variables: [] };
+        expect(await entity.Save()).toBe(true);
+        return entity;
+    }
+
+    /** Sets `ParentID` as `SetEntityValuesFromVariables` does at submit, then runs the sync check it runs. */
+    function substituteParent(entity: MJTaskEntityServer, value: string): boolean {
+        (entity as unknown as Stub).Fields.set('ParentID', { Dirty: true, OldValue: null, Value: value });
+        return entity.Validate().Success;
     }
 
     it('refuses a step field set from a variable', async () => {
@@ -233,10 +254,51 @@ describe('MJTaskEntityServer: transaction variables', () => {
     });
 
     it('accepts a plain sub-task whose parent is a new plain task in the same group', async () => {
-        const parent = task({}, { TypeID: OTHER_TYPE }, false);
-        expect(await parent.Save()).toBe(true);
+        const parent = await plainGroupTask();
         const child = task({}, { TypeID: OTHER_TYPE }, false);
         (child as unknown as Stub).TransactionGroup = group(child, 'ParentID', parent);
         expect(await child.Save()).toBe(true);
+    });
+
+    it('refuses a second Use of ParentID on the same task', async () => {
+        const parent = await plainGroupTask();
+        const child = task({}, { TypeID: OTHER_TYPE }, false);
+        const tg = group(child, 'ParentID', parent);
+        tg.Variables.push({ EntityObject: {}, Type: 'Define', Name: 'w', FieldName: 'ID' });
+        tg.Variables.push({ EntityObject: child, Type: 'Use', Name: 'w', FieldName: 'ParentID' });
+        (child as unknown as Stub).TransactionGroup = tg;
+        expect(await child.Save()).toBe(false);
+    });
+
+    it('refuses a second Define of the name ParentID is taken from', async () => {
+        const parent = await plainGroupTask();
+        const child = task({}, { TypeID: OTHER_TYPE }, false);
+        const tg = group(child, 'ParentID', parent);
+        tg.Variables.push({ EntityObject: {}, Type: 'Define', Name: 'v', FieldName: 'ID' });
+        (child as unknown as Stub).TransactionGroup = tg;
+        expect(await child.Save()).toBe(false);
+    });
+
+    it('accepts the checked parent at submit, and refuses any other value', async () => {
+        const parent = await plainGroupTask();
+        const child = task({}, { TypeID: OTHER_TYPE }, false);
+        const tg = group(child, 'ParentID', parent);
+        (child as unknown as Stub).TransactionGroup = tg;
+        expect(await child.Save()).toBe(true);
+        Object.assign(tg.Variables[0], { IsProcessed: true, ProcessedValue: PLAIN_PARENT });
+        expect(substituteParent(child, PLAIN_PARENT)).toBe(true);
+        expect(substituteParent(child, WORKFLOW)).toBe(false);
+    });
+
+    it('refuses a ParentID variable added after the save was checked', async () => {
+        const parent = await plainGroupTask();
+        const child = task({}, { TypeID: OTHER_TYPE }, false);
+        const tg: { Variables: Variable[] } = { Variables: [] };
+        (child as unknown as Stub).TransactionGroup = tg;
+        expect(await child.Save()).toBe(true);
+        tg.Variables.push(...group(child, 'ParentID', parent).Variables);
+        tg.Variables[0].IsProcessed = true;
+        tg.Variables[0].ProcessedValue = WORKFLOW;
+        expect(substituteParent(child, WORKFLOW)).toBe(false);
     });
 });
