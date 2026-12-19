@@ -138,6 +138,9 @@ export class DesktopControlHostManager {
 
     private borderWindow: ElectronBrowserWindow | null = null;
     private hudWindow: ElectronBrowserWindow | null = null;
+    private borderWindowPending: Promise<ElectronBrowserWindow> | null = null;
+    private hudWindowPending: Promise<ElectronBrowserWindow> | null = null;
+    private overlaySyncChain: Promise<void> = Promise.resolve();
     private activeOverlayDisplayId: string | null = null;
     private killSwitchRegistered = false;
     private screenShareActive = false;
@@ -924,7 +927,13 @@ export class DesktopControlHostManager {
         return this.screenHost.GetPrimaryDisplay();
     }
 
-    private async syncOverlayWindows(): Promise<void> {
+    private syncOverlayWindows(): Promise<void> {
+        const next = this.overlaySyncChain.then(() => this.runOverlaySync(), () => this.runOverlaySync());
+        this.overlaySyncChain = next;
+        return next;
+    }
+
+    private async runOverlaySync(): Promise<void> {
         const snapshot = this.GetStateSnapshot();
         const serialized = SerializeDesktopControlState(snapshot);
 
@@ -934,34 +943,66 @@ export class DesktopControlHostManager {
                 this.borderWindow.Destroy();
             }
             this.borderWindow = null;
+            this.borderWindowPending = null;
             this.activeOverlayDisplayId = null;
         } else {
             const targetDisplay = this.getTargetOverlayDisplay();
             const borderWin = await this.ensureBorderOverlayWindow(targetDisplay);
-            this.activeOverlayDisplayId = targetDisplay.Id;
-            borderWin.SetBounds(targetDisplay.Bounds);
-            borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
-            borderWin.Show();
+            // Re-check latest state after awaiting URL load so a concurrent stop/end never re-shows.
+            const latest = this.GetStateSnapshot();
+            if (latest.OverlayState === 'off') {
+                if (!borderWin.IsDestroyed()) {
+                    borderWin.Hide();
+                    borderWin.Destroy();
+                }
+                if (this.borderWindow === borderWin) {
+                    this.borderWindow = null;
+                }
+                this.activeOverlayDisplayId = null;
+            } else {
+                const latestDisplay = this.getTargetOverlayDisplay();
+                this.activeOverlayDisplayId = latestDisplay.Id;
+                borderWin.SetBounds(latestDisplay.Bounds);
+                borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
+                borderWin.Show();
+            }
         }
 
-        if (snapshot.ActiveLease && snapshot.OverlayState !== 'off') {
+        const hudSnapshot = this.GetStateSnapshot();
+        if (hudSnapshot.ActiveLease && hudSnapshot.OverlayState !== 'off') {
             const targetDisplay = this.getTargetOverlayDisplay();
             const hudWin = await this.ensureControlHudWindow(targetDisplay);
-            hudWin.SetBounds(this.computeHudBounds(targetDisplay));
-            hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
-            hudWin.Show();
+            const latest = this.GetStateSnapshot();
+            if (!latest.ActiveLease || latest.OverlayState === 'off') {
+                if (!hudWin.IsDestroyed()) {
+                    hudWin.Hide();
+                    hudWin.Destroy();
+                }
+                if (this.hudWindow === hudWin) {
+                    this.hudWindow = null;
+                }
+            } else {
+                const latestDisplay = this.getTargetOverlayDisplay();
+                hudWin.SetBounds(this.computeHudBounds(latestDisplay));
+                hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
+                hudWin.Show();
+            }
         } else {
             if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
                 this.hudWindow.Hide();
                 this.hudWindow.Destroy();
             }
             this.hudWindow = null;
+            this.hudWindowPending = null;
         }
     }
 
-    private async ensureBorderOverlayWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
+    private ensureBorderOverlayWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
         if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
-            return this.borderWindow;
+            return Promise.resolve(this.borderWindow);
+        }
+        if (this.borderWindowPending) {
+            return this.borderWindowPending;
         }
         const bounds = targetDisplay.Bounds;
         const win = this.windowFactory.CreateWindow({
@@ -982,17 +1023,27 @@ export class DesktopControlHostManager {
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
         win.SetIgnoreMouseEvents?.(true, { Forward: true });
-        win.On('closed', () => {
-            this.borderWindow = null;
-        });
-        await win.LoadURL(this.borderOverlayUrl);
         this.borderWindow = win;
-        return win;
+        win.On('closed', () => {
+            if (this.borderWindow === win) {
+                this.borderWindow = null;
+            }
+        });
+        const pending = win.LoadURL(this.borderOverlayUrl).then(() => win).finally(() => {
+            if (this.borderWindowPending === pending) {
+                this.borderWindowPending = null;
+            }
+        });
+        this.borderWindowPending = pending;
+        return pending;
     }
 
-    private async ensureControlHudWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
+    private ensureControlHudWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
         if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
-            return this.hudWindow;
+            return Promise.resolve(this.hudWindow);
+        }
+        if (this.hudWindowPending) {
+            return this.hudWindowPending;
         }
         const bounds = this.computeHudBounds(targetDisplay);
         const win = this.windowFactory.CreateWindow({
@@ -1012,12 +1063,19 @@ export class DesktopControlHostManager {
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
-        win.On('closed', () => {
-            this.hudWindow = null;
-        });
-        await win.LoadURL(this.controlHudUrl);
         this.hudWindow = win;
-        return win;
+        win.On('closed', () => {
+            if (this.hudWindow === win) {
+                this.hudWindow = null;
+            }
+        });
+        const pending = win.LoadURL(this.controlHudUrl).then(() => win).finally(() => {
+            if (this.hudWindowPending === pending) {
+                this.hudWindowPending = null;
+            }
+        });
+        this.hudWindowPending = pending;
+        return pending;
     }
 
     private computeHudBounds(display: ElectronDisplay = this.screenHost.GetPrimaryDisplay()): DisplayBounds {

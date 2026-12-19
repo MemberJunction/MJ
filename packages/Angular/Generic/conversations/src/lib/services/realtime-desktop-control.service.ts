@@ -292,6 +292,12 @@ export class RealtimeDesktopControlService implements OnDestroy {
     try {
       const snap = await bridge.Stop('user-stop');
       this.applyBridgeSnapshot(snap);
+      if (this.screenShareActive && this.registered) {
+        this.session.SendContextNote(
+          'Desktop control was stopped by the user, so you can no longer click or type on the OS. Screen sharing is still active, so you can still see the user\'s screen.',
+          { StateKey: 'desktop-control-share' }
+        );
+      }
     } catch {
       this.uiState$.next({ ...this.uiState$.value, LeaseStatus: null });
     }
