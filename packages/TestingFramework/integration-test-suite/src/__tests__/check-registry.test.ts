@@ -180,6 +180,7 @@ import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
 import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
 import { DocumentStructureChecks } from '../checks/document-structure.checks';
+import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -425,6 +426,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
         ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME/XML gating, CWRS world questions/benchmark, and live-model smoke check (IT241)
+        ['credential-usage-stamps', CredentialUsageStampChecks, 5], // CUS1-CUS5 a UI-only caller advances LastUsedAt/LastValidatedAt with no logged refusal, a stamp never reverts a rotated key, the caller still cannot edit credentials, the audit row names the caller (IT243)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -623,6 +625,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-read': 3,
         'messaging-adapters': 6,
         'document-structure': 10,
+        'credential-usage-stamps': 5,
         'messaging-apps': 7,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
@@ -856,7 +859,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(353);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(354);
     });
 });
 
@@ -1002,6 +1005,11 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'conversation-read-hardening.CRH6',
         'conversation-read-hardening.CRH7',
         'conversation-read-hardening.CRH8',
+        'credential-usage-stamps.CUS1',
+        'credential-usage-stamps.CUS2',
+        'credential-usage-stamps.CUS3',
+        'credential-usage-stamps.CUS4',
+        'credential-usage-stamps.CUS5',
         'docs-semantic-graph.DSG2',
         'docs-semantic-graph.DSG3',
         'docs-semantic-graph.DSG4',
