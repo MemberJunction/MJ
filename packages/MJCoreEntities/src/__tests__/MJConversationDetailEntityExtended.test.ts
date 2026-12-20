@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
     systemUserID: 'server-1',
 }));
 
+/** `MJ: Resource Types.ID` for Conversations; grants under any other type must not count. */
+const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
+
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
     return { ...actual, RegisterClass: () => (target: unknown) => target };
@@ -352,12 +355,19 @@ describe("MJConversationDetailEntityExtended: who a person's message is from", (
     const GRANTEE = 'grantee-1';
     const SYSTEM = 'system-lookup';
 
+    /** An Edit grant on `recordID`, answered only for the Conversations resource type, as the engine does. */
+    function grantOn(recordID: string): void {
+        mocks.getUserAvailableResources.mockImplementation((_user: unknown, resourceTypeID: string) =>
+            resourceTypeID === CONVERSATIONS_RESOURCE_TYPE_ID ? [{ ResourceRecordID: recordID, PermissionLevel: 'Edit' }] : []
+        );
+    }
+
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.superSave.mockResolvedValue(true);
         mocks.superDelete.mockResolvedValue(true);
         mocks.engineConfig.mockResolvedValue(undefined);
-        mocks.getUserAvailableResources.mockReturnValue([{ ResourceRecordID: 'conv-1', PermissionLevel: 'Edit' }]);
+        grantOn('conv-1');
         mocks.loadAs.mockReturnValue(true);
         mocks.systemUserID = SYSTEM;
         mocks.getSystemUser.mockResolvedValue({ ID: SYSTEM });
@@ -509,5 +519,61 @@ describe("MJConversationDetailEntityExtended: who a person's message is from", (
 
         expect(await entity.Save()).toBe(false);
         expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+    });
+
+    it('counts only a grant on this conversation', async () => {
+        grantOn('conv-2');
+        const entity = await message(GRANTEE);
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+    });
+
+    it('lets the owner post naming themself, as the chat input does', async () => {
+        const entity = await message(OWNER, { author: OWNER.toUpperCase() });
+
+        expect(await entity.Save()).toBe(true);
+        expect(entity.UserID).toBe(OWNER.toUpperCase());
+    });
+
+    it("refuses the owner handing a message with no author to someone else", async () => {
+        const entity = await message(OWNER, { saved: true, author: null });
+        entity.UserID = GRANTEE;
+        dirty(entity, 'UserID');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+    });
+
+    it('refuses the author clearing who wrote their message', async () => {
+        const entity = await message(GRANTEE, { saved: true, author: GRANTEE });
+        entity.UserID = null;
+        dirty(entity, 'UserID');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+    });
+
+    it.each(['ArtifactID', 'ArtifactVersionID', 'MediaType', 'ParentID'])(
+        "refuses a grantee changing %s on the owner's message",
+        async (fieldName) => {
+            const entity = await message(GRANTEE, { saved: true, author: null });
+            entity.Fields.push({ Name: fieldName, Dirty: true });
+
+            expect(await entity.Save()).toBe(false);
+            expect(entity.LatestResult?.CompleteMessage).toBe('Only the person who wrote this message can change it.');
+        }
+    );
+
+    it('applies the same rules when the conversation does not load and does not exist', async () => {
+        mocks.loadAs.mockReturnValue(false);
+
+        const named = await message(GRANTEE, { author: OWNER });
+        expect(await named.Save()).toBe(false);
+        expect(named.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+
+        const unnamed = await message(GRANTEE);
+        expect(await unnamed.Save()).toBe(true);
+        expect(unnamed.UserID).toBe(GRANTEE);
     });
 });

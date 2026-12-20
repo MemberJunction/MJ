@@ -4,7 +4,9 @@ vi.mock('../custom/ResourcePermissions/ResourcePermissionEngine', () => ({
     ResourcePermissionEngine: {
         GetProviderInstance: () => ({
             Config: vi.fn().mockResolvedValue(undefined),
-            GetUserResourcePermissionLevel: () => grantLevel,
+            // Answers only for conversation c1, so a lookup of another resource type or record finds no grant.
+            GetUserResourcePermissionLevel: (resourceTypeID: string, recordID: string) =>
+                resourceTypeID === '81D4BC3D-9FEB-EF11-B01A-286B35C04427' && recordID === 'c1' ? grantLevel : null,
         }),
     },
 }));
@@ -35,6 +37,10 @@ describe('UserMayDeleteConversation', () => {
             expect(decision.Allowed).toBe(false);
             expect(decision.Reason).toMatch(/Owner access/);
         }
+    });
+    it('counts only a grant on this conversation', async () => {
+        grantLevel = 'Owner';
+        expect((await UserMayDeleteConversation(db, user, { ID: 'c2', UserID: 'owner' })).Allowed).toBe(false);
     });
     it('refuses a user with no grant', async () => {
         grantLevel = null;
