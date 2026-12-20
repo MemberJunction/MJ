@@ -64,6 +64,7 @@ export * from './catalog-narrowing';
 export * from './prior-turn-tool-result-cache';
 export * from './tool-result-format';
 export * from './prompt-component-resolver';
+export * from './prompt-template-lookup';
 export * from './scoped-prompt-config-resolver';
 export * from './agent-run-watchdog';
 export * from './agent-types';
