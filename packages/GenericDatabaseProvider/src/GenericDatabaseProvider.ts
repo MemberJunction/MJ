@@ -1946,10 +1946,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * A PostRunView-protected entity's results depend on the caller and on other tables, so they are
+     * never kept in the server cache.
+     */
+    protected override IsServerCacheAllowedForEntity(params: RunViewParams): boolean {
+        const entity = this.runViewNamedEntity(params);
+        if (entity && IsPostRunViewProtectedEntity(entity.Name)) return false;
+        return super.IsServerCacheAllowedForEntity(params);
+    }
+
+    /**
      * Runs the PostRunView hooks, then, on a PostRunView-protected entity, makes the result's count
-     * match the rows the hooks let the caller read. A `count_only` run and a partial page carry a
-     * count that SQL took over every row, so that count is taken again from an unpaged read of the
-     * row keys through the same hooks. The system user's counts are left as they are.
+     * match the rows the hooks let the caller read: for a `count_only` run or a partial page, it
+     * counts an unpaged read of the row keys through the same hooks. The system user's counts are
+     * left as they are.
      */
     protected override async RunPostRunViewHooks(params: RunViewParams, result: RunViewResult, contextUser?: UserInfo): Promise<RunViewResult> {
         const hooked = await super.RunPostRunViewHooks(params, result, contextUser);
@@ -2501,7 +2511,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             for (let i = 0; i < params.length; i++) {
                 const item = params[i];
-                // Before any leg: a server-cache hit would otherwise answer with stored aggregates.
+                // Refused here, before any cached or database leg runs.
                 const gateEntity = this.runViewNamedEntity(item.params);
                 const aggregateRefusal = gateEntity ? await this.protectedAggregateRefusal(item.params, gateEntity, user) : null;
                 if (aggregateRefusal) {
