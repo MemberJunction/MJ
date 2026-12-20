@@ -330,6 +330,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     // allows that without an entry. The nightly arms the tier, the check runs, and it then skips for
     // a reason of its own — which is what these entries cover. See the asymmetry note in the header.
     {
+        CheckId: 'credential-usage-stamps.CUS1',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS2',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS3',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS4',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS5',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
         CheckId: 'server-cache.S30',
         Gate: 'pending-ruling',
         Reason: 'Cross-entity denormalization invalidation is not implemented: RunView cache invalidation keys on the '
