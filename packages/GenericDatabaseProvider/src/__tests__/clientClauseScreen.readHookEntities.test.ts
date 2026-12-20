@@ -1,8 +1,8 @@
 /**
  * `ClientClauseScreen.AssertUnscopedRead` for entities whose row-level reads a server RunView hook
  * decides (`RegisterEntityScopedPostRunViewHook`). A client clause that names such an entity's
- * base view is refused for every user other than the system user; reading the entity with RunView
- * is the supported path.
+ * base view is refused for every user, the system user included; reading the entity with RunView is
+ * the supported path.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ClearAllDataHooks, RegisterEntityScopedPostRunViewHook, type EntityInfo, type PostRunViewHook, type UserInfo } from '@memberjunction/core';
@@ -70,9 +70,9 @@ describe('ClientClauseScreen — entities with server read hooks', () => {
             expect(screen(clause, label, USER, PG)).toThrow(/enforces row-level access in server RunView hooks/);
         });
 
-        it(`allows a ${label} subquery over ${view} for the system user`, () => {
-            expect(screen(clause, label, SYSTEM_USER, MSSQL)).not.toThrow();
-            expect(screen(clause, label, SYSTEM_USER, PG)).not.toThrow();
+        it(`refuses a ${label} subquery over ${view} for the system user too`, () => {
+            expect(screen(clause, label, SYSTEM_USER, MSSQL)).toThrow(/enforces row-level access in server RunView hooks/);
+            expect(screen(clause, label, SYSTEM_USER, PG)).toThrow(/enforces row-level access in server RunView hooks/);
         });
     }
 

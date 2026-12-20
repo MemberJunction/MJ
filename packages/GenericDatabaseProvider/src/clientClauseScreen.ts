@@ -1,7 +1,6 @@
 import { EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
-import { IsSystemUser } from './systemUser.js';
 
 /** A client-supplied SQL fragment: plain text, or a set of per-platform variants. */
 export type ClientClauseText = string | PlatformSQL | null | undefined;
@@ -344,11 +343,11 @@ export class ClientClauseScreen {
      * API-key row filter) or with denied fields. SQL that reads the entity's base view directly, such
      * as a subquery in a client clause or an ad-hoc query, applies neither; RunView on that entity
      * does. An entity whose row-level access a server RunView hook enforces
-     * ({@link IsPostRunViewProtectedEntity}) is refused for every user other than the system user.
-     * For any other entity, a granted read covers every row and field of its base view.
+     * ({@link IsPostRunViewProtectedEntity}) is refused for every user. For any other entity, a
+     * granted read covers every row and field of its base view.
      */
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
-        if (IsPostRunViewProtectedEntity(entity.Name) && !IsSystemUser(user)) {
+        if (IsPostRunViewProtectedEntity(entity.Name)) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' enforces row-level access in server RunView hooks — SQL that reads its base view directly cannot apply them; read that entity with RunView`,
             );
