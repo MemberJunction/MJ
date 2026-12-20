@@ -223,6 +223,21 @@ describe('MJConversationEntityServer — validating a conversation change', () =
         expect(validationFields(byOwner)).not.toContain('AnchorType');
     });
 
+    it("lets only the owner change a comment thread's anchor key", () => {
+        const entity = savedBy(colleague);
+        setFields(entity, { ...storedThread, UserID: { OldValue: 'owner-1' }, AnchorKey: { OldValue: 'Title', Value: 'Salary', Dirty: true } });
+
+        expect(validationFields(entity)).toContain('AnchorType');
+    });
+
+    it("lets only the owner set what a comment thread is attached to from a transaction variable", () => {
+        const entity = savedBy(colleague);
+        setFields(entity, { ...storedThread, UserID: { OldValue: 'owner-1' } });
+        useVariableFor(entity, 'LinkedRecordID');
+
+        expect(validationFields(entity)).toContain('AnchorType');
+    });
+
     it('does not apply the attachment rule to conversations that are not comment threads', () => {
         const entity = savedBy(colleague);
         setFields(entity, {
@@ -259,6 +274,21 @@ describe('MJConversationEntityServer — validating a conversation change', () =
         setFields(viaVariable, { UserID: { OldValue: 'colleague-2' }, Type: { OldValue: 'Meeting Room', Value: 'Meeting Room' } });
         useVariableFor(viaVariable, 'ExternalID');
         expect(validationFields(viaVariable)).toContain('Type');
+    });
+
+    it('lets only the server change a meeting room into another type', () => {
+        const entity = savedBy(colleague);
+        setFields(entity, { UserID: { OldValue: 'colleague-2' }, Type: { OldValue: 'Meeting Room', Value: 'Chat', Dirty: true } });
+
+        expect(validationFields(entity)).toContain('Type');
+    });
+
+    it("lets only the server set a conversation's type from a transaction variable", () => {
+        const entity = savedBy(colleague);
+        setFields(entity, { UserID: { OldValue: 'colleague-2' }, Type: { OldValue: 'Chat', Value: 'Chat' } });
+        useVariableFor(entity, 'Type');
+
+        expect(validationFields(entity)).toContain('Type');
     });
 
     it("lets a meeting room's owner rename it", () => {

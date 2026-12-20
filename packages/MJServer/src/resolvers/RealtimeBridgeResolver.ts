@@ -191,7 +191,6 @@ export class StartLiveKitAgentRoomSessionInput {
   TurnAddressing?: string;
 }
 
-/** The live turn-taking state of a room (floor holder, human speaking, hand-off, loop cap, recent events, seated agents). */
 /** A room's registered meeting recording, if it has one. */
 @ObjectType()
 export class LiveKitRoomRecordingResult {
@@ -206,6 +205,7 @@ export class LiveKitRoomRecordingResult {
   RecordingFileID?: string;
 }
 
+/** The live turn-taking state of a room (floor holder, human speaking, hand-off, loop cap, recent events, seated agents). */
 @ObjectType()
 export class LiveKitRoomTurnStateResult {
   @Field(() => Boolean)

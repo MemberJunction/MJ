@@ -20,10 +20,10 @@ import {
     MergeRestrictedFieldsIntoAnchorMetadata,
     ParseConversationAnchorMetadata,
     UserCanReadLinkedRecord,
-    UserMayDeleteConversation
+    UserMayDeleteConversation,
+    UserMayWriteConversation
 } from '@memberjunction/core-entities';
 import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
-import { UserMayWriteConversation } from '@memberjunction/core-entities';
 
 /**
  * Server-side `MJ: Conversations` entity.
