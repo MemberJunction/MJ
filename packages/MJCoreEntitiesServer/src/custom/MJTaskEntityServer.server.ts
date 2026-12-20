@@ -380,6 +380,7 @@ export class MJTaskEntityServer extends MJTaskEntity {
                 OrderBy: '__mj_CreatedAt ASC, ID ASC',
                 ResultType: 'simple',
                 MaxRows: 1,
+                BypassCache: true,
             },
             UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser,
         );

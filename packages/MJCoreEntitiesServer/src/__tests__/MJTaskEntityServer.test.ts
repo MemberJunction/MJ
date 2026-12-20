@@ -25,12 +25,15 @@ const SOMEONE_ELSE = { ID: '88888888-8888-4888-8888-888888888888' };
 /** Stored task rows the task lookups read, by ID. */
 const storedTasks = new Map<string, Record<string, unknown>>();
 let workflowTypeExists = true;
+/** The parameters of every task type lookup. */
+const typeLookups: Record<string, unknown>[] = [];
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class StubRunView {
         public async RunView(params: { EntityName: string; ExtraFilter: string }) {
             if (params.EntityName === 'MJ: Task Types') {
+                typeLookups.push(params);
                 return { Success: true, Results: workflowTypeExists ? [{ ID: WORKFLOW_TYPE }] : [] };
             }
             const id = /ID='([^']+)'/.exec(params.ExtraFilter)?.[1] ?? '';
@@ -134,6 +137,7 @@ function asTaskGraph<T>(work: () => Promise<T>): Promise<T> {
 
 beforeEach(() => {
     workflowTypeExists = true;
+    typeLookups.length = 0;
     storedTasks.clear();
     storedTasks.set(WORKFLOW, { ParentID: null, TypeID: WORKFLOW_TYPE, AgentID: null, AgentRunID: null });
     storedTasks.set(PLAIN_PARENT, { ParentID: null, TypeID: OTHER_TYPE });
@@ -454,5 +458,13 @@ describe('MJTaskEntityServer: the assignee settling a Human step', () => {
             };
             expect(await entity.Save()).toBe(false);
         }
+    });
+});
+
+describe('MJTaskEntityServer workflow type lookup', () => {
+    it('reads the workflow type past the cache', async () => {
+        await step({ Status: 'Complete' }).Save();
+        expect(typeLookups.length).toBeGreaterThan(0);
+        expect(typeLookups.every((params) => params.BypassCache === true)).toBe(true);
     });
 });
