@@ -1020,6 +1020,29 @@ export class BaseEntityResult {
      */
     ConstraintViolation?: WriteConstraintViolation | null;
 
+    /**
+     * True when the database refused a save or delete on security grounds (a row-level security
+     * policy, or a permission its login does not hold); false or absent otherwise. Repeating the
+     * write gets the same refusal, so code that retries checks this through `IsAccessDenied()`
+     * rather than reading `Message`. Set on the server that ran the statement; not sent to clients.
+     *
+     * Only the DATABASE's refusal sets it: a save or delete that MJ's own entity permissions refuse
+     * leaves it false. So does every item of a failed transaction group, the refused one included,
+     * because the group's error does not say which item it belongs to.
+     */
+    AccessDenied?: boolean;
+
+    /**
+     * True when a create ran without a database error but the new row did not come back, for example
+     * because a row-level security policy hides it from this login. The row may be stored, so a caller
+     * that repeats the create can store it twice. Set on the server that ran the statement; not sent to
+     * clients, and not set for an item of a transaction group.
+     *
+     * A create inside a transaction that is then rolled back is not stored, whatever this says. An IS-A
+     * chain is saved in one, so a parent's or child's value is not copied to the entity that was saved.
+     */
+    CreatedRowNotReturned?: boolean;
+
     constructor(success?: boolean, message?: string, type? : 'create' | 'update' | 'delete') {
         this.Success = success === undefined ? false : success;
         this.Type = type === undefined ? 'create' : type;
@@ -6509,6 +6532,7 @@ export abstract class BaseEntity<T = unknown> {
                         if (parentLatest?.ConcurrencyConflict) {
                             newResult.ConcurrencyConflict = parentLatest.ConcurrencyConflict;
                         }
+                        newResult.AccessDenied = parentLatest?.AccessDenied === true;
                         if (parentLatest?.ConstraintViolation) {
                             newResult.ConstraintViolation = parentLatest.ConstraintViolation;
                         }
@@ -7061,6 +7085,7 @@ export abstract class BaseEntity<T = unknown> {
         entry.Errors = source.Errors ? [...source.Errors] : [];
         entry.MessageIncludesErrors = !source.Message && entry.Errors.length > 0;
         entry.ConstraintViolation = source.ConstraintViolation ?? null;
+        entry.AccessDenied = source.AccessDenied === true;
         entry.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
         this.RegisterResultHistoryEntry(entry);
     }
