@@ -110,6 +110,7 @@ import { ActionResult, BuildEntityChangeContext } from '@memberjunction/actions-
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { IsSystemUser } from './systemUser.js';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
@@ -1858,6 +1859,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
 
+            const aggregateRefusal = this.protectedAggregateRefusal(params, entityInfo, user);
+            if (aggregateRefusal) throw new Error(aggregateRefusal);
+
             // ── External data source dispatch ──
             // Entities backed by an external data source are proxied live through a
             // driver and have no view/sproc in the MJ DB, so delegate before any SQL
@@ -2279,6 +2283,80 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
         }
+    }
+
+    /**
+     * The refusal for an aggregate run on a PostRunView-protected entity by anyone but the system
+     * user, or null. The hook filters rows, and an aggregate's value is computed in SQL from rows it
+     * never sees.
+     */
+    protected protectedAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo | undefined): string | null {
+        if (!params.Aggregates?.length || !IsPostRunViewProtectedEntity(entityInfo.Name) || IsSystemUser(user)) {
+            return null;
+        }
+        return `Access denied: aggregates are not available on entity '${entityInfo.Name}', whose row-level access is enforced by a server RunView hook.`;
+    }
+
+    /**
+     * Runs the PostRunView hooks, then, on a PostRunView-protected entity, makes the result's count
+     * match the rows the hooks let the caller read. A `count_only` run and a partial page carry a
+     * count that SQL took over every row, so that count is taken again from an unpaged read of the
+     * row keys through the same hooks. The system user's counts are left as they are.
+     */
+    protected override async RunPostRunViewHooks(params: RunViewParams, result: RunViewResult, contextUser?: UserInfo): Promise<RunViewResult> {
+        const hooked = await super.RunPostRunViewHooks(params, result, contextUser);
+        const user = contextUser ?? this.CurrentUser;
+        const shownRows = Array.isArray(hooked?.Results) ? hooked.Results.length : 0;
+        if (!hooked?.Success || IsSystemUser(user) || !(typeof hooked.TotalRowCount === 'number' && hooked.TotalRowCount > shownRows)) {
+            return hooked;
+        }
+        const entityInfo = await this.runViewTargetEntity(params, contextUser);
+        if (!entityInfo || !IsPostRunViewProtectedEntity(entityInfo.Name)) {
+            return hooked;
+        }
+        const readable = await this.readableRowCount(params, entityInfo, contextUser);
+        if (typeof readable === 'string') {
+            LogError(`Could not count the readable rows of '${entityInfo.Name}': ${readable}`);
+            return { ...hooked, Success: false, ErrorMessage: readable, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+        return { ...hooked, RowCount: params.ResultType === 'count_only' ? readable : hooked.RowCount, TotalRowCount: readable };
+    }
+
+    /** The entity a run targets: its `EntityName`, else its stored view's entity. Undefined when neither resolves. */
+    private async runViewTargetEntity(params: RunViewParams, contextUser?: UserInfo): Promise<EntityInfo | undefined> {
+        const direct = this.ResolveRunViewEntitySync(params);
+        if (direct || params.EntityName) return direct;
+        let view: MJUserViewEntityExtended | null = null;
+        if (params.ViewID) view = (await ViewInfo.GetViewEntity(params.ViewID, contextUser)) ?? null;
+        else if (params.ViewName) view = (await ViewInfo.GetViewEntityByName(params.ViewName, contextUser)) ?? null;
+        return view ? this.EntityByID(view.EntityID) : undefined;
+    }
+
+    /**
+     * How many rows of `params` the PostRunView hooks let the caller read: the same run with no
+     * paging, reading only the primary and foreign keys (the columns a read hook places rows by),
+     * through the same hooks. The error message when the read fails.
+     */
+    private async readableRowCount(params: RunViewParams, entityInfo: EntityInfo, contextUser?: UserInfo): Promise<number | string> {
+        // ponytail: reads every key the row filter allows; a count the hook could answer in SQL would be cheaper.
+        const keyFields = new Set([...entityInfo.PrimaryKeys, ...entityInfo.Fields.filter((f) => f.RelatedEntityID)].map((f) => f.Name));
+        const keyParams: RunViewParams = {
+            ...params,
+            ResultType: 'simple',
+            Fields: [...keyFields],
+            StartRow: undefined,
+            MaxRows: undefined,
+            IgnoreMaxRows: true,
+            AfterKey: undefined,
+            OrderBy: undefined,
+            Aggregates: undefined,
+            BypassCache: true,
+        };
+        const raw = await this.InternalRunView(keyParams, contextUser);
+        if (!raw?.Success) return raw?.ErrorMessage || 'the read failed';
+        const hooked = await super.RunPostRunViewHooks(keyParams, raw, contextUser);
+        if (!hooked?.Success || !Array.isArray(hooked.Results)) return hooked?.ErrorMessage || 'the read hooks failed';
+        return hooked.Results.length;
     }
 
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
@@ -2906,6 +2984,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
                     continue;
                 }
+                // Before any leg: a server-cache hit would otherwise answer with stored aggregates.
+                const gateEntity = this.ResolveRunViewEntitySync(p);
+                const aggregateRefusal = gateEntity ? this.protectedAggregateRefusal(p, gateEntity, user) : null;
+                if (aggregateRefusal) {
+                    gateRejectedByIndex.set(i, aggregateRefusal);
+                    continue;
+                }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
                 if (widenEntity && this.runViewCacheEligible(p)) {
                     const requested = p.Fields && p.Fields.length > 0
@@ -3160,15 +3245,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     continue;
                 }
                 if (Array.isArray(rowBearing.results)) {
-                    rowBearing.results = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
+                    const hooked = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
+                    rowBearing.results = hooked.rows;
+                    rowBearing.rowCount = hooked.totalRowCount;
                 }
                 if (Array.isArray(rowBearing.differentialData?.updatedRows)) {
-                    rowBearing.differentialData.updatedRows = await this.rowsPassingPostRunViewHooks(
+                    rowBearing.differentialData.updatedRows = (await this.rowsPassingPostRunViewHooks(
                         viewParams,
                         rowBearing.differentialData.updatedRows,
                         undefined,
                         user,
-                    );
+                    )).rows;
                 }
             }
 
@@ -3290,19 +3377,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return { viewIndex, status: 'stale', results: result.Results, maxUpdatedAt, rowCount: result.TotalRowCount, aggregateResults: result.AggregateResults };
     }
 
-    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep. */
+    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep and their total count. */
     private async rowsPassingPostRunViewHooks<R>(
         viewParams: RunViewParams,
         rows: R[],
         totalRowCount: number | undefined,
         user: UserInfo | undefined,
-    ): Promise<R[]> {
+    ): Promise<{ rows: R[]; totalRowCount: number }> {
         const hooked = await this.RunPostRunViewHooks(
             viewParams,
             { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: totalRowCount ?? rows.length } as unknown as RunViewResult<R>,
             user,
         );
-        return hooked && Array.isArray(hooked.Results) ? (hooked.Results as R[]) : rows;
+        if (!hooked || !Array.isArray(hooked.Results)) {
+            return { rows, totalRowCount: totalRowCount ?? rows.length };
+        }
+        const kept = hooked.Results as R[];
+        return { rows: kept, totalRowCount: typeof hooked.TotalRowCount === 'number' ? hooked.TotalRowCount : kept.length };
     }
 
     /**
