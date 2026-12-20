@@ -20,6 +20,7 @@ import { SystemUserID } from '../systemUser.js';
 import {
     ClearAllDataHooks,
     CompositeKey,
+    LocalCacheManager,
     RegisterEntityScopedPostRunViewHook,
     UserInfo,
     type DatasetResultType,
@@ -75,6 +76,11 @@ class CountTestProvider extends GenericDatabaseProviderTestBase {
     public async RunViewAs(params: RunViewParams, user: UserInfo): Promise<RunViewResult> {
         const raw = await this.InternalRunView(params, user);
         return this.RunPostRunViewHooks(params, raw, user);
+    }
+
+    /** Whether a run of `params` may use the server cache. */
+    public CacheAllowed(params: RunViewParams): boolean {
+        return this.IsServerCacheAllowedForEntity(params);
     }
 
     public QuoteIdentifier(name: string): string { return `[${name}]`; }
@@ -174,6 +180,7 @@ describe('GenericDatabaseProvider — counts and aggregates on an entity a read 
 
     afterEach(() => {
         ClearAllDataHooks();
+        vi.restoreAllMocks();
     });
 
     it('a count_only run counts only the rows the read hook keeps', async () => {
@@ -231,6 +238,13 @@ describe('GenericDatabaseProvider — counts and aggregates on an entity a read 
 
         expect(count.TotalRowCount).toBe(3);
         expect(page.TotalRowCount).toBe(3);
+    });
+
+    it('keeps the guarded entity out of the server cache', () => {
+        vi.spyOn(LocalCacheManager.Instance, 'IsCachingEnabledForEntity').mockReturnValue(true);
+
+        expect(provider.CacheAllowed({ EntityName: PLAIN })).toBe(true);
+        expect(provider.CacheAllowed({ EntityName: GUARDED })).toBe(false);
     });
 
     it('RunViewsWithCacheCheck: reports the kept total and refuses aggregates for a named user', async () => {
