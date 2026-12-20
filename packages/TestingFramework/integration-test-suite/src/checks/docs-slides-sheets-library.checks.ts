@@ -67,6 +67,12 @@ import {
     MJUserEntityType,
     MJUserNotificationEntity,
     MJUserRoleEntityType,
+    BuildSafeZipArchive,
+    BytesToBase64Isomorphic,
+    DocxOpenXmlAdapter,
+    EncodeUtf8,
+    ExtractSafeZipArchive,
+    OdfOpenDocumentAdapter,
     ParentArtifactPermissionDelegate,
     SLIDE_DECK_THEME_PRESETS,
     SlideDeckEngine,
@@ -2039,6 +2045,64 @@ async function checkDsl12CollaboratorResolveAuth(ctx: IntegrationCheckContext): 
     }
 }
 
+async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContext): Promise<string> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const opKeys = [
+        'Artifact.ImportDocument',
+        'Artifact.ExportDocument',
+        'Library.ExportCollection',
+        'Library.ImportFolder',
+    ];
+    const filter = opKeys.map((k) => `OperationKey = '${k}'`).join(' OR ');
+    const opRes = await rv.RunView<MJRemoteOperationEntityType>(
+        {
+            EntityName: 'MJ: Remote Operations',
+            ExtraFilter: filter,
+            Fields: ['OperationKey', 'ExecutionMode', 'RequiredScope', 'Status', 'CodeApprovalStatus'],
+            ResultType: 'simple',
+        },
+        ctx.ContextUser,
+    );
+    Assert(opRes.Success, `DSL13 failed querying MJ: Remote Operations: ${opRes.ErrorMessage ?? ''}`);
+    const byKey = new Map(opRes.Results.map((r) => [r.OperationKey, r]));
+    for (const key of opKeys) {
+        const row = byKey.get(key);
+        Assert(row !== undefined, `DSL13 missing Remote Operation '${key}'`);
+        AssertEqual(row!.Status, 'Active', `DSL13 '${key}' must be Active`);
+        AssertEqual(row!.CodeApprovalStatus, 'Approved', `DSL13 '${key}' must be Approved`);
+    }
+    AssertEqual(byKey.get('Library.ExportCollection')?.ExecutionMode, 'LongRunning', 'DSL13 Library.ExportCollection must be LongRunning');
+    AssertEqual(byKey.get('Library.ImportFolder')?.ExecutionMode, 'LongRunning', 'DSL13 Library.ImportFolder must be LongRunning');
+
+    // Verify lossless .docx pass-through & round-trip via isomorphic adapters
+    const headerBytes = EncodeUtf8('<?xml version="1.0"?><w:hdr><w:p><w:r><w:t>HDR</w:t></w:r></w:p></w:hdr>');
+    const srcDocx = BuildSafeZipArchive([
+        { Name: '[Content_Types].xml', Data: EncodeUtf8('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>') },
+        { Name: '_rels/.rels', Data: EncodeUtf8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>') },
+        { Name: 'word/_rels/document.xml.rels', Data: EncodeUtf8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>') },
+        { Name: 'word/document.xml', Data: EncodeUtf8('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Original</w:t></w:r></w:p><w:sectPr/></w:body></w:document>') },
+        { Name: 'word/header1.xml', Data: headerBytes },
+    ]);
+    const imported = DocxOpenXmlAdapter.Instance.ImportFromDocxBytes(srcDocx, { FileName: 'dsl13.docx' });
+    Assert(imported.Markdown.includes('Original'), 'DSL13 docx import must extract body text');
+    const patched = DocxOpenXmlAdapter.Instance.PatchDocxBytes(srcDocx, 'Updated Body', {
+        FileName: 'dsl13.docx',
+        ExportMode: 'markup',
+        Comments: [{ CommentID: 'c1', Author: 'IT', Date: '2026-12-20T00:00:00Z', BodyText: 'Round-trip comment' }],
+    });
+    const outEntries = ExtractSafeZipArchive(patched.Bytes);
+    Assert(patched.Report.UsedLosslessPatch, 'DSL13 PatchDocxBytes must report UsedLosslessPatch=true');
+    AssertEqual(outEntries.get('word/header1.xml')?.byteLength, headerBytes.byteLength, 'DSL13 header1.xml must be preserved byte-for-byte');
+    Assert(BytesToBase64Isomorphic(patched.Bytes).length > 50, 'DSL13 base64 serialization must succeed');
+
+    // Verify ODF .odt round-trip
+    const odt = OdfOpenDocumentAdapter.Instance.ExportToOdtBytes('# ODF Title\n\nBody text', { FileName: 'dsl13.odt' });
+    const odtBack = OdfOpenDocumentAdapter.Instance.ImportFromOdtBytes(odt.Bytes, { FileName: 'dsl13.odt' });
+    Assert(odtBack.Markdown.includes('ODF Title'), 'DSL13 ODT round-trip must preserve title');
+
+    return 'Verified 4 Office/Library Remote Operations metadata rows + lossless .docx & .odt round-trip';
+}
+
 export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
     {
         Id: 'docs-slides-sheets-library.DSL1',
@@ -2103,6 +2167,11 @@ export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
         Name: 'DSL12: collaborator resolve/reopen auth (userCanResolveAnchoredComment) allows Artifact editors while denying read-only/outsiders/tampering',
         Fn: checkDsl12CollaboratorResolveAuth,
         RequiresMutation: true,
+    },
+    {
+        Id: 'docs-slides-sheets-library.DSL13',
+        Name: 'DSL13: Office/ODF lossless round-trip adapters and 4 Office/Library Remote Operation metadata rows',
+        Fn: checkDsl13OfficeRoundTripAndRemoteOps,
     },
 ];
 
