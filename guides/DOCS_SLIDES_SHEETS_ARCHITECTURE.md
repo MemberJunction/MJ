@@ -354,6 +354,34 @@ Not built yet: links to concepts, inline Canon-check comments, and a Library inb
 
 ---
 
+## 14. Lossless Office OpenXML & OpenDocument Round-Trip + Library Transfer
+
+MemberJunction supports lossless, bidirectional import and export across Microsoft OpenXML (`.docx`, `.xlsx`, `.pptx`) and OpenDocument (`.odt`, `.ods`, `.odp`) plus bulk Library/Collection folder transfer — architected as headless isomorphic engines → typed `MJ: Remote Operations` → drop-in L2 Angular UI wrappers:
+
+1. **Isomorphic Round-Trip Adapters (`@memberjunction/core-entities` → `src/custom/office/`)**:
+   - `OfficeZipUtil.ts`: Bounded pure-TypeScript PKZIP/DEFLATE codec with zip-bomb limits (`DEFAULT_OFFICE_ZIP_LIMITS`), CRC-32 validation, path-traversal rejection (`NormalizeSafeArchivePath`), `__proto__` safety, and magic-byte format detection (`DetectOfficeFileFormat`).
+   - `DocxOpenXmlAdapter`: `ImportFromDocxBytes` (Markdown + `ParagraphNodeMap` + `<w:ins>`/`<w:del>` revisions + `word/comments.xml` + `docProps/custom.xml`), **`PatchDocxBytes`** (byte-for-byte pass-through of untouched headers, footers, footnotes, SmartArt, charts, media, and `<w:pPr>` styling while surgically patching modified paragraphs and syncing markup comments/revisions), and `ExportToDocxBytes`.
+   - `XlsxCommentSyncAdapter` (integrated into `SpreadsheetEngine.ts`): bidirectional native Excel comment sync covering both legacy `xl/commentsN.xml` and modern `xl/threadedComments/threadedCommentN.xml` + `xl/persons/person.xml` alongside existing `PatchXlsxBytes`.
+   - `PptxPatchAdapter` (integrated into `SlideDeckEngine.ts` via `PatchDeckPptxBytes` / `ImportDeckCommentsFromPptxBytes`): preserves slide masters, layouts, themes, media, animations (`<p:timing>`), and charts byte-for-byte while patching edited text shapes, speaker notes, slide visibility, and `ppt/comments/commentN.xml` + `ppt/commentAuthors.xml`.
+   - `OdfOpenDocumentAdapter`: full `.odt`, `.ods` (OpenFormula `of:=...` ↔ Excel `=...`), and `.odp` (`<presentation:notes>`) import, export, and `Patch*Bytes` with uncompressed `mimetype` entry first and `<office:annotation>` / `<text:tracked-changes>` support.
+2. **Source Archive Preservation (`Configuration.sourceArchive`)**:
+   - On import, original binary archives are stored in `MJStorage` (`MJ: Files` referenced via `Configuration.sourceArchive.FileID`) when a default storage account is configured, falling back to bounded inline base64 (`<= 10 MiB`) inside `MJ: Artifact Versions.Configuration.sourceArchive` — requiring **zero new SQL migrations**.
+3. **4 Typed `MJ: Remote Operations` (`metadata/remote-operations/.artifact-remote-operations.json`)**:
+   - `Artifact.ImportDocument` (`Sync`, `artifact:edit`) · `Artifact.ExportDocument` (`Sync`, `artifact:read`)
+   - `Library.ExportCollection` (`LongRunning` with live `RemoteOperationProgress`, `artifact:read`) · `Library.ImportFolder` (`LongRunning` with live `RemoteOperationProgress`, `artifact:edit`)
+   - Implemented in `@memberjunction/server` by `OfficeArchiveRoundTripEngine`, `LibraryTransferEngine`, and `OfficeTransferServerOperations.ts` (all refusing Magic Link principals and enforcing `ArtifactPermissionEngine` per item).
+4. **Drop-In L2 Angular UI Wrappers (`@memberjunction/ng-artifacts`)**:
+   - `<mj-library-transfer-panel>` and `<mj-artifact-transfer-dialog>` (zero `@angular/router`, 100% `--mj-*` tokens, `OnPush`, `mjButton`) support drag-and-drop & `webkitdirectory` folder trees, format badge chips, conflict policies (`NewVersion` / `Rename` / `Skip`), Clean vs Markup export mode, live progress bars, and fidelity reports.
+   - Wired thinly into **Library Workspace** (`Import Folder` / `Export`) and **Artifact Viewer Panel** (`Lossless Transfer` menu options).
+
+![Library Import Files or Folder dialog showing nested folder tree preview, Office/ODF format chips, conflict policy, native comment preservation, and fidelity summary](./images/office-transfer/library-import-folder-dialog.png)
+
+![Library Export OpenXML / ODF Archive dialog showing folder scope, format pickers, Clean vs With Comments & Tracked Changes mode, and archive readiness summary](./images/office-transfer/library-export-archive-dialog.png)
+
+![Single-artifact Lossless OpenXML / ODF Export dialog showing tailored Presentation format cards and byte-for-byte preservation summary](./images/office-transfer/artifact-roundtrip-export-dialog.png)
+
+---
+
 ## Related Guides & Package References
 
 - [MJ Docs, Comments, and Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — End-to-end doc authoring, comments, notes, and delegation contract

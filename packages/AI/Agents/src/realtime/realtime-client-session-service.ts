@@ -156,7 +156,11 @@ import {
     LEGACY_NARRATION_PROMPT_NAME,
     ResolveNarrationInstructionsTemplate
 } from './realtime-narration';
-import { ResolveDesktopControlNoteTemplate } from './realtime-prompts';
+import {
+    RenderConversationArtifactsFramingFromMetadata,
+    RenderMeetingFramingFromMetadata,
+    ResolveDesktopControlNoteTemplate,
+} from './realtime-prompts';
 import {
     BuildVoiceMannerSection,
     BuildAppRealtimeOverridesJson,
@@ -3945,6 +3949,10 @@ export class RealtimeClientSessionService {
             return '';
         }
         const names = (input.SelfNames ?? []).map(n => n.trim()).filter(n => n.length > 0);
+        const rendered = RenderMeetingFramingFromMetadata(names);
+        if (rendered) {
+            return rendered;
+        }
         const addressed = names.length > 0
             ? `You are addressed when someone says your name (${names.join(', ')}) or clearly directs a question at you.`
             : `You are addressed when someone clearly directs a question at you.`;
@@ -4089,6 +4097,11 @@ export class RealtimeClientSessionService {
         if (lines.length === 0) {
             return '';
         }
+        const artifactLines = lines.join('\n');
+        const rendered = RenderConversationArtifactsFramingFromMetadata(artifactLines);
+        if (rendered) {
+            return rendered;
+        }
         return (
             'Artifacts already in this conversation (to display a Doc, Spreadsheet, or Presentation in the workspace use ContextTool with ' +
             'target={ "channel": "ArtifactWorkspace" }, action="open", params={ "artifactId": "<ArtifactID>" }; ' +
@@ -4096,7 +4109,7 @@ export class RealtimeClientSessionService {
             'params={ "artifactId"?: "<ArtifactID>", "sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<heading>", "blockId"?: "<id>", "slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> }; ' +
             'to change mode use action="set_view_mode" with params={ "artifactId"?: "<ArtifactID>", "mode": "edit" | "suggest" | "diff" | "present" }; ' +
             'to revise an existing artifact via invoke-target-agent, include its ArtifactID so the agent updates it instead of creating a duplicate):\n' +
-            lines.join('\n')
+            artifactLines
         );
     }
 

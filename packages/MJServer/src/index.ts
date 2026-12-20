@@ -371,6 +371,15 @@ export { SynthesizeArtifactFromSourcesServerOperation, LoadSynthesizeArtifactFro
 export { ArtifactComplianceAuditServerOperation, LoadArtifactComplianceAuditOperation, WriteArtifactComplianceAudit } from './operations/ArtifactComplianceAuditHelper.js';
 export { ArtifactEvaluateAiFormulaServerOperation, LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 export {
+    ArtifactImportDocumentServerOperation,
+    ArtifactExportDocumentServerOperation,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
+    LoadOfficeTransferOperations,
+} from './operations/OfficeTransferServerOperations.js';
+export { OfficeArchiveRoundTripEngine } from './operations/OfficeArchiveRoundTripEngine.js';
+export { LibraryTransferEngine } from './operations/LibraryTransferEngine.js';
+export {
     CreateGuestShareLinkServerOperation,
     RevokeGuestShareLinkServerOperation,
     LoadArtifactGuestShareOperations,
@@ -445,6 +454,7 @@ import { LoadSynthesizeArtifactFromSourcesOperation } from './operations/Synthes
 import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
+import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
@@ -459,6 +469,7 @@ LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
 LoadMessagingAppOperations();
 MessagingAppServerContext.Instance.Configure({
