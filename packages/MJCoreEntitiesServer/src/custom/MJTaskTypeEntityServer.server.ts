@@ -1,0 +1,82 @@
+import {
+    BaseEntity,
+    BaseEntityResult,
+    EntityDeleteOptions,
+    EntitySaveOptions,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { RegisterClass } from '@memberjunction/global';
+import { MJTaskTypeEntity } from '@memberjunction/core-entities';
+import { TASK_GRAPH_WORKFLOW_TYPE_NAME } from '@memberjunction/ai-core-plus';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+
+const WORKFLOW_TYPE_REFUSAL = `The '${TASK_GRAPH_WORKFLOW_TYPE_NAME}' task type can only be renamed or deleted by the system user.`;
+
+/** Whether `name` is the task graph's workflow type name, compared as the database compares it. */
+export function IsWorkflowTaskTypeName(name: unknown): boolean {
+    return typeof name === 'string' && name.trim().toLowerCase() === TASK_GRAPH_WORKFLOW_TYPE_NAME.toLowerCase();
+}
+
+/**
+ * Server-side `MJ: Task Types` entity. The task graph finds its workflows by the task type named
+ * {@link TASK_GRAPH_WORKFLOW_TYPE_NAME}, so only the system user may rename or delete that row. Creating it (as
+ * `TaskGraphService` does on first use) and every other task type are unaffected.
+ */
+@RegisterClass(BaseEntity, 'MJ: Task Types')
+export class MJTaskTypeEntityServer extends MJTaskTypeEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // Also applied to ReplayOnly saves.
+        if (options?.ReplayOnly && this.renamesWorkflowType()) {
+            return this.refuse('update');
+        }
+        return super.Save(options);
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        if (this.renamesWorkflowType()) {
+            result.Errors.push(new ValidationErrorInfo('Name', WORKFLOW_TYPE_REFUSAL, this.Name, ValidationErrorType.Failure));
+            result.Success = false;
+        }
+        return result;
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (this.isStoredWorkflowType() && !this.bySystemUser()) {
+            return this.refuse('delete');
+        }
+        return super.Delete(options);
+    }
+
+    /** Whether this save changes the stored workflow type's name, and the caller is not the system user. */
+    private renamesWorkflowType(): boolean {
+        const renames = this.GetFieldByName('Name')?.Dirty === true || IsSetByTransactionVariable(this, ['Name']);
+        return renames && this.isStoredWorkflowType() && !this.bySystemUser();
+    }
+
+    private isStoredWorkflowType(): boolean {
+        return this.IsSaved && IsWorkflowTaskTypeName(this.GetFieldByName('Name')?.OldValue);
+    }
+
+    private bySystemUser(): boolean {
+        return WellKnownUserSource.Instance.IsSystemUser(this.ContextCurrentUser);
+    }
+
+    private refuse(type: 'update' | 'delete'): boolean {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = WORKFLOW_TYPE_REFUSAL;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
+        return false;
+    }
+}
