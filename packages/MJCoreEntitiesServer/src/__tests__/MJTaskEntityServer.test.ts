@@ -61,6 +61,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public Fields = new Map<string, Field>();
         public Results: { Success: boolean; Message: string }[] = [];
         public Written = false;
+        public Deleted = false;
         private value(name: string): unknown {
             return this.Fields.get(name)?.Value ?? null;
         }
@@ -92,6 +93,10 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
                 return false;
             }
             this.Written = true;
+            return true;
+        }
+        public async Delete(): Promise<boolean> {
+            this.Deleted = true;
             return true;
         }
     }
@@ -458,6 +463,44 @@ describe('MJTaskEntityServer: the assignee settling a Human step', () => {
             };
             expect(await entity.Save()).toBe(false);
         }
+    });
+});
+
+describe('MJTaskEntityServer.Delete', () => {
+    const STEP_ID = '99999999-9999-4999-8999-999999999999';
+    const PLAIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const deleting = (id: string) => task({ ID: id });
+
+    beforeEach(() => {
+        storedTasks.set(STEP_ID, { ParentID: WORKFLOW, TypeID: OTHER_TYPE, StepType: null });
+        storedTasks.set(PLAIN_ID, { ParentID: PLAIN_PARENT, TypeID: OTHER_TYPE, StepType: null });
+    });
+
+    it('refuses deleting a workflow step or a workflow outside the task graph', async () => {
+        for (const id of [STEP_ID, WORKFLOW]) {
+            const row = deleting(id);
+            expect(await row.Delete()).toBe(false);
+            expect((row as unknown as { Deleted: boolean }).Deleted).toBe(false);
+        }
+    });
+
+    it('decides from the stored row, not the loaded fields', async () => {
+        const row = task({ ID: STEP_ID, ParentID: null, TypeID: OTHER_TYPE });
+        expect(await row.Delete()).toBe(false);
+    });
+
+    it('refuses deleting a task it cannot read', async () => {
+        expect(await deleting('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb').Delete()).toBe(false);
+    });
+
+    it('lets the task graph delete them', async () => {
+        expect(await asTaskGraph(() => deleting(STEP_ID).Delete())).toBe(true);
+        expect(await asTaskGraph(() => deleting(WORKFLOW).Delete())).toBe(true);
+    });
+
+    it('leaves other tasks alone', async () => {
+        expect(await deleting(PLAIN_ID).Delete()).toBe(true);
+        expect(await deleting(PLAIN_PARENT).Delete()).toBe(true);
     });
 });
 

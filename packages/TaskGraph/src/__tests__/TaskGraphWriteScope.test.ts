@@ -6,7 +6,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { TASK_GRAPH_WRITE_SCOPE_STORE_KEY } from '@memberjunction/ai-core-plus';
-import { SaveAsTaskGraph } from '../TaskGraphWriteScope';
+import { DeleteAsTaskGraph, SaveAsTaskGraph } from '../TaskGraphWriteScope';
 import { TaskGraphService, type TaskGraphSubmitContext } from '../TaskGraphService';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 
@@ -41,6 +41,14 @@ describe('SaveAsTaskGraph', () => {
         expect(scopeActive()).toBe(false);
         expect(await SaveAsTaskGraph(row)).toBe(true);
         expect(row.savedInScope).toEqual([true]);
+        expect(scopeActive()).toBe(false);
+    });
+
+    it('runs a delete inside the scope, and only the delete', async () => {
+        const deletedInScope: boolean[] = [];
+        const row = { Delete: async () => { deletedInScope.push(scopeActive()); return true; } };
+        expect(await DeleteAsTaskGraph(row)).toBe(true);
+        expect(deletedInScope).toEqual([true]);
         expect(scopeActive()).toBe(false);
     });
 
@@ -93,5 +101,23 @@ describe('TaskGraphDispatcher settles an answered Human step through the task gr
 
         expect(human.savedInScope).toEqual([true]);
         expect((human as unknown as { Status: string }).Status).toBe('Complete');
+    });
+});
+
+describe('TaskGraphService writes its edges through the task graph scope', () => {
+    const context = (row: unknown): TaskGraphSubmitContext => ({
+        EnvironmentID: '',
+        ContextUser: { ID: 'user-1', Type: 'Owner' } as unknown as UserInfo,
+        Provider: { GetEntityObject: async () => row } as unknown as IMetadataProvider,
+    });
+
+    it('saves each dependency edge inside the scope', async () => {
+        const edge = { ...taskRow({}), NewRecord: () => undefined };
+        const service = new TaskGraphService() as unknown as {
+            persistDependencies(spec: unknown, ids: Map<string, string>, context: TaskGraphSubmitContext): Promise<void>;
+        };
+        const spec = { tasks: [{ tempId: 'a' }, { tempId: 'b', dependsOn: ['a'] }] };
+        await service.persistDependencies(spec, new Map([['a', 'task-a'], ['b', 'task-b']]), context(edge));
+        expect(edge.savedInScope).toEqual([true]);
     });
 });

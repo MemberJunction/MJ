@@ -44,6 +44,7 @@ import {
     type TaskContinuationParams,
     type TaskGraphFrame,
     type TaskGraphObserver,
+    DeleteAsTaskGraph,
     SaveAsTaskGraph,
 } from '@memberjunction/task-graph';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -2162,16 +2163,16 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-execution', {
                     { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${ids})`, ResultType: 'entity_object' }, ctx.User,
                 );
                 for (const dep of (depRes.Results ?? []) as Array<{ Delete: () => Promise<boolean> }>) {
-                    await dep.Delete();
+                    await DeleteAsTaskGraph(dep);
                 }
             }
-            for (const c of children) await c.Delete();
+            for (const c of children) await DeleteAsTaskGraph(c);
 
             const parentRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJTaskEntity>(
                 { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${parentID}'`, ResultType: 'entity_object' }, ctx.User,
             );
             const parent = parentRes.Results?.[0];
-            if (parent) await parent.Delete();
+            if (parent) await DeleteAsTaskGraph(parent);
         }
         CREATED_PARENT_IDS.length = 0;
 
