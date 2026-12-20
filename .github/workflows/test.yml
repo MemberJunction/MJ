@@ -220,6 +220,10 @@ jobs:
             # that can introduce an inversion — never runs the guard.
             .github/scripts/check-ai-model-ranks.mjs
             metadata/ai-models/**
+            # Same for the shipped Entity Documents guard (guards job).
+            .github/scripts/check-entity-documents.mjs
+            metadata/entity-documents/**
+            metadata/entity-document-types/**
             # Same for the prompt-model route guard (guards job): it reads the prompt-model rows in
             # metadata/prompts, the routes in metadata/ai-models (above) and metadata/ai-vendors, and
             # its baseline sits next to the script. A PR that edits only a prompt must run it.
@@ -412,6 +416,13 @@ jobs:
       - name: AI model rank-lineage guard
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-ai-model-ranks.mjs
+
+      # Every shipped Active Search / Record Duplicate document needs a vector index, and an entity
+      # gets at most one Active Search document, or the daily vector sync fails on every install and
+      # entity search reads the wrong document (MJ#7923). Reads metadata/ only — no DB, no build.
+      - name: Shipped Entity Documents guard
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/check-entity-documents.mjs
 
       # Turbo caches a package's `test` result on that package's own files, so a test reading
       # repo-root data (e.g. migrations/, metadata/, metadata-optional/ and other repo-root
