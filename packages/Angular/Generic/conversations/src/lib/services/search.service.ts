@@ -238,11 +238,17 @@ export class SearchService {
     currentUser: UserInfo,
     dateRange: DateRange
   ): Promise<SearchResult[]> {
+    const conversationIds = await this.getVisibleConversationIds(environmentId, currentUser);
+    if (conversationIds.length === 0) {
+      return [];
+    }
+
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    // First get conversations in this environment
-    let filter = `ConversationID IN (SELECT ID FROM vwConversations WHERE EnvironmentID='${environmentId}' AND (IsArchived IS NULL OR IsArchived=0))`;
+    // The IDs come from a separate query so this filter names only Conversation Details
+    // columns, which every provider can quote.
+    let filter = `ConversationID IN (${conversationIds.map(id => `'${id}'`).join(',')})`;
     filter += ` AND LOWER(Message) LIKE '%${this.escapeSQL(lowerQuery)}%'`;
     filter += ` AND (HiddenToUser IS NULL OR HiddenToUser=0)`;
 
@@ -270,6 +276,30 @@ export class SearchService {
     }
 
     return result.Results.map(msg => this.mapMessageToSearchResult(msg, query));
+  }
+
+  /**
+   * IDs of every conversation in the environment that the user can read. Not capped, so older
+   * conversations stay searchable.
+   */
+  private async getVisibleConversationIds(environmentId: string, currentUser: UserInfo): Promise<string[]> {
+    const rv = RunView.FromMetadataProvider(this.Provider);
+    const result = await rv.RunView<Pick<MJConversationEntity, 'ID'>>(
+      {
+        EntityName: 'MJ: Conversations',
+        ExtraFilter: `EnvironmentID='${environmentId}' AND (IsArchived IS NULL OR IsArchived=0)`,
+        Fields: ['ID'],
+        IgnoreMaxRows: true,
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+
+    if (!result.Success || !result.Results) {
+      console.error('Failed to load conversations to search messages in:', result.ErrorMessage);
+      return [];
+    }
+    return result.Results.map(c => c.ID);
   }
 
   /**
