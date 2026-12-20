@@ -8,12 +8,15 @@ name: Release Validation Suite
 #     being published (release PRs land on main without ever running test.yml,
 #     which is gated to `next`).
 #   * e2e — the Playwright browser tier (e2e/specs). It needs a live MJAPI +
-#     MJExplorer and a primed signed-in MSAL browser profile. Runs nightly and
-#     on explicit dispatch (never on workflow_call from publish.yml, so missing
-#     secrets never block npm releases). Fails loudly if required E2E_* secrets
-#     are missing so nightly/dispatch runs never report a silent false-green.
+#     MJExplorer and a primed signed-in MSAL browser profile. Runs nightly only
+#     when repo variable `E2E_ENABLED` is `'true'` (so unconfigured nightlies
+#     show as skipped rather than false-green or perpetually red) and on explicit
+#     dispatch with `run_e2e=true` (never on workflow_call from publish.yml, so
+#     missing secrets never block npm releases). Once armed, fails loudly if any
+#     required E2E_* secret is missing.
 #
-# Secrets the e2e job needs before it arms itself:
+# Variable & secrets the e2e job needs before it arms itself:
+#   vars.E2E_ENABLED     set to 'true' to arm the nightly schedule once secrets exist
 #   E2E_PW_PROFILE_B64   base64 of a tar.gz of a primed .playwright-cli/profile
 #                        (create per e2e/playwright.config.ts header, then:
 #                        tar -czf - -C .playwright-cli profile | base64 -w0)
@@ -145,10 +148,11 @@ jobs:
 
   e2e:
     name: Playwright e2e (Explorer)
-    # Runs on the nightly cron and on explicit dispatch request — never as part
-    # of the callable unit gate (publish shouldn't block on a tier that needs
-    # optional secrets).
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+    # Runs on the nightly cron only when armed (`vars.E2E_ENABLED == 'true'`, so
+    # unconfigured nightlies show as skipped rather than turning the scheduled
+    # run red and masking Citizen Builder Smoke Gate) and on explicit dispatch
+    # with `run_e2e=true` — never on workflow_call from publish.yml.
+    if: (github.event_name == 'schedule' && vars.E2E_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:

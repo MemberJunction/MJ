@@ -102,6 +102,12 @@ shell's own `package.json`, the way MJExplorer declares `@angular/service-worker
 **vite root** (the shell), so a copy in the library's own `node_modules` is never consulted — which
 is why this fails at page load with a completely green build.
 
+`mj dev workspace doctor` also verifies **workspace globs**: it checks that the parent
+`pnpm-workspace.yaml` effectively selects every included member's packages and nested globs (and
+carries its negations), failing if a stale parent is missing newly added nested globs or retains a
+stale exclusion that drops required member packages. Equivalent positive globs (such as
+`MJ/packages/**`) are accepted.
+
 `mj dev workspace doctor` fails when a **member's** declared client package is not linked at the
 parent. A package declared by a repo that is not a workspace member is ignored (it can never be
 linked — that is what excluding it means), and the check skips entirely until `pnpm install` has

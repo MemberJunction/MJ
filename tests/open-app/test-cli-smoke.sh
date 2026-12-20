@@ -9,7 +9,7 @@
 #
 # Prerequisites:
 #   - MJ CLI (`mj`) must be in PATH or built locally
-#   - The mj-open-app-cli package must be built
+#   - The @memberjunction/cli (`packages/MJCLI`) package must be built
 
 set -euo pipefail
 

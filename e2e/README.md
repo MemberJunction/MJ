@@ -101,11 +101,14 @@ npx playwright test --config e2e/playwright.config.ts --list
 ## CI wiring
 
 `.github/workflows/release-test.yml` runs `omnibar.spec.ts` + `chat-drafts.spec.ts`
-nightly (and on dispatch with `run_e2e`) using `E2E_PW_PROFILE_B64` (a base64'd
+nightly once armed via repository variable `E2E_ENABLED=true` (and on manual
+dispatch with `run_e2e=true`) using `E2E_PW_PROFILE_B64` (a base64'd
 tar.gz of a primed signed-in `.playwright-cli/profile`) along with the matching
-`E2E_TENANT_ID`/`E2E_WEB_CLIENT_ID` auth secrets. The `e2e` job never runs on
-`workflow_call` from `publish.yml` (so missing secrets never block npm releases),
-and fails loudly (`::error::`, exit 1) when invoked without those secrets instead
-of reporting a silent false-green. `a11y.spec.ts` (pending initial live-Explorer
-debt baselining), the live `user-routines` spec, and `predictive-studio` (needs
-its metadata synced) remain local-only.
+`E2E_TENANT_ID`/`E2E_WEB_CLIENT_ID` auth secrets. Unconfigured nightlies show
+as skipped (rather than false-green or perpetually red); once armed (or
+explicitly dispatched with `run_e2e=true`), the job fails loudly (`::error::`,
+exit 1) if any required secret is missing. The `e2e` job never runs on
+`workflow_call` from `publish.yml` (so missing secrets never block npm releases).
+`a11y.spec.ts` (pending initial live-Explorer debt baselining), the live
+`user-routines` spec, and `predictive-studio` (needs its metadata synced) remain
+local-only.
