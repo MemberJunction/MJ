@@ -28,10 +28,9 @@ import { z } from "zod";
 import { initConfig, ConfigInfo, MCPServerActionToolInfo, MCPServerPromptToolInfo, MCPServerAgentToolInfo, MCPServerEntityToolInfo } from './config.js';
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
 import { loadAgentManagementTools } from './tools/agentManagementTools.js';
+import { BuildAgentRunStepExportData } from './tools/agentRunStepExport.js';
 import { AgentRunner } from "@memberjunction/ai-agents";
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
-import * as fs from 'fs/promises';
-import * as path from 'path';
 import { AIEngine } from "@memberjunction/aiengine";
 import { ChatMessage } from "@memberjunction/ai";
 import { CredentialEngine } from "@memberjunction/credentials";
@@ -2001,7 +2000,7 @@ function agentRunIdOrNull(runId: unknown): string | null {
  * - `List_Recent_Agent_Runs` - Query recent agent runs with filtering
  * - `Get_Agent_Run_Summary` - Comprehensive summary with step metadata
  * - `Get_Agent_Run_Step_Detail` - Detailed step info with truncated I/O
- * - `Get_Agent_Run_Step_Full_Data` - Export complete step data to file
+ * - `Get_Agent_Run_Step_Full_Data` - Complete step data in the response
  *
  * These tools help users debug agent behavior, audit executions, and
  * troubleshoot failures without needing direct database access.
@@ -2201,12 +2200,11 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
     // Tool 4: Get Agent Run Step Full Data
     addToolWithFilter({
         name: "Get_Agent_Run_Step_Full_Data",
-        description: "Export complete untruncated step data to JSON file for detailed analysis",
+        description: "Return complete untruncated step data in the MCP response for detailed analysis",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
             runId: z.string().uuid().describe("The agent run ID"),
-            stepNumber: z.number().describe("The step number to retrieve (1-based)"),
-            outputFile: z.string().optional().describe("File path to write JSON output (optional)")
+            stepNumber: z.number().describe("The step number to retrieve (1-based)")
         }),
         async execute(props) {
             const runId = agentRunIdOrNull(props.runId);
@@ -2233,36 +2231,22 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }
 
             const step = steps[stepNumber - 1];
-            const stepData = step.GetAll();
-
-            // Determine output file path
-            const runIdShort = runId.substring(0, 8);
-            const defaultFile = `./agent-run-${runIdShort}-step-${stepNumber}.json`;
-            const filePath = path.resolve(process.cwd(), (props.outputFile as string) || defaultFile);
-
-            // Write to file
+            const stepData = BuildAgentRunStepExportData(step, sessionUser);
             const jsonContent = JSON.stringify(stepData, null, 2);
-            await fs.writeFile(filePath, jsonContent, 'utf-8');
 
             const response: Record<string, unknown> = {
                 success: true,
-                message: `Step data exported to file`,
-                filePath: filePath,
-                fileSize: jsonContent.length,
+                message: "Step data retrieved",
+                dataSize: jsonContent.length,
                 stepSummary: {
                     stepNumber: step.StepNumber,
                     stepName: step.StepName,
                     status: step.Status,
                     inputLength: step.InputData?.length || 0,
                     outputLength: step.OutputData?.length || 0
-                }
+                },
+                inlineData: stepData
             };
-
-            // Include inline data if small enough
-            if (jsonContent.length < 10000) {
-                response.inlineData = stepData;
-                response.note = "Data included inline (file also saved)";
-            }
 
             return JSON.stringify(response);
         }
