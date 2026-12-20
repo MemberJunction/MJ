@@ -1,154 +1,96 @@
-# Realtime Computer Use v2 — Weaving NVIDIA NOCA Controls with `@memberjunction/computer-use`
+# Computer use for realtime and async MJ agents
 
-**Status:** Draft Plan (Ready for Architecture Sign-Off & Builder Handoff)  
-**Target Branch:** `next`  
-**Scope:** `@memberjunction/computer-use`, `@memberjunction/computer-use-engine`, `@memberjunction/ai-control-security-core`, `@memberjunction/desktop-app`, `@memberjunction/browser-extension-core`, `@memberjunction/browser-extension-host`, `@memberjunction/browser-extension-builder`, `@memberjunction/ai-agents`, `@memberjunction/ng-conversations`, and `metadata/prompts/`
+**Proposed design · [PR #7982](https://github.com/MemberJunction/MJ/pull/7982) · documentation only**
 
----
+A user asks, “Save the Enterprise plan for Alex.” The page accepts the click and the connection drops. A voice agent should say “I submitted it, but I haven’t confirmed the save.” A background agent should check the same record on resume. **Neither should click Save again just because the reply was lost.** Both should be able to explain what changed, where they acted and what still needs a person.
 
-## Document Index
+## Recommendation
 
-| Doc | Purpose | Audience |
-| --- | --- | --- |
-| [`README.md`](README.md) _(this file)_ | Executive summary, verified `ComputerUse` reuse audit, 1-to-1 defect-to-code gap matrix, target architecture overview, roadmap summary, and open decisions (`D1`–`D6`). | Maintainers, reviewers, builder leads |
-| [`01-architecture-and-contracts.md`](01-architecture-and-contracts.md) | Package layering, browser-bundle safety split, TypeScript contracts for all 5 NOCA controls + 3-controller unified surface + `traj.jsonl` trajectory schema, multi-monitor coordinate math, and prompt metadata layout. | Builder agents & code reviewers |
-| [`02-phased-implementation-roadmap.md`](02-phased-implementation-roadmap.md) | Dependency-ordered PR-sized Phases 0–4 with exact files to create/modify, defect IDs closed, failing-first Vitest specs, changeset rules, and per-phase exit gates. | Builder agents |
-| [`03-live-playwright-and-e2e-test-plan.md`](03-live-playwright-and-e2e-test-plan.md) | Executable live Playwright & Electron verification plan: Suite A (`$0` deterministic headless PW fixture), Suite B (live LLM + Realtime + BrowserExtension matrix), Suite C (macOS 3-monitor Electron verification), and before/after KPI rubric. | Builder & QA agents |
+Make [ComputerUse](../../packages/AI/ComputerUse/) the implementation shared by realtime and async agents. Keep [MJComputerUse](../../packages/AI/MJComputerUse/) responsible for MJ prompts, identity, credentials and run history. Every supported host should bind an action to what the agent saw, authorize it where input occurs and check the result against the user’s goal. Prefer a typed MJ operation or structured UI state when it can answer the request.
 
----
+Start with two changes that can ship independently. Fix the immediate desktop safety and privacy issues. In parallel, prove one browser task end to end through **both** the realtime goal and the existing async `Computer Use` Action. Expand to the extension and the desktop planner once the same failure cases pass on both paths.
 
-## 1. Executive Summary
+[NVIDIA Open Computer Agent (NOCA)](https://github.com/NVIDIA/NOCA) separates planning, execution and assessment on isolated target machines. MJ also operates in a person’s live workspace. A visible screen, an attached browser, a server-owned browser and permission to act are four different things. Keep those boundaries even when the same model can see all four.
 
-MemberJunction recently shipped opt-in OS desktop control inside realtime voice sessions (`ControlDesktop`, PRs `#7937` and `#7956`) alongside the Manifest V3 Browser Extension (`LocalBrowserChannel`, PR `#7949`). Live testing of Realtime Desktop Control exposed systemic reliability and UX weaknesses: clicks landing on the wrong monitor in 3-monitor setups, stale coordinates hitting moved windows or hiding all windows on empty wallpaper, the planner claiming `"done"` when the UI never changed, unimplemented per-click approvals (`ActWithApproval`), and border overlays lingering after screen share stopped.
+| Read | What it decides |
+| --- | --- |
+| [1 · Architecture and contracts](01-architecture-and-contracts.md) | Who can observe, authorize, dispatch and verify. Includes desktop geometry, approval, privacy and typed results. |
+| [2 · Delivery order](02-phased-implementation-roadmap.md) | First fixes, owners, dependencies, migration boundaries and rollback for each slice. |
+| [3 · Verification](03-live-playwright-and-e2e-test-plan.md) | Reproducible fixtures, wire-level assertions, real browser and device coverage, and how to measure improvement. |
+| [4 · Realtime and async execution](04-realtime-and-async-execution.md) | How the same request moves through voice, connected chat and a worker. Includes timeout, takeover, approval and crash recovery. |
 
-Inspired by **[NVIDIA NOCA (NVIDIA-Labs Open Computer Agent)](https://github.com/NVIDIA/NOCA)**, whose core doctrine is **"models only propose plans, actions, and completion claims; deterministic controls outside the model enforce observation freshness, execution authority, reconciliation, and evidence-gated completion"**, this plan converges MemberJunction's three fragmented computer-use stacks onto one upskilled `@memberjunction/computer-use` core with deterministic NOCA guardrails and an executable live Playwright + Electron test plan.
+## How the core libraries get better
 
----
-
-## 2. Brutally Honest Audit: Did `ControlDesktop` Use `packages/AI/ComputerUse`?
-
-**Short answer: No.**
-
-Verified directly on `origin/next`:
-
-1. **Zero dependency in `ControlDesktop`:** `packages/Angular/Generic/conversations/package.json` does **not** depend on `@memberjunction/computer-use` or `@memberjunction/computer-use-engine`. Neither `packages/Angular/Generic/conversations/src/lib/services/desktop-control-goal-runner.ts` (747 lines) nor `packages/Angular/Generic/conversations/src/lib/services/realtime-desktop-control.service.ts` (741 lines) imports a single symbol from `packages/AI/ComputerUse`.
-2. **Existing desktop adapter was built — and left dead-wired:**
-   - `@memberjunction/computer-use` **already defines** `IDesktopControlBackend` (`packages/AI/ComputerUse/src/desktop/DesktopControlBackend.ts:33`) and `DesktopControlBrowserAdapter` (`packages/AI/ComputerUse/src/desktop/DesktopControlBrowserAdapter.ts:30`).
-   - `@memberjunction/desktop-app` **already depends** on `@memberjunction/computer-use` (`packages/DesktopApp/package.json:65`), implements `DesktopHostControlBackend` (`packages/DesktopApp/src/control/desktop-host-control-backend.ts:33`), and instantiates it in `packages/DesktopApp/src/main/electron-main.ts:1769`.
-   - **Yet nothing in production ever calls `controlBackend` or instantiates `DesktopControlBrowserAdapter`** — `DesktopControlBrowserAdapter` is only instantiated in unit tests (`packages/AI/ComputerUse/src/__tests__/DesktopControlBrowserAdapter.test.ts:45` and `packages/DesktopApp/src/__tests__/desktop-control-host-manager.test.ts:634`).
-3. **Why PR `#7937` bypassed `ComputerUseEngine`:** The root barrel of `@memberjunction/computer-use` (`packages/AI/ComputerUse/src/index.ts`) pulls in Node-only modules (`pngjs` in `src/utils/perceptual-hash.ts:20`, `node:fs/promises` + `node:path` in `src/browser/HeadlessBrowserEngine.ts:27-28`, and Playwright adapters). Because `@memberjunction/ng-conversations` ships inside browser bundles (which forbid server/Node dependencies), PR `#7937` hand-rolled an Angular-side vision loop (`RunDesktopControlGoal`) calling `RunAIPrompt` directly instead of running the engine inside Electron's Node main process (or MJServer) over typed contracts.
-4. **Meanwhile, MJ already has two other computer-use stacks:**
-   - **Server/CDP Remote Browser (`@memberjunction/remote-browser-cdp` + `packages/MJServer/src/agentSessions/remoteBrowserGoalEngine.ts`):** Subclasses `MJComputerUseEngine` (`MJProgressComputerUseEngine`) over `ComputerUseEngine` (3,774 lines), getting `HybridJudge`, `HeuristicJudge`, `LLMJudge`, 64-bit `dHash` perceptual hashing, loop/cycle detection (`step-control.ts`), goal postconditions (`verdict.ts`), and `AIPromptRunner` + `AgentRunStepTracker` observability.
-   - **Local Browser Extension (`@memberjunction/browser-extension-core` + `Host`):** Imports `@memberjunction/computer-use/browser-probe` (`INTERACTIVITYPROBE`, `ProbeDomInteractiveElements`, `ReresolveTarget`, `ShouldAcceptHeal`) and implements a rich Channels v2 `LocalBrowserChannel` with `ContentScriptBrowserAdapter` (Mode 1), `ChromeDebuggerBrowserAdapter` (Mode 2), `ExtensionBrowserAdapter` (Mode 3 `'auto'`), `PreActSupervisorHook`, `SensitivePageGuard`, and `ExecutionGuard` (`ExpectedTabId`, `ExpectedUrl`) — yet is completely disconnected from `ControlDesktop` and `ComputerUseEngine`.
-
-### What `@memberjunction/computer-use` Already Solves vs. What Is Missing Everywhere
-
-| Capability | `@memberjunction/computer-use` + `MJComputerUse` | `BrowserExtension` (`LocalBrowserChannel`) | `ControlDesktop` (PR `#7937`/`#7956`) | NOCA Target |
-| --- | --- | --- | --- | --- |
-| Vision-to-action engine & response parser | Yes (`ComputerUseEngine.ts`, `ResponseParser.ts`) | No goal loop (single verbs) | Re-implemented ad hoc (`desktop-control-goal-runner.ts`) | Unified in `ComputerUseEngine` |
-| Perceptual frame diff (`dHash` / Hamming distance) | Yes (`utils/perceptual-hash.ts`) | No | **Missing** | Shared frame digest + delta evidence |
-| Independent completion Judge / Assessor | Yes (`HybridJudge`, `HeuristicJudge`, `LLMJudge`, `verdict.ts`) | No | **Missing** (trusts planner `"done"` + regex shortcut!) | Mandatory evidence-gated Assessor |
-| Loop / cycle / stagnation detection | Yes (`step-control.ts`, `HeuristicJudge.ts`) | No | Crude exact-string repeat counter only | Shared perceptual + URL/window loop detector |
-| DOM / ARIA element grounding | Yes (`browser-probe/index.ts`) | Yes (reuses `browser-probe`) | **Missing** (never sends AX tree to planner) | DOM/ARIA first, OS AX tree w/ bounds second |
-| **Observation-bound actions (`ObservationStamp`)** | **Missing** | Partial (`ExpectedTabId`, `ExpectedUrl`; no `domVersion`/stamp) | **Missing** (unsynced `snapshot` + `getActiveWindowInfo`) | **New shared NOCA control** |
-| **Reconciliation over blind replay** | Replay for scripted tests only; no live ambiguous-effect reconciler | **Missing** | **Missing** (450ms sleep + retry loop) | **New shared NOCA control** |
-| **Exact-call approvals (`Guided Click`)** | **Missing** | `PreActSupervisorHook` (no cryptographic digest binding) | **Unimplemented** (`realtime-desktop-control.service.ts:80`) | **New shared NOCA control** |
-| **Structured `traj.jsonl` + redacted audit** | `ComputerUseTrace` (test replay format, not JSONL event stream) | Audit events partial | `string[]` trace; **leaks raw `type_text`!** | **New shared NOCA control** |
-| **Unified 3-controller routing** | Browser + unused desktop adapter | Browser only | Desktop pixels only | Browser -> Desktop AX/Pixel -> Opt-in Terminal |
-
----
-
-## 3. Verified Current-State Defect Matrix (1-to-1 Code Proof)
-
-Every symptom observed during live Realtime Desktop Control testing maps directly to verified lines on `origin/next`:
-
-| ID | Observed Symptom | Verified Root Cause (`file:line`) | Severity | Target Phase |
-| --- | --- | --- | --- | --- |
-| **G1** | **3-monitor target mismatch** (clicks land on wrong monitor) | `desktop-control-host-manager.ts:815-819` calls `CaptureScreenSnapshot()` with **no display ID/bounds**. `macos-input-backend.ts:144` runs `screencapture -x -t png tmpPath` (always captures **Display 1 / primary**). `windows-input-backend.ts:584` hardcodes `PrimaryScreen.Bounds`. `linux-input-backend.ts:180` captures the entire virtual root. Meanwhile `desktop-control-goal-runner.ts:228-235,444-453` maps Monitor-1 image coordinates onto `SharedDisplayBounds` (Monitor 2/3)! | **P0** | Phase 1 |
-| **G2** | **Sensitive-App hit-test checks wrong monitor** | `desktop-control-host-manager.ts:747-768` calls `extractRequestTargetPoints(request)` **before** `resolveTargetPoint()` adds `sharedDisplayBounds.X/Y`, so `GetTargetAtPoint(pt.X, pt.Y)` probes raw display-local coords on Monitor 1 instead of global coords on the shared monitor! | **P0 (Security)** | Phase 1 |
-| **G3** | **False `"done"` claims when UI did not change** | `desktop-control-goal-runner.ts:278-289` accepts planner `{ action: "done" }` with zero verification. Worse, **lines 328-339** (`summaryIndicatesCompletion`) short-circuit to `Success: true` **before executing the planned action** if `summary` matches `/task is complete|goal is complete/i`! | **P0** | Phase 1 |
-| **G4** | **Stale coordinates / TOCTOU race conditions** | `desktop-control-goal-runner.ts:210-226,353` takes `snapshot` and `getActiveWindowInfo` as separate unstamped calls, waits 1–4s for LLM inference, and dispatches coordinates without verifying active app, window bounds, display ID, or frame freshness. | **P0** | Phase 1 |
-| **G5** | **Window-hiding loops on macOS** | `desktop-control-goal-runner.ts:391-405` blocks `F11`/`Cmd+H/M/W`, but clicking empty desktop wallpaper (when `GetTargetAtPoint` returns `null` or Finder desktop) still triggers macOS "Click wallpaper to reveal desktop" and hides all windows. | **P1** | Phase 1 & 3 |
-| **G6** | **No OS Accessibility Tree grounding in planner** | `desktop-control-goal-runner.ts` never calls `getAccessibilityTree`. Even if called, `macos-input-backend.ts:432-461` (`MACOS_AX_TREE_JXA`) omits `Bounds` on every node (despite `DesktopAccessibilityNode.Bounds` existing in contracts). | **P1** | Phase 1 |
-| **G7** | **Typed text leaked into logs and voice tool trace** | `desktop-control-goal-runner.ts:436` formats `type_text(${JSON.stringify((action.text ?? '').slice(0, 40))})`, printing plaintext via `console.warn` (line 356) and returning it in `Steps` to the realtime voice model — violating ADR-6 & NOCA redaction rules. | **P0 (Privacy)** | Phase 0 & 1 |
-| **G8** | **Per-click `Guided Click` (`ActWithApproval`) unimplemented** | `desktop-control-consent-modal.component.ts:40-43` and `electron-main.ts:1840` expose `ActWithApproval`, yet `realtime-desktop-control.service.ts:80` admits `"ActWithApproval has no per-click prompt"`. `ControlLeaseManager.EvaluateAction` (`ControlLeaseManager.ts:348`) only takes a bare boolean `ApprovedByUser`. | **P1** | Phase 3 |
-| **G9** | **Stuck red border overlay & HUD on screen-share stop** | `desktop-control-host-manager.ts:265-272` (`SetScreenShareActive(false)`) clears `sharedDisplayBounds` without revoking/pausing `activeLease`; `computeOverlayState()` (line 876) still returns `'controlling'`. `realtime-desktop-control.service.ts:389-401` toggles `SetScreenShareState(false)` mid-call without stopping the lease, stranding the red border and HUD. | **P1** | Phase 3 |
-| **G10** | **Picker quick-control bugs (window share + generic HUD actor)** | `ipc-router.ts:656-659` calls `GrantQuickControlFromPicker()` with no `SessionId`/`RequesterName` (HUD always shows `"Assistant"`), and allows quick control even when the user picked a single `window:*` source (`electron-main.ts:1801` sets `sharedDisplayBounds = null`). | **P1** | Phase 3 |
-| **G11** | **`DesktopHostControlBackend` hardcodes primary display & sits unused** | `desktop-host-control-backend.ts:49` uses `GetPrimaryDisplay().Bounds` instead of shared display bounds, and `electron-main.ts:1769` instantiates it without ever connecting `DesktopControlBrowserAdapter` or `ComputerUseEngine`. | **P1** | Phase 1 |
-| **G12** | **No Browser-vs-Desktop routing convergence** | Realtime sessions inside DesktopApp/Explorer have no unified router preferring DOM/ARIA `BrowserExtension` (`LocalBrowserChannel`) over OS pixel clicks (`ControlDesktop`) when the target is a web page. | **P1** | Phase 2 |
-| **G13** | **Hardcoded localhost ports (`4201`/`4215`/`4203`) in BrowserExtension** | `packages/BrowserExtension/Host/sidepanel-app/sidepanel-root.component.ts:1989,2973,7624-7628` hardcodes `'http://localhost:4201'` and probes `4215/4201/4203`; `ExtensionBrandBuilder.ts:2140-2144` hardcodes port arithmetic `4201..4299 -> port-100`. | **P2** | Phase 2 |
-
----
-
-## 4. Target Architecture Overview
+A fix for a stale click or a lost reply should reach every host through one implementation. The proposed dependency paths below show where a change takes effect.
 
 ```mermaid
 flowchart TD
-    Voice["Realtime Co-Agent (Voice / Text)"]
-    Router["UnifiedControllerRouter (packages/AI/Agents + ng-conversations)"]
-    AppTools["MJ ContextTool (In-App Semantic Actions)"]
-    CUE["Upskilled ComputerUseEngine + MJComputerUseEngine"]
-    Ledger["ActionLifecycle + Reconciliation Ledger"]
-    Assessor["EvidenceGatedAssessor (HybridJudge + dHash + DOM/AX Assertions)"]
-    Traj["TrajectoryRecorder (traj.jsonl + Redacted PNGs + Audit IDs)"]
-    SecCore["ControlSecurityCore (Leases, ExactCallApprovalToken, SensitiveTargetGuard)"]
-
-    BrowserCtrl["1. Browser DOM/ARIA Controller (BrowserExtension MV3 + Playwright)"]
-    DesktopCtrl["2. Desktop OS Controller (Electron Main: Display-Scoped Capture + AX + CGEvent/SendInput)"]
-    TermCtrl["3. Guarded Terminal Controller (Phase 4: Strictly Opt-In, Allowlisted)"]
-
-    Voice -->|"Structured goal / tool call"| Router
-    Router -->|"Preferred for MJ UI"| AppTools
-    Router -->|"Goal / action routed by target surface"| CUE
-    CUE <--> Ledger
-    CUE <--> SecCore
-    CUE -->|"Post-action verify before Done"| Assessor
-    CUE -->|"Append-only redacted events"| Traj
-    Assessor -->|"CompletionEvidence"| Voice
-
-    CUE -->|"Web tab / DOM target"| BrowserCtrl
-    CUE -->|"Native OS app / visual fallback"| DesktopCtrl
-    CUE -.->|"Opt-in allowlisted OS probes (Phase 4)"| TermCtrl
-
-    BrowserCtrl -->|"ObservationStamp (tabId, url, domVersion)"| CUE
-    DesktopCtrl -->|"ObservationStamp (displayId, scaleFactor, windowBoundsHash, frameHash)"| CUE
+    Action["Async ComputerUseAction"] --> MJ["MJComputerUseEngine"]
+    Voice["Realtime CDP goal"] --> Progress["MJProgressComputerUseEngine"]
+    Progress --> MJ
+    Test["ComputerUseTestDriver"] --> MJ
+    MJ -->|inherits| Core["ComputerUseEngine"]
+    Desktop["Electron desktop goal"] --> Core
+    Core --> Step["Shared /controls executor"]
+    Browser["Extension and shared-tab verbs"] --> Step
+    Step -->|through an injected controller| Owner["Host checks the target and issues input"]
 ```
 
-### Package Ownership & Clean Layering (Zero Duplication)
+| Library | Improvement for the next caller | Consumers |
+| --- | --- | --- |
+| `@memberjunction/computer-use/controls` (proposed browser-safe export) | One implementation of observation validity, single-effect admission, outcome classification and evidence evaluation. Reuse `/browser-probe` for DOM discovery. | Core engine, extension channel and verified shared-tab host. A single verb can use these controls without running a planner. |
+| `@memberjunction/computer-use` | One guarded `ComputerUseEngine` loop, fresh post-action readback, explicit adapter ownership, honest completion and reusable contract tests. | Direct Node users, the MJ engine subclass, Electron main and regression testing. |
+| `@memberjunction/computer-use-engine` | One MJ integration for actor, provider, policy, prompts, run steps, cancellation and safe results. | Existing `ComputerUseAction` for async work, `MJProgressComputerUseEngine` for realtime CDP goals and `ComputerUseTestDriver` for tests. |
 
-| Layer | Package | Responsibility | Browser-Safe? |
+A new browser or desktop host should implement target discovery, authorization, input and observation. It should inherit the loop or call the shared single-step controls. Native MJ operations keep their existing permission and readback paths. [The reuse gate](03-live-playwright-and-e2e-test-plan.md#core-reuse-gate) checks this in CI with the real library in the call path.
+
+## What MJ already has
+
+Source links reflect the [reviewed application revision](https://github.com/MemberJunction/MJ/commit/d3a5e5243a3f2985673709a7a10bb0db4e9f5765). The findings below come from code inspection. The symptoms in the original proposal still need measured reproductions.
+
+| Surface | Existing path | Decision |
+| --- | --- | --- |
+| MJ UI in voice or chat | [Agent-aware UI](../../guides/AGENT_AWARE_UI_GUIDE.md) routes `ComponentUI` and named client tools through [AgentClientSession](../../packages/AI/AgentsClient/src/generic/AgentClientSession.ts). | Use the mounted tool and its authorization callback. Check the resulting widget or record state. |
+| Realtime shared tab | [Shared surface control](../../packages/RealtimeRuntime/src/session/shared-surface-control.ts) already has a capture-bound grant, ordered commands and cancellation. | Reuse the grant and handles. An open share alone grants no input. |
+| Local extension | [LocalBrowserChannel](../../packages/BrowserExtension/Core/src/channel/LocalBrowserChannel.ts) uses the ladder, supervisor, guards and [browser probe](../../packages/AI/ComputerUse/src/browser-probe/index.ts). [Chat registration](../../packages/Angular/Generic/conversations/src/lib/services/conversations-runtime-bootstrap.service.ts) is text-only. | Bind the actual tab and frame. Require a verified realtime host before advertising voice control. |
+| Remote browser | [Realtime resolver](../../packages/MJServer/src/resolvers/RemoteBrowserActionResolver.ts) starts and polls goals. [CDP session](../../packages/AI/RemoteBrowser/Cdp/src/cdp-remote-browser-session.ts) injects its adapter into the [MJ goal engine](../../packages/MJServer/src/agentSessions/remoteBrowserGoalEngine.ts). Text conversations have granular verbs. | Preserve the watched page, progress, credential indirection and human takeover. Treat `Running` as acceptance only. |
+| Async agent or workflow | [Active Action metadata](../../metadata/actions/.computer-use.json) → [ComputerUseAction](../../packages/AI/MJComputerUse/src/action/ComputerUseAction.ts) → [MJComputerUseEngine](../../packages/AI/MJComputerUse/src/engine/MJComputerUseEngine.ts) → [ComputerUseEngine](../../packages/AI/ComputerUse/src/engine/ComputerUseEngine.ts). | Start here for unattended browser work. Carry the acting user, provider, budget, cancellation and trusted run lineage. |
+| Electron desktop | [ControlDesktop](../../packages/Angular/Generic/conversations/src/lib/services/realtime-desktop-control.service.ts) uses an [Angular planner](../../packages/Angular/Generic/conversations/src/lib/services/desktop-control-goal-runner.ts). [Electron main](../../packages/DesktopApp/src/main/electron-main.ts) builds a backend, but the goal loop does not drive the [desktop adapter](../../packages/AI/ComputerUse/src/desktop/DesktopControlBrowserAdapter.ts). | Put the guarded loop in Electron main. Keep the renderer thin. Disclose and gate any model-bound screen data separately. |
+
+## Review findings and acceptance criteria
+
+The original G1–G13 IDs are preserved. G14–G18 cover failure modes that cross packages. Each row points to a planned [test](03-live-playwright-and-e2e-test-plan.md) and [delivery slice](02-phased-implementation-roadmap.md).
+
+| ID | Finding and source | Required outcome | Slice · proof |
 | --- | --- | --- | --- |
-| **L0 Security** | `@memberjunction/ai-control-security-core` | `ControlLeaseManager`, `SupportPermissionLadder`, `ControlPolicyCascade`, `SensitiveTargetGuard`, **NEW** `ExactCallApprovalToken` digest verification, canonical secret redactor. | Yes |
-| **L1 Core Contracts** | `@memberjunction/computer-use/contracts` _(new subpath)_ + `/browser-probe` | **NEW** pure TypeScript contracts: `ObservationStamp`, `IActionController`, `ActionLifecycleState`, `ReconciliationDecision`, `CompletionEvidence`, `TrajectoryEvent` (`traj.jsonl` types), `CoordinateTransform` math. Zero Node/Playwright imports! | **Yes** |
-| **L1 Engine (Node)** | `@memberjunction/computer-use` | `ComputerUseEngine` upgraded to drive any `IActionController` (wrapping `BaseBrowserAdapter` + `DesktopControlBrowserAdapter`), `ObservationPreflightValidator`, `ActionReconciler`, `EvidenceGatedAssessor` (extending `HybridJudge` + `perceptual-hash`), `JsonlTrajectoryRecorder`. Keeps Layer 1 MJ-independent! | No (Node / Electron Main) |
-| **L2 MJ Engine** | `@memberjunction/computer-use-engine` | `MJComputerUseEngine` wired to metadata prompts (`Computer Use - Controller`, `Computer Use - Judge`, `Desktop Control - Vision Planner`, `Desktop Control - Evidence Assessor`), `AIPromptRunner`, `MJAIPromptRunMediaEntity`, and `AgentRunStepTracker`. | No (Node / MJServer / Electron Main) |
-| **Browser Controller** | `@memberjunction/browser-extension-core` + `Host` | Implements `IActionController` (`'browser'`) over `ExtensionBrowserAdapter` (`content-script` + `debugger-cdp` + `'auto'`), emits `ObservationStamp` with monotonic `domVersion`, enforces exact-call approvals & dynamic origin discovery. | Yes (MV3) |
-| **Desktop Controller** | `@memberjunction/desktop-app` | Fixes display-scoped capture (macOS/Win/Linux), translates coords before Sensitive-App hit-testing, adds AX node bounds + wallpaper guard, hosts `DesktopControlBrowserAdapter` + `ComputerUseEngine` goal execution in Electron main, adds `Guided Click` approval popover, fixes overlay/picker lifecycle. | Electron Main + Renderer |
-| **Realtime Layer** | `@memberjunction/ai-agents` + `@memberjunction/ng-conversations` | `UnifiedControllerRouter` selects MJ `ContextTool` -> Browser DOM/ARIA -> Desktop AX/Pixel -> (opt-in) Terminal; `RealtimeDesktopControlService` becomes a thin IPC client to Electron main's `ComputerUseEngine` (deleting the 747-line duplicate Angular loop!) and returns `CompletionEvidence` verbatim to the voice model. | Yes (`ng-conversations`) / Node (`ai-agents`) |
+| G1 | The [host](../../packages/DesktopApp/src/control/desktop-control-host-manager.ts) requests an unscoped snapshot. [macOS](../../packages/DesktopApp/src/control/macos-input-backend.ts), [Windows](../../packages/DesktopApp/src/control/windows-input-backend.ts) and [Linux](../../packages/DesktopApp/src/control/linux-input-backend.ts) lack a shared display identity on that call. | Capture the selected display or refuse. Prove identity even on equal-sized monitors. | 0A · C1 |
+| G2 | The host checks request points before resolving display offsets. | Guard and dispatch the same translated target, including drag and scroll. | 0A · C1/C5 |
+| G3 | The Angular runner accepts `done` and `summaryIndicatesCompletion` can skip the action. The engine’s step-start screenshot can predate the last action. | A fresh, goal-specific check decides success. | 0A/1 · A3/B4 |
+| G4 | Snapshot and window reads are separate. Focus can change while planning or awaiting guards. | Reject a stale proposal before input. | 0A/2D · A1/C4 |
+| G5 | Blocking window-hide shortcuts leaves wallpaper clicks possible. | Reject ungrounded desktop targets. | 0A · C5 |
+| G6 | The [backend contract](../../packages/AI/ComputerUse/src/desktop/DesktopControlBackend.ts) lacks node bounds. The engine reads interactive elements separately from accessibility snapshots. | End-to-end OS accessibility (AX) grounding with validated bounds and focus. | 2D · C6 |
+| G7 | The Angular trace includes typed text. [Tool relay](../../packages/MJServer/src/resolvers/RealtimeClientSessionResolver.ts) persists arguments and results. The Action exposes final media. | Project safe data before every model, history, audit and diagnostic boundary. | 0A/0B · A7 |
+| G8 | [Lease evaluation](../../packages/AI/ControlSecurityCore/src/lease/ControlLeaseManager.ts) takes an approval boolean. [IPC](../../packages/DesktopApp/src/main/ipc-router.ts) accepts it from a caller. | Guided Click requires a trusted, single-use decision on that exact action. | 0A/2D · A4/C2 |
+| G9 | Ending a share can leave the lease and overlays active. Hidden capture can still be running. | Revoke immediately on exposure loss. Distinguish stopping control from stopping sharing. | 0A · C3 |
+| G10 | Quick control can be requested before a verified monitor and call identity are bound. The two picker paths differ. | Verify source and actor in main on both paths. | 0A · C2 |
+| G11 | [DesktopHostControlBackend](../../packages/DesktopApp/src/control/desktop-host-control-backend.ts) reports the primary viewport. The adapter caches dimensions. | Drive the shared engine using the current display and one coordinate transform. | 2D · C1/C6 |
+| G12 | Context tools, shared capture, extension and remote sessions have different owners. | Resolve a capability for the requested target. A denial never authorizes a different route. | 1/2B · A5/B2 |
+| G13 | [Side panel](../../packages/BrowserExtension/Host/sidepanel-app/sidepanel-root.component.ts) and [brand builder](../../packages/BrowserExtension/Builder/src/ExtensionBrandBuilder.ts) infer local ports. | Respect managed endpoints and configured origins. | 2B · A8 |
+| G14 | [Extension auto mode](../../packages/BrowserExtension/Core/src/adapters/ExtensionBrowserAdapter.ts), reinjection and remote recovery can retry a failed operation. | An uncertain submit produces at most one input and a readback or handoff. | 0B/1/2B · A2/D2 |
+| G15 | [ContextTool](../../packages/Angular/Generic/conversations/src/lib/components/realtime/channels/client-context-channel.ts) and [chat formatting](../../packages/AI/Agents/src/client-tool-results.ts) can lose failed result data. | The model receives the safe status and next step on both outcomes. | 1 · B4/D1 |
+| G16 | [Goal registry](../../packages/MJServer/src/agentSessions/remoteBrowserGoalRegistry.ts) holds transient session state. A restarted Action creates a fresh engine. | A resumed run can reconcile a pending effect without reusing a grant or resubmitting. | 1/3 · D2–D4 |
+| G17 | The injected adapter lifecycle in `ComputerUseEngine` can close or scrub a page that belongs to a live session. | Two goals and a human takeover keep the same page. | 1 · A9 |
+| G18 | The [prompt resolver](../../packages/MJServer/src/resolvers/RunAIPromptResolver.ts) and [prompt logging defaults](../../packages/AI/Prompts/src/__tests__/AIPromptRunner.media-redaction.test.ts) make local execution insufficient for privacy. | Enforce inference and retention policy independently, including fallback calls. | 0B · A7/D5 |
 
----
+## Decisions for review
 
-## 5. Phased Roadmap Summary
-
-See [`02-phased-implementation-roadmap.md`](02-phased-implementation-roadmap.md) for exact files, unit tests, and acceptance criteria.
-
-| Phase | PR Slice | Primary Packages | Changeset | Key Deliverables |
-| --- | --- | --- | --- | --- |
-| **Phase 0** | Shared Contracts, Browser-Safe Subpath & `traj.jsonl` Recorder | `ComputerUse`, `ControlSecurityCore` | `patch` | Export `@memberjunction/computer-use/contracts`; `ObservationStamp`, `IActionController`, `ActionLifecycle`, `ExactCallApprovalToken`, `JsonlTrajectoryRecorder` + secret redaction + Vitest suite. |
-| **Phase 1** | Observation-Bound Desktop Control, Multi-Monitor Fix & Evidence-Gated Assessor | `ComputerUse`, `MJComputerUse`, `DesktopApp`, `ng-conversations`, `metadata/prompts` | `minor` _(touches `metadata/`)_ | Fix G1/G2/G3/G4/G5/G6/G7/G11; display-scoped capture on macOS/Win/Linux; wire `DesktopHostControlBackend` + `ComputerUseEngine` in Electron main; retire ad-hoc Angular loop; independent `EvidenceGatedAssessor` + metadata prompts. |
-| **Phase 2** | Browser DOM/ARIA Convergence & Unified Realtime Controller Router | `BrowserExtension/*`, `ComputerUse`, `AI/Agents`, `ng-conversations`, `metadata/prompts` | `minor` _(touches `metadata/`)_ | Adapt `ExtensionBrowserAdapter` / `LocalBrowserChannel` to `IActionController`; add `domVersion` stamping; build `UnifiedControllerRouter` (prefer Browser DOM/ARIA over OS pixels); fix G12/G13 (remove hardcoded `4201` probes). |
-| **Phase 3** | Exact-Call Approvals (`Guided Click`), Overlay Hardening & Electron UX Polish | `ControlSecurityCore`, `DesktopApp`, `ng-conversations` | `patch` | Real per-action `Guided Click` approval popover bound to observation/action digest (G8); auto-revoke/clear overlay on screen-share stop (G9); fix picker quick-control session metadata + window-share guard (G10); display-change listeners & wallpaper guard. |
-| **Phase 4** | Guarded Terminal / OS Helper Controller _(Strictly Opt-In)_ | `ComputerUse`, `ControlSecurityCore`, `DesktopApp`, `metadata/prompts` | `minor` _(touches `metadata/`)_ | Default-OFF, MDM-gated `TerminalController` with strict read-only/allowlisted `execFile` verbs, zero shell interpolation, mandatory exact-call approval, secret-redacted stdout/stderr. |
-
----
-
-## 6. Open Decisions & Trade-Offs (Sign-Off Before Builder Starts)
-
-| ID | Decision | Options | Recommendation | Impact |
-| --- | --- | --- | --- | --- |
-| **D1** | **Where should the Desktop `ComputerUseEngine` step loop execute?** | **(A)** Electron main process (calls MJAPI `RunAIPrompt` over authenticated HTTPS/GraphQL for planner & assessor LLM calls, while keeping screenshots, `dHash`, `ObservationStamp`, `traj.jsonl`, and native input entirely local in Node).<br>**(B)** MJServer (streams screenshots from Electron to MJServer and executes `MJComputerUseEngine` server-side). | **Option A (Electron Main + MJAPI `RunAIPrompt`)**. Keeps raw desktop PNGs off MJServer unless media persistence is explicitly opted-in, keeps `ObservationStamp` + `dHash` latency under 50ms locally, eliminates Angular renderer bundling constraints, and still routes all LLM calls + billing + prompt metadata through MJAPI `RunAIPrompt`. | Phase 1 |
-| **D2** | **Should `traj.jsonl` persist full PNG frames by default on disk?** | **(A)** Always write downscaled PNG frames + `traj.jsonl` under `app.getPath('userData')/computer-use-trajectories/` with 7-day / 250 MB ring-buffer eviction.<br>**(B)** Write `traj.jsonl` metadata + perceptual hashes always; save PNG frames only when `RunPrivacyMode !== 'EphemeralPayload'` or `MJ_CU_SAVE_FRAMES=1` (or on failure). | **Option B (Metadata + hashes always; PNGs opt-in / on-failure / dev mode)**. Matches `ExtensionRunPrivacyMode` and NOCA's sensitivity guidance while giving full visual forensics during testing and triage. | Phase 0 |
-| **D3** | **Evidence-Gated Assessor cost/latency budget during live voice calls** | **(A)** Run `LLMJudge` after every single step.<br>**(B)** Run deterministic checks (`dHash` delta + AX/DOM postconditions + `HeuristicJudge`) on every step (`$0`, `<30ms`), and invoke the vision `Assessor` LLM **only** when the planner proposes `done`, `needs_user`, or when stagnation/ambiguity triggers. | **Option B (Deterministic per-step + Vision Assessor on completion/ambiguity)**. Keeps per-step voice turnaround fast (~1–2s) and caps LLM overhead to 1 extra verification call per goal while guaranteeing zero unverified `"done"` claims. | Phase 1 |
-| **D4** | **Default behavior when user stops Screen Sharing while a Desktop Control lease is active** | **(A)** Automatically revoke the active lease (`reason: 'screen-share-stopped'`) and tear down both border and HUD immediately.<br>**(B)** Pause the lease (amber border) until share resumes. | **Option A (Auto-revoke immediately)**. Stopping screen share is an explicit user privacy signal; keeping any floating overlay or latent lease alive violates least-surprise and caused G9. | Phase 3 |
-| **D5** | **Window-only share (`window:*`) + Desktop Control** | **(A)** Disable the `"Allow desktop control"` checkbox in the screen picker whenever a `window:*` source is selected (until per-window coordinate clamping is supported), allowing quick control only for `screen:*` sources.<br>**(B)** Support window-scoped capture + bounds tracking via `CGWindowID` / `HWND` in Phase 1. | **Option A in Phase 1** (fail-closed safety on window shares), with optional **Option B** follow-up in Phase 3 once `ObservationStamp.WindowId` is live. | Phase 1 / 3 |
-| **D6** | **Phase 4 Guarded Terminal Controller scope** | **(A)** Defer indefinitely; keep only Browser + Desktop controllers.<br>**(B)** Ship strictly opt-in, MDM-controlled, allowlisted read-only OS inspection helpers first (display enumeration, app-running check, file-exists/stat) before ever allowing mutating commands. | **Option B (Strictly opt-in read-only allowlist first, behind explicit MDM + user consent flag)**. Delivers NOCA's 3-controller speed/determinism without opening an arbitrary shell attack surface. | Phase 4 |
+| ID | Proposed default | What would change it |
+| --- | --- | --- |
+| D1 | Electron main owns desktop input and runs the shared loop. MJAPI mediates allowed model requests. | Require an approved local model or disable visual planning when pixels must stay on device. |
+| D2 | Keep observations in memory. Persist minimum audit facts and recovery state under policy. Optional sanitized `traj.jsonl`, no automatic frames on failure. | Explicit diagnostic consent, retention limits and a verified export filter. |
+| D3 | Prefer deterministic readback. Budget independent model assessment for ambiguous visual goals. | Compare measured task success, cost and latency in each mode. |
+| D4 | Share end revokes control. Control end alone may leave the sharing indicator. | A new grant requires a new user action. |
+| D5 | Desktop input requires a verified whole monitor. A shared tab can use its own scoped control. | A separately tested window-specific capture and input contract. |
+| D6 | Defer the optional terminal controller. | A separate proposal must demonstrate a task that a typed MJ or host operation cannot cover. |
+| D7 | Unattended work uses an authorized server browser. A connected agent may request human help on a local surface. | A future managed-device model with independent enrollment, isolation and revocation. |
+| D8 | Start with an explicit stop on uncertainty. Enable automatic recovery only with durable effect tracking. | Demonstrate the restart and concurrency tests in Suite D, including stale workers. |

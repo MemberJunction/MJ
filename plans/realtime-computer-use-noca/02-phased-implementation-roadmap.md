@@ -1,207 +1,93 @@
-# 02 — Phased Implementation Roadmap (Builder-Ready PR Slices)
+# Delivery order and release gates
 
-This roadmap breaks the architecture in [`01-architecture-and-contracts.md`](01-architecture-and-contracts.md) into **five independently reviewable, PR-sized slices** (Phases 0–4). Each slice follows MemberJunction's Definition of Done: **failing-first Vitest unit tests**, targeted package builds (`cd packages/<Name> && pnpm run build`), repo-wide gates (`check:guards`, `check:standards`, `check:browser-manifest`, `check:isomorphic-imports`, `check:ui`, `check:changeset`), and integration / Playwright verification (detailed in [`03-live-playwright-and-e2e-test-plan.md`](03-live-playwright-and-e2e-test-plan.md)).
+[Overview and findings](README.md) · [Contracts](01-architecture-and-contracts.md) · [Test IDs](03-live-playwright-and-e2e-test-plan.md) · [Runtime flows](04-realtime-and-async-execution.md)
 
----
-
-## Dependency Order
+Each numbered slice is a release decision. Split the work inside a slice into the reviewable changes below. The current PR only changes this plan.
 
 ```mermaid
 flowchart LR
-    P0["Phase 0: Contracts, Browser-Safe Subpath & traj.jsonl"]
-    P1["Phase 1: Observation-Bound Desktop Control, Multi-Monitor Fix & Assessor"]
-    P2["Phase 2: Browser DOM/ARIA Convergence & Unified Router"]
-    P3["Phase 3: Exact-Call Guided Click, Overlay & Electron UX Polish"]
-    P4["Phase 4: Opt-In Guarded Terminal Controller"]
-
-    P0 --> P1
-    P0 --> P2
-    P1 --> P3
-    P2 --> P3
-    P1 --> P4
+    A["0A Contain current desktop risks"] --> D["2D Desktop goals"]
+    B["0B Shared rules and privacy"] --> O["1A One task through two engines"]
+    O --> R["1B Wire results and interrupt"]
+    R --> D
+    R --> E["2B Extension and shared tab"]
+    R --> W["3 Async recovery"]
+    A --> GA["4 Expand by proven capability"]
+    D --> GA
+    E --> GA
+    W --> GA
 ```
 
-Phases 1 and 2 can proceed in parallel after Phase 0 lands. Phase 3 hardens approval UX and multi-monitor/overlay edge cases across both controllers. Phase 4 is strictly opt-in and can ship independently once Phase 1 is proven.
+Run 0A and 0B in parallel. 2B, 2D and 3 can then advance independently after their prerequisites. Keep unproven mutation paths disabled. A successful test on a server browser never unlocks a desktop or an extension.
 
----
+## 0A · Contain desktop risks now
 
-## Phase 0 — Shared Contracts, Browser-Safe Subpath & `traj.jsonl` Recorder
+**First PR — stop and redact.** Reproduce G3, G7, G8, G9 and G10 in [the current runner tests](../../packages/Angular/Generic/conversations/src/lib/services/desktop-control-goal-runner.test.ts), [service tests](../../packages/Angular/Generic/conversations/src/lib/services/realtime-desktop-control.service.dom.test.ts) and [host tests](../../packages/DesktopApp/src/__tests__/desktop-control-host-manager.test.ts).
 
-**Goal:** Establish the zero-Node `@memberjunction/computer-use/contracts` subpath, canonical coordinate math, exact-call approval digest primitives in `@memberjunction/ai-control-security-core`, and the redacted `JsonlTrajectoryRecorder` in `@memberjunction/computer-use` — with zero behavior regressions to existing callers.
+* Remove summary-based early success. Treat unsupported completion as unverified. Strip raw typed data and free-form planner text from logs, steps and tool relays. Disable any visual path without approved egress and retention.
+* In [DesktopControlHostManager](../../packages/DesktopApp/src/control/desktop-control-host-manager.ts), invalidate active and pending control on exposure loss before awaiting cleanup. Guard pending overlay creation, late prompt returns, direct input, pause/resume and session replacement. Refuse to arm if the stop mechanism is unavailable.
+* Remove caller approval as authority in [IPC](../../packages/DesktopApp/src/main/ipc-router.ts) and [backend defaults](../../packages/DesktopApp/src/control/desktop-host-control-backend.ts). Gate Guided Click until 2D. Keep [the standalone picker](../../packages/DesktopApp/src/main/desktop-standalone-screen-picker.ts) and [bundled picker](../../packages/DesktopApp/renderer-app/app/desktop-screen-picker-modal.component.ts) consistent. Never grant from the checkbox alone.
 
-### Exact Files to Create / Modify
+**Second PR — display identity.** Reproduce G1, G2, G4 and G5 with negative origins and two equal-sized displays. Thread the verified source through [Electron main](../../packages/DesktopApp/src/main/electron-main.ts), the host, capture and native input. Check one translated target throughout. Reject unsupported geometry, stale coordinates, hidden capture and ungrounded input. An old client without a valid binding gets observation-only operation where allowed.
 
-| Action | Path | Summary |
-| --- | --- | --- |
-| **Modify** | `packages/AI/ComputerUse/package.json` | Add `"./contracts"` export + `typesVersions` entry pointing to `dist/contracts/index.{js,d.ts}`. |
-| **Create** | `packages/AI/ComputerUse/src/contracts/observation.ts` | `ObservationStamp`, `DisplayGeometry`, `WindowIdentity`, `DomObservationMeta`, `ObservationDriftCode`, `ObservationValidationResult`, pure SHA-256/canonical digest helpers (injectable/WebCrypto + Node fallback). |
-| **Create** | `packages/AI/ComputerUse/src/contracts/coordinates.ts` | Pure multi-monitor math: `NormalizedToDisplayLocalDip`, `DisplayLocalToGlobalDip`, `GlobalDipToDisplayLocal`, `ClampNormalizedCoord`, `VerifyCaptureGeometry`. |
-| **Create** | `packages/AI/ComputerUse/src/contracts/controller-surface.ts` | `ControllerKind`, `ControllerCapabilities`, `GroundedElement`, `UnifiedAction`, `ControllerObservation`, `ControllerActionRequest`, `ControllerActionOutcome`, `IActionController`. |
-| **Create** | `packages/AI/ComputerUse/src/contracts/reconciliation.ts` | `ActionLifecycleState`, `ActionLedgerEntry`, `ReconciliationDecision`, `IdempotencyRecord`, pure `ClassifyOutcomeForReconciliation()`. |
-| **Create** | `packages/AI/ComputerUse/src/contracts/completion.ts` | `CompletionStatus`, `EvidenceItem`, `CompletionEvidence`. |
-| **Create** | `packages/AI/ComputerUse/src/contracts/trajectory.ts` | `TrajectoryEventKind`, `TrajectoryEvent`, `RedactTrajectoryValue()`, `SanitizeUrlForTrajectory()`. |
-| **Create** | `packages/AI/ComputerUse/src/contracts/index.ts` | Barrel re-exporting all pure contracts (ZERO Node, `pngjs`, or `playwright` imports!). |
-| **Modify** | `packages/AI/ComputerUse/src/index.ts` | Re-export `./contracts/index.js` + new Node trajectory recorder. |
-| **Create** | `packages/AI/ComputerUse/src/trajectory/JsonlTrajectoryRecorder.ts` | Append-only `traj.jsonl` writer + optional PNG frame writer (`frames/obs-<seq>.png`), 7-day / 250 MB ring-buffer eviction, fail-loud write error handling, strict secret redaction (`G7`). |
-| **Modify** | `packages/AI/ControlSecurityCore/src/types/control-security-types.ts` | Add `ExactCallApprovalBinding`, `ExactCallApprovalToken`, `ExactCallVerificationResult`, and optional `AllowTerminalControl?: boolean` on `EnterpriseManagedPolicy`. |
-| **Create** | `packages/AI/ControlSecurityCore/src/approval/ExactCallApprovalStore.ts` | Single-use, short-TTL (`30_000 ms`) approval token minter + verifier bound to `{LeaseId, Controller, ObservationId, ObservationStampDigest, ActionVerb, CanonicalArgsHash, TargetIdentityHash}`. |
-| **Modify** | `packages/AI/ControlSecurityCore/src/lease/ControlLeaseManager.ts` | Support optional `ExactCallToken` + `LiveBinding` in `EvaluateAction()` alongside existing `ApprovedByUser` (backward-compatible during Phase 1–2 migration, strict in Phase 3). |
-| **Modify** | `packages/AI/ControlSecurityCore/src/index.ts` | Export `ExactCallApprovalStore` and new types. |
+**Exit** · A3, A7 and C1–C5 for the affected behavior. Validate each OS separately. Until proven, withhold input on that backend. The kill switch, privacy fixes and refusal behavior survive all later rollbacks.
 
-### Failing-First Vitest Unit Tests
+## 0B · Shared contracts and policy
 
-- `packages/AI/ComputerUse/src/__tests__/contracts-coordinates.test.ts` — Tests 3-monitor negative-origin math (left monitor at `(-1920, 0)`, center primary `(0, 0)` 2x Retina, right vertical monitor `(2560, -300)`), boundary clamping, and aspect-ratio invariance.
-- `packages/AI/ComputerUse/src/__tests__/contracts-browser-safety.test.ts` — Static import guard asserting zero `node:*`, `fs`, `path`, `pngjs`, or `playwright` imports reachable from `src/contracts/`.
-- `packages/AI/ComputerUse/src/__tests__/JsonlTrajectoryRecorder.test.ts` — Verifies schema version, monotonic `Seq`, redaction of typed text / Bearer tokens / JWTs / URL query secrets, ring-buffer cleanup, and fail-loud error on unwritable path.
-- `packages/AI/ControlSecurityCore/src/__tests__/exact-call-approval.test.ts` — Proves valid token passes once, replay of same token fails (`APPROVAL_ALREADY_CONSUMED`), expired token fails (`APPROVAL_EXPIRED`), and ANY drift in `ObservationStampDigest`, `TargetIdentityHash`, or `CanonicalArgsHash` fails closed (`APPROVAL_BINDING_MISMATCH`).
+**First PR — pure rules.** In [ComputerUse](../../packages/AI/ComputerUse/), add `src/contracts/` with the typed observations, receipts and evidence from [the contract](01-architecture-and-contracts.md). Implement `GuardedStepExecutor` and the shared outcome and evidence rules in `src/controls/`. Export both browser-safe subpaths. Land the [conformance fixtures](03-live-playwright-and-e2e-test-plan.md#core-reuse-gate) in the core package so all hosts can consume the same cases. In [ControlSecurityCore](../../packages/AI/ControlSecurityCore/), add the pending approval store and generation checks. Test expiry, cross-user and cross-target isolation, one-use races, pre-aborted work, invalid numbers and missing evidence with an injected clock.
 
-### Changeset & Gates
-- **Changeset:** `patch` listing `@memberjunction/computer-use` and `@memberjunction/ai-control-security-core`.
-- **Checks:** `cd packages/AI/ControlSecurityCore && pnpm run build && pnpm test`, `cd packages/AI/ComputerUse && pnpm run build && pnpm test`, `npm run check:isomorphic-imports`, `npm run check:browser-manifest`, `npm run check:guards`, `npm run check:standards`, `npm run check:changeset`.
+**Second PR — data boundaries.** Introduce a safe event projection and optional Node diagnostic writer. Address G7/G18 in [prompt execution](../../packages/AI/MJComputerUse/src/engine/MJComputerUseEngine.ts), [MJAPI](../../packages/MJServer/src/resolvers/RunAIPromptResolver.ts), Action outputs, tool relay, logs and [control audit](../../packages/AI/ControlSecurityCore/src/audit/ControlAuditSanitizer.ts). Require private prompt options on both sides before enabling visual inference. Verify error, fallback and cancellation paths. Disable resend of uncertain writes at existing extension and remote transport boundaries immediately, ahead of full adapter convergence.
 
----
+**Exit** · A2/A4/A7 unit and transport cases, D5, browser import gates and an actual build of a browser consumer. No change to test replay semantics.
 
-## Phase 1 — Observation-Bound Desktop Control, Multi-Monitor Fix & Evidence-Gated Assessor
+## 1A · Prove one goal on watched and unattended browsers
 
-**Goal:** Close defects **G1, G2, G3, G4, G5, G6, G7, G11** by wiring `@memberjunction/computer-use` (`ComputerUseEngine` + `DesktopControlBrowserAdapter` + `HybridJudge` + `perceptual-hash` + `JsonlTrajectoryRecorder`) directly into Electron main (`@memberjunction/desktop-app`), fixing display-scoped capture & Sensitive-App coordinate translation on all 3 OSes, and retiring the duplicate 747-line Angular renderer loop!
+**First PR — engine.** Implement one guarded step at [ComputerUseEngine](../../packages/AI/ComputerUse/src/engine/ComputerUseEngine.ts). Make adapter ownership explicit. Integrate the post-action observation and evidence checks before result construction. Cover `StartUrl`, mixed tool/action responses, last-step success, visual caching, cancellation during settling and unsupported input. Keep [test driver oracles and replay](../../packages/AI/MJComputerUse/src/test-driver/ComputerUseTestDriver.ts) isolated from live recovery. Repair the opt-in [connect test setup](03-live-playwright-and-e2e-test-plan.md#existing-coverage) in this implementation PR.
 
-### Exact Files to Create / Modify
+**Second PR — two entry points.** Run the same controlled form task through [ComputerUseAction](../../packages/AI/MJComputerUse/src/action/ComputerUseAction.ts) and the [CDP session](../../packages/AI/RemoteBrowser/Cdp/src/cdp-remote-browser-session.ts). Carry trusted provider, actor, run/step and cancellation context. Preserve allowed domains and credential scope. Lock out unguarded native strategies and direct retries. Start with isolated test writes. Production async writes require the recovery guarantees in slice 3 or an enforceable no-retry boundary.
 
-| Action | Path | Summary |
-| --- | --- | --- |
-| **Modify** | `packages/AI/ComputerUse/src/desktop/DesktopControlBackend.ts` | Extend `IDesktopControlBackend` with `GetSharedDisplayGeometry()`, `CaptureDisplaySnapshot(bounds)`, `GetActiveWindowIdentity()`, `GetWindowAtPoint(globalX, globalY)`, and `Bounds` on `DesktopControlAccessibilityTreeNode`. |
-| **Modify** | `packages/AI/ComputerUse/src/desktop/DesktopControlBrowserAdapter.ts` | Add `Observe()` returning `ObservationStamp` + `dHash` + flattened AX `GroundedElement[]`, preflight drift validation (`STALE_OBSERVATION`, `WINDOW_FOCUS_DRIFT`, `WINDOW_BOUNDS_DRIFT`, `DISPLAY_LAYOUT_CHANGED`, `WALLPAPER_HIT_BLOCKED`), idempotency cache, and successor capture. |
-| **Create** | `packages/AI/ComputerUse/src/engine/ActionReconciler.ts` | Implements `ActionLifecycleState` transitions, pre-dispatch vs. post-dispatch uncertainty handling, and fresh-observation reconciliation (never blind replay of ambiguous mutations!). |
-| **Create** | `packages/AI/ComputerUse/src/judge/EvidenceGatedAssessor.ts` | Wraps `HybridJudge` (`HeuristicJudge` + `LLMJudge`) + `ComputePerceptualHash` / `HashDistance` + `ExecuteGoalPostconditions` to produce `CompletionEvidence`; blocks false `"done"` when zero delta occurred on a mutating goal. |
-| **Modify** | `packages/AI/ComputerUse/src/engine/ComputerUseEngine.ts` | Support injecting an `IActionController` (or adapter implementing `Observe`/`ValidateObservation`), wire `ActionReconciler`, `EvidenceGatedAssessor`, and `JsonlTrajectoryRecorder` hooks into `executeMainLoop()`. Preserve full backwards compatibility for existing `PlaywrightBrowserAdapter` + `Replay()` callers. |
-| **Modify** | `packages/AI/MJComputerUse/src/engine/MJComputerUseEngine.ts` | Wire `Desktop Control - Evidence Assessor` prompt lookup and pass `CompletionEvidence` / `TrajectoryPath` through `ComputerUseResult`. |
-| **Modify** | `packages/DesktopApp/src/control/desktop-control-contracts.ts` | Add `DisplayBounds` parameter to `INativeDesktopInputBackend.CaptureScreenSnapshot(bounds?: DisplayBounds)`, add `ObservationId` / `ExpectedStampDigest` / `IdempotencyKey` to `DesktopControlActionRequest`, and add `ControlRunGoal` / `ControlCancelGoal` IPC request/result contracts. |
-| **Modify** | `packages/DesktopApp/src/control/macos-input-backend.ts` | **Fix G1:** Use `screencapture -x -t png -R x,y,w,h` when `bounds` is passed! **Fix G6:** Populate `Bounds: { X, Y, Width, Height }` on every node inside `MACOS_AX_TREE_JXA` (lines 432–461). Add `CGWindowID` in `MACOS_ACTIVE_WINDOW_JXA`. |
-| **Modify** | `packages/DesktopApp/src/control/windows-input-backend.ts` | **Fix G1:** Capture passed display `bounds` with Per-Monitor DPI awareness (`CopyFromScreen` on exact monitor rectangle, never hardcoded `PrimaryScreen.Bounds`!). |
-| **Modify** | `packages/DesktopApp/src/control/linux-input-backend.ts` | **Fix G1:** Crop `import -window root -crop WxH+X+Y` (X11) / `grim -g "X,Y WxH"` (Wayland) to shared display bounds. |
-| **Modify** | `packages/DesktopApp/src/control/desktop-control-host-manager.ts` | **Fix G2:** Translate target points via `resolveTargetPoint()` **before** `evaluateSensitiveGuardsForRequest()`! Maintain `ObservationStamp` store + monotonic `controllerEpoch` + `displayLayoutEpoch`; validate stamps in `ExecuteAction()`; reject bare-wallpaper hits (`WALLPAPER_HIT_BLOCKED`, **Fix G5**). |
-| **Modify** | `packages/DesktopApp/src/control/desktop-host-control-backend.ts` | **Fix G11:** Return `sharedDisplayBounds` (falling back to primary display only when unset) from `GetViewportDimensions()`, forward display-scoped capture and AX bounds. |
-| **Create** | `packages/DesktopApp/src/control/desktop-goal-coordinator.ts` | Electron main-process runner instantiating `DesktopControlBrowserAdapter(controlBackend)` + `ComputerUseEngine` subclass (calling MJAPI `RunAIPrompt` via authenticated fetch/GraphQL for `Desktop Control - Vision Planner` and `Desktop Control - Evidence Assessor`), recording `traj.jsonl`, and returning `CompletionEvidence` over IPC! |
-| **Modify** | `packages/DesktopApp/src/preload/desktop-preload-bridge.ts`, `src/main/ipc-router.ts`, `src/main/electron-main.ts` | Register `ControlRunGoal` and `ControlCancelGoal` IPC channels bound to `DesktopGoalCoordinator` (using the `controlBackend` already created at `electron-main.ts:1769`!). |
-| **Modify** | `packages/Angular/Generic/conversations/src/lib/services/realtime-desktop-control.service.ts` | Delegate `operation: "run_goal"` and `"cancel_goal"` over `window.mjDesktopBridge.Control.RunGoal(...)` / `CancelGoal()`, returning `CompletionEvidence` verbatim. Keep redacted summaries only (**Fix G7**). |
-| **Modify / Retire** | `packages/Angular/Generic/conversations/src/lib/services/desktop-control-goal-runner.ts` | Remove the duplicate 747-line browser-side vision loop and delete `summaryIndicatesCompletion()` (**Fix G3**); keep only thin exported prompt-ID constants / types (or bridge fallback guard) if still referenced by tests. |
-| **Modify** | `metadata/prompts/.realtime-prompts.json` & `metadata/prompts/templates/realtime/desktop-control-vision-planner.template.md` | Upgrade planner template to consume `observationId` + AX `elements[]` + `expectedEffect` and emit `done_candidate`; add new `Desktop Control - Evidence Assessor` prompt row + `desktop-control-evidence-assessor.template.md`. |
-| **Modify** | `metadata/prompts/templates/realtime/desktop-control-session-note.template.md` & `co-agent-interactive-surface-framing.template.md` | Instruct realtime voice co-agent: NEVER state completion unless `Status === 'verified_done'`; cite `DeltaSummary` honestly on `unverified_no_change` or `ambiguous`. |
+**Exit** · A1–A3, A6, A9, D1 and the lost-response case from D2. Require a safe stop on process loss here. Test automatic recovery in slice 3. Demonstrate one save, a rejected save, a lost acknowledgment and a borrowed page surviving a second goal. Preserve existing test suites, regression replay and prompt parity.
 
-### Failing-First Vitest Unit Tests
+## 1B · Report the result and stay interruptible
 
-- `packages/DesktopApp/src/__tests__/macos-multi-monitor-capture.test.ts` — Fails before fix: asserts `CaptureScreenSnapshot({ X: -1920, Y: 0, Width: 1920, Height: 1080 })` invokes `screencapture` with `-R -1920,0,1920,1080` (and Windows/Linux equivalents), never primary-only.
-- `packages/DesktopApp/src/__tests__/desktop-control-host-manager.test.ts` — Add tests proving:
-  1. `GetTargetAtPoint` receives translated **global** coordinates (`OriginX + localX`) on Monitor 2/3 (`G2`).
-  2. Stale `ObservationId`, expired TTL, shifted foreground window, or changed display layout rejects fail-closed with typed `ObservationDriftCode` BEFORE calling `inputBackend.Click` (`G4`).
-  3. Clicking bare desktop wallpaper when targeting an app window fails closed with `WALLPAPER_HIT_BLOCKED` (`G5`).
-  4. Duplicate `IdempotencyKey` returns cached outcome without invoking native input twice.
-- `packages/AI/ComputerUse/src/__tests__/EvidenceGatedAssessor.test.ts` — Proves planner `done_candidate` with `HashDistance <= 2` and no AX/DOM change is **rejected** (`Status: 'unverified_no_change'`, `Success: false`), while verified visual + AX delta passes (`Status: 'verified_done'`, `Success: true`) (`G3`).
-- `packages/AI/ComputerUse/src/__tests__/ActionReconciler.test.ts` — Proves post-dispatch timeout enters `ambiguous`, re-observes, marks `reconciled` if state changed, or escalates `needs_user` instead of replaying a mutating submit click.
-- `packages/DesktopApp/src/__tests__/desktop-goal-coordinator.test.ts` — End-to-end mocked main-process run verifying `ComputerUseEngine` + `DesktopControlBrowserAdapter` + `traj.jsonl` creation with zero raw typed text (`G7`).
+**First PR — public contract.** Implement the [status mapping](04-realtime-and-async-execution.md#reporting-the-outcome) through the Action, metadata, remote resolver and polling client. Keep legacy fields, version the safe result and test older peers. Wire failure details through the realtime and chat serializers. Block automatic success on partial outcomes.
 
-### Changeset & Gates
-- **Changeset:** **`minor`** (touches `metadata/prompts/`) listing `@memberjunction/core`, `@memberjunction/computer-use`, `@memberjunction/computer-use-engine`, `@memberjunction/desktop-app`, `@memberjunction/ng-conversations`, `@memberjunction/ai-agents`.
-- **Checks:** Build & test all modified packages + `pnpm run test:integration` (deterministic suite) + Suite A (Playwright) + Suite C1/C6 smoke check.
+**Second PR — delivery.** Enforce correlated progress, a separate cancel path and late-result rejection in RealtimeRuntime, AI/Agents and ng-conversations. Update [realtime metadata](../../metadata/prompts/.realtime-prompts.json), broker guidance and the session note together. Cover both direct calls and delegated work. Bind the target via available host registrations.
 
----
+**Exit** · B1/B4/B5 on the watched browser and server Action, plus D1/D5. Add the extension leg in 2B. Inspect the spoken or text response, tool payload, persisted result and actual fixture state. A UI error, acceptance or one successful step must never become “saved”.
 
-## Phase 2 — Browser DOM/ARIA Controller Convergence & Unified Realtime Router
+## 2B · Local browser and verified shared tab
 
-**Goal:** Close defects **G12** and **G13** by adapting `@memberjunction/browser-extension-core` onto the shared `IActionController` + `ObservationStamp` + `EvidenceGatedAssessor` contracts, routing web targets to DOM/ARIA first inside realtime sessions, and eliminating hardcoded `4201`/`4215`/`4203` localhost port probes.
+**First PR — extension transport.** Extend `BrowserExecutionGuard` through [LocalBrowserChannel](../../packages/BrowserExtension/Core/src/channel/LocalBrowserChannel.ts), both adapters, [side panel](../../packages/BrowserExtension/Host/sidepanel-app/sidepanel-root.component.ts) and [builder](../../packages/BrowserExtension/Builder/src/ExtensionBrandBuilder.ts). Carry and verify document/frame identity and handles. Test `sendMessageToTab`, `forwardCommandToActiveWebTab` and auto-CDP after lost acknowledgments. Preserve the supervisor, actor, two ladder checks and trusted approval UI.
 
-### Exact Files to Create / Modify
+**Second PR — admission.** Add a verified host for the shared-tab grant, capability discovery and cancellation. Keep independent local and remote browser identities. Remove production localhost probing and port arithmetic. Resolve managed server policy before brand or user options. Keep portal and API endpoints distinct.
 
-| Action | Path | Summary |
-| --- | --- | --- |
-| **Create** | `packages/AI/ComputerUse/src/browser/PlaywrightActionController.ts` | Adapts `PlaywrightBrowserAdapter` / `SharedContextBrowserAdapter` to `IActionController` (`Kind: 'browser'`) with `ObservationStamp` (`DomVersion`, `NormalizedUrl`, `FrameHash`) and preflight drift checks — used in headless CI & RemoteBrowser! |
-| **Modify** | `packages/BrowserExtension/Core/src/adapters/InPageContentScriptExecutor.ts` | Add lightweight `MutationObserver` maintaining monotonic `domVersion` per document; stamp `DomVersion`, `ScrollX`, `ScrollY`, and `ObservationStamp` on `BrowserPageStateSnapshot`; verify `ExpectedObservationId` / `ExpectedDomVersion` before clicking or filling (`STALE_OBSERVATION` / `DOM_VERSION_DRIFT` fail-closed). |
-| **Modify** | `packages/BrowserExtension/Core/src/adapters/ContentScriptBrowserAdapter.ts`, `ChromeDebuggerBrowserAdapter.ts`, `ExtensionBrowserAdapter.ts` | Propagate `ObservationStamp` & `IdempotencyKey` through `ExecutionGuard`; return structured post-action `Successor` page state (`BeforeDomVersion -> AfterDomVersion`, `UrlChanged`, `ElementValueReadback`) for evidence-gated verification! |
-| **Create** | `packages/BrowserExtension/Core/src/adapters/ExtensionActionController.ts` | Implements `IActionController` (`Kind: 'browser'`) from `@memberjunction/computer-use/contracts` over `ExtensionBrowserAdapter`, wiring `PreActSupervisorHook` + `ExactCallApprovalToken` verification + `ActionReconciler`! |
-| **Modify** | `packages/BrowserExtension/Core/src/channel/LocalBrowserChannel.ts` | Expose `RunBrowserGoal` / `ObserveStamped` verbs (or upgrade `ClickElement`/`FillInput`/`Navigate` to accept `observationId` + return `CompletionEvidence` / `DeltaSummary`) while remaining backwards-compatible with existing Channels v2 consumers. |
-| **Create** | `packages/AI/Agents/src/realtime/unified-controller-router.ts` | Pure, unit-testable `UnifiedControllerRouter` implementing the decision tree from `01-architecture-and-contracts.md §3.3`: MJ `ContextTool` -> Browser DOM/ARIA (`LocalBrowserChannel` / `RemoteBrowser`) -> Desktop AX/Pixel (`ControlDesktop`) -> Opt-in Terminal. |
-| **Modify** | `packages/AI/Agents/src/realtime/realtime-tool-broker.ts` & `packages/Angular/Generic/conversations/src/lib/services/realtime-desktop-control.service.ts` | Surface controller routing hints in session context notes so when `LocalBrowser` is connected alongside `ControlDesktop`, web-page requests route to DOM/ARIA automatically and fall back to Desktop only for native OS windows/dialogs (`G12`). |
-| **Modify** | `packages/BrowserExtension/Host/sidepanel-app/sidepanel-root.component.ts` & `packages/BrowserExtension/Builder/src/ExtensionBrandBuilder.ts` | **Fix G13:** Replace hardcoded `'http://localhost:4201'` and `['4215', '4201', '4203']` probes (`sidepanel-root.component.ts:1989,2973,7624-7628`) and `4201..4299` arithmetic (`ExtensionBrandBuilder.ts:2140-2144`) with configured `BrandProfile.DefaultPortalUrl` -> `ManagedPolicy.LockedServerUrl` -> active host tab origin / `/auth/providers` discovery (with dev-only fallback read from build config, never hardcoded magic ports!). |
-| **Modify** | `metadata/prompts/templates/realtime/co-agent-interactive-surface-framing.template.md` | Document controller precedence (MJ ContextTool -> LocalBrowser DOM/ARIA -> ControlDesktop OS). |
+**Exit** · A1–A8 and B1–B5 on an unpacked build, including content script, debugger and auto paths. No fallback to OS input.
 
-### Failing-First Vitest & Playwright Tests
+## 2D · Desktop goals and Guided Click
 
-- `packages/BrowserExtension/Core/src/__tests__/extension-action-controller.test.ts` — Proves `domVersion` increments on DOM mutation, stale `ObservationId` rejects click with `DOM_VERSION_DRIFT`, URL navigation invalidates exact-call approval, and post-action `FillInput` returns readback evidence.
-- `packages/AI/Agents/src/__tests__/unified-controller-router.test.ts` — Covers all routing combinations (MJ app action vs. web page w/ extension vs. web page without extension vs. native OS app vs. opt-in terminal).
-- `packages/BrowserExtension/Builder/src/__tests__/sidepanel-playwright.test.ts` — Add dynamic-origin test on ephemeral random port proving zero `localhost:4201` probe requests (`G13`).
-- Full **Suite A (`A1`–`A8`)** headless Playwright tests (see [`03-live-playwright-and-e2e-test-plan.md`](03-live-playwright-and-e2e-test-plan.md)).
+**First PR — native grounding and consent.** Extend AX bounds and identity across backend, adapter and planner. Implement trusted per-action approval, expiry and denial. Keep previews out of captured content and verify the original focus after approval. Test both picker builds, missing display IDs, elevation limits and all stop paths.
 
-### Changeset & Gates
-- **Changeset:** **`minor`** (touches `metadata/prompts/`) listing `@memberjunction/core`, `@memberjunction/computer-use`, `@memberjunction/browser-extension-core`, `@memberjunction/browser-extension-host`, `@memberjunction/browser-extension-builder`, `@memberjunction/ai-agents`, `@memberjunction/ng-conversations`.
-- **Checks:** Build & test all modified packages + `check:ui` + `check:guards` + `check:standards` + Suite A + Suite B (live Playwright).
+**Second PR — replace the loop.** Create a main-process goal coordinator around [DesktopControlBrowserAdapter](../../packages/AI/ComputerUse/src/desktop/DesktopControlBrowserAdapter.ts) and the guarded engine. Add typed, sender-checked IPC and a private prompt client. Move `run_goal` and `cancel_goal` behind the bridge. Retire the renderer loop after parity. Smoke-test the app staged by [prepare-package.mjs](../../packages/DesktopApp/scripts/prepare-package.mjs), including preload, picker and overlays.
 
----
+**Exit** · A3/A4/A7, B4 and all Suite C checks on each enabled platform. Keep unavailable backends visible as unavailable. Never silently revert to the old planner.
 
-## Phase 3 — Exact-Call Approvals (`Guided Click`), Overlay & Multi-Monitor Hardening
+## 3 · Durable async recovery
 
-**Goal:** Close defects **G8, G9, G10** and make Electron desktop control feel crisp, trustworthy, and rock-solid across multi-monitor setups.
+**First PR — storage decision.** Prove atomic reservation, uniqueness, expiry, authorized readback and stale-writer rejection against a real provider. Reuse existing storage only if it meets [the effect recovery contract](04-realtime-and-async-execution.md#effect-recovery). If it cannot, design a minimal dedicated entity with ownership, controlled transitions, retention and index constraints. Review SQL Server and PostgreSQL parity before enabling this feature. A JSON step payload alone cannot serialize competing workers.
 
-### Exact Files to Create / Modify
+**Second PR — resume and handoff.** Integrate trusted intent IDs with Action invocation, existing agent requests and run continuation. Bind evidence across attempts. Do not add a second scheduler. For deployments using a queue, prove redelivery safety and loss of lease. Keep an unresolved record until reconciled or explicitly dispositioned.
 
-| Action | Path | Summary |
-| --- | --- | --- |
-| **Create** | `packages/DesktopApp/renderer-app/app/desktop-control-action-approval.component.ts` | Compact always-on-top `Guided Click` (`ActWithApproval`) confirmation popover showing controller badge, exact action summary (redacted), target app/window, Approve Once / Deny / Stop buttons, auto-closing if the `ObservationStamp` drifts before approval (`G8`). |
-| **Modify** | `packages/DesktopApp/renderer-app/app/desktop-control-border-overlay.component.ts` | Add optional transient target reticle highlight (`TargetHighlightRect`) rendered inside the click-through overlay during `ActWithApproval` preview so the user sees **exactly** where the click will land before pressing Approve. Ensure all colors strictly use `--mj-*` design tokens (`check:ui`). |
-| **Modify** | `packages/DesktopApp/src/control/desktop-control-host-manager.ts` | **Fix G8:** Wire `ExactCallApprovalStore` into `ExecuteAction()` when `EffectiveLevel === 'ActWithApproval'`; emit `OnActionApprovalRequested` and wait with bounded timeout (`30_000 ms`, fail-closed Deny on timeout or drift). **Fix G9:** In `SetScreenShareActive(false)`, immediately revoke any active/paused lease (`reason: 'screen-share-stopped'`) and synchronously destroy both `borderWindow` and `hudWindow`! Register Electron `screen.on('display-metrics-changed' | 'display-added' | 'display-removed')` listeners to bump `displayLayoutEpoch` and re-clamp/tear down overlays. Use `'screen-saver'` / `'status'` window level on macOS border overlay so it stays visible without stealing focus. |
-| **Modify** | `packages/DesktopApp/src/main/ipc-router.ts` & `packages/DesktopApp/src/renderer/screen-picker.js` & `screen-picker.html` | **Fix G10:** Pass active `SessionId` and `RequesterName` into `GrantQuickControlFromPicker(...)`. Disable (and explain) the `#allow-control` checkbox whenever the user selects a `window:*` source instead of a `screen:*` source (`D5`). |
-| **Modify** | `packages/Angular/Generic/conversations/src/lib/services/realtime-desktop-control.service.ts` | Update `TOOL_DESCRIPTION` (line 80) to remove `"ActWithApproval has no per-click prompt"`, allow `ActWithApproval` in `request_control`, and ensure stopping screen share mid-call revokes active control cleanly (`G9`). |
-| **Modify** | `packages/DesktopApp/src/preload/desktop-preload-bridge.ts` & `src/main/ipc-router.ts` | Add `ControlActionApprovalRequested` event and `ControlRespondActionApproval` invoke channel (authorized strictly to main/approval window sender). |
+**Exit** · Suite D, including process termination between dispatch and recording the result, two claimants and denial after resume. Enable automated continuation only for proven destinations.
 
-### Failing-First Vitest & Playwright Tests
+## 4 · Rollout and rollback
 
-- `packages/DesktopApp/src/__tests__/desktop-control-host-manager.test.ts` — Add tests proving:
-  1. `SetScreenShareActive(false)` while lease is `'active'` revokes lease with `'screen-share-stopped'` and destroys BOTH `BorderWindow` and `HudWindow` (`G9`).
-  2. `ActWithApproval` blocks until user responds with matching `ExactCallApprovalToken`, and auto-denies if `ActiveWindow` changes before user clicks Approve (`G8`).
-  3. `display-metrics-changed` bumps `DisplayLayoutEpoch` and rejects in-flight clicks stamped against the old display layout.
-- `packages/DesktopApp/src/__tests__/desktop-standalone-screen-picker.test.ts` — Proves selecting a `window:*` card disables `#allow-control`, while selecting a `screen:*` card binds real `SessionId` + `RequesterName` (`G10`).
-- Full **Suite C (`C1`–`C6`)** live macOS Electron verification (see [`03-live-playwright-and-e2e-test-plan.md`](03-live-playwright-and-e2e-test-plan.md)).
+Ship by provider, host version, operating system and permission tier. First compare read-only decisions against fixtures, then pilot user-approved changes, then enable supervised runs where policy permits. Use the [scorecard](03-live-playwright-and-e2e-test-plan.md#scorecard). Never shadow-execute a second write.
 
-### Changeset & Gates
-- **Changeset:** `patch` listing `@memberjunction/ai-control-security-core`, `@memberjunction/desktop-app`, `@memberjunction/ng-conversations`.
-- **Checks:** Build & test all modified packages + `npm run check:ui` (new Angular component CSS tokens & buttons!) + `npm run check:guards` + `npm run check:standards` + Suite C.
+A wrong target, duplicate effect, data leak, stale approval or false success stops expansion. Disable the affected mutation capability, invalidate outstanding grants and inspect the safe audit trail. Preserve pending effects for read-only reconciliation. Leave independently authorized MJ operations available. Terminal access and unattended personal-desktop control remain outside this rollout.
 
----
+## Every implementation PR
 
-## Phase 4 — Optional Guarded Terminal / OS Helper Controller (Strictly Opt-In)
-
-**Goal:** Complete NOCA's 3-controller architecture with a **default-OFF, MDM-gated, zero-shell-interpolation** Terminal/OS Helper controller for deterministic OS queries (eliminating slow screenshot loops for trivial facts like "is App X running?", "which displays are attached?", or "does file Y exist?").
-
-### Exact Files to Create / Modify
-
-| Action | Path | Summary |
-| --- | --- | --- |
-| **Create** | `packages/DesktopApp/src/control/guarded-terminal-controller.ts` | Implements `IActionController` (`Kind: 'terminal'`) using `DesktopControlCommandRunner` (`execFile`, ZERO shell interpolation!). Allowlisted read-only verbs only in v1: `list_displays`, `list_running_apps`, `is_app_running`, `stat_user_path` (confined to user-approved path roots, never `~/.ssh`, Keychain, `.env`, or credential stores!). |
-| **Modify** | `packages/AI/ControlSecurityCore/src/cascade/ControlPolicyCascade.ts` | Enforce `EnterpriseManagedPolicy.AllowTerminalControl === true` (default `false` — fail-closed!). Require separate explicit user opt-in consent before any terminal verb executes. |
-| **Modify** | `packages/DesktopApp/src/main/electron-main.ts` & `ipc-router.ts` | Register `GuardedTerminalActionController` only when brand config + MDM policy + user toggle all enable it; log every invocation in `traj.jsonl` + `ControlAuditLogEntry` with strict stdout/stderr redaction. |
-| **Modify** | `metadata/prompts/templates/realtime/desktop-control-session-note.template.md` | Document optional read-only OS helper capability only when advertised in session capabilities. |
-
-### Failing-First Vitest Tests
-- `packages/DesktopApp/src/__tests__/guarded-terminal-controller.test.ts` — Proves default-OFF fail-closed, rejects arbitrary commands/shell metacharacters, blocks sensitive paths (`~/.ssh`, `.env`, `/etc/passwd`, Keychain), redacts secret patterns in output, and requires `ExactCallApprovalToken` for any non-read-only verb.
-
-### Changeset & Gates
-- **Changeset:** **`minor`** (touches `metadata/prompts/`) listing `@memberjunction/core`, `@memberjunction/ai-control-security-core`, `@memberjunction/desktop-app`.
-- **Checks:** Build & test all modified packages + `check:guards` + `check:standards` + `check:changeset`.
-
----
-
-## Builder Agent Per-Phase Verification Checklist
-
-Before opening any implementation PR for Phases 0–4, the builder agent MUST execute and report pass/fail/skip counts for:
-
-1. **Unit tests:** `cd packages/<ModifiedPkg> && pnpm run build && pnpm test` for every modified package.
-2. **Repo-wide gates:**
-   - `npm run check:guards`
-   - `npm run check:standards`
-   - `npm run check:isomorphic-imports`
-   - `npm run check:browser-manifest`
-   - `npm run check:ui` _(whenever `.css`/`.scss`/Angular templates change)_
-   - `npm run check:changeset`
-3. **Integration tests (per `AGENTS.md` Definition of Done):**
-   - `pnpm run test:integration` (Deterministic `$0` suite)
-   - `MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"` (Live model suite with MJAPI running)
-4. **Playwright & Electron Suites:** Execute the applicable suites from [`03-live-playwright-and-e2e-test-plan.md`](03-live-playwright-and-e2e-test-plan.md) and attach the generated `traj.jsonl` summary + KPI table to the PR description.
+* Add the failing regression first. Compile and run `pnpm test` in each touched package. Run both local integration suites and the applicable A–D checks. Capture pass/fail/skip counts, fixture revision and the evidence for each enabled host.
+* Follow [changeset rules](../../.claude/rules/changesets.md) for every changed package. On `next`, use `patch` for code-only slices and `minor` for a slice changing declarative metadata or migrations. Follow [metadata](../../metadata/CLAUDE.md) and [migration](../../migrations/CLAUDE.md) guidance. Use an isolated database, push metadata before generating files, and prove any new migrations on both platforms.
+* Run `npm run check:guards`, `npm run check:standards` and `npm run check:changeset`. For browser changes add `check:browser-manifest` and `check:isomorphic-imports`. For UI changes add `check:ui` and follow [UI layering](../../guides/UI_LAYERING_GUIDE.md). A skipped required platform test leaves that capability disabled.
