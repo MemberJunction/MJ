@@ -68,7 +68,7 @@ import {
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import {
     CommsHostSecurityHeaders,
-    RenderCommsConfirmPage,
+    RenderCommsConfirmPageAsync,
     RenderCommsErrorPage,
     RenderCommsPreferenceHostPage,
 } from './CommsPreferenceHostPage.js';
@@ -363,8 +363,8 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         },
     );
 
-    router.get('/confirm/:token', unsubscribeLimiter, (req, res) => {
-        handleGetConfirm(req, res, generateNonce);
+    router.get('/confirm/:token', unsubscribeLimiter, async (req, res) => {
+        await handleGetConfirm(req, res, generateNonce);
     });
 
     router.post(
@@ -796,11 +796,11 @@ async function handlePostPreferences(
     }
 }
 
-function handleGetConfirm(
+async function handleGetConfirm(
     req: express.Request,
     res: express.Response,
     generateNonce: () => string,
-): void {
+): Promise<void> {
     const token = extractRouteToken(req);
     const nonce = generateNonce();
     setSecurityHeaders(res, nonce);
@@ -815,7 +815,7 @@ function handleGetConfirm(
     }
 
     const apiRoot = (req.baseUrl || '/comms').replace(/\/+$/, '');
-    res.status(200).send(RenderCommsConfirmPage({
+    res.status(200).send(await RenderCommsConfirmPageAsync({
         Token: token,
         ApiRoot: apiRoot,
         CspNonce: nonce,
@@ -902,7 +902,7 @@ async function handlePostConfirm(
         }
         const nonce = generateNonce();
         setSecurityHeaders(res, nonce);
-        res.status(200).send(RenderCommsConfirmPage({
+        res.status(200).send(await RenderCommsConfirmPageAsync({
             Token: token,
             ApiRoot: (req.baseUrl || '/comms').replace(/\/+$/, ''),
             CspNonce: nonce,

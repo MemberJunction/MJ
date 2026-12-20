@@ -13,8 +13,9 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { BaseEntity } from '../generic/baseEntity';
+import { BaseEntity, BaseEntityResult } from '../generic/baseEntity';
 import { CompositeKey } from '../generic/compositeKey';
+import { IsAccessDenied } from '../generic/constraintViolationMessages';
 import { EntityInfo, EntityPermissionType } from '../generic/entityInfo';
 import { EntitySaveOptions } from '../generic/interfaces';
 import { Metadata } from '../generic/metadata';
@@ -248,6 +249,18 @@ describe('BaseEntity Save delegation to leaf', () => {
 
         expect(leafSaveSpy).toHaveBeenCalled();
         leafSaveSpy.mockRestore();
+    });
+
+    it("reports the leaf's database security refusal on the entity that was saved", async () => {
+        const { product, webinar } = createFullChain();
+        const refusal = new BaseEntityResult(false, 'refused', 'update');
+        refusal.AccessDenied = true;
+        vi.spyOn(webinar, 'Save').mockResolvedValue(false);
+        vi.spyOn(webinar, 'LatestResult', 'get').mockReturnValue(refusal);
+
+        expect(await product.Save()).toBe(false);
+
+        expect(IsAccessDenied(product.LatestResult)).toBe(true);
     });
 
     it('Save on branch with child delegates to leaf entity', async () => {

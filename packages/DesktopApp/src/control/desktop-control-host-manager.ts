@@ -87,6 +87,7 @@ const DEFAULT_TAKEOVER_POLL_INTERVAL_MS = 250; // 4 Hz cursor poll interval whil
 const DEFAULT_HUD_WIDTH = 460; // Compact floating control HUD pill width in DIP
 const DEFAULT_HUD_HEIGHT = 68; // Compact floating control HUD pill height with shadow margin
 const DEFAULT_HUD_TOP_OFFSET = 14; // Vertical clearance below menu bar / top work area edge in DIP
+const DEFAULT_PICKER_CONTROL_DURATION_MS = 300_000; // Default 5-minute lease when opted in directly from the screen picker
 
 /** Configuration options for {@link DesktopControlHostManager}. */
 export interface DesktopControlHostManagerOptions {
@@ -137,9 +138,13 @@ export class DesktopControlHostManager {
 
     private borderWindow: ElectronBrowserWindow | null = null;
     private hudWindow: ElectronBrowserWindow | null = null;
+    private borderWindowPending: Promise<ElectronBrowserWindow> | null = null;
+    private hudWindowPending: Promise<ElectronBrowserWindow> | null = null;
+    private overlaySyncChain: Promise<void> = Promise.resolve();
     private activeOverlayDisplayId: string | null = null;
     private killSwitchRegistered = false;
     private screenShareActive = false;
+    private sharedDisplayBounds: DisplayBounds | null = null;
     private accessibilityGranted = false;
     private lastAgentCursorTarget: DesktopCursorPoint | null = null;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
@@ -210,6 +215,7 @@ export class DesktopControlHostManager {
             AccessibilityGranted: this.accessibilityGranted,
             KillSwitchAccelerator: this.killSwitchAccelerator,
             ScreenShareActive: this.screenShareActive,
+            ...(this.sharedDisplayBounds ? { SharedDisplayBounds: this.sharedDisplayBounds } : {}),
             MdmDesktopControlPermitted: policy.DesktopControlPermittedByPolicy,
             MdmPermissionCeiling: policy.SupportPermissionCeiling,
             MdmMaxLeaseDurationMs: policy.MaxDesktopLeaseDurationMs,
@@ -258,8 +264,62 @@ export class DesktopControlHostManager {
     /** Updates screen-share indicator status so the monitor border shows blue during screen sharing. */
     public async SetScreenShareActive(active: boolean): Promise<DesktopControlStateSnapshot> {
         this.screenShareActive = Boolean(active);
+        if (!this.screenShareActive) {
+            this.sharedDisplayBounds = null;
+        }
         await this.syncOverlayWindows();
         return this.emitStateSnapshot();
+    }
+
+    /** Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it. */
+    public SetSharedDisplayBounds(bounds: DisplayBounds | null): void {
+        this.sharedDisplayBounds = bounds
+            ? { X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height }
+            : null;
+        if (this.sharedDisplayBounds) {
+            const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+            this.activeOverlayDisplayId = matched.Id;
+            this.BorderWindow?.SetBounds(matched.Bounds);
+            this.HudWindow?.SetBounds(this.computeHudBounds(matched));
+        } else {
+            this.activeOverlayDisplayId = null;
+        }
+        this.emitStateSnapshot();
+    }
+
+    /** One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker. */
+    public async GrantQuickControlFromPicker(options?: {
+        readonly SessionId?: string;
+        readonly RequesterName?: string;
+        readonly DurationMs?: number;
+    }): Promise<ControlLease | null> {
+        const policy = ControlPolicyCascade.ResolveManagedPolicy({
+            ManagedPolicy: this.leaseManager.ManagedPolicy,
+            IsDesktopControl: true,
+        });
+        if (!policy.DesktopControlPermittedByPolicy) {
+            return null;
+        }
+        const now = this.clock();
+        const requestId = `picker-${now}-${this.instanceNonce}`;
+        const durationMs = options?.DurationMs ?? DEFAULT_PICKER_CONTROL_DURATION_MS;
+        const lease = this.leaseManager.RequestLease({
+            RequestId: requestId,
+            SessionId: options?.SessionId ?? `screen-share-${now}`,
+            RequesterName: options?.RequesterName ?? 'Assistant',
+            RequesterKind: 'agent',
+            RequestedLevel: 'ActSupervised',
+            RequestedDurationMs: durationMs,
+            Reason: 'Granted from the screen-share picker for this shared display.',
+        });
+        if (lease.Status !== 'pending') {
+            return lease;
+        }
+        return this.RespondToConsentRequest(requestId, true, {
+            ExpectedLeaseId: lease.LeaseId,
+            ApprovedLevel: 'ActSupervised',
+            DurationMs: durationMs,
+        });
     }
 
     /**
@@ -395,6 +455,10 @@ export class DesktopControlHostManager {
         reason: ControlLeaseTransitionReason = 'user-stop'
     ): Promise<DesktopControlStateSnapshot> {
         const revoked = this.leaseManager.RevokeLease(reason);
+        if (reason === 'session-ended') {
+            this.screenShareActive = false;
+            this.sharedDisplayBounds = null;
+        }
         this.stopActiveSafetyGuards();
         await this.syncOverlayWindows();
         if (revoked) {
@@ -732,44 +796,74 @@ export class DesktopControlHostManager {
         };
     }
 
+    private resolveTargetPoint(x: number, y: number, space?: 'global' | 'shared-display'): DesktopCursorPoint {
+        const bounds = this.sharedDisplayBounds;
+        if (space !== 'global' && bounds && bounds.Width > 0 && bounds.Height > 0) {
+            const clampedX = Math.max(bounds.X, Math.min(bounds.X + bounds.Width - 1, Math.round(bounds.X + x)));
+            const clampedY = Math.max(bounds.Y, Math.min(bounds.Y + bounds.Height - 1, Math.round(bounds.Y + y)));
+            return { X: clampedX, Y: clampedY };
+        }
+        return { X: x, Y: y };
+    }
+
     private async executeOnBackend(
         request: DesktopControlActionRequest,
         activeWindow: DesktopActiveWindowInfo
-    ): Promise<Pick<DesktopControlActionResult, 'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree'>> {
+    ): Promise<Pick<DesktopControlActionResult, 'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds'>> {
         this.syncOverlayDisplayForAction(request, activeWindow);
         switch (request.Kind) {
             case 'snapshot':
-                return { ScreenshotBase64: await this.inputBackend.CaptureScreenSnapshot() };
+                return {
+                    ScreenshotBase64: await this.inputBackend.CaptureScreenSnapshot(),
+                    ...(this.sharedDisplayBounds ? { SharedDisplayBounds: this.sharedDisplayBounds } : {}),
+                };
             case 'getActiveWindowInfo':
-                return { ActiveWindow: activeWindow };
+                return {
+                    ActiveWindow: activeWindow,
+                    ...(this.sharedDisplayBounds ? { SharedDisplayBounds: this.sharedDisplayBounds } : {}),
+                };
             case 'getAccessibilityTree': {
                 const rawTree = await this.inputBackend.GetAccessibilityTree(request.MaxDepth);
                 return {
                     AccessibilityTree: rawTree ? this.sensitiveGuard.SanitizeAccessibilityTree(rawTree) : null,
                 };
             }
-            case 'moveMouse':
-                await this.inputBackend.MoveMouse(request.X, request.Y);
-                this.lastAgentCursorTarget = { X: request.X, Y: request.Y };
+            case 'moveMouse': {
+                const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
+                await this.inputBackend.MoveMouse(pt.X, pt.Y);
+                this.lastAgentCursorTarget = pt;
                 return {};
-            case 'click':
-                await this.inputBackend.Click(request.X, request.Y, request.Button);
-                this.lastAgentCursorTarget = { X: request.X, Y: request.Y };
+            }
+            case 'click': {
+                const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
+                await this.inputBackend.Click(pt.X, pt.Y, request.Button);
+                this.lastAgentCursorTarget = pt;
                 return {};
-            case 'doubleClick':
-                await this.inputBackend.DoubleClick(request.X, request.Y, request.Button);
-                this.lastAgentCursorTarget = { X: request.X, Y: request.Y };
+            }
+            case 'doubleClick': {
+                const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
+                await this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button);
+                this.lastAgentCursorTarget = pt;
                 return {};
-            case 'drag':
-                await this.inputBackend.Drag(request.FromX, request.FromY, request.ToX, request.ToY, request.Button);
-                this.lastAgentCursorTarget = { X: request.ToX, Y: request.ToY };
+            }
+            case 'drag': {
+                const from = this.resolveTargetPoint(request.FromX, request.FromY, request.CoordinateSpace);
+                const to = this.resolveTargetPoint(request.ToX, request.ToY, request.CoordinateSpace);
+                await this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button);
+                this.lastAgentCursorTarget = to;
                 return {};
-            case 'scroll':
-                await this.inputBackend.Scroll(request.DeltaX, request.DeltaY, request.X, request.Y);
-                if (request.X !== undefined && request.Y !== undefined) {
-                    this.lastAgentCursorTarget = { X: request.X, Y: request.Y };
+            }
+            case 'scroll': {
+                const pt =
+                    request.X !== undefined && request.Y !== undefined
+                        ? this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace)
+                        : null;
+                await this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y);
+                if (pt) {
+                    this.lastAgentCursorTarget = pt;
                 }
                 return {};
+            }
             case 'typeText':
                 await this.inputBackend.TypeText(request.Text);
                 return {};
@@ -826,33 +920,91 @@ export class DesktopControlHostManager {
         }
     }
 
-    private async syncOverlayWindows(): Promise<void> {
+    private getTargetOverlayDisplay(): ElectronDisplay {
+        if (this.sharedDisplayBounds) {
+            return this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+        }
+        return this.screenHost.GetPrimaryDisplay();
+    }
+
+    private syncOverlayWindows(): Promise<void> {
+        const next = this.overlaySyncChain.then(() => this.runOverlaySync(), () => this.runOverlaySync());
+        this.overlaySyncChain = next;
+        return next;
+    }
+
+    private async runOverlaySync(): Promise<void> {
         const snapshot = this.GetStateSnapshot();
         const serialized = SerializeDesktopControlState(snapshot);
 
         if (snapshot.OverlayState === 'off') {
-            this.BorderWindow?.Hide();
+            if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
+                this.borderWindow.Hide();
+                this.borderWindow.Destroy();
+            }
+            this.borderWindow = null;
+            this.borderWindowPending = null;
+            this.activeOverlayDisplayId = null;
         } else {
-            const borderWin = await this.ensureBorderOverlayWindow();
-            borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
-            borderWin.Show();
+            const targetDisplay = this.getTargetOverlayDisplay();
+            const borderWin = await this.ensureBorderOverlayWindow(targetDisplay);
+            // Re-check latest state after awaiting URL load so a concurrent stop/end never re-shows.
+            const latest = this.GetStateSnapshot();
+            if (latest.OverlayState === 'off') {
+                if (!borderWin.IsDestroyed()) {
+                    borderWin.Hide();
+                    borderWin.Destroy();
+                }
+                if (this.borderWindow === borderWin) {
+                    this.borderWindow = null;
+                }
+                this.activeOverlayDisplayId = null;
+            } else {
+                const latestDisplay = this.getTargetOverlayDisplay();
+                this.activeOverlayDisplayId = latestDisplay.Id;
+                borderWin.SetBounds(latestDisplay.Bounds);
+                borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
+                borderWin.Show();
+            }
         }
 
-        if (snapshot.ActiveLease) {
-            const hudWin = await this.ensureControlHudWindow();
-            hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, serialized);
-            hudWin.Show();
+        const hudSnapshot = this.GetStateSnapshot();
+        if (hudSnapshot.ActiveLease && hudSnapshot.OverlayState !== 'off') {
+            const targetDisplay = this.getTargetOverlayDisplay();
+            const hudWin = await this.ensureControlHudWindow(targetDisplay);
+            const latest = this.GetStateSnapshot();
+            if (!latest.ActiveLease || latest.OverlayState === 'off') {
+                if (!hudWin.IsDestroyed()) {
+                    hudWin.Hide();
+                    hudWin.Destroy();
+                }
+                if (this.hudWindow === hudWin) {
+                    this.hudWindow = null;
+                }
+            } else {
+                const latestDisplay = this.getTargetOverlayDisplay();
+                hudWin.SetBounds(this.computeHudBounds(latestDisplay));
+                hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
+                hudWin.Show();
+            }
         } else {
-            this.HudWindow?.Hide();
+            if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
+                this.hudWindow.Hide();
+                this.hudWindow.Destroy();
+            }
+            this.hudWindow = null;
+            this.hudWindowPending = null;
         }
     }
 
-    private async ensureBorderOverlayWindow(): Promise<ElectronBrowserWindow> {
+    private ensureBorderOverlayWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
         if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
-            return this.borderWindow;
+            return Promise.resolve(this.borderWindow);
         }
-        const primary = this.screenHost.GetPrimaryDisplay();
-        const bounds = primary.Bounds;
+        if (this.borderWindowPending) {
+            return this.borderWindowPending;
+        }
+        const bounds = targetDisplay.Bounds;
         const win = this.windowFactory.CreateWindow({
             Title: 'MemberJunction Desktop Control Indicator',
             Width: bounds.Width,
@@ -871,19 +1023,29 @@ export class DesktopControlHostManager {
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
         win.SetIgnoreMouseEvents?.(true, { Forward: true });
-        win.On('closed', () => {
-            this.borderWindow = null;
-        });
-        await win.LoadURL(this.borderOverlayUrl);
         this.borderWindow = win;
-        return win;
+        win.On('closed', () => {
+            if (this.borderWindow === win) {
+                this.borderWindow = null;
+            }
+        });
+        const pending = win.LoadURL(this.borderOverlayUrl).then(() => win).finally(() => {
+            if (this.borderWindowPending === pending) {
+                this.borderWindowPending = null;
+            }
+        });
+        this.borderWindowPending = pending;
+        return pending;
     }
 
-    private async ensureControlHudWindow(): Promise<ElectronBrowserWindow> {
+    private ensureControlHudWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
         if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
-            return this.hudWindow;
+            return Promise.resolve(this.hudWindow);
         }
-        const bounds = this.computeHudBounds();
+        if (this.hudWindowPending) {
+            return this.hudWindowPending;
+        }
+        const bounds = this.computeHudBounds(targetDisplay);
         const win = this.windowFactory.CreateWindow({
             Title: 'MemberJunction Desktop Control HUD',
             Width: bounds.Width,
@@ -896,16 +1058,24 @@ export class DesktopControlHostManager {
             AlwaysOnTopLevel: 'floating',
             SkipTaskbar: true,
             Resizable: false,
+            Focusable: false,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
-        win.On('closed', () => {
-            this.hudWindow = null;
-        });
-        await win.LoadURL(this.controlHudUrl);
         this.hudWindow = win;
-        return win;
+        win.On('closed', () => {
+            if (this.hudWindow === win) {
+                this.hudWindow = null;
+            }
+        });
+        const pending = win.LoadURL(this.controlHudUrl).then(() => win).finally(() => {
+            if (this.hudWindowPending === pending) {
+                this.hudWindowPending = null;
+            }
+        });
+        this.hudWindowPending = pending;
+        return pending;
     }
 
     private computeHudBounds(display: ElectronDisplay = this.screenHost.GetPrimaryDisplay()): DisplayBounds {
@@ -928,7 +1098,9 @@ export class DesktopControlHostManager {
     ): void {
         const points = extractRequestTargetPoints(request);
         let lookupBounds: DisplayBounds | null = null;
-        if (points.length > 0) {
+        if (this.sharedDisplayBounds) {
+            lookupBounds = this.sharedDisplayBounds;
+        } else if (points.length > 0) {
             const pt = points[0];
             lookupBounds = { X: pt.X, Y: pt.Y, Width: 1, Height: 1 };
         } else if (activeWindow.Bounds) {

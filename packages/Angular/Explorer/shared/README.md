@@ -200,3 +200,9 @@ cd packages/Angular/Explorer/shared && npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Navigation & Routing Guide](../../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)
+- [Building UI on MJ](../../../../guides/BUILDING_UI_ON_MJ.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)

@@ -49,8 +49,8 @@ export interface FeedbackClassification {
     Severity: FeedbackSeverity;
 }
 
-const CATEGORIES: readonly FeedbackCategory[] = ['bug', 'feature', 'question', 'other'];
-const SEVERITIES: readonly FeedbackSeverity[] = ['critical', 'major', 'minor', 'trivial'];
+export const FEEDBACK_CATEGORIES: readonly FeedbackCategory[] = ['bug', 'feature', 'question', 'other'];
+export const FEEDBACK_SEVERITIES: readonly FeedbackSeverity[] = ['critical', 'major', 'minor', 'trivial'];
 
 /** The category Choice. The descriptions carry the old prompt's rules for reading intent. */
 const CATEGORY_QUESTION: ChoiceQuestion = {
@@ -138,8 +138,8 @@ export function SeverityForCategory(category: FeedbackCategory, bugSeverity: Fee
  * @param answers The decision's answers.
  */
 export function ReadFeedbackClassification(answers: Record<string, DecisionAnswer>): FeedbackClassification | null {
-    const category = readChoice(answers[FEEDBACK_CATEGORY_QUESTION], CATEGORIES);
-    const severity = readChoice(answers[FEEDBACK_SEVERITY_QUESTION], SEVERITIES);
+    const category = readChoice(answers[FEEDBACK_CATEGORY_QUESTION], FEEDBACK_CATEGORIES);
+    const severity = readChoice(answers[FEEDBACK_SEVERITY_QUESTION], FEEDBACK_SEVERITIES);
     if (!category || !severity) {
         return null;
     }

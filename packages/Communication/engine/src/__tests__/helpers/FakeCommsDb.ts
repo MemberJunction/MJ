@@ -484,8 +484,12 @@ export class FakeCommsDb {
         parameters.length > 1 && parameters[1] != null
           ? (parameters[1] instanceof Date ? parameters[1] : new Date(String(parameters[1])))
           : new Date();
+      // Any further parameters are entities whose principal driver this process does not have.
+      const unservable = parameters.slice(2).map(String);
+      const isServable = (r: FakeRow): boolean =>
+        isBlank(r.EntityID) || isBlank(r.RecordID) || !unservable.some((id) => sameText(r.EntityID, id));
       const due = logs
-        .filter((r) => r.Status === 'Pending' && r.Direction === 'Sending' && r.ScheduledAt instanceof Date && r.ScheduledAt <= now)
+        .filter((r) => isServable(r) && r.Status === 'Pending' && r.Direction === 'Sending' && r.ScheduledAt instanceof Date && r.ScheduledAt <= now)
         .sort((a, b) => (a.ScheduledAt as Date).getTime() - (b.ScheduledAt as Date).getTime())
         .slice(0, Number(parameters[0]));
       return due.filter(claimable).map((row) => {
@@ -514,6 +518,11 @@ export class FakeCommsDb {
   /** Current stored rows (copies) for an entity. */
   public Rows(entityName: string): FakeRow[] {
     return this.table(entityName).map((row) => ({ ...row }));
+  }
+
+  /** Changes every stored row of an entity in place: an out-of-band write, with no event and no save. */
+  public WriteRows(entityName: string, changes: FakeRow): void {
+    this.table(entityName).forEach((row) => Object.assign(row, changes));
   }
 
   /** Makes matching `RunView` calls return `{ Success: false }` — it never throws, like the real one. */

@@ -1,7 +1,7 @@
 import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
 import { RecordFormAgent, VisibleFieldCaptions } from './record-form-agent';
 import {
-  Component, Input, Output, EventEmitter,
+  Component, Input, Output, EventEmitter, HostListener,
   ChangeDetectionStrategy, ChangeDetectorRef, inject, NgZone,
   ContentChildren, QueryList, AfterContentInit, DoCheck, OnDestroy,
   ViewChild, ViewEncapsulation, ElementRef, Injector
@@ -53,6 +53,7 @@ import { RecordCommentsToolbarAction } from '../toolbar/actions/record-comments-
 import {
   FormRecordCommentsCoordinatorService,
   type FormCommentAnchorNavigationRequest,
+  type RecordCommentDeepLink,
 } from '../comments/form-record-comments-coordinator.service';
 import {
   FormRecordMetadataOverridesCoordinatorService,
@@ -399,6 +400,43 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     }
     this.formComponentInput = value;
     this.syncBeforeSaveInterceptor(value);
+    const hostedLink = (value as (BaseFormComponent & { CommentDeepLink?: RecordCommentDeepLink | null }) | null)?.CommentDeepLink ?? null;
+    if (hostedLink) {
+      this.CommentDeepLink = hostedLink;
+    }
+  }
+
+  private _commentDeepLink: RecordCommentDeepLink | null = null;
+  private _lastAppliedDeepLinkKey: string | null = null;
+  /** Optional deep-link targeting a specific comment thread, message, suggestion, or anchor. */
+  @Input()
+  public set CommentDeepLink(value: RecordCommentDeepLink | null) {
+    this._commentDeepLink = value ?? null;
+    this.applyCommentDeepLinkIfReady(this._commentDeepLink);
+  }
+  public get CommentDeepLink(): RecordCommentDeepLink | null {
+    return this._commentDeepLink;
+  }
+
+  @HostListener('mj-comment-deep-link', ['$event'])
+  public OnForwardedCommentDeepLink(event: Event): void {
+    const customEvent = event as CustomEvent<RecordCommentDeepLink | null>;
+    this.CommentDeepLink = customEvent.detail ?? null;
+  }
+
+  private applyCommentDeepLinkIfReady(link: RecordCommentDeepLink | null): void {
+    if (!link) {
+      this._lastAppliedDeepLinkKey = null;
+      return;
+    }
+    const key = `${link.ConversationID ?? ''}::${link.ConversationDetailID ?? ''}::${link.SuggestionID ?? ''}::${link.AnchorType ?? ''}::${link.AnchorKey ?? ''}`;
+    if (key === this._lastAppliedDeepLinkKey) {
+      return;
+    }
+    this._lastAppliedDeepLinkKey = key;
+    this.ShowRecordComments = true;
+    this.CommentsCoordinator.OpenAndFocusDeepLink(link);
+    this.cdr.markForCheck();
   }
 
   // ---- Fallback Inputs (used when FormComponent is NOT provided) ----
@@ -2589,6 +2627,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse);
     await this.CommentsCoordinator.LoadForRecord(record, this.ProviderToUse);
     if (this.destroyed) return;
+    if (this._commentDeepLink) {
+      this.CommentsCoordinator.OpenAndFocusDeepLink(this._commentDeepLink);
+    }
     const actions = this.ensureToolbarActions();
     const commentsAction = actions.find((a) => a.Metadata.Key === 'comments');
     if (commentsAction) {
@@ -3968,6 +4009,18 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         setTimeout(() => {
           targetEl?.classList.remove('mj-forms-comment-anchor-pulse');
         }, 1800);
+      }
+
+      if (req.ConversationID) {
+        const escapedConv = req.ConversationID.replace(/["\\]/g, '\\$&');
+        const threadEl = hostEl.querySelector(`mj-record-comments [data-conversation-id="${escapedConv}"]`) as HTMLElement | null;
+        if (threadEl) {
+          threadEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          threadEl.classList.add('mj-forms-comment-anchor-pulse');
+          setTimeout(() => {
+            threadEl?.classList.remove('mj-forms-comment-anchor-pulse');
+          }, 1800);
+        }
       }
     }, 60);
   }

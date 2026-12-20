@@ -2320,11 +2320,13 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (39 classes)
+// @memberjunction/server (43 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
+    ArtifactExportDocumentServerOperation,
+    ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
@@ -2348,6 +2350,8 @@ import {
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
@@ -3211,11 +3215,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
     UpdateJotFormAction,
-    UpdateSurveyMonkeyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
     WatchNewSurveyMonkeyResponsesAction,
@@ -3415,11 +3419,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJMeetProvider,
     MJMeetTranscriptSource,
     TeamsTranscriptSource,
-    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
     AIPromptExtension,
@@ -3619,11 +3623,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
-    ManagedPromptSectionSummarizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
@@ -4200,6 +4204,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
+    ArtifactExportDocumentServerOperation,
+    ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
@@ -4223,6 +4229,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
@@ -4276,7 +4284,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1820;
+export const CLASS_REGISTRATIONS_COUNT = 1824;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

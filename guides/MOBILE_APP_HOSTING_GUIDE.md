@@ -268,3 +268,5 @@ this architecture is working.
 - [`packages/MobileApp/README.md`](../packages/MobileApp/README.md) — the mobile package itself
 - [`guides/CONVERSATIONS_UX_STACK_GUIDE.md`](CONVERSATIONS_UX_STACK_GUIDE.md) — the chat runtime you should be reusing
 - [`guides/REALTIME_CO_AGENTS_GUIDE.md`](REALTIME_CO_AGENTS_GUIDE.md) — the realtime stack
+- [Chat Extensibility Guide](CHAT_EXTENSIBILITY_GUIDE.md) — native chat slot contracts and session timelines
+- [Native White-Label Release Guide](NATIVE_WHITE_LABEL_RELEASE_GUIDE.md) — branding, app store builds, and `/client-version-policy`
