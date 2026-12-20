@@ -46,6 +46,7 @@ import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus } from '@memb
 import { EscapeSQLString } from '@memberjunction/global';
 import { MJConversationEntity, MJFileEntity } from '@memberjunction/core-entities';
 import { FileStorageEngine } from '@memberjunction/storage';
+import { UserCache } from '@memberjunction/generic-database-provider';
 
 const CONVERSATION_ENTITY = 'MJ: Conversations';
 const FILES_ENTITY = 'MJ: Files';
@@ -189,11 +190,12 @@ export async function registerMeetingRecordingFile(
  */
 export async function correlateRecordingStart(roomName: string, egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean> {
   try {
-    const conversationID = await findConversationByRoomName(roomName, contextUser, provider);
+    const roomUser = roomConversationUser(contextUser);
+    const conversationID = await findConversationByRoomName(roomName, roomUser, provider);
     if (!conversationID) {
       return false; // not created yet — stop-flow resolves/creates it
     }
-    const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+    const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, roomUser);
     if (!(await conversation.Load(conversationID))) {
       return false;
     }
@@ -211,6 +213,41 @@ export async function correlateRecordingStart(roomName: string, egressID: string
 }
 
 /**
+ * The user a room's conversation is looked up, created and stamped as: the system user (the caller when there is
+ * none). Callers have already checked the caller's access to the room, and the room's conversation belongs to
+ * whoever created it, so every participant who records reaches the same conversation.
+ */
+function roomConversationUser(contextUser: UserInfo): UserInfo {
+  return UserCache.Instance.GetSystemUser() ?? contextUser;
+}
+
+/**
+ * The `RecordingFileID` of the room's newest Meeting-Room Conversation that has one, or null. For a caller whose
+ * access to the room has already been checked.
+ *
+ * @param roomName The LiveKit room name (= the Conversation's `ExternalID`).
+ * @param contextUser The authenticated user.
+ * @param provider The metadata provider.
+ */
+export async function FindRoomRecordingFileID(roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+  const found = await RunView.FromMetadataProvider(provider).RunView<{ RecordingFileID: string | null }>(
+    {
+      EntityName: CONVERSATION_ENTITY,
+      ExtraFilter: `ExternalID='${EscapeSQLString(roomName)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND RecordingFileID IS NOT NULL`,
+      Fields: ['RecordingFileID'],
+      OrderBy: '__mj_CreatedAt DESC',
+      MaxRows: 1,
+      ResultType: 'simple',
+    },
+    roomConversationUser(contextUser),
+  );
+  if (!found.Success) {
+    throw new Error(found.ErrorMessage ?? 'Could not read the room recording.');
+  }
+  return found.Results[0]?.RecordingFileID ?? null;
+}
+
+/**
  * Resolves the Meeting-Room Conversation for a completed recording: prefer matching by `EgressID` (set on
  * start), fall back to the room name (`ExternalID` + `Type`), else create one following the transcript
  * sink's pattern (scoped `Application` so it stays out of the normal chat list).
@@ -220,27 +257,28 @@ export async function resolveMeetingConversation(
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<string | null> {
-  const byEgress = await findConversationByEgressID(egress.EgressID, contextUser, provider);
+  const roomUser = roomConversationUser(contextUser);
+  const byEgress = await findConversationByEgressID(egress.EgressID, egress.RoomName, roomUser, provider);
   if (byEgress) {
     return byEgress;
   }
-  const byRoom = await findConversationByRoomName(egress.RoomName, contextUser, provider);
+  const byRoom = await findConversationByRoomName(egress.RoomName, roomUser, provider);
   if (byRoom) {
     return byRoom;
   }
   return createMeetingConversation(egress.RoomName, contextUser, provider);
 }
 
-/** Finds a non-archived Meeting-Room Conversation by its `EgressID`. */
-async function findConversationByEgressID(egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
-  if (!egressID) {
+/** Finds the room's non-archived Meeting-Room Conversation by its `EgressID`. */
+async function findConversationByEgressID(egressID: string, roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+  if (!egressID || !roomName) {
     return null;
   }
   const rv = RunView.FromMetadataProvider(provider);
   const found = await rv.RunView<{ ID: string }>(
     {
       EntityName: CONVERSATION_ENTITY,
-      ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND (IsArchived IS NULL OR IsArchived=0)`,
+      ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND ExternalID='${EscapeSQLString(roomName)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND (IsArchived IS NULL OR IsArchived=0)`,
       Fields: ['ID'],
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: 1,
@@ -271,9 +309,12 @@ async function findConversationByRoomName(roomName: string, contextUser: UserInf
   return found.Success && found.Results.length > 0 ? found.Results[0].ID : null;
 }
 
-/** Creates a Meeting-Room Conversation for a room (scoped `Application`, keyed by room name) — mirrors the transcript sink. */
+/**
+ * Creates a Meeting-Room Conversation for a room (scoped `Application`, keyed by room name) — mirrors the transcript
+ * sink. Saved as the system user (only the server creates these), owned by the caller.
+ */
 async function createMeetingConversation(roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
-  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, roomConversationUser(contextUser));
   conversation.NewRecord();
   conversation.UserID = contextUser.ID;
   conversation.Name = `Meeting Room ${roomName}`;
@@ -401,7 +442,7 @@ async function stampConversationRecording(
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<boolean> {
-  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, roomConversationUser(contextUser));
   if (!(await conversation.Load(conversationID))) {
     LogError(`registerMeetingRecordingFile: could not load conversation ${conversationID} to stamp the recording.`);
     return false;
