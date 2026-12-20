@@ -216,3 +216,60 @@ describe('SearchService task search', () => {
     expect(taskFilters[1]).toContain("ConversationDetailID IN ('d1','d2')");
   });
 });
+
+/**
+ * The real SearchService message search: it reads the conversation IDs with RunView and filters
+ * messages by that ID list, never through a subquery over the conversation view.
+ */
+describe('SearchService message search', () => {
+  const USER = { ID: 'user-1', Name: 'User One' } as unknown as UserInfo;
+
+  let service: SearchService;
+  let queries: RunViewParams[];
+  let rows: Record<string, object[]>;
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
+    queries = [];
+    rows = {};
+    service = new SearchService();
+    service.Provider = createFakeProvider<object>({
+      runViewResults: (params) => {
+        queries.push(params);
+        return rows[params.EntityName ?? ''] ?? [];
+      },
+    });
+    service.setSearchFilter('messages');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const filterText = (params: RunViewParams | undefined): string =>
+    typeof params?.ExtraFilter === 'string' ? params.ExtraFilter : '';
+
+  it('filters messages by the conversation IDs it read, with no subquery over the conversation view', async () => {
+    rows['MJ: Conversations'] = [{ ID: 'c1' }, { ID: 'c2' }];
+
+    await service.search('hello', 'env-1', USER);
+
+    expect(queries.map((q) => q.EntityName)).toEqual(['MJ: Conversations', 'MJ: Conversation Details']);
+    expect(queries[0]).toMatchObject({
+      ExtraFilter: "EnvironmentID='env-1' AND (IsArchived IS NULL OR IsArchived=0)",
+      Fields: ['ID'],
+      IgnoreMaxRows: true,
+    });
+    expect(queries[0].MaxRows).toBeUndefined();
+    const messageFilter = filterText(queries[1]);
+    expect(messageFilter.startsWith("ConversationID IN ('c1','c2') AND LOWER(Message) LIKE '%hello%'")).toBe(true);
+    expect(queries.map(filterText).join(' ')).not.toMatch(/vwConversation|SELECT/i);
+  });
+
+  it('reads no messages when the user has no conversation in the environment', async () => {
+    await service.search('hello', 'env-1', USER);
+
+    expect(queries.map((q) => q.EntityName)).toEqual(['MJ: Conversations']);
+  });
+});
