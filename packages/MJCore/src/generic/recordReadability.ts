@@ -2,7 +2,7 @@ import { CompositeKey, KeyValuePair } from './compositeKey';
 import { EntityInfo, EntityPermissionType } from './entityInfo';
 import { IMetadataProvider, RunViewResult } from './interfaces';
 import { UserInfo } from './securityInfo';
-import { GetDataHooks, PostRunViewHook } from './dataHooks';
+import { GetDataHooks, HasUnscopedPostRunViewHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from './dataHooks';
 import { Metadata } from './metadata';
 import { RunView, RunViewParams } from '../views/runView';
 import type { BaseEntity } from './baseEntity';
@@ -28,11 +28,11 @@ const HARDCODED_ROW_RESTRICTED_ENTITIES_LOWER: ReadonlySet<string> = new Set<str
 ]);
 
 /**
- * True when reads of `entityName` pass through server read hooks: any `PostRunView` hook is
- * registered, and every registered hook sees every view read.
+ * True when reads of `entityName` pass through server read hooks: a `PostRunView` hook that sees every view
+ * read is registered, or an entity-scoped one guards this entity ({@link IsPostRunViewProtectedEntity}).
  */
 export function ReadHooksApplyTo(entityName: string): boolean {
-    return Boolean(entityName?.trim()) && GetDataHooks<PostRunViewHook>('PostRunView').length > 0;
+    return Boolean(entityName?.trim()) && (HasUnscopedPostRunViewHooks() || IsPostRunViewProtectedEntity(entityName));
 }
 
 /** True when `entityName` is row-restricted by hardcoded server ACL checks regardless of declarative RLS metadata. */

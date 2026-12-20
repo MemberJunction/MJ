@@ -5,6 +5,7 @@ export * from './custom/MJConversationDetailEntityServer.server';
 export * from './custom/MJConversationDetailAttachmentEntityServer.server';
 export * from './custom/anonymousOwnershipKeyGuard';
 export * from './custom/MJConversationEntityServer.server';
+export * from './custom/ConversationReadSecurityHook';
 export * from './custom/MJAIAgentSessionEntityServer.server';
 export * from './custom/MJDuplicateRunEntityServer.server';
 export * from './custom/MJQueryEntityServer.server';
