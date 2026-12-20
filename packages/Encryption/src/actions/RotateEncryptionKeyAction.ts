@@ -34,12 +34,17 @@
  * @module @memberjunction/encryption
  */
 
-import { RegisterClass } from '@memberjunction/global';
+import { ENCRYPTION_MARKER, EscapeSQLString, IsValidUUID, RegisterClass } from '@memberjunction/global';
 import { DatabaseProviderBase, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { ActionResultSimple, RunActionParams, ActionParam } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '../EncryptionEngine';
 import { RotateKeyParams, RotateKeyResult } from '../interfaces';
 
+/** Default batch size for key rotation when BatchSize parameter is omitted. */
+const DEFAULT_BATCH_SIZE = 100;
+/** Upper ceiling on BatchSize to bound per-batch memory and transaction lock footprint. */
+const MAX_BATCH_SIZE = 10_000;
+const SAFE_SQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Action for rotating encryption keys with full re-encryption of affected data.
@@ -79,9 +84,9 @@ export class RotateEncryptionKeyAction {
         const newKeyLookupValueParam = this.getParamValue(Params, 'NewKeyLookupValue');
         const batchSizeParam = this.getParamValue(Params, 'BatchSize');
 
-        const encryptionKeyId = encryptionKeyIdParam != null ? String(encryptionKeyIdParam) : null;
+        const encryptionKeyId = encryptionKeyIdParam != null ? String(encryptionKeyIdParam).trim() : '';
         const newKeyLookupValue = newKeyLookupValueParam != null ? String(newKeyLookupValueParam) : null;
-        const batchSize = batchSizeParam != null ? Number(batchSizeParam) : 100;
+        const batchSize = this.parseBatchSize(batchSizeParam);
 
         // Validate required parameters
         if (!encryptionKeyId) {
@@ -93,11 +98,29 @@ export class RotateEncryptionKeyAction {
             };
         }
 
+        if (!IsValidUUID(encryptionKeyId)) {
+            return {
+                Success: false,
+                ResultCode: 'INVALID_PARAMS',
+                Message: 'EncryptionKeyID must be a valid UUID',
+                Params
+            };
+        }
+
         if (!newKeyLookupValue) {
             return {
                 Success: false,
                 ResultCode: 'INVALID_PARAMS',
                 Message: 'NewKeyLookupValue is required. This should be the environment variable name or config key for the new encryption key.',
+                Params
+            };
+        }
+
+        if (batchSize === null) {
+            return {
+                Success: false,
+                ResultCode: 'INVALID_PARAMS',
+                Message: `BatchSize must be an integer between 1 and ${MAX_BATCH_SIZE}`,
                 Params
             };
         }
@@ -154,7 +177,8 @@ export class RotateEncryptionKeyAction {
         contextUser?: UserInfo,
         callerProvider?: IMetadataProvider
     ): Promise<RotateKeyResult> {
-        const { encryptionKeyId, newKeyLookupValue, batchSize = 100 } = params;
+        const { encryptionKeyId, newKeyLookupValue, batchSize = DEFAULT_BATCH_SIZE } = params;
+        const escapedKeyId = EscapeSQLString(encryptionKeyId);
         const engine = EncryptionEngine.Instance;
         await engine.Config(false, contextUser);
         const md = (callerProvider ?? new Metadata()) as unknown as IMetadataProvider;
@@ -173,7 +197,7 @@ export class RotateEncryptionKeyAction {
             // Step 2: Load the encryption key record
             const keyResult = await rv.RunView({
                 EntityName: 'MJ: Encryption Keys',
-                ExtraFilter: `ID = '${encryptionKeyId}'`,
+                ExtraFilter: `ID = '${escapedKeyId}'`,
                 ResultType: 'entity_object'
             }, contextUser);
 
@@ -188,6 +212,8 @@ export class RotateEncryptionKeyAction {
 
             const encryptionKey = keyResult.Results[0];
             const originalVersion = encryptionKey.KeyVersion || '1';
+            const keyMarker = encryptionKey.Marker || engine.GetKeyMarker(encryptionKeyId) || ENCRYPTION_MARKER;
+            const escapedMarker = EscapeSQLString(keyMarker);
 
             // Step 3: Set key status to 'Rotating'
             encryptionKey.Status = 'Rotating';
@@ -204,7 +230,7 @@ export class RotateEncryptionKeyAction {
             // Step 4: Find all entity fields using this key
             const fieldsResult = await rv.RunView({
                 EntityName: 'MJ: Entity Fields',
-                ExtraFilter: `EncryptionKeyID = '${encryptionKeyId}' AND Encrypt = 1`,
+                ExtraFilter: `EncryptionKeyID = '${escapedKeyId}' AND Encrypt = 1`,
                 ResultType: 'simple'
             }, contextUser);
 
@@ -235,8 +261,15 @@ export class RotateEncryptionKeyAction {
                     // Get entity info for schema/view name
                     const entityInfo = md.EntityByName(entityName);
                     if (!entityInfo) {
-                        LogError(`Entity not found: ${entityName}`);
-                        continue;
+                        throw new Error(`Entity not found during key rotation: ${entityName}`);
+                    }
+
+                    if (
+                        !SAFE_SQL_IDENTIFIER_RE.test(fieldName) ||
+                        (Array.isArray(entityInfo.Fields) && entityInfo.Fields.length > 0 &&
+                            !entityInfo.Fields.some(f => f.Name === fieldName))
+                    ) {
+                        throw new Error(`Invalid field name: ${fieldName}`);
                     }
 
                     // Load records in batches
@@ -249,13 +282,20 @@ export class RotateEncryptionKeyAction {
                         // Load a batch of records
                         const batchResult = await rv.RunView({
                             EntityName: entityName,
-                            ExtraFilter: `${fieldName} IS NOT NULL AND ${fieldName} LIKE '$ENC$%'`,
+                            ExtraFilter: `${fieldName} IS NOT NULL AND ${fieldName} LIKE '${escapedMarker}%'`,
                             OrderBy: entityInfo.PrimaryKeys.map(pk => pk.Name).join(', '),
+                            StartRow: offset,
                             MaxRows: batchSize,
+                            SkipTotalRowCount: true,
                             ResultType: 'entity_object'
                         }, contextUser);
 
-                        if (!batchResult.Success || batchResult.Results.length === 0) {
+                        if (!batchResult.Success) {
+                            throw new Error(
+                                `Failed to query records for ${fullFieldName}: ${batchResult.ErrorMessage ?? 'unknown error'}`
+                            );
+                        }
+                        if (batchResult.Results.length === 0) {
                             hasMore = false;
                             continue;
                         }
@@ -272,12 +312,12 @@ export class RotateEncryptionKeyAction {
                             for (const record of records) {
                                 const encryptedValue = record.Get(fieldName);
 
-                                if (!encryptedValue || !engine.IsEncrypted(encryptedValue)) {
+                                if (!encryptedValue || !engine.IsEncrypted(encryptedValue, keyMarker)) {
                                     continue;
                                 }
 
                                 // Decrypt with old key and re-encrypt with new key using the new lookup value
-                                const decrypted = await engine.Decrypt(encryptedValue, contextUser);
+                                const decrypted = await engine.Decrypt(encryptedValue, contextUser, keyMarker);
                                 const reEncrypted = await engine.EncryptWithLookup(
                                     decrypted,
                                     encryptionKeyId,
@@ -309,7 +349,7 @@ export class RotateEncryptionKeyAction {
                 } catch (fieldError) {
                     const msg = fieldError instanceof Error ? fieldError.message : String(fieldError);
                     LogError(`Failed to process field ${fullFieldName}: ${msg}`);
-                    // Continue with other fields
+                    throw fieldError;
                 }
             }
 
@@ -328,8 +368,8 @@ export class RotateEncryptionKeyAction {
                 };
             }
 
-            // Step 7: Clear encryption engine caches to use new key
-            engine.ClearCaches();
+            // Step 7: Clear key material cache AND refresh EncryptionEngineBase metadata so new KeyLookupValue/KeyVersion take effect immediately
+            await engine.ClearAllCaches();
 
             LogStatus(`Key rotation completed. Processed ${totalRecordsProcessed} records across ${fieldsProcessed.length} fields.`);
 
@@ -344,7 +384,7 @@ export class RotateEncryptionKeyAction {
             try {
                 const keyResult = await rv.RunView({
                     EntityName: 'MJ: Encryption Keys',
-                    ExtraFilter: `ID = '${encryptionKeyId}'`,
+                    ExtraFilter: `ID = '${escapedKeyId}'`,
                     ResultType: 'entity_object'
                 }, contextUser);
 
@@ -367,6 +407,24 @@ export class RotateEncryptionKeyAction {
                 error: message
             };
         }
+    }
+
+    /**
+     * Parses and bounds the optional batch size parameter.
+     * @private
+     */
+    private parseBatchSize(raw: string | number | boolean | null): number | null {
+        if (raw === null || raw === undefined || raw === '') {
+            return DEFAULT_BATCH_SIZE;
+        }
+        if (typeof raw === 'boolean') {
+            return null;
+        }
+        const parsed = Number(raw);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_BATCH_SIZE) {
+            return null;
+        }
+        return parsed;
     }
 
     /**
