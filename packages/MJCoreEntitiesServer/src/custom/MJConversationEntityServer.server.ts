@@ -19,8 +19,7 @@ import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './
  *
  * Keeps `ExternalID` — the scope identity an anonymous visitor's realtime session is owned through — out
  * of an anonymous visitor's reach once the conversation exists. See {@link CheckAnonymousOwnershipKeyChange}.
- * Keeps who a conversation belongs to and which folder it is in in its owner's hands: see
- * {@link checkOwnerOnlyChange}. Uses the synchronous `Validate()` so the rules run on every save, like
+ * Keeps who a conversation belongs to in its owner's hands: see {@link checkOwnerOnlyChange}. Uses the synchronous `Validate()` so the rules run on every save, like
  * `MJAIAgentSessionEntityServer`.
  *
  * Also decides who may delete a conversation for everyone: the owner, an Owner-level grantee, or a user
@@ -89,10 +88,10 @@ function isSystemUser(entity: MJConversationEntity, user: UserInfo): boolean {
 }
 
 /**
- * Refuses a change to an existing conversation's folder (`ProjectID`) or owner (`UserID`) by anyone but its owner.
- * An Edit grant lets someone work in a conversation, not move it or hand it to someone else. The server itself (no
- * context user, or the system user) is exempt, as is a conversation with no owner on record. A transaction variable
- * that sets one of these fields, or `ID`, counts as a change: it is applied at submit, after this check has run.
+ * Refuses a change to an existing conversation's owner (`UserID`) by anyone but its owner. An Edit grant lets someone
+ * work in a conversation, not hand it to someone else. The server itself (no context user, or the system user) is
+ * exempt, as is a conversation with no owner on record. A transaction variable that sets `UserID`, or `ID`, counts as
+ * a change: it is applied at submit, after this check has run.
  */
 function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo | null {
     const user = entity.ContextCurrentUser;
@@ -103,14 +102,12 @@ function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo
     if (!owner || UUIDsEqual(owner, user.ID)) {
         return null;
     }
-    const changed = ['ProjectID', 'UserID'].find((name) => entity.GetFieldByName(name)?.Dirty)
-        ?? (IsSetByTransactionVariable(entity, ['ProjectID', 'UserID', 'ID']) ? 'ProjectID' : undefined);
-    if (!changed) {
+    if (!entity.GetFieldByName('UserID')?.Dirty && !IsSetByTransactionVariable(entity, ['UserID', 'ID'])) {
         return null;
     }
     return new ValidationErrorInfo(
-        changed,
-        "Only the conversation's owner can move it to another folder or change its owner.",
+        'UserID',
+        "Only the conversation's owner can change its owner.",
         null,
         ValidationErrorType.Failure,
     );

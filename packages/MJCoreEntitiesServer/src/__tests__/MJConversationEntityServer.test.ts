@@ -9,7 +9,7 @@
  * The generated base (`MJConversationEntity`) is mocked to a settable stub, matching
  * MJAIAgentSessionEntityServer.test.ts.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SetSystemUserLookup } from '@memberjunction/core';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
@@ -159,7 +159,7 @@ describe('MJConversationEntityServer — Delete needs ownership, an Owner grant,
     });
 });
 
-describe('MJConversationEntityServer — only the owner moves or re-owns a conversation', () => {
+describe('MJConversationEntityServer — only the owner changes who owns a conversation', () => {
     const OWNER = 'owner-1';
     /** A conversation owned by OWNER, saved by `savedBy`, with these fields changed. */
     function owned(savedBy: unknown, fields: Record<string, Field> = {}, saved = true): MJConversationEntityServer {
@@ -172,23 +172,27 @@ describe('MJConversationEntityServer — only the owner moves or re-owns a conve
         return entity;
     }
     const colleague = { ID: 'colleague-2', IsMagicLinkAnonymous: false };
-
-    it('refuses a non-owner moving the conversation to another folder', () => {
-        const result = owned(colleague, { ProjectID: { Dirty: true, OldValue: 'p1', Value: 'p2' } }).Validate();
-        expect(result.Success).toBe(false);
-        expect(JSON.stringify(result.Errors)).toContain('ProjectID');
-    });
+    const reOwn = { UserID: { Dirty: true, OldValue: OWNER, Value: 'someone-else' } };
 
     it('refuses a non-owner changing the owner', () => {
         const entity = owned(colleague);
         (entity as unknown as Stub).Fields.set('UserID', { Dirty: true, OldValue: OWNER, Value: colleague.ID });
+        const result = entity.Validate();
+        expect(result.Success).toBe(false);
+        expect(JSON.stringify(result.Errors)).toContain('UserID');
+    });
+
+    it.each(['UserID', ' userid ', 'ID'])('refuses a non-owner whose transaction variable will set %s at submit', (fieldName) => {
+        const entity = owned(colleague);
+        (entity as unknown as Stub).TransactionGroup = { Variables: [{ EntityObject: entity, Type: 'Use', FieldName: fieldName }] };
         expect(entity.Validate().Success).toBe(false);
     });
 
-    it('refuses a non-owner whose transaction variable will set ProjectID at submit', () => {
+    it('allows a non-owner moving the conversation to another folder, directly or through a transaction variable', () => {
+        expect(owned(colleague, { ProjectID: { Dirty: true, OldValue: 'p1', Value: 'p2' } }).Validate().Success).toBe(true);
         const entity = owned(colleague);
         (entity as unknown as Stub).TransactionGroup = { Variables: [{ EntityObject: entity, Type: 'Use', FieldName: 'ProjectID' }] };
-        expect(entity.Validate().Success).toBe(false);
+        expect(entity.Validate().Success).toBe(true);
     });
 
     it('allows a non-owner changing other fields', () => {
@@ -196,28 +200,39 @@ describe('MJConversationEntityServer — only the owner moves or re-owns a conve
     });
 
     it('allows the owner to move and re-own, in any case of their ID', () => {
-        const fields = {
-            ProjectID: { Dirty: true, OldValue: 'p1', Value: 'p2' },
-            UserID: { Dirty: true, OldValue: OWNER, Value: 'someone-else' },
-        };
+        const fields = { ProjectID: { Dirty: true, OldValue: 'p1', Value: 'p2' }, ...reOwn };
         expect(owned({ ID: OWNER.toUpperCase() }, fields).Validate().Success).toBe(true);
     });
 
     it('allows the server itself (no context user), a new conversation, and one with no owner on record', () => {
-        const move = { ProjectID: { Dirty: true, OldValue: 'p1', Value: 'p2' } };
-        expect(owned(null, move).Validate().Success).toBe(true);
-        expect(owned(colleague, move, false).Validate().Success).toBe(true);
-        const unowned = owned(colleague, move);
-        (unowned as unknown as Stub).Fields.set('UserID', { Dirty: false, OldValue: null, Value: null });
+        expect(owned(null, reOwn).Validate().Success).toBe(true);
+        expect(owned(colleague, reOwn, false).Validate().Success).toBe(true);
+        const unowned = owned(colleague);
+        (unowned as unknown as Stub).Fields.set('UserID', { Dirty: true, OldValue: null, Value: colleague.ID });
         expect(unowned.Validate().Success).toBe(true);
     });
 
-    it('allows the system user', () => {
-        SetSystemUserLookup(() => ({ ID: 'system' }) as never);
-        try {
-            expect(owned({ ID: 'system' }, { ProjectID: { Dirty: true, OldValue: 'p1', Value: 'p2' } }).Validate().Success).toBe(true);
-        } finally {
-            SetSystemUserLookup(null);
-        }
+    describe('the system user', () => {
+        afterEach(() => SetSystemUserLookup(null));
+
+        it('allows the system user', () => {
+            SetSystemUserLookup(() => ({ ID: 'system' }) as never);
+            expect(owned({ ID: 'system' }, reOwn).Validate().Success).toBe(true);
+        });
+
+        it('still refuses someone else while a lookup is registered', () => {
+            SetSystemUserLookup(() => ({ ID: 'system' }) as never);
+            expect(owned(colleague, reOwn).Validate().Success).toBe(false);
+        });
+
+        it('treats the caller as a regular user when the lookup answers with a promise', () => {
+            SetSystemUserLookup(() => Promise.resolve({ ID: 'system' }) as never);
+            expect(owned({ ID: 'system' }, reOwn).Validate().Success).toBe(false);
+        });
+
+        it('treats the caller as a regular user when the lookup answers with no user', () => {
+            SetSystemUserLookup(() => null as never);
+            expect(owned({ ID: 'system' }, reOwn).Validate().Success).toBe(false);
+        });
     });
 });
