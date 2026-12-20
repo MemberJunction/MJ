@@ -2107,7 +2107,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       expect(workingPill?.textContent).toContain('Analyst is working…');
 
       // Completion event clears shimmer pill and reloads comments + suggestions
-      const runViewSpy = fakeProvider.RunView as ReturnType<typeof vi.fn>;
+      const runViewSpy = (fakeProvider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView;
       runViewSpy.mockClear();
       statusStream$.next(JSON.stringify({
         data: {
@@ -2264,7 +2264,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         Save: saveSpy,
       });
 
-      const compRecord = f.componentInstance as {
+      const compRecord = f.componentInstance as unknown as {
         persistedThreadConversations?: Map<string, MJConversationEntity>;
       };
       compRecord.persistedThreadConversations?.set('conv-sync-1', mockConv);
@@ -2419,7 +2419,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         },
       });
       await f.whenStable();
-      await (f.componentInstance as { loadPersistedSheetRangeComments: () => Promise<void> }).loadPersistedSheetRangeComments();
+      await (f.componentInstance as unknown as { loadPersistedSheetRangeComments: () => Promise<void> }).loadPersistedSheetRangeComments();
       f.componentInstance.Permissions = {
         ArtifactID: ver.ArtifactID,
         CanRead: true,

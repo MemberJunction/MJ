@@ -2674,7 +2674,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     let savedIsResolved: boolean | undefined;
     const origGetEntity = mock.provider.GetEntityObject.bind(mock.provider);
     mock.provider.GetEntityObject = async (entityName: string) => {
-      const rec = (await origGetEntity(entityName)) as MockDocsEntityRecord & {
+      const rec = (await origGetEntity(entityName)) as unknown as MockDocsEntityRecord & {
         IsResolved?: boolean;
         AnchorMetadata?: string;
       };
@@ -2760,7 +2760,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       "At digitalNow 2026, I opened my keynote with a question. Who would you trust to protect your association's most important data for the next twenty years?";
     const mock = createDocsMockProvider();
     const origRunView = mock.provider.RunView.bind(mock.provider);
-    mock.provider.RunView = async (params: RunViewParams, user?: UserInfo) => {
+    mock.provider.RunView = (async <T>(params: RunViewParams, user?: UserInfo): Promise<RunViewResult<T>> => {
       if (params.EntityName === 'MJ: Conversations') {
         return {
           Success: true,
@@ -2787,7 +2787,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
           StartTime: 0,
           EndTime: 0,
           ErrorMessage: '',
-        } as unknown as RunViewResult<unknown>;
+        } as unknown as RunViewResult<T>;
       }
       if (params.EntityName === 'MJ: Conversation Details') {
         return {
@@ -2824,7 +2824,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
           StartTime: 0,
           EndTime: 0,
           ErrorMessage: '',
-        } as unknown as RunViewResult<unknown>;
+        } as unknown as RunViewResult<T>;
       }
       if (params.EntityName === 'MJ: AI Agents') {
         return {
@@ -2835,10 +2835,10 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
           StartTime: 0,
           EndTime: 0,
           ErrorMessage: '',
-        } as unknown as RunViewResult<unknown>;
+        } as unknown as RunViewResult<T>;
       }
       return origRunView(params, user);
-    };
+    }) as IRunViewProvider['RunView'];
 
     const f = await renderDocsViewer(fullParagraph, false, mock.provider);
     const comp = f.componentInstance;
@@ -2853,7 +2853,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         provider: IMetadataProvider,
       ) => Promise<void>;
     }).hydrateAnchoredThreadsFromServer.bind(comp);
-    await hydrateFn('artifact-1', mock.user, mock.provider);
+    await hydrateFn('artifact-1', mock.provider.CurrentUser, mock.provider);
 
     // Suggestion with stale BlockID ('blk-intro') targeting only the first sentence
     const sug = comp.CreateOrUpdatePendingSuggestion(

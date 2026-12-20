@@ -361,10 +361,9 @@ export class CommentComposerComponent extends BaseAngularComponent implements Af
             SelectedIndex: 0
         };
 
+        this.applyMentionFilter(query);
         if (!this.initialLoadStarted) {
             void this.loadInitialCandidates();
-        } else {
-            this.applyMentionFilter(query);
         }
 
         const trimmed = query.trim();
