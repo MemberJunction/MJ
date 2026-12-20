@@ -1577,6 +1577,58 @@ export function CreateImpersonationApolloPlugin(): ApolloServerPlugin<AppContext
  * against impersonation session expiry, live key revocation, kill switch, and Read-Only mutation guards.
  * Strictly fails closed if the GraphQL document cannot be parsed or its target operation cannot be resolved.
  */
+export interface ImpersonationActorStatusResult {
+    readonly allowed: boolean;
+    readonly code?: 'UNAUTHENTICATED' | 'FORBIDDEN';
+    readonly reason?: string;
+}
+
+/**
+ * Verifies that an impersonating operator account exists, is active, and still holds
+ * the required `User Impersonation` authorization (plus direct `ActAs` write authorization
+ * when `readOnly` is `false`). Shared by HTTP (`context.ts`) and WebSocket subscribe checks.
+ */
+export function EvaluateImpersonationActorActive(
+    actor: UserInfo | null | undefined,
+    readOnly: boolean,
+    md: Pick<IMetadataProvider, 'Authorizations' | 'AuthorizationRoles'> | null | undefined,
+    opts?: { readonly requireConfiguredAuthorizations?: boolean }
+): ImpersonationActorStatusResult {
+    if (!actor || actor.IsActive === false) {
+        return {
+            allowed: false,
+            code: 'UNAUTHENTICATED',
+            reason: 'Impersonating operator account is missing or inactive',
+        };
+    }
+    const actorRoleIds = new Set(
+        (actor.UserRoles ?? [])
+            .map((ur) => (ur.RoleID ? NormalizeUUID(ur.RoleID) : ''))
+            .filter(Boolean)
+    );
+    const auths = md?.Authorizations ?? [];
+    const authRoles = md?.AuthorizationRoles ?? [];
+    const shouldCheck = opts?.requireConfiguredAuthorizations !== false || auths.length > 0;
+    if (!shouldCheck) {
+        return { allowed: true };
+    }
+    if (!DoRolesHoldImpersonationReadAuthorization(actorRoleIds, auths, authRoles, actor).Allowed) {
+        return {
+            allowed: false,
+            code: 'FORBIDDEN',
+            reason: 'Impersonating operator no longer holds User Impersonation authorization',
+        };
+    }
+    if (!readOnly && !DoRolesHoldImpersonationWriteAuthorization(actorRoleIds, auths, authRoles).Allowed) {
+        return {
+            allowed: false,
+            code: 'FORBIDDEN',
+            reason: 'Impersonating operator no longer holds ActAs write authorization',
+        };
+    }
+    return { allowed: true };
+}
+
 export async function ValidateImpersonationWebSocketSubscribe(
     userPayload: UserPayload | undefined,
     query: string | undefined,
@@ -1614,35 +1666,13 @@ export async function ValidateImpersonationWebSocketSubscribe(
     if (session.actorUserId) {
         const actor = UserCache.Instance.UserByID(session.actorUserId);
         const md = Metadata.Provider; // global-provider-ok: WS auth guard fallback
-        if (!actor || actor.IsActive === false) {
+        const actorStatus = EvaluateImpersonationActorActive(actor, session.readOnly, md, {
+            requireConfiguredAuthorizations: false,
+        });
+        if (!actorStatus.allowed) {
             return [
-                new GraphQLError('Impersonating operator account is missing or inactive.', {
-                    extensions: { code: 'UNAUTHENTICATED' },
-                }),
-            ];
-        }
-        const actorRoleIds = new Set(
-            (actor.UserRoles ?? [])
-                .map((ur) => (ur.RoleID ? NormalizeUUID(ur.RoleID) : ''))
-                .filter(Boolean)
-        );
-        const auths = md?.Authorizations ?? [];
-        const authRoles = md?.AuthorizationRoles ?? [];
-        if (auths.length > 0 && !DoRolesHoldImpersonationReadAuthorization(actorRoleIds, auths, authRoles, actor).Allowed) {
-            return [
-                new GraphQLError('Impersonating operator no longer holds User Impersonation authorization.', {
-                    extensions: { code: 'FORBIDDEN' },
-                }),
-            ];
-        }
-        if (
-            !session.readOnly &&
-            auths.length > 0 &&
-            !DoRolesHoldImpersonationWriteAuthorization(actorRoleIds, auths, authRoles).Allowed
-        ) {
-            return [
-                new GraphQLError('Impersonating operator no longer holds ActAs write authorization.', {
-                    extensions: { code: 'FORBIDDEN' },
+                new GraphQLError(`${actorStatus.reason ?? 'Impersonating operator is not authorized'}.`, {
+                    extensions: { code: actorStatus.code ?? 'FORBIDDEN' },
                 }),
             ];
         }
