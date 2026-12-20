@@ -581,7 +581,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-read-hardening': 13,
         'dataset-cache': 4,
         'diagnostics': 4,
-        'docs-slides-sheets-library': 12,
+        'docs-slides-sheets-library': 13,
         'docs-slides-sheets-library-client': 15,
         'docs-semantic-graph': 6,
         'encrypted-read-client': 4,
