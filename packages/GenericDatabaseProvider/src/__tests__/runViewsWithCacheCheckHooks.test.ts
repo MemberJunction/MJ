@@ -265,7 +265,30 @@ const dropGuardedRows: PostRunViewHook = (_params, res) => ({
 describe.each([
     ['a hook registered for named entities', () => RegisterEntityScopedPostRunViewHook(dropGuardedRows, ['Tracked Entity'])],
     ['a hook registered the existing way', () => RegisterDataHook('PostRunView', dropGuardedRows)],
-])('RunViewsWithCacheCheck — read hooks on changed rows: %s', (_label, register) => {
+])('RunViewsWithCacheCheck — read hooks on full results: %s', (_label, register) => {
+    let provider: DifferentialProvider;
+
+    beforeEach(() => {
+        ClearAllDataHooks();
+        provider = new DifferentialProvider();
+        provider.changedRows = [{ ID: 'r-1' }, { ID: 'r-2' }];
+    });
+
+    afterEach(() => {
+        ClearAllDataHooks();
+    });
+
+    it('removes guarded rows from a full result as well', async () => {
+        provider.rowsToReturn = [{ ID: 'f-1' }, { ID: 'f-2' }];
+        register();
+
+        const result = await provider.RunViewsWithCacheCheck([{ params: { EntityName: 'Tracked Entity' } }], mockUser);
+
+        expect((result.results[0] as { results?: Array<Record<string, unknown>> }).results?.map((r) => r.ID)).toEqual(['f-1']);
+    });
+});
+
+describe('RunViewsWithCacheCheck — read hooks registered the existing way, on changed rows', () => {
     let provider: DifferentialProvider;
 
     beforeEach(() => {
@@ -279,7 +302,7 @@ describe.each([
     });
 
     it('removes guarded rows from the changed rows sent to a client with a cached copy', async () => {
-        register();
+        RegisterDataHook('PostRunView', dropGuardedRows);
 
         const result = await provider.RunViewsWithCacheCheck(
             [{ params: { EntityName: 'Tracked Entity' }, cacheStatus: { maxUpdatedAt: '2026-01-01T00:00:00.000Z', rowCount: 2 } }],
@@ -291,13 +314,33 @@ describe.each([
         expect(item.status).toBe('differential');
         expect(item.differentialData?.updatedRows.map((r) => r.ID)).toEqual(['r-1']);
     });
+});
 
-    it('removes guarded rows from a full result as well', async () => {
+describe('RunViewsWithCacheCheck — entities a scoped read hook guards', () => {
+    let provider: DifferentialProvider;
+
+    beforeEach(() => {
+        ClearAllDataHooks();
+        provider = new DifferentialProvider();
+    });
+
+    afterEach(() => {
+        ClearAllDataHooks();
+        vi.restoreAllMocks();
+    });
+
+    it('answers a client with a cached copy with a full, checked result for an entity a scoped hook guards', async () => {
+        RegisterEntityScopedPostRunViewHook(dropGuardedRows, ['Tracked Entity']);
         provider.rowsToReturn = [{ ID: 'f-1' }, { ID: 'f-2' }];
-        register();
+        vi.spyOn(provider as unknown as { isCacheCurrent(): boolean }, 'isCacheCurrent').mockReturnValue(true);
 
-        const result = await provider.RunViewsWithCacheCheck([{ params: { EntityName: 'Tracked Entity' } }], mockUser);
+        const result = await provider.RunViewsWithCacheCheck(
+            [{ params: { EntityName: 'Tracked Entity' }, cacheStatus: { maxUpdatedAt: '2026-01-01T00:00:00.000Z', rowCount: 2 } }],
+            mockUser,
+        );
 
-        expect((result.results[0] as { results?: Array<Record<string, unknown>> }).results?.map((r) => r.ID)).toEqual(['f-1']);
+        const item = result.results[0] as { status: string; results?: Array<Record<string, unknown>> };
+        expect(item.status).toBe('stale');
+        expect(item.results?.map((r) => r.ID)).toEqual(['f-1']);
     });
 });
