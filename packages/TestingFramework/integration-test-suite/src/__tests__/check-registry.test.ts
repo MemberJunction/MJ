@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { InMemoryLocalStorageProvider, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
-import { IntegrationCheckRegistry, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
+import { IntegrationCheckRegistry, IsCheckSkip, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 // Side effect: evaluates EVERY checks module so the auto-derived guard at the bottom of this
 // file sees the complete registry (the explicit imports below cover only the hand-pinned
@@ -325,12 +325,13 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['jsontype-live-sync', JSONTypeLiveSyncChecks, 9], // JL1-JL9 live JSONType accessor round trip, server tier (IT95)
         ['jsontype-live-sync-client', JSONTypeLiveSyncClientChecks, 9], // JL1-JL9 same, GraphQL wire (IT100)
         ['task-graph-orchestration', TaskGraphOrchestrationChecks, 18], // TG1-TG18 submission, validation and trigger bindings (IT71)
-        // TX1-TX27, the dispatcher actually running graphs (IT74). TX8-TX11 landed with Round 1
-        // (#3745), TX12-TX17 with Round 2, TX18-TX26 with Round 3, and TX27 with the two-instance exercise. TX14 arrived in a substituted
+        // TX1-TX30, the dispatcher actually running graphs (IT74). TX8-TX11 landed with Round 1
+        // (#3745), TX12-TX17 with Round 2, TX18-TX26 with Round 3, TX27 with the two-instance exercise,
+        // and TX28-TX30 with the bounded human-request raise (#7921). TX14 arrived in a substituted
         // shape: the plan named an injected `Save()` failure, which is unreachable from the bundle,
         // so it triggers the same run-half `defer` verdict through an unreadable run instead. Every
         // move of this count has been deliberate, which is what the guard is for.
-        ['task-graph-execution', TaskGraphExecutionChecks, 27],
+        ['task-graph-execution', TaskGraphExecutionChecks, 30],
         ['task-graph-waiting-steps', TaskGraphWaitingStepChecks, 7], // WS1-WS7 External / Wait / provider-Human steps on the live dispatcher (IT180)
         ['task-graph-durable-retry', TaskGraphDurableRetryChecks, 3], // DR1-DR3 durable step retry across dispatcher instances (IT181)
         ['entity-actions', EntityActionChecks, 8], // EA1-EA8 the entity-action substrate end to end (IT75)
@@ -810,7 +811,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'subq-mercury-decisions': 8,
         'subscription-isolation': 2,
         'systemone-kev': 10,
-        'task-graph-execution': 27,
+        'task-graph-execution': 30,
         'task-graph-orchestration': 18,
         'task-graph-security': 10,
         'task-graph-waiting-steps': 7,
@@ -1450,7 +1451,10 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'task-graph-execution.TX25',
         'task-graph-execution.TX26',
         'task-graph-execution.TX27',
+        'task-graph-execution.TX28',
+        'task-graph-execution.TX29',
         'task-graph-execution.TX3',
+        'task-graph-execution.TX30',
         'task-graph-execution.TX4',
         'task-graph-execution.TX5',
         'task-graph-execution.TX6',
@@ -1667,6 +1671,16 @@ describe('skip allowlist', () => {
             .filter(e => e.Transport !== undefined && e.Transport !== 'server' && e.Transport !== 'client')
             .map(e => e.CheckId);
         expect(invalidTransports).toEqual([]);
+    });
+
+    it.each(['TX28', 'TX29', 'TX30'])('task-graph-execution.%s skips on PostgreSQL before it writes anything, and may', async (check) => {
+        const reg = IntegrationCheckRegistry.Instance;
+        const id = `task-graph-execution.${check}`;
+        // Only the platform is there to read, so a check that went on to do its work would fail differently.
+        const ctx = { Provider: { PlatformKey: 'postgresql' } } as unknown as IntegrationCheckContext;
+        const outcome = await reg.Get(id)!.Fn(ctx).then(() => 'passed', (e: Error) => e);
+        expect(IsCheckSkip(outcome), String(outcome)).toBe(true);
+        expect(reg.GetAllowedSkip(id)?.Gate).toBe('not-applicable');
     });
 
     it('pins every RequiresMutation check whose body calls SkipCheck without a SKIP_ALLOWLIST entry (PR-vs-nightly asymmetry guard)', () => {

@@ -59,6 +59,7 @@ const MIGRATION = [
     readFileSync(findMigration(), 'utf8'),
     handWrittenMigration('__TaskGraph_Waiting_Steps.sql'),
     handWrittenMigration('__TaskGraph_Durable_Retry.sql'),
+    handWrittenMigration('__TaskGraph_Record_Raise_Failure.sql'),
 ].join('\n');
 
 /** One procedure's body as a database ends up with it, from CREATE (or CREATE OR ALTER) to its terminating END. */
@@ -71,6 +72,18 @@ function proc(name: string): string {
     const end = MIGRATION.indexOf('\nEND;', start);
     expect(end, `procedure ${name} has no END`).toBeGreaterThan(start);
     return MIGRATION.slice(start, end);
+}
+
+/** One function's UPDATE in the PostgreSQL twin of the raise-failure migration, on one line. */
+function postgresUpdate(name: string): string {
+    const dir = join(__dirname, '../../../../migrations-pg/v6');
+    const file = readdirSync(dir).find((f) => f.endsWith('__TaskGraph_Record_Raise_Failure.pg.sql'));
+    if (!file) throw new Error(`No PostgreSQL raise-failure migration found in ${dir}`);
+    const text = readFileSync(join(dir, file), 'utf8');
+    const start = text.indexOf(`FUNCTION __mj."${name}"(`);
+    expect(start, `function ${name} is missing from ${file}`).toBeGreaterThan(-1);
+    const update = text.indexOf('UPDATE ', start);
+    return text.slice(update, text.indexOf('GET DIAGNOSTICS', update)).replace(/\s+/g, ' ').trim();
 }
 
 /** The migration with its comments stripped — the SQL that actually runs. */
@@ -221,7 +234,7 @@ describe('reclamation covers every task a dispatcher can execute (R2-1)', () => 
 
     it('excludes published workflow parents carrying AgentID from the unclaimed step report', async () => {
         const { provider, views } = recordingProvider();
-        await store.FindOrphanedInProgress(provider, USER);
+        await store.FindOrphanedInProgress(provider, 'workflow-type', USER);
         const filter = views[0].ExtraFilter;
         expect(filter).toContain('ParentID IS NOT NULL AND');
         expect(filter).toContain('AgentID IS NOT NULL');
@@ -230,7 +243,7 @@ describe('reclamation covers every task a dispatcher can execute (R2-1)', () => 
 
     it('reports an orphaned PROMPT task rather than leaving it invisible', async () => {
         const { provider, views } = recordingProvider();
-        await store.FindOrphanedInProgress(provider, USER);
+        await store.FindOrphanedInProgress(provider, 'workflow-type', USER);
         expect(views[0].ExtraFilter).toContain('PromptID IS NOT NULL');
     });
 
@@ -262,7 +275,7 @@ describe('reclamation covers every task a dispatcher can execute (R2-1)', () => 
 
     it('reports EVERY orphaned task — a truncated reconciliation answer is worse than a slow one', async () => {
         const { provider, views } = recordingProvider();
-        await store.FindOrphanedInProgress(provider, USER);
+        await store.FindOrphanedInProgress(provider, 'workflow-type', USER);
         expect(views[0].IgnoreMaxRows).toBe(true);
     });
 
@@ -329,9 +342,12 @@ describe('TryMarkHumanNotified — once-only, and it cannot revert a status (R3-
         expect(whereClause('spTaskGraphMarkHumanNotified')).toContain('[ClaimedBy] IS NULL');
     });
 
-    it('writes the marker column alone', () => {
+    it('writes the marker and clears what failed raises left, and nothing else', () => {
         const set = setClause('spTaskGraphMarkHumanNotified');
-        expect(set).toContain('[ClaimedBy]');
+        expect(set).toContain('[ClaimedBy] = @Marker');
+        expect(set).toContain('[AttemptCount] = 0');
+        expect(set).toContain('[NextAttemptAt] = NULL');
+        expect(set).toContain('[ErrorMessage] = NULL');
         expect(set).not.toContain('[Status]');
         expect(set).not.toContain('[OutputPayload]');
     });
@@ -340,6 +356,49 @@ describe('TryMarkHumanNotified — once-only, and it cannot revert a status (R3-
         const { provider, calls } = recordingProvider();
         await new TaskClaimStore('i', 300).TryMarkHumanNotified(provider, PARENT, '__human-notified__', USER);
         expect(callTo(calls, 'spTaskGraphMarkHumanNotified').values).toEqual([PARENT, '__human-notified__']);
+    });
+});
+
+describe('TryRecordRaiseFailure — a Human step is never claimed, so its guard is the attempt count (#7921)', () => {
+    it('counts an attempt once, and only on a step nobody has been asked about', () => {
+        const where = whereClause('spTaskGraphRecordRaiseFailure');
+        expect(where).toContain("[Status] = 'Pending'");
+        expect(where).toContain('[ClaimedBy] IS NULL');
+        expect(where).toContain('[AttemptCount] = @ExpectedAttemptCount');
+    });
+
+    it('counts the attempt and keeps the reason, and fails the step only when there is no further attempt', () => {
+        const set = setClause('spTaskGraphRecordRaiseFailure');
+        expect(set).toContain('[AttemptCount] = [AttemptCount] + 1');
+        expect(set).toContain('[ErrorMessage] = @ErrorMessage');
+        expect(set).toContain("[Status] = CASE WHEN @DelayMilliseconds IS NULL THEN 'Failed' ELSE [Status] END");
+        expect(set).toContain('[CompletedAt] = CASE WHEN @DelayMilliseconds IS NULL THEN SYSDATETIMEOFFSET() ELSE [CompletedAt] END');
+        expect(set).toContain('[NextAttemptAt] = DATEADD(MILLISECOND, @DelayMilliseconds, SYSDATETIMEOFFSET())');
+    });
+
+    it('writes and guards the same columns on PostgreSQL', () => {
+        const record = postgresUpdate('spTaskGraphRecordRaiseFailure');
+        expect(record).toContain(`"AttemptCount" = "t"."AttemptCount" + 1`);
+        expect(record).toContain(`"ErrorMessage" = p_ErrorMessage`);
+        expect(record).toContain(`"Status" = CASE WHEN p_DelayMilliseconds IS NULL THEN 'Failed' ELSE "t"."Status" END`);
+        expect(record).toContain(`"CompletedAt" = CASE WHEN p_DelayMilliseconds IS NULL THEN NOW() ELSE "t"."CompletedAt" END`);
+        expect(record).toContain(`"NextAttemptAt" = NOW() + make_interval(secs => p_DelayMilliseconds / 1000.0)`);
+        expect(record).toContain(`WHERE "t"."ID" = p_TaskID AND "t"."Status" = 'Pending' AND "t"."ClaimedBy" IS NULL AND "t"."AttemptCount" = p_ExpectedAttemptCount;`);
+
+        const mark = postgresUpdate('spTaskGraphMarkHumanNotified');
+        expect(mark).toContain(`SET "ClaimedBy" = p_Marker, "AttemptCount" = 0, "NextAttemptAt" = NULL, "ErrorMessage" = NULL WHERE`);
+        expect(mark).toContain(`WHERE "t"."ID" = p_TaskID AND "t"."Status" = 'Pending' AND "t"."ClaimedBy" IS NULL;`);
+    });
+
+    it('sends the delay, or null when there is no further attempt', async () => {
+        const { provider, calls } = recordingProvider();
+        const store = new TaskClaimStore('i', 300);
+        await store.TryRecordRaiseFailure(provider, PARENT, { ExpectedAttemptCount: 2, RetryDelayMs: 20_000.4, ErrorMessage: 'refused' }, USER);
+        expect(callTo(calls, 'spTaskGraphRecordRaiseFailure').values).toEqual([PARENT, 2, 20_000, 'refused']);
+
+        const final = recordingProvider();
+        await store.TryRecordRaiseFailure(final.provider, PARENT, { ExpectedAttemptCount: 9, RetryDelayMs: null, ErrorMessage: 'refused' }, USER);
+        expect(callTo(final.calls, 'spTaskGraphRecordRaiseFailure').values).toEqual([PARENT, 9, null, 'refused']);
     });
 });
 
