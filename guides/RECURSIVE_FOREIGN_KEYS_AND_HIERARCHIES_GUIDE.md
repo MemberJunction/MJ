@@ -430,3 +430,13 @@ GROUP BY
 2. **Metadata Synchronization**: When upgrading an existing database, run `mj codegen` so that `spUpdateExistingEntityFieldsFromSchema` registers the new `Root*`, `*Depth`, `*Path`, `*IsLeaf`, and `*ChildCount` columns in the `EntityField` catalog.
 3. **Cross-Engine Support**: The hierarchy traversal engine is fully tested and supported on both **Microsoft SQL Server (2019+)** and **PostgreSQL (16+)**.
 
+
+---
+
+## Related Guides & Package References
+
+- [Transactions, Batching & Entity Graphs](TRANSACTIONS_AND_BATCHING_GUIDE.md) — Saving parent/child entity graphs atomically
+- [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Projecting recursive hierarchies through custom views
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Schema conventions for foreign keys and CodeGen
+- [`packages/CodeGenLib/README.md`](../packages/CodeGenLib/README.md) — How CodeGen emits metadata and views for self-referencing tables
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `RunView` and entity relationship metadata

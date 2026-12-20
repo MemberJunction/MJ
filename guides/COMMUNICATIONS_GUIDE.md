@@ -1936,3 +1936,16 @@ the router's dynamic path then verifies, normalizes and publishes for you.
       address agents run with `EnforcementMode = 'Enforce'`.
 - [ ] Webhook routes are mounted before any global body parser, and every custom adapter verifies a
       signature over the raw body before publishing.
+
+---
+
+## Related Guides & Package References
+
+- [Anchored Conversations and Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Notification delivery for record comment mentions
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Automated email and in-app routine notifications
+- [MJ Meet Guide](MJ_MEET_GUIDE.md) — Meeting invites, `.ics` attachments, and participant communications
+- [Visitors and Engagement Events Guide](VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md) — Consent, suppression, and erasure for outbound messages
+- [Public-Facing Architecture Guide](PUBLIC_FACING_ARCHITECTURE_GUIDE.md) — Public webhook endpoints and compliance-gated sends
+- [Split Tests Guide](SPLIT_TESTS_GUIDE.md) — Attributing `Comms Activity` goals across experiment variants
+- [`packages/Communication/README.md`](../packages/Communication/README.md) — Communications monorepo overview and providers
+- [`packages/Communication/engine/README.md`](../packages/Communication/engine/README.md) — `CommunicationEngine` orchestration and template dispatch

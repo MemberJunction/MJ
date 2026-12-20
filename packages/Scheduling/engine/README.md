@@ -322,3 +322,8 @@ A reload can land in the middle of a run: any `ScheduledJob` save (`advancePastM
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../LICENSE) for details.
+
+## Related Guides
+
+- [User Routines Guide](../../../guides/USER_ROUTINES_GUIDE.md)
+- [Work Queue Consumer Guide](../../../guides/WORK_QUEUE_CONSUMER_GUIDE.md)

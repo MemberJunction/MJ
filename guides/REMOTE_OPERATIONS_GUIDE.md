@@ -229,3 +229,13 @@ out in `plans/record-set-processing-and-record-processes.md` §17. Deliberately 
 | RO-4 | **AI-from-Description** operation bodies | ✅ shipped |
 
 See `plans/record-set-processing-and-record-processes.md` §16–§17 for the full design history.
+
+---
+
+## Related Guides & Package References
+
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How remote operations cross GraphQL/REST/transport boundaries
+- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — Typed `RecordProcess.*` remote operation surface
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Projecting entity outputs safely across remote calls
+- [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side GraphQL provider implementation
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server-side resolvers and transport setup

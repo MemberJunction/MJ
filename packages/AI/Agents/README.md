@@ -884,3 +884,18 @@ Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../g
 - **Strict `(UserID, CompanyID)` Boundaries**: Consolidation clusters and contradiction pairs group notes within strict nullable `UserID` and `CompanyID` equality buckets and short-circuit singleton buckets prior to vector similarity calls.
 - **Pending Note Routing & Expiration**: Tainted `Pending` notes (excluded from `AIEngine.AgentNotes`) are queried from storage directly to archive expired entries and idempotently route unreviewed entries to `MJ: AI Agent Requests` without auto-promoting them.
 - **Concurrent Extraction Guard & Rating Reconciliation**: `createNoteRecords` serializes writes under an in-process async lock with intra-batch/cache dedupe, and `loadConversationsWithNewActivity` reconciles direct `ConversationDetail.UserRating` / `UserFeedback` values alongside `ConversationDetailRating`.
+
+## Artifact Comment Threads, Server-Authored AI Replies & Progress Persistence
+
+- **`SaveCommentReplyDetail` (`src/artifact-tools/artifact-comment-reply-writer.ts`)**: Persists human or AI replies onto `MJ: Conversation Details` for anchored artifact threads, calling `MarkServerAuthoredReply()` (A19) before `Save()` whenever `IsAgentReply` is `true`.
+- **Anchored Suggestion Helpers (`src/artifact-tools/artifact-comment-suggestion-helper.ts`)**: Shared helpers for `DocumentToolLibrary`, `SpreadsheetToolLibrary`, and `SlideDeckToolLibrary` covering `ArtifactSuggestionAnchor`, `ArtifactSuggestionRecord` (`Pending` | `Accepted` | `Rejected`), and embedded-artifact access validation.
+- **Progress Persistence (`AgentRunner.ts`)**: Supports `persistProgressToDetail` so long-running agent invocations (such as fire-and-forget `InvokeAgentInCommentThread` runs from `MJServer`) can stream live status updates into the thread's conversation detail record.
+
+## Related Guides
+
+- [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)
+- [Agent Harness Guide](../../../guides/AGENT_HARNESS_GUIDE.md)
+- [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)

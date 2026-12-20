@@ -38,6 +38,7 @@ export * from './lib/components/previews/audio-artifact-preview.component';
 // Snapshot helpers (pure functions for creating DataSnapshots from artifact content)
 export * from './lib/snapshot-helpers';
 export { ComputeLineDiff, type LineDiffLine, type LineDiffResult } from './lib/utils/line-diff';
+export * from './lib/utils/artifact-comment-sync.util';
 export * from './lib/utils/artifact-suggestion-normalizer.util';
 export * from './lib/utils/doc-record-link.util';
 export * from './lib/utils/frozen-snapshot-verification.util';
