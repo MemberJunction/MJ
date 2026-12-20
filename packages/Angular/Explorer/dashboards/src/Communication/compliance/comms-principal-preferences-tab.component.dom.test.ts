@@ -54,7 +54,7 @@ function makePrincipalPref(overrides: Partial<PrincipalPreferenceRow>): Principa
  * paging and filtering fixes depend on.
  */
 function runPreferenceQuery(table: PrincipalPreferenceRow[], params: RunViewParams) {
-  const filter = params.ExtraFilter ?? '';
+  const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
   const state = /State = '([^']+)'/.exec(filter)?.[1];
   const pattern = /LOWER\(RecordID\) LIKE @pattern ESCAPE '!'/.test(filter) ? params.Parameters?.['pattern'] : undefined;
   const search = typeof pattern === 'string' ? pattern.slice(1, -1) : undefined;
@@ -191,9 +191,9 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     expect(comp.HasMore).toBe(true);
     expect(fixture.nativeElement.textContent).toContain('Showing 200 of 250');
 
-    const loadMore = QueryAll<HTMLButtonElement>(fixture, '.comms-load-more button')[0];
+    const loadMore = QueryAll(fixture, '.comms-load-more button')[0] as HTMLButtonElement | undefined;
     expect(loadMore).toBeTruthy();
-    loadMore.click();
+    loadMore!.click();
     await fixture.whenStable();
     fixture.detectChanges();
 
@@ -213,7 +213,7 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     });
     const fixture = await render(provider);
 
-    const confirmBtn = QueryAll<HTMLButtonElement>(fixture, 'tbody button').find((b) => b.textContent?.includes('Confirm'));
+    const confirmBtn = QueryAll(fixture, 'tbody button').find((b) => b.textContent?.includes('Confirm')) as HTMLButtonElement | undefined;
     expect(confirmBtn).toBeTruthy();
     confirmBtn!.click();
     await fixture.whenStable();
@@ -249,7 +249,7 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     expect(fixture.componentInstance.StatusMessage).toBe('');
     expect(fixture.componentInstance.Preferences[0].State).toBe('Opted Out');
     expect(fixture.nativeElement.textContent).toContain('Opted Out: 1');
-    expect(QueryAll<HTMLButtonElement>(fixture, 'tbody button').some((b) => b.textContent?.includes('Confirm'))).toBe(false);
+    expect(QueryAll(fixture, 'tbody button').some((b) => b.textContent?.includes('Confirm'))).toBe(false);
   });
 
   it('shows empty state message when no rows match', async () => {
@@ -270,7 +270,7 @@ describe('CommsPrincipalPreferencesTabComponent DOM', () => {
     ]);
     const fixture = await render(provider);
 
-    const auditBtn = QueryAll<HTMLButtonElement>(fixture, 'tbody button').find((b) => b.textContent?.includes('Audit'));
+    const auditBtn = QueryAll(fixture, 'tbody button').find((b) => b.textContent?.includes('Audit')) as HTMLButtonElement | undefined;
     expect(auditBtn).toBeTruthy();
     auditBtn!.click();
     await fixture.whenStable();

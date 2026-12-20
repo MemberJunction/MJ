@@ -3215,11 +3215,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
     UpdateJotFormAction,
+    UpdateSurveyMonkeyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
-    UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
     WatchNewSurveyMonkeyResponsesAction,
@@ -3419,11 +3419,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJMeetProvider,
     MJMeetTranscriptSource,
     TeamsTranscriptSource,
+    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
-    ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
     AIPromptExtension,
@@ -3623,11 +3623,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
+    ManagedPromptSectionSummarizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
-    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
@@ -4236,14 +4236,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MessagingAppsBuildManifestOperationServer,
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
-    MessagingAppsVerifyCredentialsOperationServer,
-    PublishPageAction,
-    RateLimitMiddleware,
-    RedisStreamBroadcastProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    MessagingAppsVerifyCredentialsOperationServer,
+    PublishPageAction,
+    RateLimitMiddleware,
+    RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,

@@ -44,7 +44,7 @@ function createComposer(): CommunicationsNewMessageResource {
       FromEmail: 'news@example.com',
       FromName: null,
       FromPhone: null,
-      EnforcementMode: 'Strict',
+      EnforcementMode: 'Enforce',
       CommunicationProviderID: 'prov-1',
       IsDefault: true,
     },

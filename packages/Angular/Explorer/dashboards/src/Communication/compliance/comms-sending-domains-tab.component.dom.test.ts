@@ -220,8 +220,8 @@ describe('CommsSendingDomainsTabComponent DOM', () => {
     fixture.componentInstance.SelectDomain(domain);
     fixture.detectChanges();
 
-    const statusOptions = QueryAll<HTMLOptionElement>(fixture, 'select option').filter((o) =>
-      ['Verified', 'Pending', 'Failed', 'Revoked'].includes(o.value) || o.textContent?.trim() === 'Verified',
+    const statusOptions = QueryAll(fixture, 'select option').filter((o) =>
+      ['Verified', 'Pending', 'Failed', 'Revoked'].includes((o as HTMLOptionElement).value) || o.textContent?.trim() === 'Verified',
     );
     expect(statusOptions).toHaveLength(0);
     const readonly = fixture.nativeElement.querySelector('.comms-readonly-value');

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
-import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunction/core';
+import { BaseEntityResult, type IMetadataProvider, type IRemoteOperationProvider } from '@memberjunction/core';
 import type {
   MJCommunicationComplianceRegimeEntity,
   MJCommunicationComplianceRegimeJurisdictionEntity,
@@ -34,7 +34,7 @@ function makeMemberEdge(
     ID: id,
     GroupJurisdictionID: groupId,
     MemberJurisdictionID: memberId,
-    LatestResult: { CompleteMessage: '' },
+    LatestResult: new BaseEntityResult(true, ''),
     Delete: vi.fn(async () => deleteOk),
     Save: vi.fn(async () => true),
   } as Partial<MJJurisdictionMemberEntity> as MJJurisdictionMemberEntity;
@@ -98,7 +98,7 @@ describe('CommsRegimesJurisdictionsTabComponent Hybrid Jurisdictions DOM', () =>
         ID: 'jm-new-1',
         GroupJurisdictionID: '',
         MemberJurisdictionID: '',
-        LatestResult: { CompleteMessage: '' },
+        LatestResult: new BaseEntityResult(true, ''),
         Delete: vi.fn(async () => true),
       };
       rec['Save'] = vi.fn(async () => {
