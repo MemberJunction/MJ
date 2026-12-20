@@ -1367,7 +1367,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (pendingHumanTasks.length > 0) {
                 await this.expireOverdueRequests(provider, parentID, pendingHumanTasks);
                 const settledHumanCount = await this.settleAnsweredHumanTasks(provider, parentID, pendingHumanTasks);
-                await this.reconcileWaitingHumanTasks(provider, parentID, pendingHumanTasks);
+                await this.reconcileWaitingHumanTasks(provider, parentID, pendingHumanTasks, graph.parent);
                 if (settledHumanCount > 0) {
                     // Re-evaluate conditional edges and skip/block cascades now that a human step's
                     // answer and status have landed, reusing the already-loaded parent task.
@@ -3034,6 +3034,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         provider: IMetadataProvider,
         graphID: string,
         pendingHumanTasks?: readonly MJTaskEntity[],
+        preloadedParent?: MJTaskEntity | null,
     ): Promise<void> {
         let tasksToInspect: readonly MJTaskEntity[];
         if (pendingHumanTasks) {
@@ -3076,6 +3077,11 @@ export class TaskGraphDispatcher implements IShutdownable {
                 continue;
             }
             if (await this.answeredRequestFor(provider, task.ID)) continue;
+            // No owning agent means no request was ever raised, so there is nothing to ask again:
+            // the marker is the permanent-failure stop from `notifyHumanTaskReady`. Clearing it would
+            // rewrite the step on every poll, and that full-row save of the row as loaded at the
+            // start of the pass would overwrite an assignee who completed the step in the meantime.
+            if (!(await this.owningAgentOf(provider, task, preloadedParent))) continue;
 
             LogStatus(
                 `[TaskGraphDispatcher] The request for '${task.Name}' was cancelled and nothing ` +
