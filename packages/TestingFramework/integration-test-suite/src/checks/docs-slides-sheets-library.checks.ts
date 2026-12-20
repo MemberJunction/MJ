@@ -2045,7 +2045,7 @@ async function checkDsl12CollaboratorResolveAuth(ctx: IntegrationCheckContext): 
     }
 }
 
-async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContext): Promise<string> {
+async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContext): Promise<void> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const opKeys = [
         'Artifact.ImportDocument',
@@ -2061,7 +2061,7 @@ async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContex
             Fields: ['OperationKey', 'ExecutionMode', 'RequiredScope', 'Status', 'CodeApprovalStatus'],
             ResultType: 'simple',
         },
-        ctx.ContextUser,
+        ctx.User,
     );
     Assert(opRes.Success, `DSL13 failed querying MJ: Remote Operations: ${opRes.ErrorMessage ?? ''}`);
     const byKey = new Map(opRes.Results.map((r) => [r.OperationKey, r]));
@@ -2099,8 +2099,6 @@ async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContex
     const odt = OdfOpenDocumentAdapter.Instance.ExportToOdtBytes('# ODF Title\n\nBody text', { FileName: 'dsl13.odt' });
     const odtBack = OdfOpenDocumentAdapter.Instance.ImportFromOdtBytes(odt.Bytes, { FileName: 'dsl13.odt' });
     Assert(odtBack.Markdown.includes('ODF Title'), 'DSL13 ODT round-trip must preserve title');
-
-    return 'Verified 4 Office/Library Remote Operations metadata rows + lossless .docx & .odt round-trip';
 }
 
 export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
