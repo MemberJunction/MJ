@@ -200,5 +200,5 @@ the README canonical example; React UI (one negligible site).
 - [Building UI on MJ](BUILDING_UI_ON_MJ.md) — General UI architecture and responsiveness principles
 - [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Applying optimistic updates to preference toggles and inline edits
 - [Transactions and Batching Guide](TRANSACTIONS_AND_BATCHING_GUIDE.md) — When to batch saves with `TransactionGroup` instead
-- [`packages/MJCore/README.md`](../packages/MJCore/README.md) — `BaseEntity` save lifecycle and error handling
+- [`packages/MJCore/README.md`](../packages/MJCore/readme.md) — `BaseEntity` save lifecycle and error handling
 - [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — Angular form base classes
