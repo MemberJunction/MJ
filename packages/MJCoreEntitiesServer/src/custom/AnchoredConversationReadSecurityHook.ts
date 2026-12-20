@@ -255,6 +255,7 @@ async function filterConversationsRunViewResult(
         }
     }
     const hydratedById = new Map<string, ConversationRowProjection>();
+    const needsHydration = new Set(missingMetadataIds.map((id) => NormalizeUUID(id)));
     for (const item of await fetchConversationsSecurityMetadataByIds(provider, contextUser, missingMetadataIds)) {
         if (item.ID) {
             hydratedById.set(NormalizeUUID(item.ID), item);
@@ -266,6 +267,9 @@ async function filterConversationsRunViewResult(
         const hydrated = rowId ? hydratedById.get(NormalizeUUID(rowId)) : undefined;
         if (hydrated) {
             return hydrated;
+        }
+        if (rowId && needsHydration.has(NormalizeUUID(rowId))) {
+            return {}; // no stored row to check against: dropped below
         }
         const projection: ConversationRowProjection = { ID: rowId || undefined };
         for (const field of [...CONVERSATION_SECURITY_FIELDS, 'AnchorMetadataObject'] as const) {

@@ -59,9 +59,9 @@ describe('CreateBridgeRoomTranscriptSink', () => {
 
         expect(conv.NewRecord).toHaveBeenCalledOnce();
         expect(conv.Type).toBe('Meeting Room');
-        // The room is looked up as the system user, so every session finds the same conversation; it is created as the caller.
+        // The room is looked up and created as the system user, so every session finds the same conversation; the caller owns it.
         expect(runViewMock.mock.calls[0][1]).toBe(systemUser);
-        expect(provider.GetEntityObject).toHaveBeenCalledWith('MJ: Conversations', user);
+        expect(provider.GetEntityObject).toHaveBeenCalledWith('MJ: Conversations', systemUser);
         expect(conv.ApplicationScope).toBe('Application'); // default scope hides it from the main list
         expect(conv.ExternalID).toBe('room-X');
         expect(conv.UserID).toBe('user-1');

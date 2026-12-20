@@ -148,6 +148,8 @@ async function ensureRoomConversation(
  * Finds an existing non-archived room conversation by `ExternalID` + `Type`, else creates one. The session was
  * granted access to the room when it started, and the room's conversation belongs to whoever created it, so the
  * lookup runs as the system user (the session's user when there is none) and every session finds the same one.
+ * The conversation is created as the system user too (only the server creates meeting rooms), owned by the
+ * session's user.
  */
 async function resolveOrCreateConversation(
     roomKey: string,
@@ -172,7 +174,7 @@ async function resolveOrCreateConversation(
         return found.Results[0].ID;
     }
 
-    const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+    const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, lookupUser);
     conversation.NewRecord();
     conversation.UserID = contextUser.ID;
     conversation.Name = `Meeting Room ${roomKey}`;

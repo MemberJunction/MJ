@@ -741,7 +741,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
           const convResult = await rv.RunView<{ ExternalID: string }>(
             {
               EntityName: 'MJ: Conversations',
-              ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND (IsArchived IS NULL OR IsArchived=0)`,
+              ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND Type='Meeting Room' AND (IsArchived IS NULL OR IsArchived=0)`,
               Fields: ['ExternalID'],
               OrderBy: '__mj_CreatedAt DESC',
               MaxRows: 1,
@@ -769,12 +769,16 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
 
       const info = await egressService.StopRecording(egressID);
+      if (info.RoomName && info.RoomName !== roomName) {
+        LogError(`StopLiveKitRecording: egress '${egressID}' belongs to another room; recording stopped but not registered.`);
+        return { Success: true, EgressID: info.EgressID, Status: info.Status };
+      }
 
       // Register the completed egress MP4 as a Files row on the Meeting-Room Conversation. Best-effort:
       // any failure (e.g. storage provider not configured) leaves RecordingFileID unset but still
       // returns the successful stop result.
       const registration = await RegisterMeetingRecordingFile(
-        { EgressID: info.EgressID, RoomName: info.RoomName, OutputLocation: info.OutputLocation, OutputSizeBytes: info.OutputSizeBytes },
+        { EgressID: info.EgressID, RoomName: roomName, OutputLocation: info.OutputLocation, OutputSizeBytes: info.OutputSizeBytes },
         user,
         provider,
       );

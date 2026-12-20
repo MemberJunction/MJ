@@ -274,7 +274,7 @@ export async function ResolveMeetingConversation(
   provider: IMetadataProvider,
 ): Promise<string | null> {
   const roomUser = roomConversationUser(contextUser);
-  const byEgress = await findConversationByEgressID(egress.EgressID, roomUser, provider);
+  const byEgress = await findConversationByEgressID(egress.EgressID, egress.RoomName, roomUser, provider);
   if (byEgress) {
     return byEgress;
   }
@@ -294,16 +294,16 @@ export async function resolveMeetingConversation(
   return ResolveMeetingConversation(egress, contextUser, provider);
 }
 
-/** Finds a non-archived Meeting-Room Conversation by its `EgressID`. */
-async function findConversationByEgressID(egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
-  if (!egressID) {
+/** Finds the room's non-archived Meeting-Room Conversation by its `EgressID`. */
+async function findConversationByEgressID(egressID: string, roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+  if (!egressID || !roomName) {
     return null;
   }
   const rv = RunView.FromMetadataProvider(provider);
   const found = await rv.RunView<{ ID: string }>(
     {
       EntityName: CONVERSATION_ENTITY,
-      ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND (IsArchived IS NULL OR IsArchived=0)`,
+      ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND ExternalID='${EscapeSQLString(roomName)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND (IsArchived IS NULL OR IsArchived=0)`,
       Fields: ['ID'],
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: 1,
@@ -336,9 +336,12 @@ async function findConversationByRoomName(roomName: string, contextUser: UserInf
   return found.Success && found.Results.length > 0 ? found.Results[0].ID : null;
 }
 
-/** Creates a Meeting-Room Conversation for a room (scoped `Application`, keyed by room name) — mirrors the transcript sink. */
+/**
+ * Creates a Meeting-Room Conversation for a room (scoped `Application`, keyed by room name) — mirrors the transcript
+ * sink. Saved as the system user (only the server creates these), owned by the caller.
+ */
 async function createMeetingConversation(roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
-  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, roomConversationUser(contextUser));
   conversation.NewRecord();
   conversation.UserID = contextUser.ID;
   conversation.Name = `Meeting Room ${roomName}`;

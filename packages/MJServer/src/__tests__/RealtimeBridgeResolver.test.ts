@@ -297,6 +297,30 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.ErrorMessage).toMatch(/Unable to determine room/);
     });
 
+    it("registers a stopped recording only against the room the caller was checked for", async () => {
+      const { RegisterMeetingRecordingFile } = await import('../resolvers/meetingRecordingRegistration');
+      h.stopRecording.mockResolvedValueOnce({ EgressID: 'eg-1', RoomName: 'room-2', Status: 'EGRESS_COMPLETE' });
+
+      const result = await resolver.StopLiveKitRecording('eg-1', ctx);
+
+      expect(result.Success).toBe(true);
+      expect(result.RecordingFileID).toBeUndefined();
+      expect(RegisterMeetingRecordingFile).not.toHaveBeenCalled();
+    });
+
+    it('looks up an egress with no live room among meeting room conversations only', async () => {
+      h.getRoomForEgress.mockResolvedValueOnce(undefined);
+      const runView = vi.fn(async () => ({ Success: true, Results: [{ ExternalID: 'room-1' }] }));
+      const withProvider = { providers: [{ type: 'Read-Write', provider: { RunView: runView } }] } as unknown as AppContext;
+
+      const result = await resolver.StopLiveKitRecording('eg-1', withProvider);
+
+      expect(result.Success).toBe(true);
+      const params = (runView.mock.calls[0] as unknown[])[0] as { ExtraFilter: string };
+      expect(params.ExtraFilter).toContain("EgressID='eg-1'");
+      expect(params.ExtraFilter).toContain("Type='Meeting Room'");
+    });
+
     it('requires an authenticated user to record', async () => {
       resolver.user = undefined;
       const input = Object.assign(new LiveKitRecordingInput(), { RoomName: 'room-1' });

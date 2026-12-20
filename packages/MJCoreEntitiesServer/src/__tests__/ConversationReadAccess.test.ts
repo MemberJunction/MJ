@@ -127,6 +127,16 @@ describe('conversation read check — MJ: Conversations', () => {
         expect(ids(out)).toEqual(READABLE);
     });
 
+    it('drops a narrow row whose stored conversation cannot be found', async () => {
+        mockSecurityReads();
+        const out = await AnchoredConversationPostRunViewHook(
+            { EntityName: 'MJ: Conversations', Fields: ['ID', 'UserID', 'Name'] },
+            result([{ ID: 'c-gone', UserID: 'U1', Name: 'gone' }]),
+            salesUser()
+        );
+        expect(out.Results).toEqual([]);
+    });
+
     it('returns no rows when a lookup it needs fails', async () => {
         mockSecurityReads({ projectsFail: true });
         const out = await AnchoredConversationPostRunViewHook({ EntityName: 'MJ: Conversations' }, result(CONVERSATIONS), salesUser());
