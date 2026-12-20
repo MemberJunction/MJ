@@ -1094,6 +1094,19 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.cdr.detectChanges();
   }
 
+  public IsTransferDialogOpen = false;
+  public TransferDialogMode: 'import' | 'export' = 'import';
+
+  public OpenTransferDialog(mode: 'import' | 'export'): void {
+    this.TransferDialogMode = mode;
+    this.IsTransferDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OnTransferCompleted(): void {
+    void this.ReloadWorkspaceData();
+  }
+
   public OpenUploadConvertDialog(): void {
     this.CreateDialogTab = 'upload';
     this.DefaultSynthesisArtifactIds = [];
