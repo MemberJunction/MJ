@@ -52,6 +52,7 @@ import {
     TASK_GRAPH_RUNTIME_SECURITY_OPERATION,
     TaskGraphSubmissionSuppressedBecause,
 } from '@memberjunction/ai-core-plus';
+import { CleanupTaskGraphRuns } from './task-graph-run-cleanup';
 import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, settle } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
@@ -2213,5 +2214,6 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-execution', {
             if (row) await row.Delete();
         }
         CREATED_TASK_TYPE_IDS.length = 0;
+        await CleanupTaskGraphRuns(ctx, CREATED_RUN_IDS);
     },
 });
