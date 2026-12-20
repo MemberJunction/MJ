@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * recipient data, the context data and the rendered messages.
  */
 
-const SYSTEM_USER = { ID: 'system-user', Name: 'System' };
+const ENGINE_USER = { ID: 'engine-user', Name: 'Engine' };
 const SENDER = { ID: 'sender-user', Name: 'Sender' };
 
 type Row = Record<string, string>;
@@ -80,7 +80,7 @@ vi.mock('@memberjunction/communication-engine', () => ({
 
 vi.mock('@memberjunction/entity-communications-base', () => {
     class MockBase {
-        protected ContextUser = SYSTEM_USER;
+        protected ContextUser = ENGINE_USER;
         protected TryThrowIfNotLoaded() { /* loaded */ }
         static getInstance() { return new MockBase(); }
         GetEntityCommunicationMessageTypes() {
@@ -123,7 +123,7 @@ describe('EntityCommunicationsEngine — runs as the acting user', () => {
         state.narrowAtSource = true;
     });
 
-    it('fetches recipient and related rows as the passed user, not the engine context user', async () => {
+    it('fetches recipient and related rows as the passed user', async () => {
         const result = await new EntityCommunicationsEngine().RunEntityCommunication(params(SENDER));
         expect(result.Success).toBe(true);
         expect(captured.runViews).toHaveLength(2);

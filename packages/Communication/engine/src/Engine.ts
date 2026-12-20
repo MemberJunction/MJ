@@ -99,7 +99,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
       *                      Set `credentials.disableEnvironmentFallback = true` to require explicit credentials.
       * @param contextUser - Optional user the messages are processed as (template rendering and its
       *                      extensions). Defaults to this engine's context user; pass it whenever the send
-      *                      is on behalf of a specific user, since the engine is shared across requests.
+      *                      is on behalf of a specific user.
       */
      public async SendMessages(
         providerName: string,
