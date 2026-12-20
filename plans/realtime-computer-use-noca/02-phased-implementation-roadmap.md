@@ -7,7 +7,7 @@ Each numbered slice is a release decision. Split the work inside a slice into th
 ```mermaid
 flowchart LR
     A["0A Contain current desktop risks"] --> D["2D Desktop goals"]
-    B["0B Shared rules and privacy"] --> O["1A One task through two engines"]
+    B["0B Shared rules and privacy"] --> O["1A One task through two entry points"]
     O --> R["1B Wire results and interrupt"]
     R --> D
     R --> E["2B Extension and shared tab"]
@@ -46,7 +46,9 @@ Run 0A and 0B in parallel. 2B, 2D and 3 can then advance independently after the
 
 **Second PR — two entry points.** Run the same controlled form task through [ComputerUseAction](../../packages/AI/MJComputerUse/src/action/ComputerUseAction.ts) and the [CDP session](../../packages/AI/RemoteBrowser/Cdp/src/cdp-remote-browser-session.ts). Carry trusted provider, actor, run/step and cancellation context. Preserve allowed domains and credential scope. Lock out unguarded native strategies and direct retries. Start with isolated test writes. Production async writes require the recovery guarantees in slice 3 or an enforceable no-retry boundary.
 
-**Exit** · A1–A3, A6, A9, D1 and the lost-response case from D2. Require a safe stop on process loss here. Test automatic recovery in slice 3. Demonstrate one save, a rejected save, a lost acknowledgment and a borrowed page surviving a second goal. Preserve existing test suites, regression replay and prompt parity.
+**Third PR — better target selection.** Address G19 once private observation and binding checks are in place. Enable [indexed controls and state-only observation](01-architecture-and-contracts.md#help-the-agent-find-the-right-control) through the shared engine on both paths. Update the metadata templates and standalone defaults together. Compare against the current controller on the same tasks and model. Capture selection errors, recovery, image calls, latency and cost.
+
+**Exit** · A1–A3, A6, A9–A10, B6, D1 and the lost-response case from D2. Require a safe stop on process loss here. Test automatic recovery in slice 3. Demonstrate one save, a rejected save, a lost acknowledgment and a borrowed page surviving a second goal. Preserve existing test suites, regression replay and prompt parity.
 
 ## 1B · Report the result and stay interruptible
 

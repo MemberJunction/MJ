@@ -46,7 +46,7 @@ A new browser or desktop host should implement target discovery, authorization, 
 
 ## What MJ already has
 
-Source links reflect the [reviewed application revision](https://github.com/MemberJunction/MJ/commit/d3a5e5243a3f2985673709a7a10bb0db4e9f5765). The review reproduced G3’s stale judge frame and G17’s lost browser page in [one real Chromium run](03-live-playwright-and-e2e-test-plan.md#reproducing-the-core-failures). The other findings are based on source inspection and reported symptoms. Device-level reproduction and performance baselines remain open.
+Source links reflect the [reviewed application revision](https://github.com/MemberJunction/MJ/commit/d3a5e5243a3f2985673709a7a10bb0db4e9f5765). In [two Chromium runs](03-live-playwright-and-e2e-test-plan.md#reproducing-the-core-failures) the default CDP goal offered no indexed controls. Enabling the existing `ElementGrounding` option let the controller click **Save** by index. Both runs gave the judge a stale frame (G3) and lost the watched page (G17). The plan [makes grounded actions the first choice](01-architecture-and-contracts.md#help-the-agent-find-the-right-control) on supported targets (G19). Other findings come from source inspection and reported symptoms. Device-level reproduction and performance baselines remain open.
 
 | Surface | Existing path | Decision |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ Source links reflect the [reviewed application revision](https://github.com/Memb
 
 ## Review findings and acceptance criteria
 
-The original G1–G13 IDs are preserved. G14–G18 cover failure modes that cross packages. Each row points to a planned [test](03-live-playwright-and-e2e-test-plan.md) and [delivery slice](02-phased-implementation-roadmap.md).
+The original G1–G13 IDs are preserved. G14–G19 cover gaps across packages. Each row points to a planned [test](03-live-playwright-and-e2e-test-plan.md) and [delivery slice](02-phased-implementation-roadmap.md).
 
 | ID | Finding and source | Required outcome | Slice · proof |
 | --- | --- | --- | --- |
@@ -81,6 +81,7 @@ The original G1–G13 IDs are preserved. G14–G18 cover failure modes that cros
 | G16 | [Goal registry](../../packages/MJServer/src/agentSessions/remoteBrowserGoalRegistry.ts) holds transient session state. A restarted Action creates a fresh engine. | A resumed run can reconcile a pending effect without reusing a grant or resubmitting. | 1/3 · D2–D4 |
 | G17 | The injected adapter lifecycle in `ComputerUseEngine` can close or scrub a page that belongs to a live session. | Two goals and a human takeover keep the same page. | 1 · A9 |
 | G18 | The [prompt resolver](../../packages/MJServer/src/resolvers/RunAIPromptResolver.ts) and [prompt logging defaults](../../packages/AI/Prompts/src/__tests__/AIPromptRunner.media-redaction.test.ts) make local execution insufficient for privacy. | Enforce inference and retention policy independently, including fallback calls. | 0B · A7/D5 |
+| G19 | Neither [CDP goal construction](../../packages/AI/RemoteBrowser/Cdp/src/cdp-remote-browser-session.ts) nor [Action parameter mapping](../../packages/AI/MJComputerUse/src/action/ComputerUseAction.ts) enables the engine’s indexed controls. | Both paths offer permitted controls by default. A state-only run succeeds without capturing pixels. | 1A · A10/B6 |
 
 ## Decisions for review
 

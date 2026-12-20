@@ -104,6 +104,19 @@ export interface IActionController<TAction, TObservation extends { readonly Stam
 
 Use the strict path in [ComputerUseEngine](../../packages/AI/ComputerUse/src/engine/ComputerUseEngine.ts) **before** `executeStepActions`. It can execute tool calls before browser actions. Setting `MaxActionsPerStep` alone would miss that path. Cover initial navigation, direct verbs, tool calls, automatic overlay dismissal and retries. Disable any helper that can mutate outside the same policy. Preserve test-only replay, checkpoint tours and ordinary adapters through explicit run modes.
 
+### Help the agent find the right control
+
+Today [`executeSingleStep`](../../packages/AI/ComputerUse/src/engine/ComputerUseEngine.ts) captures an image before it checks the optional [`ElementGrounding`](../../packages/AI/ComputerUse/src/types/params.ts) flag. Settling can also capture images. The [indexed action vocabulary](../../metadata/prompts/templates/computer-use/_includes/controller-actions.md) already supports `ClickElement` and `TypeIntoElement`. [Enabling extraction](03-live-playwright-and-e2e-test-plan.md#reproducing-the-core-failures) makes those actions usable, but still captures pixels.
+
+Give strict runs in **ComputerUse** one observation policy, selected from the host's capabilities and the user's grant. Apply it to the controller, judge, settling, retries and terminal readback.
+
+1. **Start with structure.** For a browser form use DOM roles, accessible names, scope, current state and visible validation messages. For a desktop use the equivalent accessibility nodes. Filter private fields **before** [serializing elements](../../packages/AI/ComputerUse/src/engine/perception.ts), which can include values. Keep the full binding with the owner. Show the model only approved context and short indices valid for this observation.
+2. **Disambiguate.** Two rows can each have an Edit button. Expose the authorized row identifier, dialog or frame that distinguishes them. If the list is truncated, let the agent narrow the search or scroll the relevant container and obtain a fresh list. Never reuse a prior index. If the intended customer remains ambiguous, ask.
+3. **Use vision selectively.** If a chart or canvas requires pixels and policy allows them, send the relevant region and retain its transform for hit testing. A failed extractor alone cannot authorize coordinates. For state-only runs use readiness signals and scoped state changes for settling. Skip screenshot calls, hash checks, image history and image prompt parts entirely. Support text-only requests in both the [standalone controller](../../packages/AI/ComputerUse/src/types/controller.ts) and [MJ prompt bridge](../../packages/AI/MJComputerUse/src/engine/MJComputerUseEngine.ts).
+4. **Learn from each step.** Pass back the observed change, remaining requirements and a safe reason for lack of progress. If a filter reset after rerender, restore it only when the previous result is known. If a modal now owns focus, inspect it before proceeding. Feed target state and verified progress into [`DetectLoop`](../../packages/AI/ComputerUse/src/engine/step-control.ts) so a changing banner cannot hide a repeated failure. On a cycle, try a different permitted observation within budget or ask for help. Never repeat an uncertain write.
+
+Reuse the settled successor as the next planner input while its binding remains valid. Check already-satisfied requirements before another model call. Use the same rules in voice and background work, with separate time and cost budgets.
+
 ## 3. Validate at the input boundary
 
 ### Desktop and multiple monitors

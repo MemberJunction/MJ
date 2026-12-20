@@ -27,12 +27,13 @@ Useful starting points include the [CDP goal tests](../../packages/AI/RemoteBrow
 
 ## Reproducing the core failures
 
-On the reviewed revision, one real Chromium run through `CdpRemoteBrowserSession.RunComputerUseGoal` exposed two independent failures. A button changed the title and background. During judgment, a fresh screenshot differed from the original. The engine passed the **original** screenshot to the judge and returned it again in `FinalScreenshot`. After the goal, the same session could no longer inspect the page.
+Run the same real Chromium fixture twice through `CdpRemoteBrowserSession.RunComputerUseGoal`. The default request had no indexed controls, so the scripted controller used the fixture's known selector. With `ElementGrounding` enabled the request included `[0] button "Save"` and the controller clicked it by index. Both runs changed the title and background, both gave the judge the **original** screenshot, and neither let the same session inspect the page again.
 
 | Observation | Measured on the PR base | Required regression assertion |
 | --- | --- | --- |
 | G3 · Evidence freshness | `judgeSawBefore=true` and `resultHasBefore=true` | Judge sees the changed frame. Any returned frame reflects that state. A private projection omits it. |
 | G17 · Page lifetime | `canInspectAgain=false` | Same page can be inspected and still has the changed title. A second goal can use it. |
+| G19 · Control discovery | `usedIndex=false` by default, `true` with grounding enabled | Both supported MJ paths supply scoped indices for this fixture by default. |
 
 The controller and judge responses are scripted. The positive verdict is intentional. This tests the engine’s evidence and page lifecycle, independently of model accuracy. The fixture changes only the DOM and makes no claim about server persistence.
 
@@ -42,11 +43,15 @@ The controller and judge responses are scripted. The positive verdict is intenti
 Use a fresh Node process, since this sets the session's engine factory. It needs Playwright Chromium, opens only a loopback fixture and uses no model credentials.
 
 ```bash
-(cd packages/AI/ComputerUse && node --input-type=module <<'NODE'
+(
+set -e
+cd packages/AI/ComputerUse
+for mode in default grounded; do
+MODE="$mode" node --input-type=module <<'NODE'
 import { createServer } from 'node:http'
 import { chromium } from 'playwright'
 import {
-    BrowserConfig, ClickAction, ComputerUseEngine, ControllerPromptResponse,
+    BrowserConfig, ClickAction, ClickElementAction, ComputerUseEngine, ControllerPromptResponse,
     JudgePromptResponse, PlaywrightBrowserAdapter
 } from './dist/index.js'
 import { CdpRemoteBrowserSession } from '../RemoteBrowser/Cdp/dist/index.js'
@@ -59,10 +64,16 @@ const site = createServer((_req, res) => {
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve))
 const server = await chromium.launchServer({ headless: true })
 const adapter = new PlaywrightBrowserAdapter()
-let before, after, judged, finalFrame
+const mode = process.env.MODE
+let before, after, judged, finalFrame, usedIndex
 class FixtureEngine extends ComputerUseEngine {
-    async executeControllerPrompt() {
-        const click = Object.assign(new ClickAction(), { Selector: '#save', X: 10, Y: 10 })
+    async executeControllerPrompt(request) {
+        const target = request.InteractiveElements?.match(/\[(\d+)\]\*? button "Save"/)
+        usedIndex = Boolean(target)
+        if (!target && mode === 'grounded') throw Error('Save missing from indexed controls')
+        const click = target
+            ? Object.assign(new ClickElementAction(), { Index: Number(target[1]) })
+            : Object.assign(new ClickAction(), { Selector: '#save', X: 10, Y: 10 })
         return Object.assign(new ControllerPromptResponse(), { Actions: [click], RequestJudgement: true })
     }
     async executeJudgePrompt(request) {
@@ -74,6 +85,7 @@ class FixtureEngine extends ComputerUseEngine {
         })
     }
     async Run(params) {
+        if (mode === 'grounded') params.ElementGrounding = true
         const result = await super.Run(params)
         finalFrame = result.FinalScreenshot
         return result
@@ -89,7 +101,7 @@ try {
     const goal = await session.RunComputerUseGoal('Click Save', { MaxSteps: 1 })
     if (!first.Success || !after || before === after) throw Error('Invalid fixture')
     const next = await session.ExecuteAction({ Kind: 'inspect' }).catch(() => null)
-    console.log({ status: goal.Status, judgeSawBefore: judged === before,
+    console.log({ mode, usedIndex, status: goal.Status, judgeSawBefore: judged === before,
         resultHasBefore: finalFrame === before, canInspectAgain: next?.Success === true })
     await session.Close()
 } finally {
@@ -98,6 +110,7 @@ try {
     site.close()
 }
 NODE
+done
 )
 ```
 
@@ -141,6 +154,7 @@ Add a shared fixture used by proposed `noca-playwright-adapter.e2e.test.ts` in A
 | A7 | Put separate synthetic canaries in goal, type value, URL, title, image, AX text, model response and thrown error. Exercise success, failure, cancellation and vendor fallback. | Inspect requests, relay, prompts, agent steps, Action logs, hidden conversation details, audit, console, cache, diagnostic export and media rows. No forbidden canary, even encoded. Required audit failure stops dispatch. Optional diagnostic failure never repeats it. |
 | A8 | Configure a managed server and a separate portal at random ports. Observe page, side panel, service worker and generated extension traffic. | No implicit `4201`, `4215`, `4203` probes or inferred API port. Disallowed origins refused. |
 | A9 | Run two goals and a human takeover on the same watched page using the real engine. Separately run owned and pooled adapters. | Watched page identity, entered value and view survive. No extra tab or state scrub. Owned pages close. Pooled contexts retain only permitted state. |
+| A10 | Put C17 below a truncated list with identical Edit labels. Reorder rows and redraw a dialog after filtering. Make screenshot calls throw and count attempts, including during settling. | CDP and the Action narrow or scroll, select C17 by a fresh index and verify the result with zero pixel reads or image attachments. With the distinguishing label hidden, both ask for help. |
 
 ## Suite B · Live models, voice and connected chat
 
@@ -153,6 +167,7 @@ Run with MJAPI, synced prompts and pinned, authorized model bindings. Extend [RD
 | B3 | Take over during inference, while approval is open, and after dispatch. Compare interrupting speech with explicitly stopping work. | Pending input stops, late replies cannot cross sessions, issued work remains reconcilable. Fresh observation before any resumed action. |
 | B4 | Return `Running`, then a validation error, lost receipt, blocked action or expired goal handle. | Inspect `SendToolResult`, the targeted channel response, chat response and final spoken/text turn. One response per request, no success claim, a safe reason and actionable next step. No new goal on poll failure. |
 | B5 | Compare semantic, DOM and vision routes under identical task conditions. Exhaust model budget or refuse image egress. | Separate perception, inference, guard, human wait, dispatch, settle and verification times. Report tokens and cost. No unapproved fallback or hidden success on exhaustion. |
+| B6 | Give the model only the business goal for A10, without selectors or indices. Vary sorting, record labels and the point where the page redraws. Repeat with an already-correct record and a blocked field. | Score verified completions, first correct target, steps to recover and image calls per task. Require a verified save on the solvable case, zero writes on the no-op, and an accurate explanation of the blocked case. |
 
 ## Suite C · Electron and physical displays
 
