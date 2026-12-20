@@ -1022,6 +1022,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 // Cache hit — transform and return directly
                 LogStatusEx({ message: `  ✅ [Cache HIT] RunView "${params.EntityName || params.ViewName || 'unknown'}" — ${preResult.cachedResult.Results?.length ?? 0} rows from cache, no DB query`, verboseOnly: true });
                 await this.TransformSimpleObjectToEntityObject(params, preResult.cachedResult, contextUser);
+                await this.ApplyPostRunViewHooksToCacheHit(params, preResult.cachedResult, contextUser);
                 TelemetryManager.Instance.EndEvent(preResult.telemetryEventId, {
                     cacheHit: true,
                     cacheStatus: preResult.cacheStatus,
@@ -1177,6 +1178,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 batchSize: params.length,
                 totalResultCount: totalResults
             });
+            // allCached means every param produced a hit, pushed in order, so index i matches params[i].
+            for (let i = 0; i < preResult.cachedResults.length; i++) {
+                await this.ApplyPostRunViewHooksToCacheHit(params[i], preResult.cachedResults[i], contextUser);
+            }
             return preResult.cachedResults as RunViewResult<T>[];
         }
 
@@ -3363,8 +3368,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // Transform the result set into BaseEntity-derived objects, if needed
         await this.TransformSimpleObjectToEntityObject(params, result, contextUser);
 
-        // Run registered PostRunView hooks (e.g., data masking, audit logging)
-        result = await this.RunPostRunViewHooks(params, result, contextUser);
+        // Run registered PostRunView hooks (e.g., data masking, audit logging). The caller holds
+        // `result`, so a hook's replacement object is copied onto it rather than dropped.
+        const hooked = await this.RunPostRunViewHooks(params, result, contextUser);
+        if (hooked && hooked !== result) {
+            Object.assign(result, hooked);
+        }
 
         // Register OnDataChanged callback if provided and we have a fingerprint
         if (params.OnDataChanged && preResult.fingerprint) {
@@ -3545,6 +3554,21 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             result = await hook(params, result, contextUser);
         }
         return result;
+    }
+
+    /**
+     * Runs the PostRunView hooks on a result served from cache. Each hit gets its own wrapper
+     * object (built by PreRunView/PreRunViews), so a hook's replacement is copied onto that
+     * wrapper and never into the shared cache slot. Skips the await when no hook is registered.
+     */
+    protected async ApplyPostRunViewHooksToCacheHit(params: RunViewParams, result: RunViewResult, contextUser?: UserInfo): Promise<void> {
+        if (GetDataHooks<PostRunViewHook>('PostRunView').length === 0) {
+            return;
+        }
+        const hooked = await this.RunPostRunViewHooks(params, result, contextUser);
+        if (hooked && hooked !== result) {
+            Object.assign(result, hooked);
+        }
     }
 
     /**
