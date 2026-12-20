@@ -276,10 +276,28 @@ export class MJConversationEntityServer extends MJConversationEntity {
             this.recordSaveDenied(parentOwnerRefusal);
             return false;
         }
-        const writeRefusal = await checkConversationWriteAuthorization(this);
-        if (writeRefusal) {
-            this.recordSaveDenied(writeRefusal);
+        const writeAuth = await checkConversationWriteAuthorization(this);
+        if (writeAuth.refusal) {
+            this.recordSaveDenied(writeAuth.refusal);
             return false;
+        }
+        if (writeAuth.collaboratorAnchoredResolve) {
+            const originalUser = this.ContextCurrentUser;
+            const provider = toMetadataProvider(this.ProviderToUse);
+            const systemUser =
+                (provider ? await WellKnownUserSource.Instance.GetSystemUser(provider) : null) ??
+                UserCache.Instance.GetSystemUser();
+            if (originalUser && systemUser) {
+                // Stamp the authoritative resolving user so collaborators cannot spoof ResolvedByUserID.
+                this.ResolvedByUserID = this.IsResolved ? originalUser.ID : null;
+                this.ResolvedAt = this.IsResolved ? (this.ResolvedAt ?? new Date()) : null;
+                this.ContextCurrentUser = systemUser;
+                try {
+                    return await super.Save(options);
+                } finally {
+                    this.ContextCurrentUser = originalUser;
+                }
+            }
         }
         return super.Save(options);
     }
@@ -781,22 +799,29 @@ async function checkParentTargetOwnership(entity: MJConversationEntityServer): P
     return null;
 }
 
+interface ConversationWriteAuthResult {
+    refusal: string | null;
+    collaboratorAnchoredResolve?: boolean;
+}
+
 /**
  * Enforces View vs Edit/Owner write authorization on updates to saved conversations:
  * View-only share recipients and Shared/Public folder viewers cannot mutate conversation
  * metadata (`Name`, `Description`, `Status`, `IsArchived`, `DefaultAgentID`, `DataContextID`).
  */
-async function checkConversationWriteAuthorization(entity: MJConversationEntityServer): Promise<string | null> {
+async function checkConversationWriteAuthorization(
+    entity: MJConversationEntityServer
+): Promise<ConversationWriteAuthResult> {
     if (!entity.IsSaved) {
-        return null;
+        return { refusal: null };
     }
     const provider = toMetadataProvider(entity.ProviderToUse);
     if (provider?.ProviderType !== 'Database') {
-        return null;
+        return { refusal: null };
     }
     const user = entity.ContextCurrentUser;
     if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
-        return null;
+        return { refusal: null };
     }
 
     // Security invariant: previously stamped restrictedFields in AnchorMetadata are strictly
@@ -821,7 +846,9 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
                 (f) => !newRestrictedLower.has(f.trim().toLowerCase())
             );
             if (removed.length > 0) {
-                return `Previously stamped restrictedFields in AnchorMetadata cannot be removed (${removed.join(', ')}).`;
+                return {
+                    refusal: `Previously stamped restrictedFields in AnchorMetadata cannot be removed (${removed.join(', ')}).`,
+                };
             }
         }
     }
@@ -843,7 +870,7 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
                     entity.GetFieldByName(fieldName)?.Dirty === true
             );
         if (!anchorMutated) {
-            return null;
+            return { refusal: null };
         }
     }
 
@@ -852,12 +879,12 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
             ? (entity.GetFieldByName('UserID')?.OldValue as string | null | undefined)
             : undefined) ?? entity.UserID;
     if (ownerUserId && UUIDsEqual(ownerUserId, user.ID)) {
-        return null;
+        return { refusal: null };
     }
     // Anchored comment threads may be resolved or reopened by editors of the linked artifact or record,
     // strictly limited to resolution fields (and AnchorMetadata.status) with all bindings & restrictedFields unchanged.
     if (await userCanResolveAnchoredComment(entity, provider, user)) {
-        return null;
+        return { refusal: null, collaboratorAnchoredResolve: true };
     }
     const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
         provider,
@@ -878,7 +905,10 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
                 (p.Type === 'Role' && Boolean(p.RoleID && userRoleIds.Has(p.RoleID))))
     );
     if (!hasEditOrOwnerGrant) {
-        return 'You do not have permission to edit this conversation. Only the owner or recipients with Edit or Owner access may save changes.';
+        return {
+            refusal:
+                'You do not have permission to edit this conversation. Only the owner or recipients with Edit or Owner access may save changes.',
+        };
     }
-    return null;
+    return { refusal: null };
 }
