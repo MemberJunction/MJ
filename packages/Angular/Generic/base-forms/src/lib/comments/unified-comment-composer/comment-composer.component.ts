@@ -20,6 +20,7 @@ import {
     CommentMentionItem,
     ExtractCommentMentionsByType,
     FormatCommentMentionsPlainText,
+    ParseCommentMentionTokens,
     SerializeCommentMentionsToWire
 } from './comment-mention-tokens';
 
@@ -94,7 +95,22 @@ export class CommentComposerComponent extends BaseAngularComponent implements Af
     private _draftText = '';
     @Input()
     public set DraftText(value: string) {
-        const next = value ?? '';
+        const raw = value ?? '';
+        let next = raw;
+        if (raw.includes('@{')) {
+            const segments = ParseCommentMentionTokens(raw);
+            const parsedMentions: CommentMentionItem[] = [];
+            for (const seg of segments) {
+                if (seg.Kind === 'mention') {
+                    this.selectedMentionsByKey.set(this.buildCandidateKey(seg.Mention), seg.Mention);
+                    parsedMentions.push(seg.Mention);
+                }
+            }
+            if (parsedMentions.length > 0) {
+                this.mergeCandidates(parsedMentions);
+                next = FormatCommentMentionsPlainText(raw);
+            }
+        }
         if (next === this._draftText) {
             return;
         }

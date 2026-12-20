@@ -2902,4 +2902,56 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     f.detectChanges();
     expect(topComposer.classList.contains('mj-docs-comment-composer--collapsed')).toBe(false);
   });
+
+  it('never flashes raw mention wire JSON while posting and auto-focuses composer on OpenAnchorCommentForSegment', async () => {
+    const mock = createDocsMockProvider();
+    const f = await renderDocsViewer('The room got quiet.', false, mock.provider);
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    // Opening comment on a selected segment expands the top composer and focuses its textarea
+    comp.OpenAnchorCommentForSegment(seg, 'got quiet');
+    f.detectChanges();
+    expect(comp.ShowCommentsDrawer).toBe(true);
+    expect(comp.IsTopComposerCollapsed).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    f.detectChanges();
+    const textarea = root.querySelector<HTMLTextAreaElement>('#docs-new-comment-input');
+    expect(textarea).not.toBeNull();
+    expect(document.activeElement).toBe(textarea);
+
+    // Submitting an @Agent mention keeps plain text in NewCommentText (never raw @{"type":...} wire JSON) while saving
+    const deferred: { resolve: ((ok: boolean) => void) | null } = { resolve: null };
+    vi.spyOn(
+      comp as unknown as { persistAnchoredThreadToServer: () => Promise<boolean> },
+      'persistAnchoredThreadToServer',
+    ).mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    comp.artifactVersion = { ID: 'ver-1', ArtifactID: 'art-1', VersionNumber: 1, Content: '' } as never;
+
+    comp.OnNewCommentComposerSubmitted({
+      WireText: '@{"type":"agent","id":"agent-1","name":"Sage"} punch up this sentence',
+      PlainText: '@Sage punch up this sentence',
+      UserMentions: [],
+      AgentMentions: [{ Type: 'agent', ID: 'agent-1', Name: 'Sage' }],
+      AgentMode: 'suggest',
+    });
+    f.detectChanges();
+
+    expect(comp.IsPostingComment).toBe(true);
+    expect(comp.NewCommentText).toBe('@Sage punch up this sentence');
+    expect(comp.NewCommentText).not.toContain('@{"type":');
+    expect(textarea?.value).toBe('@Sage punch up this sentence');
+
+    deferred.resolve?.(true);
+    await new Promise((r) => setTimeout(r, 10));
+    f.detectChanges();
+    expect(comp.NewCommentText).toBe('');
+    expect(comp.IsPostingComment).toBe(false);
+  });
 });

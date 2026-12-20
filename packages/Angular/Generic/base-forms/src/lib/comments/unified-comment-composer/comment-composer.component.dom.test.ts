@@ -127,4 +127,26 @@ describe('CommentComposerComponent (DOM)', () => {
 
         expect(onCancel).toHaveBeenCalledTimes(1);
     });
+
+    it('normalizes canonical wire mention tokens passed to DraftText so raw JSON never renders in the textarea', () => {
+        const fixture = createFixture();
+        const root = fixture.nativeElement as HTMLElement;
+        const wireText =
+            '@{"type":"agent","id":"agent-1","name":"Sage"} tighten this paragraph';
+
+        fixture.componentInstance.DraftText = wireText;
+        fixture.detectChanges();
+
+        const textarea = root.querySelector('textarea') as HTMLTextAreaElement;
+        expect(textarea.value).toBe('@Sage tighten this paragraph');
+        expect(textarea.value).not.toContain('@{"type":');
+        expect(fixture.componentInstance.ActiveDraftMentions.map((m) => m.Name)).toEqual(['Sage']);
+
+        const emitted: CommentComposerSubmitEvent[] = [];
+        fixture.componentInstance.Submitted.subscribe((e) => emitted.push(e));
+        fixture.componentInstance.OnSubmit();
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0].WireText).toContain('"type":"agent"');
+        expect(emitted[0].PlainText).toBe('@Sage tighten this paragraph');
+    });
 });
