@@ -1128,3 +1128,13 @@ around in configuration.
 Related guides: [Entity Search](ENTITY_SEARCH_GUIDE.md) (the other consumer of entity documents),
 [Field-Level Security](FIELD_LEVEL_SECURITY_GUIDE.md),
 [Remote Operations](REMOTE_OPERATIONS_GUIDE.md), [Content Segmentation](CONTENT_SEGMENTATION_GUIDE.md).
+
+---
+
+## Related Guides & Package References
+
+- [Vector Clustering Guide](CLUSTERING_GUIDE.md) — Clustering embeddings for near-duplicate grouping
+- [Canon & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) — Canonical entity resolution after merge
+- [Content Segmentation Guide](CONTENT_SEGMENTATION_GUIDE.md) — Embedding quality and chunking trade-offs
+- [`packages/AI/Vectors/Dupe/README.md`](../packages/AI/Vectors/Dupe/README.md) — Duplicate detection and scoring package
+- [`packages/AI/Vectors/Sync/README.md`](../packages/AI/Vectors/Sync/README.md) — Keeping vector indexes synchronized with entities

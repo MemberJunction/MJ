@@ -374,6 +374,23 @@ Key exports include:
 | `OAuthModule` | NgModule | OAuth callback handling |
 | `AppRoutingModule` | NgModule | Application routing configuration |
 
+### Comment-Thread Deep-Links & Anchor Routing
+
+`explorer-core` wires end-to-end query-param deep-links from `Comment Mention` notifications, shared links, and header popovers straight into the target record field, MJ Doc block, MJ Sheet range, or MJ Slide region:
+
+- **`artifact-navigation-anchor.ts` (`ArtifactCommentNavigationAnchor`)**: Extends `ArtifactNavigationAnchor` with `OpenComments`, `ConversationID`, `ConversationDetailID`, and `SuggestionID`, parsing typed `anchorType`/`anchorKey` pairs (`docblock`, `sheetrange` including bare `A1:B5` ranges, and `slideregion`) for `<mj-artifact-viewer-panel [NavigationAnchor]>`.
+- **`record-comment-deep-link.ts` (`RecordCommentDeepLink`, `BuildRecordCommentDeepLink`, `RecordCommentDeepLinksEqual`)**: Extracts canonical comment-anchor params (`conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, `suggestionId`) from tab URLs and forwards them to `<mj-single-record>` and `<mj-entity-form-host>`.
+- **`user-notifications/notification-action.helpers.ts`**: Routes clicked notifications (including `Comment Mention`) to the corresponding record or artifact resource tab with preserved anchor query parameters.
+
+## Related Guides
+
+- [Navigation & Routing Guide](../../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [Home App & Dashboards Guide](../../../../guides/HOME_APP_AND_DASHBOARDS_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)
+
 ## Build
 
 ```bash

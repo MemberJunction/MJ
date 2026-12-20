@@ -249,3 +249,14 @@ A Databricks **SQL Warehouse** (or a SQL-enabled all-purpose cluster) is served 
 - Router contract: `packages/MJCore/src/generic/externalDataSourceReadRouter.ts`
 - Read-only base: `packages/MJCoreEntities/src/custom/ReadOnlyExternalBaseEntity.ts`
 - Dispatch: `packages/GenericDatabaseProvider/src/GenericDatabaseProvider.ts`
+
+---
+
+## Related Guides & Package References
+
+- [Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md) — Searching across internal and external data sources
+- [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Projecting external data behind entity views
+- [User Connected Accounts & OAuth Architecture](USER_CONNECTED_ACCOUNTS_GUIDE.md) — Per-user auth tokens for external connectors
+- [Excel Add-in Guide](EXCEL_ADDIN_GUIDE.md) — Consuming MJ and external data in Excel
+- [`packages/Integration/README.md`](../packages/Integration/README.md) — Connectors and integration framework
+- [`packages/ExternalChangeDetection/README.md`](../packages/ExternalChangeDetection/README.md) — Detecting changes from external systems

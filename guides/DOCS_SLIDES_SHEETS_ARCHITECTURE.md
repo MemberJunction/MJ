@@ -351,3 +351,16 @@ nothing subscribes, the viewer switches to that artifact in place. Picking any o
 `OpenEntityRecord`.
 
 Not built yet: links to concepts, inline Canon-check comments, and a Library inbox of unconnected docs.
+
+---
+
+## Related Guides & Package References
+
+- [MJ Docs, Comments, and Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — End-to-end doc authoring, comments, notes, and delegation contract
+- [Anchored Conversations and Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Inline/anchored threads and `@User`/`@Agent` mention tokens
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Resource sharing and delegate permission resolution
+- [Magic Link Guide](MAGIC_LINK_GUIDE.md) — External share links and guest access to documents
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Live multi-user presence and collaborative sync channels
+- [Excel Add-In Guide](EXCEL_ADDIN_GUIDE.md) — Companion spreadsheet integration for MJ data
+- [`packages/Angular/Generic/artifacts/README.md`](../packages/Angular/Generic/artifacts/README.md) — Artifact viewer, editor, and related-links panel
+- [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — AI agent integration for drafting and reviewing artifacts

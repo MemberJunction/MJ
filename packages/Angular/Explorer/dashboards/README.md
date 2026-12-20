@@ -306,3 +306,9 @@ cd packages/Angular/Explorer/dashboards && npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Dashboard Best Practices](../../../../guides/DASHBOARD_BEST_PRACTICES.md)
+- [Home App & Dashboards Guide](../../../../guides/HOME_APP_AND_DASHBOARDS_GUIDE.md)
+- [Agent-Aware UI Guide](../../../../guides/AGENT_AWARE_UI_GUIDE.md)

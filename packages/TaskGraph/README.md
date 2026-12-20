@@ -274,3 +274,9 @@ funnel counts), and against SQL Server / PostgreSQL by
   payload mapping and layout
 - [`@memberjunction/ai-agents`](../AI/Agents) — the agent framework and `FlowAgentType`
 - [`packages/Actions/CLAUDE.md`](../Actions/CLAUDE.md) — Actions as boundaries
+
+## Related Guides
+
+- [Workflow & Task Graph Guide](../../guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md)
+- [Workflow Debugger Guide](../../guides/WORKFLOW_DEBUGGER_GUIDE.md)
+- [Workflows for Business Users](../../guides/WORKFLOWS_FOR_BUSINESS_USERS.md)

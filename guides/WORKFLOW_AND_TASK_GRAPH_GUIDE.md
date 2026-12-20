@@ -1577,10 +1577,13 @@ metadata; the WorkQueue must be enabled on nodes that process enrollments.
 
 ---
 
-## Related reading
+## Related Guides & Package References
 
 - [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md) — the same concepts for people who
   configure workflows rather than write code
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — choosing between Flow agents, Loop agents, and AI Skills
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — governance, timeouts, and Flow/Custom step observability
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — scheduled and event-driven recurring agent runs
 - [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — the agent framework, agent
   types, and where `FlowAgentType` fits
 - [`packages/TaskGraph/README.md`](../packages/TaskGraph/README.md) — the durable execution package:
@@ -1588,6 +1591,8 @@ metadata; the WorkQueue must be enabled on nodes that process enrollments.
 - [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md) — step a live graph; drop-in wrap
 - [`@memberjunction/ng-task-graph-editor`](../packages/Angular/Generic/task-graph-editor/README.md) —
   canvas, run view, `<mj-task-graph-debugger>`
+- [`@memberjunction/ng-flow-editor`](../packages/Angular/Generic/flow-editor/README.md) — visual flow editor component
+- [`@memberjunction/scheduling-engine`](../packages/Scheduling/engine/README.md) — scheduling engine for deferred and recurring execution
 - [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — for "do X to many records", which
   is a different problem
 - [`packages/Actions/CLAUDE.md`](../packages/Actions/CLAUDE.md) — Actions are boundaries; when to

@@ -587,3 +587,14 @@ Before opening a PR that introduces document storage, record notes, or embedded 
 3. **UI Hygiene**: Angular components use `ChangeDetectionStrategy.OnPush`, `@if`/`@for`, `inject()`, semantic `--mj-*` tokens (zero raw hex/rgb/hsl), `UserInfoEngine.Instance` (zero `localStorage`), and zero `window.print()`.
 4. **Query Efficiency**: List and filter paths use batched `RunView` / `RunViews` with `ResultType: 'simple'`, narrow `Fields`, and `<= 200`-ID `IN`-clause chunks.
 5. **Type Safety**: Zero `any`, zero lazy `unknown` casts, zero `.Get()`/`.Set()`, value-list unions derived from generated entity types, and zero cross-package re-exports.
+
+---
+
+## Package References
+
+- [`packages/Angular/Generic/artifacts/README.md`](../packages/Angular/Generic/artifacts/README.md) — Artifact viewer, version history, and document editing surfaces
+- [`packages/Angular/Generic/conversations/README.md`](../packages/Angular/Generic/conversations/README.md) — Shared conversation and comment thread components
+- [`packages/Angular/Generic/composer/README.md`](../packages/Angular/Generic/composer/README.md) — Rich composer and mention editor
+- [`packages/Angular/Generic/html-editor/README.md`](../packages/Angular/Generic/html-editor/README.md) — HTML/WYSIWYG editor primitives
+- [`packages/Angular/Generic/markdown/README.md`](../packages/Angular/Generic/markdown/README.md) — Markdown rendering and editing components
+- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — Record form containers hosting attached docs, notes, and comments

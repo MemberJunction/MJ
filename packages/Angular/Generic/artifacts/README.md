@@ -213,9 +213,22 @@ export class MyCustomViewerComponent extends BaseArtifactViewerPluginComponent {
 | `ArtifactFileService` | Authenticated binary download/preview streaming for `ContentMode = 'File'` artifacts |
 | `InteractiveFormApplyService` | End-to-end confirmation & action execution for applying `componentRole: 'form'` specs to entity forms |
 
+### Unified Commenting, Inline WYSIWYG Suggestions & Sync Utilities
+
+- **Inline track-changes & margin comments** across **MJ Docs** (`MarkdownArtifactViewerComponent`), **MJ Sheets** (`SpreadsheetArtifactViewerComponent`), and **MJ Slides** (`SlideDeckArtifactViewerComponent`) pair Yjs-backed `suggestions` and anchored comment threads (`DocBlock`, `SheetRange`, `SlideRegion`) with the unified `@User` / `@Agent` composer from `@memberjunction/ng-base-forms`.
+- **`artifact-comment-sync.util.ts`** (re-exported from `public-api.ts`) keeps comment-thread state synchronized across viewers and deep-link navigation anchors (`ArtifactNavigationAnchor`).
+
 ## Form-Aware Artifact Viewer (Interactive Forms)
 
 When an artifact's spec declares `componentRole: 'form'`, `ComponentArtifactViewerComponent` resolves the target entity, binds `TOP 1` real record (or `NewRecord()` fallback) into `<mj-interactive-form>` with a live record switcher, and emits `(ApplyFormRequested)` on `<mj-artifact-viewer-panel>` for `InteractiveFormApplyService` to persist via `Create Interactive Form` / `Modify Interactive Form`.
+
+## Related Guides
+
+- [Docs, Slides & Sheets Architecture](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [MJ Docs, Comments & Notes Guide](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [Conversations UX Stack Guide](../../../../guides/CONVERSATIONS_UX_STACK_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)
 
 ## Build & Test
 

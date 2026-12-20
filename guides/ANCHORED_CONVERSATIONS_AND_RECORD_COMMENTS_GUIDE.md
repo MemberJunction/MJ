@@ -265,3 +265,17 @@ Located in `packages/Angular/Generic/base-forms/src/lib/comments/unified-comment
   - Canonical wire token: `@{"type":"user"|"agent","id":"<uuid>","name":"<displayName>"}`.
   - `ParseCommentMentionTokens` uses a string-aware brace-matching scanner (`findMatchingClosingBrace`) that respects JSON string literals, escaped quotes (`\"`), backslashes (`\\`), and literal `{`/`}` inside display names — falling back safely to plain text on malformed sequences.
   - Companion helpers: `FormatCommentMentionWireToken`, `SerializeCommentMentionsToWire` (longest-name-first replacement), `ExtractCommentMentionsByType`, and `FormatCommentMentionsPlainText`.
+
+---
+
+## Related Guides & Package References
+
+- [MJ Docs, Comments, and Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Shared comment/note primitives, WYSIWYG editing, and delegation rules
+- [Docs, Slides, and Sheets Architecture](DOCS_SLIDES_SHEETS_ARCHITECTURE.md) — How anchored comments attach to collaborative artifacts
+- [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) — Where record comment sidebars and mention inputs mount on entity forms
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Ensuring comment payloads and mention previews respect caller permissions
+- [Communications Guide](COMMUNICATIONS_GUIDE.md) — Downstream notification delivery for `@User` mentions and replies
+- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — The L0–L3 conversation runtime shared with anchored threads
+- [`packages/Angular/Generic/conversations/README.md`](../packages/Angular/Generic/conversations/README.md) — Conversation & comment thread widgets
+- [`packages/Angular/Generic/composer/README.md`](../packages/Angular/Generic/composer/README.md) — Mention token editor used for `@User` / `@Agent` authoring
+- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — Record form shell hosting comment panels
