@@ -141,7 +141,8 @@ export class RunAIPromptResolver extends ResolverBase {
         messages?: string,
         rerunFromPromptRunID?: string,
         systemPromptOverride?: string,
-        effortLevel?: string
+        effortLevel?: string,
+        omitResultAndMessagesInRunLog?: boolean
     ): Promise<AIPromptRunResult> {
         const startTime = Date.now();
         
@@ -222,6 +223,11 @@ export class RunAIPromptResolver extends ResolverBase {
             promptParams.systemPromptOverride = systemPromptOverride;
             if (effortLevel != null && effortLevel.trim().length > 0) {
                 promptParams.effortLevel = effortLevel.trim();
+            }
+            const isPrivateVisionPrompt =
+                promptEntity.Name?.trim().toLowerCase() === 'desktop control - vision planner';
+            if (omitResultAndMessagesInRunLog === true || isPrivateVisionPrompt) {
+                promptParams.OmitResultAndMessagesInRunLog = true;
             }
             
             // Set override if model or vendor ID provided
@@ -340,7 +346,8 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('rerunFromPromptRunID', { nullable: true }) rerunFromPromptRunID?: string,
         @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string,
-        @Arg('effortLevel', { nullable: true }) effortLevel?: string
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string,
+        @Arg('omitResultAndMessagesInRunLog', { nullable: true }) omitResultAndMessagesInRunLog?: boolean
     ): Promise<AIPromptRunResult> {
         AssertNotImpersonationSession(userPayload, 'RunAIPrompt');
         // Check API key scope authorization for prompt execution
@@ -371,7 +378,8 @@ export class RunAIPromptResolver extends ResolverBase {
             messages,
             rerunFromPromptRunID,
             systemPromptOverride,
-            effortLevel
+            effortLevel,
+            omitResultAndMessagesInRunLog
         );
     }
 

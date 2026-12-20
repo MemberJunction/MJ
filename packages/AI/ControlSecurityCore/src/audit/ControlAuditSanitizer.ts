@@ -75,12 +75,24 @@ export function CreateSanitizedControlAuditEntry(
         ...(input.TargetHostname ? { TargetHostname: input.TargetHostname } : {}),
         Outcome: input.Outcome,
         ...(input.ErrorCode ? { ErrorCode: input.ErrorCode } : {}),
-        ...(input.Reason ? { Reason: input.Reason.slice(0, MAX_AUDIT_SUMMARY_CHARS) } : {}),
+        ...(input.Reason ? { Reason: redactInlineSecrets(input.Reason).slice(0, MAX_AUDIT_SUMMARY_CHARS) } : {}),
         TimestampIso: input.TimestampIso ?? new Date().toISOString(),
         ...(safeMetadata ? { Metadata: safeMetadata } : {}),
     };
 
     return Object.freeze(entry);
+}
+
+
+const DATA_URI_REDACT_PATTERN = /data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/gi;
+const URL_QUERY_REDACT_PATTERN = /(https?:\/\/[^\s?#]+)\?[^\s#]+/gi;
+const INLINE_SECRET_KV_PATTERN = /\b(password|passcode|secret|token|apikey|api_key|authorization|bearer|otp|cvv|ssn)\s*[:=]\s*[^\s,;]+/gi;
+
+function redactInlineSecrets(raw: string): string {
+    return raw
+        .replace(DATA_URI_REDACT_PATTERN, REDACTED_SENTINEL)
+        .replace(URL_QUERY_REDACT_PATTERN, `$1?${REDACTED_SENTINEL}`)
+        .replace(INLINE_SECRET_KV_PATTERN, `$1=${REDACTED_SENTINEL}`);
 }
 
 function buildSafeActionSummary(
@@ -97,7 +109,7 @@ function buildSafeActionSummary(
             : `${input.ActionVerb} (${REDACTED_SENTINEL}, ${len} chars)`;
     }
     const raw = (input.ActionSummary ?? `${input.ActionVerb} (${input.Outcome})`).trim();
-    return raw.slice(0, MAX_AUDIT_SUMMARY_CHARS);
+    return redactInlineSecrets(raw).slice(0, MAX_AUDIT_SUMMARY_CHARS);
 }
 
 function sanitizeWindowTitle(
