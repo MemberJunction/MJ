@@ -170,7 +170,7 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
                 },
             ],
             MJBlocks: [],
-            DesignConfig: { PresetID: 'executive-slate' },
+            DesignConfig: { PresetID: 'executive-memo' },
         });
 
         expect(patched.Report.UsedLosslessPatch).toBe(true);
@@ -192,7 +192,7 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
 
         const reimported = DocxOpenXmlAdapter.Instance.ImportFromDocxBytes(patched.Bytes);
         expect(reimported.Comments.some((c) => c.BodyText === 'Updated with audited numbers.')).toBe(true);
-        expect(reimported.DesignConfig?.PresetID).toBe('executive-slate');
+        expect(reimported.DesignConfig?.PresetID).toBe('executive-memo');
     });
 });
 

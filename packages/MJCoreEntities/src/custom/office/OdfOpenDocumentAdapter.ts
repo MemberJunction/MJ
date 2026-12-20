@@ -1,5 +1,5 @@
 import { BaseSingleton } from '@memberjunction/global';
-import { SLIDE_DECK_THEME_PRESETS, type SlideDeckSpec, type SlideSpec } from '../SlideDeckEngine.js';
+import type { SlideDeckSpec, SlideDeckThemeSpec, SlideSpec } from '../SlideDeckEngine.js';
 import type { SpreadsheetCellSpec, WorkbookSpec, WorksheetSpec } from '../SpreadsheetEngine.js';
 import type {
     OdtImportResult,
@@ -14,11 +14,31 @@ import {
     DecodeOfficeXml,
     DecodeUtf8,
     EncodeUtf8,
+    EscapeMarkdownTableCell,
     EscapeOfficeXml,
     ExtractSafeZipArchive,
     ReadOfficeXmlAttr,
+    StripXmlTagsLinear,
     type OfficeZipEntry,
 } from './OfficeZipUtil.js';
+
+const DEFAULT_ODP_THEME: SlideDeckThemeSpec = {
+    ThemeID: 'mj-default',
+    Name: 'MJ Brand Indigo',
+    PrimaryColor: '#4f46e5',
+    AccentColor: '#0ea5e9',
+    BackgroundColor: '#ffffff',
+    SurfaceColor: '#f8fafc',
+    TextColor: '#0f172a',
+    MutedTextColor: '#475569',
+    HeadingFont: 'Inter, system-ui, sans-serif',
+    BodyFont: 'Inter, system-ui, sans-serif',
+    BrandSeedSource: 'MJ Default Design Tokens',
+    SecondaryGradientColor: '#eef2ff',
+    BackgroundStyle: 'accent-strip',
+    CardRadiusPx: 14,
+    CardElevation: 'soft',
+};
 
 const ODF_MIME_ODT = 'application/vnd.oasis.opendocument.text';
 const ODF_MIME_ODS = 'application/vnd.oasis.opendocument.spreadsheet';
@@ -101,13 +121,13 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
                 const openEnd = raw.indexOf('>');
                 const level = Number.parseInt(ReadOfficeXmlAttr(raw.slice(0, openEnd + 1), 'text:outline-level') || '1', 10);
                 const safeLevel = Math.min(6, Math.max(1, Number.isFinite(level) ? level : 1));
-                const text = this.stripAnnotations(raw).replace(/<[^>]+>/g, '');
+                const text = StripXmlTagsLinear(this.stripAnnotations(raw));
                 const decoded = DecodeOfficeXml(text).trim();
                 const md = `${'#'.repeat(safeLevel)} ${decoded}`;
                 lines.push(md);
                 nodeMap.push({ OriginalIndex: idx++, Kind: 'h', HeadingLevel: safeLevel, BaselineText: decoded, MarkdownText: md });
             } else {
-                const text = this.stripAnnotations(raw).replace(/<[^>]+>/g, '');
+                const text = StripXmlTagsLinear(this.stripAnnotations(raw));
                 const decoded = DecodeOfficeXml(text).trim();
                 if (decoded) {
                     lines.push(decoded);
@@ -250,7 +270,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
                     const valueType = ReadOfficeXmlAttr(cOpen, 'office:value-type');
                     const numVal = ReadOfficeXmlAttr(cOpen, 'office:value');
                     const boolVal = ReadOfficeXmlAttr(cOpen, 'office:boolean-value');
-                    const textContent = DecodeOfficeXml(this.stripAnnotations(cellXml).replace(/<[^>]+>/g, '')).trim();
+                    const textContent = DecodeOfficeXml(StripXmlTagsLinear(this.stripAnnotations(cellXml))).trim();
                     const cellComments = this.parseOdfAnnotations(cellXml, `${sheetName}!${this.colToLetter(colNum)}${rowNum}`);
 
                     const hasContent = Boolean(formulaRaw || textContent || numVal || boolVal || cellComments.length > 0);
@@ -420,7 +440,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
             const pageName = ReadOfficeXmlAttr(pageXml.slice(0, openEnd + 1), 'draw:name') || `Slide ${idx + 1}`;
             const notesXml = this.extractFullTag(pageXml, 'presentation:notes') ?? '';
             const speakerNotes = notesXml
-                ? DecodeOfficeXml(this.stripAnnotations(notesXml).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+                ? DecodeOfficeXml(StripXmlTagsLinear(this.stripAnnotations(notesXml), ' ')).replace(/\s+/g, ' ').trim()
                 : undefined;
             const slideComments = this.parseOdfAnnotations(pageXml, `slide:${idx + 1}`);
             allComments.push(...slideComments);
@@ -428,7 +448,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
             const bodyWithoutNotes = notesXml ? pageXml.replace(notesXml, '') : pageXml;
             const frames = this.extractAllFullTags(bodyWithoutNotes, 'draw:frame');
             const texts = frames
-                .map((f) => DecodeOfficeXml(this.stripAnnotations(f).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
+                .map((f) => DecodeOfficeXml(StripXmlTagsLinear(this.stripAnnotations(f), ' ')).replace(/\s+/g, ' ').trim())
                 .filter(Boolean);
             const title = texts[0] || pageName;
             const bodyLines = texts.slice(1);
@@ -453,7 +473,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
             DeckID: `deck-${fileName}`,
             Title: fileName.replace(/\.odp$/i, ''),
             AspectRatio: '16:9',
-            Theme: { ...SLIDE_DECK_THEME_PRESETS[0] },
+            Theme: { ...DEFAULT_ODP_THEME },
             Master: { ShowSlideNumbers: true, ShowDate: false },
             Slides: slides,
             UpdatedAt: new Date().toISOString(),
@@ -709,7 +729,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
             const author = DecodeOfficeXml(this.extractTagInner(info, 'dc:creator') ?? 'ODF Reviewer');
             const date = DecodeOfficeXml(this.extractTagInner(info, 'dc:date') ?? new Date().toISOString());
             const text = isDeletion
-                ? DecodeOfficeXml((this.extractTagInner(region, 'text:p') ?? '').replace(/<[^>]+>/g, ''))
+                ? DecodeOfficeXml(StripXmlTagsLinear(this.extractTagInner(region, 'text:p') ?? ''))
                 : '';
             items.push({
                 Author: author,
@@ -727,7 +747,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
             const author = DecodeOfficeXml(this.extractTagInner(tag, 'dc:creator') ?? 'ODF Reviewer').trim();
             const date = DecodeOfficeXml(this.extractTagInner(tag, 'dc:date') ?? new Date().toISOString()).trim();
             const paras = this.extractAllFullTags(tag, 'text:p').map((p) =>
-                DecodeOfficeXml(p.replace(/<[^>]+>/g, '')).trim()
+                DecodeOfficeXml(StripXmlTagsLinear(p)).trim()
             );
             return {
                 CommentID: `${defaultAnchor}-ann-${idx + 1}`,
@@ -784,7 +804,7 @@ export class OdfOpenDocumentAdapter extends BaseSingleton<OdfOpenDocumentAdapter
         const rows = this.extractAllFullTags(tblXml, 'table:table-row');
         const matrix = rows.map((r) =>
             this.extractAllFullTags(r, 'table:table-cell').map((c) =>
-                DecodeOfficeXml(this.stripAnnotations(c).replace(/<[^>]+>/g, '')).trim().replace(/\|/g, '\\|')
+                EscapeMarkdownTableCell(DecodeOfficeXml(StripXmlTagsLinear(this.stripAnnotations(c))).trim())
             )
         );
         if (matrix.length === 0 || matrix[0].length === 0) return '';

@@ -12,6 +12,7 @@ import {
     ParseOfficeRelationshipsXml,
     ReadOfficeXmlAttr,
     ResolveOfficeRelTarget,
+    StripXmlTagsLinear,
     type OfficeZipEntry,
 } from './OfficeZipUtil.js';
 
@@ -367,7 +368,7 @@ export class XlsxCommentSyncAdapter extends BaseSingleton<XlsxCommentSyncAdapter
     }
 
     private stripTags(xml: string): string {
-        return xml.replace(/<[^>]+>/g, '');
+        return StripXmlTagsLinear(xml);
     }
 
     private findNextOpenTag(xml: string, tagName: string, startPos: number): number {

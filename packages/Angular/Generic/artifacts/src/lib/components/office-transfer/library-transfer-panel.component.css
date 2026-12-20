@@ -3,6 +3,8 @@
   flex-direction: column;
   gap: 16px;
   color: var(--mj-text-primary);
+  min-height: 0;
+  height: 100%;
 }
 
 .mj-transfer-tabs {
@@ -36,6 +38,10 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .mj-transfer-dropzone {
@@ -365,6 +371,9 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 8px;
+  padding-top: 12px;
+  margin-top: auto;
+  flex-shrink: 0;
+  background: var(--mj-bg-surface);
   border-top: 1px solid var(--mj-border-default);
 }

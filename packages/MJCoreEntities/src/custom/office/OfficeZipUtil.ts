@@ -110,6 +110,44 @@ export function EscapeOfficeXml(raw: string): string {
         .replace(/'/g, '&apos;');
 }
 
+/**
+ * Strips XML/HTML tags using a single-pass O(n) character state machine (`inTag` boolean)
+ * instead of multi-character regexes, preventing nested-tag sanitization bypasses (CodeQL).
+ */
+export function StripXmlTagsLinear(xml: string, separator = ''): string {
+    if (!xml) {
+        return '';
+    }
+    let out = '';
+    let inTag = false;
+    for (let i = 0; i < xml.length; i++) {
+        const ch = xml[i];
+        if (ch === '<') {
+            inTag = true;
+            continue;
+        }
+        if (ch === '>') {
+            if (inTag && separator) {
+                out += separator;
+            }
+            inTag = false;
+            continue;
+        }
+        if (!inTag) {
+            out += ch;
+        }
+    }
+    return out;
+}
+
+/**
+ * Escapes Markdown table cell text cleanly: escapes backslashes BEFORE pipes so literal
+ * backslashes cannot turn an escaped pipe back into an unescaped cell delimiter (CodeQL).
+ */
+export function EscapeMarkdownTableCell(raw: string): string {
+    return String(raw ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+}
+
 /** Linear-time XML entity decoder handling predefined, decimal, and hex numeric character references. */
 export function DecodeOfficeXml(input: string): string {
     if (!input || !input.includes('&')) {

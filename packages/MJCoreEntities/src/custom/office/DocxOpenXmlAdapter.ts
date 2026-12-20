@@ -16,6 +16,7 @@ import {
     EncodeUtf8,
     EnsureContentTypeOverride,
     EnsureOfficeRelationship,
+    EscapeMarkdownTableCell,
     EscapeOfficeXml,
     ExtractSafeZipArchive,
     BuildSafeZipArchive,
@@ -457,8 +458,8 @@ export class DocxOpenXmlAdapter extends BaseSingleton<DocxOpenXmlAdapter> {
                     .map((pXml) => this.extractVisibleParagraphText(pXml).trim())
                     .filter(Boolean)
                     .join(' ')
-                    .replace(/\|/g, '\\|')
-            )
+                    .trim()
+            ).map((cellText) => EscapeMarkdownTableCell(cellText))
         );
         if (matrix.length === 0 || matrix[0].length === 0) return '';
         const header = `| ${matrix[0].join(' | ')} |`;
