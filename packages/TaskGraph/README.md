@@ -8,6 +8,12 @@ that turn a node into work.
 > use one, and every rule that decides what happens next. To **step a live run**, see the
 > [Workflow Debugger Guide](../../guides/WORKFLOW_DEBUGGER_GUIDE.md). This README is the package tour.
 
+### Approved work in progress-aware workflows
+
+For [registered host agents](../AI/Agents/README.md#long-running-work-with-verified-progress), a durable ForEach processes the finite collection. A lower explicit step or policy ceiling rejects the whole operation before dispatch. The concurrency limit still governs simultaneous work.
+
+To bind While to an approved plan, register the same optional third argument to `RegisterObjectiveProgressAgent` in every worker. This callback returns a safe, non-negative count from a verified server step, preserved on resume. Validate the source and mapping when publishing the definition and enforce actual reduction of approved work in the body. Do not use requester input as an approval. The smaller of the verified scope and all explicit ceilings applies. If the condition is still true at the bound, the step fails. Older pinned definitions keep their explicit iteration limits. A missing binding without a finite limit requires republishing. Regular unregistered graphs retain their existing behavior.
+
 ---
 
 ## What this package is for
