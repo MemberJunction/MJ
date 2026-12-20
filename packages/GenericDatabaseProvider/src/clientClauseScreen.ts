@@ -4,6 +4,9 @@ import {
     IsPlatformSQL,
     IsPostRunViewProtectedEntity,
     RecordChangeFieldSecurityProjector,
+    RecordChangeJSONPayloadFields,
+    RecordChangeProsePayloadField,
+    ReferenceMayNameField,
     type EntityInfo,
     type PlatformSQL,
     type UserInfo,
@@ -55,7 +58,15 @@ export interface ClientClauseScreenOptions {
      * provider checks again per item (an aggregate expression), that per-item check refuses it.
      */
     LeaveUnparseableToProvider?: boolean;
+    /**
+     * The entity whose view the clause filters or sorts. Its columns can be named without a
+     * qualifier, so {@link ClientClauseScreen.AssertNoRestrictedColumns} checks the clause against it.
+     */
+    TargetEntity?: EntityInfo | null;
 }
+
+/** The `MJ: Record Changes` columns a client filter or sort may not name. */
+const RECORD_CHANGE_PAYLOAD_COLUMNS: readonly string[] = [...RecordChangeJSONPayloadFields, RecordChangeProsePayloadField];
 
 /** True when `provider` can screen client SQL clauses. */
 export function IsClientClauseScreeningProvider(provider: object | null | undefined): provider is ClientClauseScreeningProvider {
@@ -171,6 +182,7 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        ClientClauseScreen.AssertNoRestrictedColumns(options?.TargetEntity, fragment, dialect, label, user);
         const result =
             label === 'OrderBy'
                 ? StrictFragmentValidator.ValidateOrderBy(fragment, dialect, { CollectReads: true })
@@ -220,7 +232,8 @@ export class ClientClauseScreen {
         clauses: ClientViewClauseSet,
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
-        user?: UserInfo,
+        user: UserInfo | undefined,
+        targetEntity: EntityInfo | null | undefined,
     ): void {
         const labelled: Array<[string, ClientClauseText]> = [
             ['ExtraFilter', clauses.ExtraFilter],
@@ -229,7 +242,7 @@ export class ClientClauseScreen {
         ];
         for (const [label, value] of labelled) {
             for (const variant of ClientClauseScreen.clauseVariants(value, label, dialect)) {
-                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user);
+                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user, { TargetEntity: targetEntity });
             }
         }
     }
@@ -393,6 +406,34 @@ export class ClientClauseScreen {
             throw new Error(`Invalid ${label}: you do not have read permission on entity '${entity.Name}' referenced by '${reference}'`);
         }
         return entity;
+    }
+
+    /**
+     * Refuses a filter or sort on `MJ: Record Changes` that names `ChangesJSON`, `FullRecordJSON` or
+     * `ChangesDescription`, for every caller except the system user. A name is matched in any case,
+     * bracketed or quoted, and with or without a qualifier (`rc.FullRecordJSON`); text inside a
+     * string literal is not a name. On that entity a clause may also not name its base view as a
+     * value, use `*`, or sort by column position. Filter on Entity, EntityID, RecordID, Type or
+     * ChangedAt instead.
+     */
+    public static AssertNoRestrictedColumns(
+        target: EntityInfo | null | undefined,
+        clause: string,
+        dialect: SQLParserDialect,
+        label: string,
+        user: UserInfo | undefined,
+    ): void {
+        if (!target || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(target) || IsSystemUser(user)) return;
+        const names = [...RECORD_CHANGE_PAYLOAD_COLUMNS, target.BaseView].filter(Boolean);
+        const refused = SignificantTokens(LexSQL(clause, dialect)).find(
+            (t) =>
+                ((t.Kind === 'word' || t.Kind === 'identifier') && names.some((n) => ReferenceMayNameField(ClientClauseScreen.StripIdentifierQuotes(t.Text), n))) ||
+                (t.Kind === 'operator' && t.Text === '*') ||
+                (t.Kind === 'number' && label === 'OrderBy'),
+        );
+        if (refused) {
+            throw new Error(`Invalid ${label}: '${refused.Text}' cannot be used in a filter or sort on entity '${target.Name}'`);
+        }
     }
 
     /**

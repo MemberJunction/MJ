@@ -1103,7 +1103,7 @@ export class ResolverBase {
     label: string,
     provider?: IMetadataProvider,
     user?: UserInfo,
-    options?: { LeaveUnparseableToProvider?: boolean },
+    options?: { LeaveUnparseableToProvider?: boolean; TargetEntity?: EntityInfo | null },
   ): void {
     if (!clause?.trim()) return;
 
@@ -1197,6 +1197,9 @@ export class ResolverBase {
    * goes on to the provider, which refuses it per aggregate. The provider never runs the caller's
    * aggregate text: it runs the SQL that `CheckAggregateExpression` rebuilds from a single
    * aggregate call over the entity's columns, and refuses everything else per aggregate.
+   *
+   * `entityName` is the entity the view runs on. Its restricted columns are checked against the
+   * filter and sort clauses ({@link ClientClauseScreen.AssertNoRestrictedColumns}).
    */
   protected screenClientViewClauses(
     clauses: {
@@ -1206,12 +1209,15 @@ export class ResolverBase {
       overrideExcludeFilter?: string | null;
       aggregates?: AggregateExpression[] | null;
     },
-    provider?: IMetadataProvider,
-    user?: UserInfo,
+    provider: IMetadataProvider | undefined,
+    user: UserInfo | undefined,
+    entityName: string | null | undefined,
   ): void {
-    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user);
+    const key = entityName?.trim().toLowerCase();
+    const target = { TargetEntity: key ? provider?.Entities?.find((e) => e.Name.trim().toLowerCase() === key) : undefined };
+    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user, target);
+    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user, target);
+    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user, target);
     for (const aggregate of clauses.aggregates ?? []) {
       this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
     }
@@ -1299,6 +1305,7 @@ export class ResolverBase {
         { extraFilter, orderBy, userSearchString, overrideExcludeFilter, aggregates },
         provider as unknown as IMetadataProvider,
         user,
+        viewInfo.Entity,
       );
 
       // Check API key scope authorization for view operations
@@ -1483,6 +1490,7 @@ export class ResolverBase {
           },
           md,
           contextUser ?? undefined,
+          param.viewInfo?.Entity,
         );
 
         if (param.viewInfo) {

@@ -149,7 +149,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
 
         if (!this.CustomWhereClause && changed('WhereClause', 'CustomWhereClause')) {
             const where = MJUserViewEntityServer.neutralizeViewTemplates(this.WhereClause ?? '');
-            this.screenStoredClause(result, 'WhereClause', where, 'view WhereClause');
+            this.screenStoredClause(result, 'WhereClause', where, 'view WhereClause', this.ViewEntityInfo);
         }
         const orderBy = changed('SortState', 'GridState') ? this.storedOrderBy() : null;
         if (orderBy) {
