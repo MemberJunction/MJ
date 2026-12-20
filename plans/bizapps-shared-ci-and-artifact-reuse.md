@@ -1,9 +1,9 @@
 # Tier 2 Plan: Shared BizApps CI Workflows, Compatibility Matrix & Downstream Compiled Artifact / Turbo Cache Reuse
 
-**Status:** Plan only — awaiting architecture review before any code, workflow, or repository changes  
+**Status:** Plan only — revised to incorporate `@cadam11` and `@rkihm-BC` review feedback; awaiting re-review before implementation  
 **Reviewers:** `@cadam11`, `@rkihm-BC`  
-**Scope:** `MemberJunction/MJ` CI/release infrastructure, shared reusable workflows & actions for all 23 `bizapps-*` Open App repositories (plus `BCSaaS` conventions where applicable), cross-repo compiled artifact & Turborepo cache reuse, `mj-app.json` version alignment, multi-app clean-DB composition smoke testing, and a zero-boilerplate Playwright UI smoke harness.  
-**Related Docs:** [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) · [`guides/BIZAPPS_GUIDE.md`](../guides/BIZAPPS_GUIDE.md) · [`guides/DEV_WORKSPACE_QUICKSTART.md`](../guides/DEV_WORKSPACE_QUICKSTART.md) · [`plans/mj-health-signals-and-openapp-live-probes.md`](./mj-health-signals-and-openapp-live-probes.md)
+**Scope:** `MemberJunction/MJ` CI/release infrastructure, shared reusable workflows & composite actions in `MemberJunction/mj-ci` for the 23-repository `bizapps-*` Open App estate (16 public + 7 non-public; per-repository specifics for non-public repos are tracked separately in an internal companion document), cross-repo compiled artifact & Turborepo cache reuse, `mj-app.json` version alignment, multi-app clean-DB composition smoke testing, and a zero-boilerplate Playwright UI smoke harness.  
+**Related Docs:** [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) · [`guides/BIZAPPS_GUIDE.md`](../guides/BIZAPPS_GUIDE.md) · [`guides/DEV_WORKSPACE_QUICKSTART.md`](../guides/DEV_WORKSPACE_QUICKSTART.md) · [`guides/TURBO_REMOTE_CACHE_GUIDE.md`](../guides/TURBO_REMOTE_CACHE_GUIDE.md) · [`guides/DEPENDENCY_SECURITY_GUIDE.md`](../guides/DEPENDENCY_SECURITY_GUIDE.md) · [`plans/lts-process.md`](./lts-process.md) · [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) · [`plans/mj-health-signals-and-openapp-live-probes.md`](./mj-health-signals-and-openapp-live-probes.md)
 
 ---
 
@@ -11,140 +11,192 @@
 
 ### 1.1 Goals
 
-1. **Eliminate workflow copy-paste drift across the 23 `bizapps-*` repositories** by replacing ~250 hand-copied workflow files and 20+ duplicated local actions/scripts with thin, pinned callers to versioned reusable workflows and composite actions.
+1. **Eliminate workflow copy-paste drift across the 23-repo `bizapps-*` estate** by replacing ~250 hand-copied workflow files (179 across the 16 public repos) and duplicated local actions/scripts with thin, SHA-pinned callers to versioned reusable workflows and composite actions in `MemberJunction/mj-ci`.
 2. **Promote best-in-class quality gates trapped in single repositories** (`clean-room-gate`, `schema-consistency`, `pg-migrations`, `host-truth-gate`, `distribution-gate`, `canary-install`, `mj-compat`, `rls-invariant`) into opt-in/tiered shared workflows available to the entire estate.
-3. **Extend MJ's proven CI speed and caching optimizations downstream** — Turborepo remote cache with HMAC signing, layered GitHub Actions build/test seeds, pre-built compiled `dist/` artifact hydration for both MJ and upstream BizApps, and dynamic shard planning in MJ's own `release-test.yml`.
-4. **Standardize the `mj-app.json` and `@memberjunction/*` compatibility contract** across all Open Apps, backed by automated line-alignment tooling and drift gates.
-5. **Catch cross-repo breaking changes before release** via a nightly/pre-release MJ → Tier-1 BizApps compatibility matrix and a DAG-ordered multi-app clean-DB composition smoke test with deterministic zero-AI CodeGen and hard-fail gates for the exact failure classes observed in `smoke-db-logs/`.
-6. **Give the 17/23 BizApps repositories with zero E2E coverage immediate UI smoke protection** via one declarative, zero-boilerplate Playwright harness.
+3. **Extend MJ's proven CI speed and caching optimizations downstream — grounded in empirical cache correctness and graph equivalence** — using canonical per-repo compiled `dist/` artifacts (`mj-dist` + upstream sibling `<repo>-dist`), an isolated BizApps Turborepo remote cache with HMAC signing, layered read-only GitHub Actions cache seeds, and dynamic LPT shard planning in MJ's own `release-test.yml` (which ships independently as an immediate PR).
+4. **Standardize the `mj-app.json` and `@memberjunction/*` compatibility contract** around uniform minor-bounded ranges (`>=X.Y.Z <X.(Y+1).0`), reconcile conflicting MJ documentation (`OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md` §4.4, `plans/lts-process.md` §3.2, `packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`), and provide resumable line-graduation tooling.
+5. **Catch cross-repo breaking changes before release** via a nightly/pre-release MJ → Tier-1 BizApps compatibility matrix and a DAG-ordered multi-app clean-DB composition smoke test with deterministic zero-AI CodeGen and hard-fail gates for the five failure classes observed during local clean-DB multi-app bootstrap runs.
+6. **Give the 16/23 BizApps repositories with zero E2E coverage immediate UI smoke protection** via one declarative, zero-boilerplate Playwright harness reusing MJ's existing local dev authentication (`MJ_DEV_AUTH_ENABLED` / `LocalDevProvider`).
 
 ### 1.2 Non-Goals
 
 - **No monorepo consolidation.** The 23 `bizapps-*` repositories remain independent Open App repositories with independent release cadences and npm packages.
-- **No weakening of MJ's untrusted-PR security boundary.** Write-capable cache tokens (`TURBO_TOKEN`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY`) and release App tokens (`APP_PRIVATE_KEY`) will never be exposed to unreviewed pull requests.
-- **No rewrite of bespoke domain E2E suites.** Existing domain harnesses (`bizapps-sales`'s 31 specs, `bizapps-accounting`'s 8 specs, `bizapps-collaboration`'s 8 specs) continue to run as app-specific extensions on top of the shared smoke harness.
-- **No big-bang flag day.** Migration proceeds in phases (Foundations → 3-repo pilot → DAG wave rollout → Enforcement) with zero downtime for branch rulesets or npm OIDC publishing.
+- **No weakening of MJ's untrusted-PR security boundary.** Write-capable cache tokens (`TURBO_TOKEN`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY`) and release App tokens (`APP_PRIVATE_KEY`) will never be exposed to `pull_request` or `pull_request_target` workflows, and the BizApps estate uses its **own** Turbo team/key isolated from `MemberJunction/MJ`.
+- **No rewrite of bespoke domain E2E suites.** Existing domain harnesses (`bizapps-sales`, `bizapps-accounting`, `bizapps-collaboration`) continue to run as app-specific extensions on top of the shared smoke harness.
+- **No big-bang flag day and no deadlocking ruleset swaps.** Migration proceeds in phases (Foundations → 4-repo pilot → DAG wave rollout → Enforcement) using a non-deadlocking two-PR ruleset transition sequence.
 
 ### 1.3 Verified Current-State Baseline
 
-Every architectural choice in this plan is grounded in an audit of `MemberJunction/MJ`, all 23 `bizapps-*` repositories, `BCSaaS`, and 66 clean-DB bootstrap logs (`smoke-db-logs/`).
+**Audit Provenance & Scope Note:**
+- **Live GitHub `next` audit (16 public `bizapps-*` repos, audited `2026-12-20` via GitHub API against `origin/next`):** exact commit SHAs, workflow counts, `ci-install` blob hashes, `mj-app.json` ranges, and migration file counts are recorded in Table 1.3.1 below. *(An earlier draft of this plan cited counts from local sibling checkouts, which included unpulled branches and inflated `mj-app.json` and PostgreSQL skew; all public figures below reflect live GitHub `next`.)*
+- **Non-public repositories (7 internal/private `bizapps-*` repos in the 23-repo target set):** reported as **aggregates only** in this public document; per-repository inventory, gate gaps, and rollout specifics for non-public repositories are maintained in an internal companion document.
+- **Out-of-scope repositories:** Additional `bizapps-*` repositories in the organization outside the 23-repo core Open App set (for example, the public `bizapps-tasks-github` connector repo) are **deliberately deferred** from Phases 0–2 and can adopt the same thin `mj-ci` callers in a follow-up wave.
 
-#### A. Workflow Duplication & Drift (250 Workflow Files, 0 Reusable Calls)
+#### Table 1.3.1 — Live GitHub `next` Snapshot of the 16 Public `bizapps-*` Repositories (`2026-12-20`)
 
-[`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) §2 currently instructs maintainers to copy `.github/workflows/*.yml`, `.github/scripts/*`, `ci/*`, and `scripts/*` from `bizapps-common` and `sed`-patch schema names. Across the 23 `bizapps-*` repos, there are **250 workflow files total** and **0 references** to any reusable `MemberJunction/*` workflow or shared external action. Every copy has drifted independently:
+| Public Repository | `next` Commit SHA | Workflows | `.github/actions/ci-install` | `mjVersionRange` | `migrations/` vs `migrations-pg/` (`.sql` count)* | E2E Specs | Active `lts/*` Branches |
+|---|---|---:|---|---|---:|---:|---|
+| `bizapps-common` | `e2cbbfc788` | 16 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 75 / 74 | 0 | — |
+| `bizapps-sonar` | `c26cdf94db` | 10 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 16 / 17 | 0 | `lts/6.1` |
+| `bizapps-tasks` | `e0164f9336` | 11 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 29 / 26 | 0 | — |
+| `bizapps-secure-messaging` | `7bf808c573` | 10 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 5 / 6 | 1 | `lts/6.1` |
+| `bizapps-voting` | `eeba75a32d` | 10 | Yes (`d4446a8e`) | `>=6.3.0-edge.4 <6.4.0` | 4 / 3 | 0 | `lts/6.2` |
+| `bizapps-accounting` | `5a0c570d7b` | 11 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 42 / 46 | 8 | — |
+| `bizapps-collaboration` | `a2625f6bc8` | 10 | Yes (`d4446a8e`) | `>=6.3.0-edge.4 <6.4.0` | 19 / 19 | 9 | `lts/6.2` |
+| `bizapps-committees` | `cbcbccedb0` | 10 | Yes (`d4446a8e`) | `>=6.3.0-edge.4 <6.4.0` | 17 / 16 | 0 | `lts/6.1` |
+| `bizapps-community` | `f7381e2141` | 12 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 5 / 5 | 0 | — |
+| `bizapps-contracts` | `dbb76fe0b2` | 11 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 25 / 17 | 0 | — |
+| `bizapps-credentialing` | `103fcf747b` | 10 | Yes (`51da4d3b`) | `>=6.3.0-edge.1 <7.0.0` | 2 / 0 | 0 | `lts/6.2` |
+| `bizapps-forms` | `20eb774202` | 14 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 57 / 58 | 0 | `lts/6.2` |
+| `bizapps-issues` | `bd8506d39a` | 10 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 13 / 14 | 0 | `lts/6.1` |
+| `bizapps-orders` | `68c04d0539` | 12 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 130 / 131 | 0 | — |
+| `bizapps-referrals` | `4101915c21` | 10 | **Missing** | `>=6.3.0-edge.4 <6.4.0` | 6 / 6 | 0 | `lts/6.2` |
+| `bizapps-sales` | `5bca5d0e28` | 12 | Yes (`51da4d3b`) | `>=6.3.0-edge.4 <6.4.0` | 47 / 47 | 30 | — |
+| **16 Public Repos Total** | — | **179** | **15/16 present (2 variants)** | **15/16 `<6.4.0`, 1 `<7.0.0`** | — | **48 across 4 repos** | **9 repos carry `lts/*`** |
+| **7 Non-Public Repos (aggregate)** | *internal doc* | **~71** | **5/7 present (2 variants)** | *tracked internally* | *2 repos w/ major PG gaps* | **3 repos w/ 1+ specs** | *tracked internally* |
 
-| Workflow File | Repos Present | Distinct SHA-256 Variants | Drift Ratio |
-|---|---:|---:|---|
-| `changes.yml` | 23 | 20 | 87% unique |
-| `repo-checks.yml` | 20 | 16 | 80% unique |
-| `publish.yml` | 23 | 15 | 65% unique |
-| `build.yml` | 20 | 14 | 70% unique |
-| `release-readiness.yml` | 20 | 9 | 45% unique |
-| `version.yml` | 20 | 6 | 30% unique |
-| `ci.yml` | 6 | 6 | 100% unique |
-| `backport.yml` | 23 | 5 | 22% unique |
-| `release-lines-gates.yml` | 23 | 4 | 17% unique |
-| `release.yml` | 18 | 3 | 17% unique |
-| `caret-pins.yml` | 22 | 2 | 9% unique |
+*\*Coarse `.sql` file count under `migrations/` vs `migrations-pg/` (including repeatable/seed files; ±1 variance does not imply missing versioned migrations). Actual parity enforcement (§5.2) pairs versioned migration filenames and verifies non-empty content via MJ's `check-pg-migration-content.mjs` at gate activation time.*
 
-Even the newer local composite action `.github/actions/ci-install` is copy-pasted across 20 repos, missing entirely from 3 (`bizapps-credentialing`, `bizapps-planning`, `bizapps-referrals`), and already diverged (`bizapps-caliber` carries the `release-lines.json` check switching `next` to `published` mode when `next` is an active release line; the other 19 copies do not).
+#### A. Workflow Duplication & Drift (~250 Workflow Files Estate-Wide, 0 Reusable Calls)
+
+[`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) §2 currently instructs maintainers to copy `.github/workflows/*.yml`, `.github/scripts/*`, `ci/*`, and `scripts/*` from `bizapps-common` and `sed`-patch schema names. Across the 16 public `bizapps-*` repos there are **179 workflow files** (~250 files across all 23 repos) and **0 references** to any reusable `MemberJunction/*` CI workflow:
+
+| Workflow File | Public Repos (`next`, 2026-12-20) — Variants / Present | Estate-Wide Aggregate (23 Repos) |
+|---|---|---|
+| `changes.yml` | 13 distinct variants in 16 repos | Present in 23/23 (~20 variants) |
+| `repo-checks.yml` | 13 distinct variants in 15 repos | Present in 20/23 (~16 variants) |
+| `publish.yml` | 12 distinct variants in 16 repos | Present in 23/23 (~15 variants) |
+| `build.yml` | 10 distinct variants in 15 repos | Present in 20/23 (~14 variants) |
+| `backport.yml` | 4 distinct variants in 16 repos | Present in 23/23 (~5 variants) |
+| `caret-pins.yml` | 2 distinct variants in 16 repos | Present in 22/23 (2 variants) |
+| `release-readiness.yml` / `version.yml` / `release.yml` / `release-lines-gates.yml` | Present across 12–16 public repos, independently drifted | 3–9 distinct variants each |
+
+Even the newer local composite action `.github/actions/ci-install` is copy-pasted across 15 of 16 public repos (missing only from `bizapps-referrals`; `bizapps-credentialing` carries it) and has already split into **two `action.yml` variants** among public repos (`51da4d3b` across 12 repos vs `d4446a8e` shared by `bizapps-collaboration`, `bizapps-committees`, and `bizapps-voting`), plus an additional active-line `release-lines.json` variant in the non-public subset.
 
 #### B. Trapped Best-in-Class Gates & Coverage Blind Spots
 
 | Gate / Capability | Where It Exists Today | Gap Across the 23 `bizapps-*` Estate |
 |---|---|---|
 | `clean-room-gate.yml` (fresh-DB EntityField drift), `mutants.yml`, `schema-consistency.yml` (FK indexes) | `bizapps-common` | Trapped in 1/23 repos |
-| `canary-install.yml` (Verdaccio ephemeral publish + host-shaped install & Angular dedupe check) | `bizapps-caliber` | Trapped in 1/23 repos (despite MJ ADR `2026-07-30-openapp-local-dev-architecture.md` Decision 6 requiring it per app) |
-| `mj-compat.yml` (compiles against declared `mjVersionRange` floor) & `rls-invariant.yml` | `BCSaaS` | 0/23 `bizapps-*` repos |
-| `pg-migrations.yml` (PostgreSQL parity & fresh PG apply) | 3/23 (`accounting`, `fpna`, `orders`) | Unchecked in repos shipping dozens/hundreds of PG migrations (`caliber` 153 PG, `common` 74, `forms` 58, `marketing` 50, `sales` 47) |
-| `host-truth-gate.yml` / `distribution-gate.yml` | `forms`, `ats`, `sales`, `sonar` | Missing from 19/23 repos |
-| Unit tests executed in CI | 21/23 repos | `bizapps-contact-center` has **41 unit tests + 5 specs** with `test_in_ci=0` (its `build.yml` omits the test step); `bizapps-credentialing` has 0 tests, 0 migrations, and no test CI |
-| UI / E2E tests | 6/23 repos (51 specs total: `sales` 31, `accounting` 8, `collaboration` 8, 1 each in 4 others) | **17 of 23 `bizapps-*` repos have 0 E2E/UI tests** |
-| SQL Server vs PostgreSQL migration parity | Varies widely | Large dialect asymmetries: `ats` (63 SQL vs 1 PG), `marketplace` (15 vs 1), `orders` (183 vs 131), `contracts` (26 vs 17), `collaboration` (25 vs 12) |
+| `canary-install.yml` (Verdaccio ephemeral publish + host-shaped install & Angular dedupe check) | 1 non-public repo | Trapped in 1/23 repos (despite MJ ADR `2026-07-30-openapp-local-dev-architecture.md` Decision 6 requiring it per app) |
+| `mj-compat.yml` (compiles against declared `mjVersionRange` floor) & `rls-invariant.yml` | 1 internal host repo | 0/23 `bizapps-*` repos |
+| `pg-migrations.yml` (PostgreSQL parity & fresh PG apply) | 3/23 (`bizapps-accounting`, `bizapps-orders`, + 1 non-public repo) | Unchecked in public repos shipping dozens of PG migrations (`common` 74, `forms` 58, `sales` 47) and in non-public repos |
+| `host-truth-gate.yml` / `distribution-gate.yml` | 4/23 (`bizapps-forms`, `bizapps-sales`, `bizapps-sonar`, + 1 non-public repo) | Missing from 19/23 repos |
+| Unit tests executed in CI | 21/23 repos | 1 non-public repo omits unit tests from its `build.yml`; `bizapps-credentialing` has 0 tests and no test step |
+| UI / E2E tests | **7/23 repos** (public: `sales` 30, `collaboration` 9, `accounting` 8, `secure-messaging` 1; plus 3 non-public repos) | **16 of 23 `bizapps-*` repos have 0 E2E/UI tests** |
+| SQL Server vs PostgreSQL migration parity | Mostly aligned on public `next` (`orders` 130/131, `collaboration` 19/19), with gaps in `contracts` (25/17), `tasks` (29/26), `credentialing` (2/0), plus 2 non-public repos with large historical gaps | Needs a dynamic filename-paired ratchet gate + content check rather than a hard-coded repo list |
 
-#### C. Zero Downstream Reuse of MJ's Build & Cache Optimizations
+#### C. Build Durations & Downstream Cache / Artifact Gaps
 
-- **Turborepo remote cache:** `turbo_remote=0` across all 23 `bizapps-*` repos. Zero repos set `"remoteCache": { "signature": true }` in `turbo.json`, and zero wire `TURBO_TOKEN` / `TURBO_TEAM` / `TURBO_API` / `TURBO_REMOTE_CACHE_SIGNATURE_KEY`.
-- **MJ compiled artifact reuse:** `mj_artifact=0` in 22/23 repos (only `bizapps-collaboration` had any match in the audit). Every repo runs `pnpm install` and compiles from scratch; 22/23 cache only the pnpm store, and `bizapps-community` has no GitHub Actions cache at all.
-- **Even where `ci-install/mj-next-workspace.mjs` exists:**
-  - In `published` mode (active on `lts/*`, `main`, and any repo where `next` is the active releasing line), it does not run at all — packages rebuild cold on every job with no Turbo cache persistence.
-  - In `next` mode, `fetch-dist` downloads `mj-dist` from `MemberJunction/MJ` only, **never** downloads compiled `dist/` for upstream sibling BizApps (`bizapps-common`, `bizapps-tasks`, `bizapps-accounting`, `bizapps-orders`), rebuilds all siblings via `pnpm -r run build` (bypassing Turbo entirely), and keys its fallback `mj-dist` cache on a hash of *every* `package.json` in the consuming app (so editing a downstream app's `package.json` invalidates MJ's compiled dist cache).
-- **Inside `MemberJunction/MJ` itself:** `.github/workflows/release-test.yml` still runs the full ~307-package Vitest suite unsharded on a single runner (`timeout-minutes: 150`, `--concurrency=2` after 5 runner OOM breakdowns during `v6.3.0-edge.1` and `edge.2` publishes), despite `test.yml` already having a battle-tested LPT shard planner (`.github/scripts/plan-test-shards.mjs`).
+- **Current CI build-duration baseline (last 15 completed `build.yml` runs as of `2026-12-19`):**
+  - `bizapps-common`: **~5 min median**
+  - `bizapps-sales`: **~8 min median**
+  - `bizapps-orders`: **~10 min median**
+  - `MemberJunction/MJ` `release-test.yml` (last 8 successful release gates): **27–149 min** (last four: 116, 136, 116, **149 min** — one minute inside the 150-min timeout).
+  - These numbers bound the per-run wall-clock savings available from downstream caching and `dist/` hydration, which is why Phase 0 requires benchmarking **actual build time avoided (including download/restore overhead)** rather than cache hit rate alone (§3.2).
+- **Turborepo remote cache:** `0/16` public repos (and `0/23` estate-wide) configure `"remoteCache": { "signature": true }` in `turbo.json` or wire `TURBO_*` variables.
+- **What downstream repos DO already have vs what is missing:**
+  - **Already present:** 15/16 public repos carry `.github/actions/ci-install` (whose `fetch-dist` step downloads MJ's `mj-dist` artifact in `next` mode; MJ's `build.yml` produced 30 successful 168 MB `mj-dist` artifacts over ~2.5 days on `next`, so `mj-dist` expiry is **not** the binding problem). `bizapps-community` already caches pnpm via `setup-node` (`cache: 'pnpm'`) and `ci-install`.
+  - **Actual gaps:**
+    1. In `published` mode (`lts/*`, `main`, active releasing `next`), `.turbo/cache` is not persisted across jobs/runs.
+    2. In `next` mode, `fetch-dist` hydrates `mj-dist` only — it **never** hydrates compiled `dist/` for upstream sibling BizApps (`bizapps-common`, `bizapps-tasks`, `bizapps-accounting`, `bizapps-orders`) and **never** publishes `mj-dist` for `lts/*` branches; every upstream sibling is rebuilt from source via `pnpm -r run build`.
+    3. `MemberJunction/MJ`'s `.github/workflows/release-test.yml` still runs the full workspace Vitest suite (**391 packages, 381 `vitest.config.ts` files** at current `next` — previously referred to approximately as `~307`) unsharded on a single runner (`timeout-minutes: 150`, `--concurrency=2` after 5 OOM breakdowns during `v6.3.0-edge.1` and `edge.2`), despite `test.yml` already shipping `.github/scripts/plan-test-shards.mjs`.
 
-#### D. Version Skew & Split `mj-app.json` Compatibility Contracts
+#### D. `mj-app.json` Compatibility Contract & Documentation Contradiction
 
-- Active repos simultaneously pin `6.1.0-edge.5`, `6.3.0-edge.1`, `6.3.0-edge.2`, and `6.3.0-edge.4`, mixing exact pins, caret (`^`), and bounded (`>= ... <6.4.0`) ranges.
-- `mj-app.json` upper-bound contracts are split cleanly in half: **13 repos cap at `<6.4.0`** (with `>=7.0.0 <8.0.0` sibling app dependencies on the MJ 6.3 / App v7 line), while **11 directories still allow `<7.0.0`** — and several of those declare stale sibling caps (`<7.0.0`, `<6.0.0`, `<2.0.0`) that are already incompatible with published `7.x` `bizapps-common` and `bizapps-tasks`.
-- Documentation itself contradicts enforcement: [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) §4.4 instructs caret `peerDependencies` (`^6.1.6`), whereas `bizapps-common/guides/RELEASE_LINES.md` and `check-mj-line.mjs` forbid caret ranges on published lines and require minor-bounded `>=X.Y.Z <X.(Y+1).0`.
+- On live GitHub `next` (`2026-12-20`), **15 of 16 public repos** have already converged on `mjVersionRange: ">=6.3.0-edge.4 <6.4.0"` with `>=7.x <8.0.0` sibling bounds; only `bizapps-credentialing` (`103fcf747b`) remains at `>=6.3.0-edge.1 <7.0.0`.
+- The real problem is **contradictory policy across three MJ documents** rather than a 50/50 split on `next`:
+  1. [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) §4.4 still documents caret `peerDependencies` (`^6.1.6`), contradicting `bizapps-common/guides/RELEASE_LINES.md` and `check-mj-line.mjs` (which require minor-bounded `>=X.Y.Z <X.(Y+1).0`).
+  2. [`plans/lts-process.md`](./lts-process.md) §3.2 and [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) (amended `2026-08-06`) specify **era-aligned app majors** (app major = MJ major, additive-only schema scoped to platform eras), whereas `bizapps-common/guides/RELEASE_LINES.md` adopted **line-aligned app majors** (e.g., App v7 on MJ 6.3). See §4.1 for explicit reconciliation.
 
-#### E. Cross-App & Clean-DB Bootstrap Failures (`smoke-db-logs/`: 16 of 66 Logs Failed)
+#### E. Cross-App & Clean-DB Bootstrap Failure Classes (Local Multi-App Smoke Evidence)
 
-A full clean-DB bootstrap across MJ + BizApps surfaced five concrete, recurring failure classes — none of which are currently gated across repos:
+**Evidence provenance & caveat:** During exploratory local multi-app workspace testing (bootstrapping MJ + the BizApps stack onto a fresh SQL Server database from local sibling checkouts — raw log folder `smoke-db-logs/`, **not committed to GitHub**, exact capture commits and distinct run count across the 66 log files not preserved in-repo), five recurring failure classes were observed across the captured logs. Because individual log files correspond to per-app steps rather than distinct runs, those logs are cited qualitatively as **defect classes motivating the five hard-fail gates in §5.2** — **not** as a per-run failure rate.
 
-| Failure Class | Concrete Observed Evidence (`smoke-db-logs/`) | Root Cause in Codebase |
-|---|---|---|
-| **Cascading SQL view break** | `codegen-tasks.log` failed on `sp_refreshview '__mj_BizAppsTasks.vwTasksGenerated'` (duplicate `RootParentID`), cascading into `codegen-community.log` (**515 hits**) and `codegen-referrals.log` (**497 hits**). | No post-layer `sp_refreshview` gate stops a broken upstream view before downstream apps run CodeGen. |
-| **Missing cross-app upstream view** | `codegen-referrals.log` failed on missing `__mj_BizAppsCommunity.vwCommunityMemberProfiles`. | Undeclared or out-of-order cross-app dependency not caught by isolated single-repo CI. |
-| **Unregistered actions & entity subclasses** | `generated2.log` hit **438 errors** starting with `Could not find a class for action Common.LogActivity.` (`packages/Actions/Engine/src/generic/ActionEngine.ts:689`); `accounting-metadata.log` logged `No entity subclass is registered for 'MJ_BizApps_Accounting: Finance Exception Types'` (`packages/MetadataSync/src/lib/entity-subclass-guard.ts:37`). | `DescribeMissingEntitySubclass` warns and silently falls back to generic `BaseEntity` (skipping custom `Save()` / validation); no CI boot check verifies every enabled action resolves through `ClassFactory`. |
-| **Connection pool teardown race** | `mj-metadata.log` and `tasks-metadata.log` failed with `Connection pool is closed.` (`packages/SQLServerDataProvider/src/SQLServerDataProvider.ts:423`). | CLI / metadata sync exits or closes the pool while in-flight queries/refreshes are still executing. |
-| **Uncredentialed AI calls during CodeGen smoke** | 6 repos attempted **346 candidate AI models** with no API keys configured, burning minutes on timeouts/retries. | `MJ_CODEGEN_NO_AI=1` already exists in `packages/CodeGenLib/src/Config/config.ts:1331`, but is neither set in BizApps CI nor asserted as deterministic-only. |
+| # | Failure Class | Observed Symptom (Local Multi-App Bootstrap Capture) | Root Cause / Code Location in MJ | Upstream Fix Required Before Nightly Gate Turns Green? |
+|---|---|---|---|---|
+| **1** | **Cascading SQL view break** | Broken upstream view (`__mj_BizAppsTasks.vwTasksGenerated` duplicate `RootParentID`) cascaded into hundreds of downstream CodeGen errors in `community` and `referrals`. | No per-layer `sp_refreshview` gate halts a broken upstream view before downstream apps run CodeGen. | App-level view fixes + per-layer gate (§5.2 Gate 1). |
+| **2** | **Missing cross-app upstream view** | Downstream CodeGen failed on missing `__mj_BizAppsCommunity.vwCommunityMemberProfiles`. | Undeclared or out-of-order cross-app dependency invisible to single-repo CI. | Manifest/DAG ordering + Gate 1. |
+| **3** | **Unregistered actions & entity subclasses** | `Could not find a class for action Common.LogActivity.` (`packages/Actions/Engine/src/generic/ActionEngine.ts:689`) and `No entity subclass is registered for 'MJ_BizApps_Accounting: Finance Exception Types'` (`packages/MetadataSync/src/lib/entity-subclass-guard.ts:37`). | `DescribeMissingEntitySubclass` warns and silently falls back to generic `BaseEntity`; no CI boot check verifies every active action resolves through `ClassFactory`. | **Yes** — track & fix missing registrations at the source in MJ / affected apps before enabling the 7-night exit gate. |
+| **4** | **Connection pool teardown race** | `Connection pool is closed. Cannot execute SQL query.` (`packages/SQLServerDataProvider/src/SQLServerDataProvider.ts:423`) during metadata sync teardown. | CLI / metadata sync closes the pool while in-flight queries/refreshes are still executing. | **Yes** — open and resolve an MJ issue fixing pool teardown ordering before enabling the 7-night exit gate. |
+| **5** | **Uncredentialed AI calls during CodeGen smoke** | CodeGen attempted hundreds of candidate AI models with no API keys configured, burning minutes on timeouts/retries. | `MJ_CODEGEN_NO_AI=1` already exists (`packages/CodeGenLib/src/Config/config.ts:1331`), but is neither set in BizApps CI nor asserted deterministic-only. | No MJ code change needed — enforce `MJ_CODEGEN_NO_AI=1` + log check in shared CI. |
 
 ---
 
-## 2. Reusable Workflow & Shared Action Architecture
+## 2. Reusable Workflow, Governance & Shared Action Architecture
 
-### 2.1 Hosting Decision: Dedicated `MemberJunction/mj-ci` Repository vs `MemberJunction/MJ`
+### 2.1 Hosting Decision: Dedicated Public `MemberJunction/mj-ci` Repository *(Confirmed — Decision #1)*
 
-| Criterion | Option A: Dedicated Public Repo `MemberJunction/mj-ci` *(Recommended)* | Option B: `MemberJunction/MJ/.github/workflows/reusable-*.yml` |
+| Criterion | Dedicated Public Repo `MemberJunction/mj-ci` *(Adopted)* | Hosting Inside `MemberJunction/MJ` |
 |---|---|---|
-| **Independent versioning & tagging** | Clean semver tags (`v1.0.0`, `v1.1.0`, `v2.0.0`) dedicated solely to CI contracts. Bugfixes ship in minutes without waiting for MJ releases. | Collides with MJ's platform tags (`v6.3.0-edge.N`, `v6.2.x`). Consumers pinning an MJ tag couple CI fixes to MJ code releases. |
-| **Clone / checkout overhead for composite actions** | Tiny repo (<5 MB); GitHub downloads composite actions and scripts in <1 second. | `MemberJunction/MJ` is a 300+-package monorepo; referencing composite actions from `MJ` downloads the entire repo archive on every job invocation. |
-| **Blast radius & PR velocity** | Dedicated fast Vitest / `node:test` suite (<15s) validating every script, YAML invariant, and security boundary. Zero changeset/platform noise. | Workflow edits trigger `MJ`'s heavy `test.yml` path checks and compete with platform engineering PRs. |
-| **Access from private/internal repos (`bizapps-caliber`, `BCSaaS`)** | Public repo → zero GitHub Enterprise cross-repo private-workflow licensing friction; usable by public BizApps, internal repos, and external Open App builders alike. | Same public visibility, but leaks internal MJ monorepo conventions into external Open App callers. |
-| **MJ-internal workflows (`release-test.yml`, `integration.yml`)** | Stay inside `MemberJunction/MJ` (they test MJ itself, not Open Apps). | Same. |
+| **Independent versioning & tagging** | Clean semver tags (`v1.0.0`, `v1.1.0`, `v2.0.0`) dedicated solely to CI contracts. | Collides with MJ's platform tags (`v6.3.0-edge.N`, `v6.2.x`). |
+| **Action checkout overhead** | Tiny repo (<5 MB); composite action fetch completes in <1s. | `MemberJunction/MJ` is ~1.7 GB (391 packages + history). |
+| **Test velocity** | Dedicated fast self-test suite (<15s) validating scripts, YAML invariants, and security guards. | Workflow edits compete with platform PRs and heavy monorepo checks. |
+| **Cross-repo usability** | Public repo callable by public BizApps, non-public/internal repos, and external Open App builders. | Leaks MJ monorepo internals into external callers. |
 
-**Recommendation:** Create a dedicated public repository **`MemberJunction/mj-ci`** housing all cross-repo reusable workflows (`.github/workflows/reusable-*.yml`), composite actions (`actions/*`), shared validation scripts (`scripts/*`), shared Playwright smoke runner (`packages/open-app-smoke` or `actions/playwright-smoke`), and the shared Renovate preset (`renovate/open-app-ci.json`). Keep MJ-monorepo-specific callable workflows (`release-test.yml`, `integration.yml`) inside `MemberJunction/MJ`. *(Tracked as Open Decision #1 in §7.4.)*
+**Scope boundary:** MJ-monorepo-specific workflows (`release-test.yml`, `integration.yml`, `test.yml`) stay in `MemberJunction/MJ`. Cross-repo Open App reusable workflows, composite actions, shared guard scripts, and the shared Playwright smoke harness live in `MemberJunction/mj-ci`.
 
-### 2.2 Versioning, Pinning & Branch Ruleset Compatibility
+### 2.2 Governance, Protection Rules & Single-Home Ownership *(Answers Governance Questions #1 & #2)*
 
-1. **Commit-SHA Pinning + Semver Comments:** Every consumer repo pins `MemberJunction/mj-ci` references to an immutable 40-character commit SHA with a version comment — matching the supply-chain discipline already used in `bizapps-common`:
-   ```yaml
-   uses: MemberJunction/mj-ci/.github/workflows/reusable-build-test.yml@<40-char-sha> # v1.2.0
-   ```
-2. **Fleet-Wide Rollout via Renovate:** A single shared Renovate preset (`github>MemberJunction/mj-ci//renovate/open-app-ci`) groups `MemberJunction/mj-ci` digest/version updates into one automated PR per repo (auto-merging patch updates once required checks pass; holding minor/major updates for review). Pilot repos can track a `v1-rc` prerelease tag before promoting to `v1.x`.
-3. **Handling GitHub Required Status Check Context Renames:** When a job moves inside a `workflow_call` reusable workflow, GitHub prefixes its check context as `<caller-job-name> / <called-job-name>` (e.g., `build` becomes `build / build` unless handled deliberately).
-   - **Rule:** Never break active `protect-next` or `protect-main-checks` rulesets during migration.
-   - **Transition protocol:** Provide a scripted `mj-ci` helper (`scripts/migrate-ruleset-contexts.mjs` via `gh api`) that (a) adds the new reusable check contexts alongside legacy contexts, (b) merges the workflow migration PR (using a single atomic PR per repo), and (c) removes the legacy contexts once the first green run lands on `next` and `main`.
+Because `MemberJunction/mj-ci` holds publish logic (a composite action running inside jobs with `id-token: write`), release workflows using the GitHub App token, and dispatchable workflows that open PRs across the estate, **it is treated as Tier-0 supply-chain infrastructure** with protections at least as strict as `MemberJunction/MJ`'s `next`:
 
-### 2.3 Secret Propagation & Untrusted-PR Security Boundary
+1. **`mj-ci` Repository Protection Rules (mandatory before Phase 1 pilot cutover):**
+   - Branch protection ruleset on `main`: **≥2 approving reviews** from `CODEOWNERS` (Platform/CI maintainers), dismiss stale reviews on push, linear history, zero force-push, and required passing self-tests (`vitest` / `node:test`, `actionlint`, static security guards).
+   - **Immutable release tags:** GitHub tag protection ruleset on `v*` preventing tag deletion or force-moving once published. Only CI maintainers (or a signed release workflow) may cut `vX.Y.Z` tags.
+   - **Semver contract includes job names:** Because GitHub required status checks are named `<caller-job> / <called-job>`, renaming any job inside a reusable workflow is a **breaking change** requiring a major version bump (`v2.0.0`).
+2. **Strict No-Auto-Merge Boundary on Publish & Release Code:**
+   - Callers pin `MemberJunction/mj-ci` references to an immutable 40-char commit SHA with a version comment (supported natively by Renovate's `github-actions` manager):
+     ```yaml
+     uses: MemberJunction/mj-ci/.github/workflows/reusable-build-test.yml@<40-char-sha> # v1.2.0
+     ```
+   - **Renovate MUST NEVER auto-merge** any `mj-ci` bump touching publish or release workflows/actions (`publish.yml`, `actions/publish-open-app`, `reusable-version`, `reusable-release-readiness`, `reusable-cut-release`, `reusable-backport`). Those bumps always require human approval in the consuming repository.
+   - Only non-release check/lint patch bumps (`v1.x.y` → `v1.x.z`) may opt into auto-merge where a repository explicitly enables it behind passing required checks and Renovate's `dependency-pr-gate`.
+3. **Integration with MJ's Existing Shared Workflows & Single-Home Guard Scripts:**
+   - `MemberJunction/MJ` already serves three shared workflows (`renovate.yml`, `dependency-security.yml`, `dependency-pr-gate.yml`) and a shared Renovate policy documented in [`guides/DEPENDENCY_SECURITY_GUIDE.md`](../guides/DEPENDENCY_SECURITY_GUIDE.md) (3-day `minimumReleaseAge`, tiering, and PR gate).
+   - **Renovate policy:** `mj-ci`'s Renovate preset (`renovate/open-app-ci.json`) **extends** MJ's existing dependency-security policy rather than replacing or duplicating it, adding only `mj-ci` SHA-pin grouping and the release-bump no-auto-merge rule.
+   - **Single home for shared workflows & guard scripts (zero forked copies):**
+     - During Phases 0–1, `renovate.yml`, `dependency-security.yml`, and `dependency-pr-gate.yml` remain in `MemberJunction/MJ` (already wired to callers). In Phase 2, we decide once whether to migrate those three workflows into `mj-ci` (updating `DEPENDENCY_SECURITY_GUIDE.md`) or leave dependency-security in `MJ` permanently.
+     - Shared CI guard scripts (`store-key.mjs`, `check-turbo-cache-env.mjs`, `backstop-alarm.mjs`, `check-app-token-no-merge.mjs`, `check-pg-migration-content.mjs`, and `turbo-remote-cache-coverage.test.mjs`) will have **one canonical home** in `MemberJunction/mj-ci` (packaged as a versioned action/package) that `MemberJunction/MJ` also consumes via SHA pin — eliminating parallel copies that drift between repos.
+4. **Release-Line (`lts/*`) Maintenance:**
+   - Renovate is configured to track both `next` and active `lts/*` branches (manual approval required on `lts/*`, never auto-merged).
+   - A single `mj-ci` major line (`v1.x`) MUST stay backward-compatible across all active MJ 6.x release lines (`next` and `lts/6.x`) by reading each branch's `release-lines.json` and `mj-app.json` at runtime rather than hardcoding line versions or script assumptions.
 
-Mirroring MJ's battle-tested rules in `.github/workflows/test.yml` and `.github/scripts/__tests__/turbo-remote-cache-coverage.test.mjs`:
+### 2.3 Non-Deadlocking Branch Ruleset Transition Protocol
 
-1. **Never use `secrets: inherit` on any `pull_request`-reachable workflow.** Every reusable workflow declares explicit `secrets:` entries (all `required: false` where optional).
-2. **Turbo remote-cache write credentials are strictly forbidden on `pull_request` and `pull_request_target`:**
-   - Callers pass:
+When a job moves inside a `workflow_call` reusable workflow, GitHub formats its check context as `<caller-job-name> / <called-job-name>` (per GitHub's [ruleset troubleshooting docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/troubleshooting-rules)). Requiring both legacy and new contexts during a single replacement PR **deadlocks** both the migration PR and all concurrent open PRs.
+
+**Mandatory Two-PR Transition Sequence** (applied identically to `protect-next`, `protect-main-checks`, **and all active `lts/*` rulesets**):
+
+1. **PR 1 — Dual-Run Addition (no ruleset change yet):** Add the new thin `mj-ci` caller workflow files *alongside* the existing legacy workflows (using distinct filenames if needed, e.g., `ci-shared.yml`). Both legacy and new `<caller> / <called>` contexts execute and report green on PR 1 and on every concurrent open PR. Merge PR 1 cleanly with zero bypasses.
+2. **Ruleset Context Cutover:** Once PR 1 has landed and reported green on `next`, `main`, and any active `lts/*` branch, run `scripts/migrate-ruleset-contexts.mjs` (via `gh api`) to **swap** required contexts in `protect-next`, `protect-main-checks`, and `lts/*` rulesets from legacy names to the new `<caller-job> / <called-job>` names.
+3. **PR 2 — Legacy Workflow Removal:** Delete the superseded legacy workflow files (and rename caller files if desired only after verifying contexts stay unchanged). Because the new required contexts are already reporting on PR 2, it passes and merges cleanly with zero admin bypass.
+
+### 2.4 Secret Propagation, Untrusted-PR Boundary & GitHub Environments
+
+Mirroring MJ's rules in `.github/workflows/test.yml` and `.github/scripts/__tests__/turbo-remote-cache-coverage.test.mjs`:
+
+1. **Never use `secrets: inherit` on any `pull_request`- or `pull_request_target`-reachable workflow.** Every reusable workflow declares explicit `secrets:` entries (`required: false` where optional).
+2. **Guard BOTH `pull_request` AND `pull_request_target`:**
+   - Every public `bizapps-*` repo carries a `pull_request_target` workflow (`backport.yml`). Because `github.event_name != 'pull_request'` evaluates to **`true`** under `pull_request_target`, every caller and reusable workflow MUST enforce:
      ```yaml
      secrets:
-       turbo_token: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-       turbo_signature_key: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+       turbo_token: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && secrets.BIZAPPS_TURBO_TOKEN || '' }}
+       turbo_signature_key: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && secrets.BIZAPPS_TURBO_SIGNATURE_KEY || '' }}
      ```
-   - Reusable workflows enforce defense-in-depth by applying the exact same `github.event_name != 'pull_request'` guard inside their own job `env:` blocks, plus running `check-turbo-cache-env.mjs` before Turbo executes.
+   - **Environment-level confinement (defense in depth):** Store cache-write credentials (`BIZAPPS_TURBO_TOKEN`, `BIZAPPS_TURBO_SIGNATURE_KEY`) and release App credentials inside **GitHub Environments with branch deployment policies** restricted to `next`, `main`, and `lts/*`, so even a workflow authoring mistake cannot expose write secrets to PR branches.
+   - Port `turbo-remote-cache-coverage.test.mjs` and `check-app-token-no-merge.mjs` into `mj-ci`'s required CI so any expression or workflow regression fails statically.
 3. **GitHub App Token (`blue-cypress-ci-bot`) Isolation:**
-   - Write grants (`permission-contents: write`, `permission-pull-requests: write`) are minted ONLY inside non-PR release/automation workflows (`version`, `cut-release`, `publish`, `backport`) — never on `pull_request`.
-   - Read-only sibling cloning (`permission-contents: read` for private/internal siblings like `bizapps-caliber`) is gated to non-PR runs and same-repository PRs (`github.event.pull_request.head.repo.full_name == github.repository`), never fork PRs.
-   - `mj-ci`'s own CI runs static security guards ported directly from MJ: `turbo-remote-cache-coverage.test.mjs` and `check-app-token-no-merge.mjs` (guaranteeing no workflow both mints a bypass App token and auto-merges unreviewed PRs).
+   - Write grants (`permission-contents: write`, `permission-pull-requests: write`) are minted ONLY inside release/automation workflows (`version`, `cut-release`, `publish`) and the tightly scoped `backport.yml` (`pull_request_target`, which checks out only trusted base-branch scripts and opens a cherry-pick PR without merging).
+   - Read-only sibling cloning (`permission-contents: read` for non-public siblings) is gated to trusted branch runs and same-repository PRs (`github.event.pull_request.head.repo.full_name == github.repository`), never fork PRs.
 
-### 2.4 Critical Constraint: npm OIDC Trusted Publishing & Reusable Workflows
+### 2.5 npm OIDC Trusted Publishing & Composite-Action Publish Design
 
-> [!IMPORTANT]
-> **npm Trusted Publishing (OIDC) is incompatible with cross-repo `workflow_call` reusable workflows.**
-> When GitHub mints an OIDC token inside a called reusable workflow, the token's `job_workflow_ref` claim points to the *reusable* workflow (`MemberJunction/mj-ci/.github/workflows/reusable-publish.yml@...`), not the package repo's registered `publish.yml`. npm validates `job_workflow_ref` against the Trusted Publisher entry on npmjs.com (`MemberJunction/<app-repo>` + `publish.yml`) and rejects the publish with `404 Not Found` / authentication failure.
+**How npm Trusted Publishing validates GitHub Actions OIDC:** Per npm's [Trusted publishers troubleshooting documentation](https://docs.npmjs.com/trusted-publishers) (and matching the comment in MJ's own [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) lines 37–41):
+- When a workflow invokes another workflow via `workflow_call` to run `npm publish`, npm validates the **calling workflow's repository and filename** (e.g., `publish.yml`), and `id-token: write` must be granted on both parent and child workflows.
+- Keeping the `publish` job directly inside each repo's thin (~30-line) `.github/workflows/publish.yml` with `permissions: { id-token: write, contents: read }` and delegating the publish steps to a SHA-pinned **Composite Action** (`uses: MemberJunction/mj-ci/actions/publish-open-app@<sha>`) works cleanly under every reading of OIDC validation and ensures **zero npm trusted-publisher entries on npmjs.com need to change** as long as each repo's caller remains `.github/workflows/publish.yml`.
+- **Clean-build publish invariant (matching MJ's `publish.yml` lines 440–470):** `actions/publish-open-app` sets **no `TURBO_*` variables**, reads **no remote cache**, and restores **no hydrated `dist/`**. Every tarball published to npm is compiled fresh from source inside that publish job.
 
-**Architectural Solution:**
-- Pre-publish validation jobs (`release-readiness`, `build-test`, `db-gates`) run as standard **`workflow_call` reusable workflows**.
-- The actual `publish` job remains a thin (~25-line) job directly inside each repo's `.github/workflows/publish.yml` with `permissions: { id-token: write, contents: read }`, invoking a versioned **Composite Action** (`uses: MemberJunction/mj-ci/actions/publish-open-app@<sha>`). Because a composite action executes inside the caller's own job, `job_workflow_ref` stays `MemberJunction/<app-repo>/.github/workflows/publish.yml@refs/heads/main`, preserving 100% OIDC Trusted Publishing with zero `NPM_TOKEN` secrets and zero duplicated publish logic.
-
-### 2.5 Exact Catalog of Shared Composite Actions & Reusable Workflows
+### 2.6 Catalog of Shared Composite Actions & Reusable Workflows
 
 ```mermaid
 flowchart TB
@@ -152,10 +204,10 @@ flowchart TB
     C1["ci.yml (~25 lines)"]
     C2["db-gates.yml (~20 lines)"]
     C3["release.yml (~30 lines)"]
-    C4["publish.yml (~30 lines, OIDC-safe)"]
+    C4["publish.yml (~30 lines, OIDC-safe, clean build)"]
   end
 
-  subgraph Shared["MemberJunction/mj-ci (Pinned by SHA # v1.x.y)"]
+  subgraph Shared["MemberJunction/mj-ci (Pinned by 40-char SHA # v1.x.y)"]
     subgraph WF["Reusable Workflows (workflow_call)"]
       W1["reusable-build-test.yml"]
       W2["reusable-changes.yml"]
@@ -168,7 +220,7 @@ flowchart TB
     subgraph ACT["Composite Actions"]
       A1["actions/open-app-setup (replaces ci-install + dist hydration)"]
       A2["actions/turbo-cache-setup (preflight + GHA seeds + env gating)"]
-      A3["actions/publish-open-app (OIDC publish + tag + back-merge)"]
+      A3["actions/publish-open-app (clean build + OIDC publish + tag + back-merge)"]
       A4["actions/playwright-smoke"]
     end
   end
@@ -180,62 +232,25 @@ flowchart TB
   W1 & W4 & W5 & W7 --> A1 & A2
 ```
 
-#### Wave 1 Extraction (Replaces >85% of the 250 Duplicated Files Immediately)
+#### Wave 1 Extraction (Replaces >85% of Duplicated Workflow Files)
 
 | Artifact in `MemberJunction/mj-ci` | Replaces Across Estate | Key Inputs / Behavior |
 |---|---|---|
-| `actions/open-app-setup` | 20 copies of `.github/actions/ci-install` (+ adds missing support to `credentialing`, `planning`, `referrals`) | Unifies `caliber`'s `release-lines.json` active-line detection; content-addressed pnpm store key (`store-key.mjs` from MJ); in `next` mode hydrates pre-built `mj-dist` **and** upstream `<sibling>-dist` artifacts (§3.2). |
-| `actions/turbo-cache-setup` | Missing in 23/23 repos | Runs `check-turbo-cache-env.mjs`, restores read-only `turbo-v1-<os>-` and `turbo-test-v1-<os>-` GHA seeds, wires PR-gated `TURBO_*` remote-cache env. |
-| `reusable-build-test.yml` | 14 `build.yml` + 6 `ci.yml` variants | Validates `repository.url` & `files`, runs `open-app-setup`, builds via Turbo, **mandates `test` execution** (fixing `contact-center`'s `test_in_ci=0` hole; repos with 0 tests must set an explicit, audited `allow_zero_tests: true` flag that emits a step-summary warning), runs `test:types` when present, publishes `turbo-v1`/`turbo-test-v1` seeds and `<repo>-dist.tar.gz` on trusted `next` pushes. |
-| `reusable-changes.yml` | 20 `changes.yml` + 2 `caret-pins.yml` + `common`'s `schema-consistency.yml` | `migration naming`, `migration changeset` (with Maintain/Admin role check on exempt label), `migration immutability`, `script references`, `Parse migrations (T-SQL)`, `FK index coverage (MC4)` (promoted from `bizapps-common`), and advisory `caret-pins`. |
-| `reusable-repo-checks.yml` | 16 `repo-checks.yml` + 4 `release-lines-gates.yml` + `forms`/`ats`/`sales`/`sonar` `distribution-gate.yml` | `repo: guards` (dependency model, bounded ranges, no `outOfOrder: true`), `lines:*` checks (`record`, `backport or edge-only`, `on next first`, `migrations`, `mj pin`), `repo: release seed` on PRs to `main`, plus opt-in `distribution_gate: true` SQL hazard checks (unresolved Skyway placeholders, unguarded core-metadata inserts, cross-schema writes). |
-| `reusable-version.yml`, `reusable-release-readiness.yml`, `reusable-cut-release.yml`, `reusable-backport.yml` | 9 `release-readiness.yml` + 6 `version.yml` + 3 `release.yml` + 5 `backport.yml` variants | Consolidates the entire Changesets + Release Lines lifecycle (`rr:*` checks, `version:prepare`, zero-input `Cut the Release` dispatch, cherry-pick backport PRs, and `verify-release-app-token` diagnostic). |
-| `actions/publish-open-app` | 15 `publish.yml` variants | OIDC-safe composite action executed in each repo's ~30-line `publish.yml`: builds (hitting Turbo cache), publishes via npm OIDC, tags `vX.Y.Z`, opens & merges `release-back-merge/vX.Y.Z`, and prunes consumed changesets from `next`. |
+| `actions/open-app-setup` | Copy-pasted `.github/actions/ci-install` (2+ variants) + fills gaps (`bizapps-referrals` + non-public repos lacking it) | Unifies `release-lines.json` active-line detection; content-addressed pnpm store key (`store-key.mjs`); in `next` mode hydrates pre-built `mj-dist` **and** upstream `<sibling>-dist` artifacts with provenance verification (§3.3). |
+| `actions/turbo-cache-setup` | Missing in 23/23 repos | Runs `check-turbo-cache-env.mjs`, restores read-only `turbo-v1-<os>-` and `turbo-test-v1-<os>-` GHA seeds, wires `pull_request` + `pull_request_target`-gated BizApps `TURBO_*` remote-cache env. |
+| `reusable-build-test.yml` | Drifted `build.yml` + `ci.yml` variants | Validates `repository.url` & `files`, runs `open-app-setup`, builds, **mandates `test` execution** (repos with 0 tests must set an explicit audited `allow_zero_tests: true` flag emitting a step-summary warning), runs `test:types` when present, publishes `turbo-v1`/`turbo-test-v1` seeds and `<repo>-dist.tar.gz` (with `dist-manifest.json` provenance) on trusted `next` pushes. |
+| `reusable-changes.yml` | Drifted `changes.yml` + `caret-pins.yml` + `common`'s `schema-consistency.yml` | `migration naming`, `migration changeset` (Maintain/Admin role check on exempt label), `migration immutability`, `script references`, `Parse migrations (T-SQL)`, `FK index coverage (MC4)` (promoted from `bizapps-common`), and advisory `caret-pins`. |
+| `reusable-repo-checks.yml` | Drifted `repo-checks.yml` + `release-lines-gates.yml` + `distribution-gate.yml` | `repo: guards` (dependency model, bounded ranges, no `outOfOrder: true`), `lines:*` checks (`record`, `backport or edge-only`, `on next first`, `migrations`, `mj pin`), `repo: release seed` on PRs to `main`, plus opt-in `distribution_gate: true` SQL hazard checks. |
+| `reusable-version.yml`, `reusable-release-readiness.yml`, `reusable-cut-release.yml`, `reusable-backport.yml` | Drifted `release-readiness.yml`, `version.yml`, `release.yml`, `backport.yml` variants | Consolidates Changesets + Release Lines lifecycle (`rr:*`, `version:prepare`, zero-input `Cut the Release` dispatch, cherry-pick backport PRs, and `verify-release-app-token` diagnostic). |
+| `actions/publish-open-app` | Drifted `publish.yml` variants | OIDC-safe composite action executed in each repo's ~30-line `publish.yml`: **clean build with NO remote cache and NO hydrated `dist/`**, publishes via npm OIDC, tags `vX.Y.Z`, opens & merges `release-back-merge/vX.Y.Z`, prunes consumed changesets from `next`. |
 
 #### Wave 2 Extraction (Promotes Trapped Single-Repo Verification Gates Org-Wide)
 
 | Artifact in `MemberJunction/mj-ci` | Promoted From | Target Adoption |
 |---|---|---|
-| `reusable-db-gates.yml` | `bizapps-common` (`clean-room-gate.yml`), `accounting`/`fpna`/`orders` (`pg-migrations.yml`), `forms` (`host-truth-gate.yml`), `BCSaaS` (`rls-invariant.yml`) | Inputs: `enable_clean_room`, `enable_pg_parity` (`ratchet` \| `strict`), `enable_host_truth`, `enable_rls_invariant`, `schema_name` (auto-read from `mj-app.json` by default — zero `sed` patching!). Runs with `MJ_CODEGEN_NO_AI=1`. |
-| `reusable-compat-canary.yml` | `BCSaaS` (`mj-compat.yml`) + `bizapps-caliber` (`canary-install.yml`) | Two jobs: (1) `mj-floor-compat` repins `@memberjunction/*` to `mj-app.json`'s declared floor and runs `turbo build --force`; (2) `canary-install` publishes workspace packages to ephemeral pinned Verdaccio and verifies host-shaped Angular/Node installation and `@RegisterClass` survival (nightly / push to `next` & `lts/*`). |
-| `reusable-playwright-smoke.yml` | New (unifying patterns from `MJ/docker/regression`, `sales`, `accounting`, `collaboration`) | Zero-boilerplate route, grid, console/`pageerror`, GraphQL, and axe-core smoke runner (§6). |
-
-#### Example Thin Caller Stub (`bizapps-accounting/.github/workflows/ci.yml`)
-
-```yaml
-name: CI
-on:
-  workflow_dispatch:
-  push:
-    branches: [next, 'lts/**']
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches: [next, main, 'lts/**']
-
-permissions:
-  contents: read
-
-jobs:
-  changes:
-    uses: MemberJunction/mj-ci/.github/workflows/reusable-changes.yml@<sha> # v1.0.0
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-
-  build:
-    uses: MemberJunction/mj-ci/.github/workflows/reusable-build-test.yml@<sha> # v1.0.0
-    with:
-      publish_dist_artifact: true   # Tier-2 upstream for orders & sales
-    secrets:
-      turbo_token: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-      turbo_signature_key: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
-
-  repo-checks:
-    uses: MemberJunction/mj-ci/.github/workflows/reusable-repo-checks.yml@<sha> # v1.0.0
-```
-
-250 drifting files (15,000+ lines of copy-pasted YAML) collapse into ~3–4 thin declarative stubs per repo (<120 lines total per repo).
+| `reusable-db-gates.yml` | `bizapps-common` (`clean-room-gate.yml`), `accounting`/`orders` (`pg-migrations.yml`), `forms` (`host-truth-gate.yml`), internal `rls-invariant.yml` | Inputs: `enable_clean_room`, `enable_pg_parity` (`ratchet` \| `strict`), `enable_host_truth`, `enable_rls_invariant`, `schema_name` (auto-read from `mj-app.json` — zero `sed` patching). Runs with `MJ_CODEGEN_NO_AI=1` and reuses MJ's `check-pg-migration-content.mjs`. |
+| `reusable-compat-canary.yml` | Internal `mj-compat.yml` + `canary-install.yml` | Two jobs: (1) `mj-floor-compat` repins `@memberjunction/*` to `mj-app.json`'s declared floor and runs `turbo build --force`; (2) `canary-install` publishes workspace packages to ephemeral pinned Verdaccio and verifies host-shaped Angular/Node installation and `@RegisterClass` survival (nightly / push to `next` & `lts/*`). |
+| `reusable-playwright-smoke.yml` | New (unifying `MJ/docker/regression` auth + `sales`/`accounting`/`collaboration` patterns) | Zero-boilerplate route, grid, console/`pageerror`, GraphQL, and axe-core smoke runner (§6). |
 
 ---
 
@@ -243,50 +258,70 @@ jobs:
 
 ### 3.1 Inventory of What `MemberJunction/MJ` Already Has
 
-MJ's own CI already implements a mature, security-hardened caching and artifact stack that downstream repos currently ignore:
+MJ's own CI already implements a mature, security-hardened caching and artifact stack:
 
-1. **Signed Turbo Remote Cache (`turbo.json` + `.github/workflows/test.yml`):**
-   - `turbo.json` sets `"remoteCache": { "signature": true }`.
-   - Org-level `TURBO_TOKEN` (secret), `TURBO_REMOTE_CACHE_SIGNATURE_KEY` (secret), `TURBO_TEAM` (var), and `TURBO_API` (var, unset when using Vercel remote cache, configurable for self-hosted).
-   - `.github/scripts/check-turbo-cache-env.mjs` fails loudly on partial/silent misconfiguration (token without team, token without signature key, caller missing secret pass-through) while remaining green when `TURBO_TOKEN` is intentionally absent on PRs.
-   - `.github/scripts/__tests__/turbo-remote-cache-coverage.test.mjs` statically verifies every Turbo-invoking workflow wires all 4 variables and gates write secrets off `pull_request` / `pull_request_target`.
-2. **Six-Layer Local GitHub Actions Cache Strategy (`.github/workflows/test.yml`):**
-   - `turbo-v1-<os>-<sha>` + `turbo-index-v1-<os>-<sha>`: canonical build cache written only by `next` backstops and verified via `lookup-only: true` before advertising.
-   - `turbo-pr-build-v1-...`: incremental PR build delta staged by `.github/scripts/pr-build-cache.mjs` and restored by `.github/actions/restore-pr-build-cache`.
-   - `turbo-run-<run_id>-<attempt>`: ephemeral build→test shard handoff, explicitly deleted in `cleanup` so multi-GB handoffs never evict the `next` seed from the 10 GB repo cache budget.
-   - `turbo-test-v1-<os>-<node>-<setup_hash>-<sha>`: Option A bounded (512 MB) read-only test-task seed merged from shard `turbo-test-delta-*` artifacts only on green `next` backstops; restored read-only by scoped PR shards, skipped on full-suite PRs.
-   - `turbo-types-v1-<os>-<sha>` + `shard-timings-v1-<os>-...`: spec type-check seed and rolling 14-day per-package test duration history.
-   - `generated-host-artifacts.tar.gz`: byte-exact tarball bridging gitignored postbuild source-tree writes (`packages/MJAPI/src/generated/class-registrations-manifest.ts` and `packages/MJExplorer/src/app/generated/class-registrations-manifest.ts`), which Turbo's `outputs: ["build/**", "dist/**"]` cannot carry.
-3. **Downstream `mj-dist` Artifact (`.github/workflows/build.yml`):**
-   - On `push` to `next` (when `pnpm-lock.yaml` or `packages/**` changes), `build.yml` tars every `packages/**/dist` directory into `mj-dist.tar.gz` and uploads it as artifact `mj-dist` (`retention-days: 7`, `compression-level: 0`).
-4. **Content-Addressed pnpm Store Cache (`.github/actions/mj-setup/action.yml` + `store-key.mjs`):**
-   - Keys the pnpm store on lockfile package content rather than workspace link hashes, avoiding `actions/setup-node`'s shared-key poisoning where a non-installing job saves a near-empty store.
-5. **Dynamic LPT Test Shard Planner (`.github/scripts/plan-test-shards.mjs`):**
-   - Reads `turbo run test --dry=json` + rolling timing history, balances shards longest-first with `PER_TASK_OVERHEAD_SECONDS=3`, spreads heavy Angular DOM suites (`HEAVY_SUITE_SECONDS=200`) evenly to avoid runner OOMs, and splits oversized Vitest suites (`--split-above=240`) using a two-step build-then-`turbo run test --only -- --shard=j/k` pattern so pass-through args never bust upstream Turbo build hashes.
+1. **Signed Turbo Remote Cache (`turbo.json` + `.github/workflows/test.yml`):** `"remoteCache": { "signature": true }`, `TURBO_TOKEN`/`TURBO_REMOTE_CACHE_SIGNATURE_KEY` (secrets), `TURBO_TEAM`/`TURBO_API` (vars), `.github/scripts/check-turbo-cache-env.mjs`, and `.github/scripts/__tests__/turbo-remote-cache-coverage.test.mjs`.
+2. **Six-Layer Local GitHub Actions Cache Strategy (`.github/workflows/test.yml`):** `turbo-v1`, `turbo-index-v1` (verified via `lookup-only: true`), `turbo-pr-build-v1`, `turbo-run-<run_id>-<attempt>` (cleaned up to protect the 10 GB repo budget), `turbo-test-v1` (512 MB bounded read-only test seed), `turbo-types-v1` + `shard-timings-v1`, and `generated-host-artifacts.tar.gz`.
+3. **Downstream `mj-dist` Artifact (`.github/workflows/build.yml`):** Uploads `mj-dist.tar.gz` (~168 MB, `retention-days: 7`, `compression-level: 0`) on `push` to `next` (~30 successful runs per ~2.5 days).
+4. **Content-Addressed pnpm Store Cache (`.github/actions/mj-setup/action.yml` + `store-key.mjs`).**
+5. **Dynamic LPT Test Shard Planner (`.github/scripts/plan-test-shards.mjs`):** `PER_TASK_OVERHEAD_SECONDS=3`, `HEAVY_SUITE_SECONDS=200`, `--split-above=240`.
 
-### 3.2 When Remote Cache Helps vs When Pre-Built Artifacts / npm Help
+### 3.2 Empirical Findings from Multi-Repo Workspace Experiments (`@cadam11`)
 
-A critical architectural mistake is assuming "just turn on `TURBO_TOKEN` in BizApps repos" eliminates upstream recompilation. It does **not** — because downstream repos operate in two structurally different build modes:
+Before adopting Turbo inside joined multi-repo workspaces, experiments were run against real checkouts (`MJ@c3c718db8e`, `bizapps-common@e2cbbfc788`, `bizapps-tasks@e0164f9336`, `bizapps-accounting@5a0c570d7b`; Linux, Node `24.24.0`, pnpm `10.33.0`, Turbo `2.8.3` and `2.10.11`). Three concrete findings directly shape the architecture and Phase 0 exit gates:
 
-| Scenario / Dependency Layer | What Breaks Naive Reuse | Right Reuse Mechanism |
-|---|---|---|
-| **Published mode (`lts/*`, `main` release PRs, active releasing `next`) — `@memberjunction/*` & upstream `@mj-biz-apps/*`** | Already pre-built on npm; nothing to compile upstream. | **npm registry + content-addressed pnpm store cache** (`store-key.mjs`). Zero upstream compilation. |
-| **Published mode — repo's own packages (`build`, `test`, `test:types`, `publish`, `canary-install`)** | Today 0/23 repos cache `.turbo/cache` across jobs or runs, so every job recompiles the same 4–10 packages cold. | **Turbo Remote Cache** (on trusted `next`/`lts/*`/`main` runs) **+ per-repo GHA `turbo-v1` / `turbo-test-v1` seeds** (read-only on PRs) **+ `turbo-run-*` intra-workflow handoff**. |
-| **`next` / edge workspace mode (`mj dev workspace`) — `MemberJunction/MJ` (~300 packages)** | Turbo Remote Cache hashes from standalone `MemberJunction/MJ` **cannot match** inside a synthesized multi-repo workspace (different workspace root `package.json`, `pnpm-lock.yaml`, `turbo.json`, `globalDependencies`, and relative paths `MJ/packages/...`). | **Pre-built `mj-dist.tar.gz` artifact** hydrated directly into `../MJ` by `actions/open-app-setup` (zero MJ compilation). |
-| **`next` / edge workspace mode — upstream sibling BizApps (`bizapps-common`, `bizapps-tasks`, `bizapps-accounting`, `bizapps-orders`, etc.)** | Today `mj-next-workspace.mjs` clones and compiles ALL upstream siblings from scratch via `pnpm -r run build` on every single run — `bizapps-sales` rebuilds 5 upstream repos every PR! | **Cascading pre-built `<repo>-dist.tar.gz` artifacts** published by every upstream BizApp on push to `next`, hydrated alongside `mj-dist` before compilation begins. |
-| **Host-bootstrapping jobs (`bizapps-collaboration`, Playwright smoke, Clean-DB composition)** | `MJAPI` & `MJExplorer` need gitignored class-registration manifests written into source trees, not just `dist/`. | **`mj-host-artifacts.tar.gz`** (extending `test.yml`'s `generated-host-artifacts.tar.gz` pattern) or deterministic `mj codegen manifest` run against already-hydrated `dist/` without recompiling MJ. |
+#### Finding 1 — Cross-Workspace Turbo Cache Invalidation (`0/385` Reuse Across Compositions)
+
+Comparing `turbo run build --dry=json` hashes across progressively larger joined workspaces while holding upstream MJ commits constant:
+
+| Workspace Composition Change | Unchanged MJ Build Hashes |
+|---|---:|
+| MJ standalone → MJ + Common | **0 / 385** |
+| Add Tasks | **0 / 385** |
+| Add Accounting | **0 / 385** |
+| Repeat identical workspace | **385 / 385** |
+| Edit Accounting client source / server source / README | **385 / 385** |
+
+- **Why:** The generated parent's global hash changed on every composition change. Removing registered client dependencies from the parent manifest restored **358/385** matches when adding Tasks, but adding Accounting still invalidated all **385/385** because resolved root tooling dependencies shifted (including Vitest `4.1.10 → 4.1.11`).
+- **Architectural consequence:** Remote Turbo cache **cannot** substitute for upstream pre-built artifacts across different workspace compositions. Each upstream repo needs a **canonical standalone build environment** that produces pre-built compiled `dist/` artifacts (`mj-dist`, `<repo>-dist`), while Turbo provides incremental caching **within stable workspace compositions** (and inside standalone `published`-mode repo builds). We will measure **wall-clock build time avoided (including artifact/cache restore overhead)** alongside cache hit rates.
+
+#### Finding 2 — Dependency Graph Mismatch (`110` Missing Upstream Packages in Turbo)
+
+Comparing `mj-next-workspace.mjs`'s `workspaceProjects()` + `closure()` traversal against Turbo's `.tasks[].dependencies` for `bizapps-accounting`:
+
+| Traversal Method | Upstream Buildable Packages Found |
+|---|---:|
+| Existing CI traversal (`mj-next-workspace.mjs`) | **275** |
+| Turbo task-graph traversal | **165** |
+| **Missing from Turbo's traversal** | **110** |
+
+- **Concrete example:** `@mj-biz-apps/accounting-entities` has local workspace links to `@memberjunction/core`, `@memberjunction/global`, and Common Entities in the generated `pnpm-lock.yaml`, yet Turbo reported an **empty** build dependency list for it. Modifying `@memberjunction/global` invalidated 360 MJ build hashes while `@mj-biz-apps/accounting-entities` retained its stale hash.
+- **Architectural consequence:** **Dependency graph equivalence** (100% parity between Turbo's resolved graph and `mj-next-workspace.mjs`'s closure) is a **hard Phase 0 exit criterion** before replacing fallback build orchestration with Turbo. Until proven equivalent, fallback source builds retain `mj-next-workspace.mjs`'s topological closure scheduling.
+
+#### Finding 3 — Reproduced Stale Cache Hit on `$TURBO_ROOT$` (+ `#4913` Root-Only Keys)
+
+In a joined workspace, `$TURBO_ROOT$` resolves to the synthetic parent directory rather than `MJ/`, silently dropping external file inputs declared in package-level `turbo.json` files (e.g. `packages/MJCore/turbo.json`'s `"$TURBO_ROOT$/metadata/entities/JSONType-interfaces/**"`):
+
+| Metric (`packages/MJCore/turbo.json`) | Standalone MJ | Joined Workspace |
+|---|---:|---:|
+| Metadata files included in Core's hash inputs | **81** | **0** |
+| Build hashes invalidated by a metadata edit | **333** | **0** |
+
+- **Reproduced silent corruption:** Adding an exported type to `MJ/metadata/entities/JSONType-interfaces/IEntityConfiguration.ts`, deleting `dist/` from `MJGlobal`/`SQLDialect`/`MJCore`, and rebuilding with Turbo 2.8.3 restored all three tasks from cache — producing a **stale `IEntityConfiguration.d.ts` missing the new exported type**. (Rebasing the path alone was insufficient on Turbo 2.8.3; a control adding a digest of the metadata interface files as a declared env input hit 3/3 unchanged and rebuilt Core cleanly on edit.)
+- **Scope:** **53 package-level `turbo.json` files** in MJ currently reference `$TURBO_ROOT$`, and placing a `turbo.json` at a joined parent also triggers `#4913` (member-level root-only configuration keys).
+- **Architectural consequence:** Auditing and fixing all **53 `$TURBO_ROOT$` package configs** (plus resolving `#4913`) and verifying **cache correctness** via automated mutation tests are **hard Phase 0 exit criteria** before turning on Turbo in any joined workspace.
 
 ### 3.3 Concrete Downstream Reuse Architecture
 
-#### 1. Cascading Pre-Built `dist/` Artifact Chain (`mj-dist` + `<app>-dist`)
+#### 1. Cascading Pre-Built `dist/` Artifact Chain — GitHub Actions Artifacts First *(Confirmed — Decision #2)*
 
 ```mermaid
 flowchart LR
-  MJ["MemberJunction/MJ (push to next)"] -->|publishes| MJD["mj-dist @ commit SHA (all MJ packages dist/)"]
-  COMMON["bizapps-common (push to next)"] -->|hydrates mj-dist and publishes| CD["bizapps-common-dist @ commit SHA"]
-  TASKS["bizapps-tasks (push to next)"] -->|hydrates mj + common and publishes| TD["bizapps-tasks-dist @ commit SHA"]
-  ACCT["bizapps-accounting (push to next)"] -->|hydrates mj + common + tasks and publishes| AD["bizapps-accounting-dist @ commit SHA"]
-  SALES["bizapps-sales PR (Level 4)"] -->|hydrates 6 pre-built dists in ~20s, compiles ONLY sales/*| SBUILD["sales build + test"]
+  MJ["MemberJunction/MJ (push to next / lts/*)"] -->|publishes| MJD["mj-dist + dist-manifest.json"]
+  COMMON["bizapps-common (push to next)"] -->|hydrates mj-dist and publishes| CD["bizapps-common-dist + dist-manifest.json"]
+  TASKS["bizapps-tasks (push to next)"] -->|hydrates mj + common and publishes| TD["bizapps-tasks-dist + dist-manifest.json"]
+  ACCT["bizapps-accounting (push to next)"] -->|hydrates mj + common + tasks and publishes| AD["bizapps-accounting-dist + dist-manifest.json"]
+  SALES["bizapps-sales PR (Level 4)"] -->|hydrates upstream dists, compiles ONLY sales/*| SBUILD["sales build + test"]
 
   MJD --> COMMON & TASKS & ACCT & SALES
   CD --> TASKS & ACCT & SALES
@@ -294,230 +329,224 @@ flowchart LR
   AD --> SALES
 ```
 
-**Required upgrades over today's `mj-next-workspace.mjs` + `MJ/.github/workflows/build.yml`:**
-1. **Transport upgrade (GHCR OCI artifacts vs GHA artifacts):**
-   - Today `mj-next-workspace.mjs` fetches `mj-dist` via `gh run download <runId> -R MemberJunction/MJ -n mj-dist`, which expires after 7 days (`retention-days: 7`), only runs when `packages/**` changed on `next`, and hits cross-repo permission edge cases for private/internal repos (`bizapps-caliber`).
-   - **Recommended design:** Publish pre-built `dist/` tarballs as OCI artifacts to GitHub Container Registry (`ghcr.io/memberjunction/ci-dist/<repo>:<commit-sha>` + `:next-latest` tag with commit SHA annotation) using `oras push` / `oras pull` on trusted `push` to `next` runs. Benefits: native org-scoped read auth via `GITHUB_TOKEN` (including private/internal repos granted package read), fast CDN pulls, content-addressable SHA-256 digest verification, and clean lifecycle retention (keep last 20 commits per repo). *(Alternative: keep GHA `actions/upload-artifact` with `retention-days: 30` and widen `MJ/build.yml` lookup to the newest successful run with an unexpired artifact — tracked in Open Decision #2.)*
-2. **Sibling `dist/` hydration in `actions/open-app-setup`:**
-   - Extend `fetch-dist` to loop over `MJ` **and** every cloned upstream sibling in topological order, resolving the newest commit on each sibling's `next` whose `reusable-build-test` succeeded and hydrating its `<repo>-dist` tarball.
-   - Any repo whose `dist/` hydrated cleanly is skipped during compilation (`!(hydratedRepos.has(p.repo))`), leaving only the target PR's own packages to compile.
-3. **Fix the fallback cache key bug:**
-   - Change `mj-next-workspace.mjs`'s fallback GHA cache key from `mj-next-dist-v1-${mjSha}-${hashOfAppPackageJsons}` to `mj-next-dist-v2-${runner.os}-${nodeMajor}-${mjSha}`. MJ's compiled `dist/` depends strictly on MJ's commit and runtime, never on the downstream app's `package.json`.
-4. **Replace `pnpm -r run build` with Turbo in fallback builds:**
-   - When a fallback source build is needed (e.g., an uncached sibling commit), generate a parent `turbo.json` and run `turbo run build` per topological level with local `.turbo/cache` enabled, rather than `pnpm -r` which discards all caching.
+1. **Transport — GitHub Actions Artifacts First (defer GHCR OCI):**
+   - Continue using GitHub Actions artifacts (`actions/upload-artifact` + `gh run download` by workflow run ID) for `mj-dist` and extend the exact same mechanism to upstream sibling `<repo>-dist` artifacts and active `MJ/lts/*` branches (raising retention to 14–30 days where needed).
+   - **Why Actions artifacts first:** Fetching by run ID inherently ties an artifact to its producing repository, branch, and commit without introducing a second distribution channel or per-consumer GHCR package ACLs (new GHCR packages are private by default and require explicit per-consumer grants; tags are mutable unless pulled by digest + verified via `gh attestation verify`). Revisit GHCR OCI only if measured limitations justify it — and only with provenance/attestation verification designed in.
+2. **Explicit `<repo>-dist` Provenance Metadata & Consumer Matching Policy:**
+   - Every `<repo>-dist.tar.gz` (and `mj-dist.tar.gz`) MUST include a root `dist-manifest.json`:
+     ```json
+     {
+       "repo": "MemberJunction/bizapps-tasks",
+       "commitSha": "<40-char-sha>",
+       "branch": "next",
+       "workflowRunId": "123456789",
+       "upstreamMjSha": "<40-char-mj-sha>",
+       "upstreamSiblings": { "MemberJunction/bizapps-common": "<40-char-common-sha>" },
+       "nodeMajor": 24,
+       "pnpmVersion": "10.33.0",
+       "builtAt": "2026-12-20T00:00:00Z"
+     }
+     ```
+   - **Consumer policy (strict by default):** `actions/open-app-setup` checks `dist-manifest.json` before hydrating a sibling tarball. In default strict mode (all PRs, push builds, and compatibility matrix runs), a sibling artifact is hydrated **only when** its `commitSha`, `upstreamMjSha`, every `upstreamSiblings` SHA, and `nodeMajor` match the consumer's exact workspace commits/runtime; on any mismatch, that sibling falls back cleanly to compiling from source against the MJ commit under test (preserving same-day breakage detection when `MJ/next` moves).
+   - **Duplicate-module safety invariant:** Every `*-dist.tar.gz` carries `dist/` folders only (`node_modules` pruned) and unpacks into a checkout of the exact same commit inside **one** generated pnpm workspace install. Host-booting jobs (composition smoke, Playwright smoke, `canary-install`) run a duplicate-singleton check (matching `mj dev workspace doctor`'s one-copy census for `@angular/core`, `rxjs`, `@memberjunction/global`, `@memberjunction/core`).
+3. **Fixing the Fallback Closure Cache Key Safely:**
+   - When `mj-dist` is unavailable and `mj-next-workspace.mjs` runs a fallback build, `build()` compiles only the `@memberjunction/*` packages in the consuming app's dependency closure and `packDistForCache()` caches that subset. Keying solely on `mjSha` would introduce a **bug** (a PR adding a new `@memberjunction/*` dependency would restore a partial tarball missing that package and fail on missing `dist/`).
+   - **Safe tightened key:** Key the fallback cache on `mj-next-dist-v2-${os}-${nodeMajor}-${mjSha}-${hashOfSortedMjClosurePackageNames}` (so unrelated edits to the app's `package.json` do not bust the cache, while adding or removing any `@memberjunction/*` dependency misses cleanly) — or compile all of MJ in the fallback.
+4. **Joined-Workspace Turbo Adoption Gated on Phase 0 Criteria:**
+   - Fallback source builds remain on `mj-next-workspace.mjs`'s proven topological closure scheduler until **both** Finding 2 (graph equivalence — closing the 110-package gap) and Finding 3 (all 53 `$TURBO_ROOT$` configs audited/fixed + `#4913` resolved) pass Phase 0 exit verification.
 
-#### 2. Standardizing Turbo Config & Remote Cache Across All 23 BizApps
+#### 2. Isolated BizApps Turbo Remote Cache & Clean Publish Builds
 
-Every `bizapps-*` repo updates its `turbo.json` to match MJ's contract:
-- `"remoteCache": { "signature": true }`
-- Explicit `inputs` excluding `**/*.md`, `**/*.test.ts`, `**/*.spec.ts` from `build` (so editing docs or unit tests produces a 100% `build` cache hit, matching MJ's `turbo.json` lines 10–19!)
-- Explicit `env` declarations on `test` tasks (following `bizapps-forms/turbo.json`'s Redis/CI strict-env pattern) and `passThroughEnv` only on `cache: false` tasks (`start`).
-- Org-level `TURBO_TEAM` / `TURBO_API` variables and `TURBO_TOKEN` / `TURBO_REMOTE_CACHE_SIGNATURE_KEY` secrets scoped to all `bizapps-*` repositories in GitHub Org Settings.
+- **Dedicated BizApps Turbo Team & Secrets (never share MJ's):** Per [`guides/TURBO_REMOTE_CACHE_GUIDE.md`](../guides/TURBO_REMOTE_CACHE_GUIDE.md) lines 66–68 and 121–124, `TURBO_TOKEN` is a cache-write credential and HMAC signing is tamper-evidence for storage, **not** isolation between key-holders ("Narrow the blast radius with secret scoping, not with signing"). Provision a dedicated **`BIZAPPS_TURBO_TEAM`** / **`BIZAPPS_TURBO_TOKEN`** / **`BIZAPPS_TURBO_SIGNATURE_KEY`** scoped exclusively to the BizApps estate — never add 23 repos to `MemberJunction/MJ`'s Turbo team.
+- **Standardized `turbo.json` in standalone (`published`-mode) repo builds:** Each `bizapps-*` repo sets `"remoteCache": { "signature": true }`, excludes `**/*.md`, `**/*.test.ts`, `**/*.spec.ts` from `build` `inputs`, and declares strict `env` on `test`.
+- **Clean publish builds:** `actions/publish-open-app` sets **no `TURBO_*` variables**, reads **no remote cache**, and restores **no hydrated `dist/`**.
 
 #### 3. Cache Key, Signature & Security Boundary Matrix
 
-| Cache / Artifact Tier | Writer(s) | Reader(s) | Signing / Integrity | Poisoning Mitigation |
+| Cache / Artifact Tier | Writer(s) | Reader(s) | Integrity & Scoping Control | Poisoning Mitigation |
 |---|---|---|---|---|
-| **Turbo Remote Cache** (`TURBO_TEAM`) | Trusted `push` / `schedule` / `release` on `next`, `main`, `lts/**` ONLY | Same trusted runs *(+ PRs only if a dedicated read-only self-hosted `TURBO_API` token is adopted; see Open Decision #3)* | HMAC-SHA256 (`TURBO_REMOTE_CACHE_SIGNATURE_KEY`); unsigned/bad-sig entries treated as misses | `pull_request` / `pull_request_target` never receive write secrets (statically asserted by CI guard test). |
-| **Per-repo GHA `turbo-v1` & `turbo-test-v1` seeds** | Trusted `push` / `schedule` on `next` / `lts/**` | All runs incl. fork & same-repo PRs (read-only) | GitHub Actions ref-scoped cache isolation | GitHub forbids PR branches from writing to `next`'s cache scope; PR incremental deltas write only to `turbo-pr-build-v1-<pr-ref>`. |
-| **Cross-repo `<repo>-dist` tarballs** (GHCR OCI or GHA artifact) | Trusted `push` to `next` after `build` + manifest gates pass | Downstream `next`-mode CI runs | Immutable `<commit-sha>` tag + SHA-256 manifest digest | Never written by PRs; consumer checks out exact `<commit-sha>` matching the artifact digest. |
-| **Intra-run handoff** (`turbo-run-<run_id>-<attempt>`, `generated-host-artifacts.tar.gz`) | Single workflow's `build` job | Same run's downstream `test` / `esm-guard` / `smoke` jobs | Run-scoped key + deleted by `cleanup` job | Zero cross-run persistence; cleanup protects the 10 GB repo cache budget from evicting `next` seeds. |
+| **BizApps Turbo Remote Cache** (`BIZAPPS_TURBO_TEAM`) | Trusted `push` / `schedule` on `next`, `lts/**` ONLY (via branch-restricted GitHub Environment) | Same trusted runs only *(PRs never read/write remote cache — Decision #3)* | Isolated BizApps team + HMAC-SHA256 (`BIZAPPS_TURBO_SIGNATURE_KEY`) | `pull_request` AND `pull_request_target` never receive write secrets (environment branch policy + `turbo-remote-cache-coverage.test.mjs`). |
+| **Per-repo GHA `turbo-v1` & `turbo-test-v1` seeds** | Trusted `push` / `schedule` on `next` / `lts/**` | All runs incl. PRs (read-only) | GitHub Actions ref-scoped cache isolation | PRs cannot write to base branch cache scopes; PR deltas write only to `turbo-pr-build-v1-<pr-ref>`. |
+| **Cross-repo `mj-dist` & `<repo>-dist` (GHA Artifacts)** | Trusted `push` to `next` / `lts/**` after build + gates pass | Downstream `next` / `lts` CI runs | Fetched by trusted workflow run ID + `dist-manifest.json` exact-upstream SHA match | Never written by PRs; strict mismatch fallback compiles from source; `dist/`-only single-workspace invariant. |
+| **Publish Builds (`publish.yml` → `actions/publish-open-app`)** | Release job on `main` / `lts/*` | None (clean build) | Compiled fresh from source; npm OIDC provenance | Zero remote cache, zero hydrated `dist/`. |
+| **Intra-run handoff** (`turbo-run-<run_id>-<attempt>`, `generated-host-artifacts.tar.gz`) | Single workflow's `build` job | Same run's downstream jobs | Run-scoped key + deleted by `cleanup` job | Zero cross-run persistence; protects 10 GB repo cache budget. |
 
-#### 4. Closing MJ's Own Gap: Sharding `.github/workflows/release-test.yml`
+#### 4. Independent Quick Win: Sharding `MemberJunction/MJ`'s `.github/workflows/release-test.yml`
 
-Inside `MemberJunction/MJ`, `.github/workflows/release-test.yml` (invoked by `publish.yml` via `uses: ./.github/workflows/release-test.yml` with `secrets: inherit`) currently executes all ~307 package suites on a single runner (`timeout-minutes: 150`, `--concurrency=2`) because it was never wired to `.github/scripts/plan-test-shards.mjs`.
-
-**Concrete Plan for `release-test.yml`:**
-1. Split `release-test.yml`'s monolithic `unit-tests` job into the exact topology already proven in `test.yml`:
-   - `build` (restores `turbo-v1` + signed remote cache, runs `pnpm run build`, uploads `generated-host-artifacts.tar.gz`, saves `turbo-run-<run_id>-<attempt>`, runs `plan-test-shards.mjs --shards=8 --split-above=240` with restored `shard-timings-v1`)
-   - `test` (8-way matrix, `fail-fast: false`, Redis service container, restores `turbo-run-*` + `generated-host-artifacts.tar.gz`, runs whole + split Vitest sub-shards + `check-redis-suites-ran.mjs`)
-   - `typecheck` (replays `dist/` from `turbo-run-*` and runs `npx turbo run test:types`)
-   - `unit-tests-gate` (single verdict gate read by `publish.yml`'s `build-and-publish` `needs:`)
-   - `cleanup` (deletes `turbo-run-<run_id>-<attempt>`).
-2. Because `publish.yml` runs on `main` (trusted push, never `pull_request`), every shard receives `TURBO_TOKEN` + `TURBO_REMOTE_CACHE_SIGNATURE_KEY` via `secrets: inherit` and executes `check-turbo-cache-env.mjs`.
-3. **Expected impact:** Release validation drops from **60–150 minutes (with OOM risk)** to **~15–20 minutes wall clock**, removing the primary bottleneck on every MJ Edge and LTS release.
+Sharding `release-test.yml` has **zero dependency** on `mj-ci` or downstream experiments and closes the single largest measurable bottleneck in MJ today (last four release gates: 116–149 min against a 150-min timeout). **Ship this immediately as its own standalone PR in `MemberJunction/MJ`:**
+- Split the monolithic `unit-tests` job (391 packages / 381 Vitest configs, `--concurrency=2`) into `test.yml`'s proven topology: `build` (restores `turbo-v1` + signed remote cache, runs `plan-test-shards.mjs --shards=8 --split-above=240`) → 8-way `test` matrix (with Redis container + `generated-host-artifacts.tar.gz`) + `typecheck` → `unit-tests-gate` → `cleanup`.
+- **Expected impact:** Release gate wall clock drops from **60–150 min (OOM-prone)** to **~15–25 min**.
 
 ---
 
-## 4. Standardizing `mj-app.json` Compatibility Contract & Version Alignment Policy
+## 4. Standardizing `mj-app.json` Compatibility Contract & Policy Reconciliation
 
-### 4.1 Resolving the Split Contract
+### 4.1 Reconciling the Three Contradictory Documents
 
-Today's estate is split across two incompatible conventions (`>=6.3.0-edge.4 <6.4.0` vs `>=6.3.0-edge.1 <7.0.0`, plus `^` vs bounded peer ranges and `<7.0.0`/`<6.0.0`/`<2.0.0` sibling caps). Because MJ minor releases carry schema migrations and entity changes (`release-lines.json` marks `dbImpact: "schema"` across `6.1`, `6.2`, and `6.3`), an open `<7.0.0` upper bound lets `mj app install` silently install an untested app onto a future MJ minor.
+Three documents currently disagree on Open App versioning and compatibility:
 
-### 4.2 Canonical Version & Compatibility Policy
-
-| Surface | Canonical Format (Example: MJ `6.3` Line / App Major `7`) | Rationale & Enforcement |
+| Document | Current Rule | Tension / Impact |
 |---|---|---|
-| **`mj-app.json` → `mjVersionRange`** | **Minor-bounded:** `">=6.3.0-edge.4 <6.4.0"` (graduating to `">=6.3.0 <6.4.0"` at 6.3 GA) | Matches `release-lines.json` and `check-mj-line.mjs`. Prevents untested installs on MJ `6.4+` while permitting all patches (`6.3.1`, `6.3.2`, …) and strictly forward edge bumps on `next`. |
-| **`packages/*/package.json` → `peerDependencies["@memberjunction/*"]`** | **Minor-bounded:** `">=6.3.0-edge.4 <6.4.0"` (never bare `^6.3.0-edge.4` or exact `6.3.0-edge.4`) | Resolves the contradiction between `OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md` §4.4 and `RELEASE_LINES.md`. Identical contract at both npm and `mj-app.json` layers. |
-| **`packages/*/package.json` → `devDependencies["@memberjunction/*"]` & root `package.json`** | Exact line baseline pin (`6.3.0-edge.4` → `6.3.0`) matching `release-lines.json#lines.<line>.mjVersion` | Deterministic lockfile on `published` mode; updated atomically when graduating a line. |
-| **`mj-app.json` → `dependencies.<sibling>.version`** | **Major-bounded to line's `appMajor`:** `">=7.0.0 <8.0.0"` (for App v7 / MJ 6.3 line) | Each BizApp major aligns 1:1 with an MJ release line (`appMajor: 5` on MJ 6.2, `appMajor: 7` on MJ 6.3). Eliminates stale `<6.0.0` / `<7.0.0` caps blocking composition. |
-| **`packages/*/package.json` → `peerDependencies["@mj-biz-apps/<other-app>-*"]`** | **Major-bounded:** `">=7.0.0 <8.0.0"` (or `^7.0.0`, semantically equivalent for `>=1.0.0`) | Allows minor/patch upgrades of upstream BizApps without breaking peer resolution while preventing cross-line major mixing. |
-| **Intra-repo `@mj-biz-apps/<this-app>-*` dependencies** | Exact lockstep version (managed by Changesets `fixed: [["@mj-biz-apps/*"]]`) | Unchanged from current standard. |
+| [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) §4.4 | Caret `@memberjunction/*` peers (`^6.1.6`) | Allows untested installs across MJ minor boundaries (despite `dbImpact: "schema"` on every 6.x minor). Contradicts live enforcement on 15/16 public repos. |
+| [`plans/lts-process.md`](./lts-process.md) §3.2 & [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) | **Era-aligned app majors** (app major = MJ major, e.g., 6.x on MJ 6.x); additive-only schema policy scoped to **eras** | Protects published schemas across an entire platform era and avoids bumping every Open App major on each MJ minor line. |
+| `bizapps-common/guides/RELEASE_LINES.md` & `check-mj-line.mjs` | **Minor-bounded MJ ranges** (`>=6.3.0-edge.4 <6.4.0`) + **line-aligned app majors** (one app major per MJ line, e.g., App v7 on MJ 6.3) | Already live across 15/16 public repos for `mjVersionRange`, **but** bumping app major per MJ line narrows "additive-only within a published major" from a full **era** to a single **MJ line** unless restated. |
 
-### 4.3 Automated Alignment Tooling & Drift Checks
+**Resolution & Sequencing (Decision #4):**
+1. **Confirmed now — Uniform minor-bounded MJ ranges:** Lock `mjVersionRange` and `@memberjunction/*` `peerDependencies` to `>=X.Y.Z <X.(Y+1).0` (matching 15/16 public repos and `check-mj-line.mjs`), and update `guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md` §4.4 accordingly. Note: `mj app install --ref` warns and continues within the same major via `IsOnCompatibleMajorLine` (`packages/OpenApp/Engine/src/dependency/version-checker.ts:220-234`), so the composition smoke test (§5.2) MUST install using the standard customer path (without `--ref` bypass) to exercise the minor cap.
+2. **Explicit policy sign-off required — Era-aligned vs Line-aligned app majors:** This plan does **not** silently override `plans/lts-process.md` §3.2 or `PUBLISH_NO_BREAK_POLICY.md`. Reconciling whether app majors stay line-aligned (with `PUBLISH_NO_BREAK_POLICY.md` explicitly stating whether additive-only schema guarantees remain era-scoped regardless of app major bumps) or return to era-aligned majors requires **explicit sign-off from the LTS process owner** and will land as a coordinated documentation amendment across all three files (`OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md` §4.4, `plans/lts-process.md` §3.2, and `packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`) in Phase 3 (or earlier as a dedicated policy PR).
 
-1. **Unified CI Drift Gate (`reusable-repo-checks.yml`):**
-   - Consolidate `check-mj-line.mjs`, `check-dependency-model.mjs`, and `sync-mj-app-version.mjs` in `MemberJunction/mj-ci`.
-   - Assert five invariants on every PR:
-     1. Every `@memberjunction/*` peerDependency across all publishable packages matches `release-lines.json`'s active line range (no mixed exact/caret/bounded ranges inside one repo).
-     2. `mj-app.json#mjVersionRange` equals `packages/Entities/package.json#peerDependencies["@memberjunction/core"]`.
-     3. Every `mj-app.json#dependencies` entry carries a bounded upper cap matching the target line's `appMajor` (no open `*`, no stale `<6.0.0` on a 6.3 line).
-     4. Every `packages/*/package.json` matches `mj-app.json#packages` declarations (no orphaned/undeclared packages).
-     5. For active edge lines on `next`, `mjVersion` moves strictly forward within the same `major.minor` and never downgrades.
-2. **Automated Line-Graduation & Alignment CLI (`mj-ci` `align-release-line` workflow):**
-   - A `workflow_dispatch` job in `MemberJunction/mj-ci` taking `mj_line` (e.g., `6.3`) and `target_mj_version` (e.g., `6.3.0-edge.5` or `6.3.0`):
-     1. Reads the live BizApps DAG from all `bizapps-*` repos' `mj-app.json` (reusing the discovery logic already in `MJ/docs-site/scripts/bizapps-guide.mjs`).
-     2. Traverses repos in topological order (Layer 0 → Layer 4), updating `release-lines.json`, `mj-app.json`, `packages/*/package.json`, and `pnpm-lock.yaml`, and opening a standardized PR via `blue-cypress-ci-bot` (`chore(deps): align MJ line 6.3 → 6.3.0-edge.5`).
-     3. Supports `--dry-run` audit mode to publish a weekly **Estate Version Skew Matrix** into a rolling GitHub Issue / Job Summary showing every repo's current `mjVersionRange`, `appMajor`, sibling bounds, and drift status.
+### 4.2 Canonical Compatibility Surface & Resumable Alignment Tooling
+
+| Surface | Canonical Format (MJ `6.3` Line Example) | Enforcement |
+|---|---|---|
+| `mj-app.json` → `mjVersionRange` | `">=6.3.0-edge.4 <6.4.0"` (graduating to `">=6.3.0 <6.4.0"` at 6.3 GA) | `reusable-repo-checks.yml` (`check-mj-line.mjs`) |
+| `packages/*/package.json` → `peerDependencies["@memberjunction/*"]` | `">=6.3.0-edge.4 <6.4.0"` (never `^` or exact pin) | Must match `mj-app.json#mjVersionRange` |
+| `devDependencies["@memberjunction/*"]` | Exact line baseline pin (`6.3.0-edge.4` → `6.3.0`) matching `release-lines.json` | Deterministic lockfile in `published` mode |
+| `mj-app.json` → `dependencies.<sibling>.version` & sibling peers | Bounded to active line's target sibling major (e.g., `">=7.0.0 <8.0.0"` on current 6.3 line; subject to LTS-owner major-rule reconciliation above) | No open `*` or stale prior-line caps |
+
+**When the MJ floor moves & resumable `align-release-line` workflow:**
+- `align-release-line` is **NOT** run on every routine MJ Edge build. It is dispatched only when an app line intentionally raises its MJ floor (e.g., adopting a new schema/API dependency or graduating a line to GA).
+- Because downstream lockfiles cannot be regenerated until upstream siblings merge and publish to npm, `align-release-line` runs **layer-by-layer and is idempotent/resumable**: each run advances only layers whose upstream dependencies are already published at the target version, records per-layer status (`pending` / `pr-open` / `merged-awaiting-publish` / `done`) in a tracking summary, and stops cleanly until the next layer is unblocked.
 
 ---
 
 ## 5. Downstream Compatibility Matrix & Multi-App Composition Smoke Test
 
-### 5.1 Nightly & Pre-Release MJ → Tier-1 BizApps Compatibility Matrix
+### 5.1 Nightly & Pre-Release MJ → Tier-1 BizApps Compatibility Matrix *(Answers Governance Questions #3 & #4)*
 
-Hosted in `MemberJunction/mj-ci` (or triggered from `MemberJunction/MJ` via `repository_dispatch` / `workflow_call`):
-
-- **Triggers:**
-  - **Nightly (`04:00 UTC`):** Runs against `MJ/next` (edge) and the active certified LTS line (e.g., `MJ/lts/6.2`).
-  - **Pre-release (`workflow_dispatch` / MJ release-candidate hook):** Invoked before cutting a minor/certified MJ release so downstream breaks surface before npm publish.
-  - **On-demand PR canary:** Maintainers can add the `run-downstream-matrix` label to high-risk MJ core/ORM/Angular/OpenApp PRs to test that PR's compiled `mj-dist` against Tier-1 BizApps before merging to `next`.
-- **Tier-1 Canary Matrix (8 repos spanning every DAG layer & integration surface):**
-  - **Layer 0 (Foundation):** `bizapps-common`, `bizapps-sonar`
-  - **Layer 1:** `bizapps-tasks`
-  - **Layer 2:** `bizapps-accounting`, `bizapps-forms`, `bizapps-collaboration`
-  - **Layer 3–4:** `bizapps-orders`, `bizapps-sales`
-- **Per-Cell Execution:**
-  1. Hydrates the exact MJ commit's `mj-dist` + upstream sibling `<repo>-dist` artifacts via `actions/open-app-setup` (with `MJ_NEXT_REF=<mj-sha>`).
-  2. Runs `build`, `test:types`, unit `test`, and `mj-floor-compat` (`BCSaaS` pattern).
-  3. Reports into a single rolling **Downstream Compatibility Alarm** issue (using MJ's `backstop-alarm.mjs` single-issue red-comments / green-auto-closes pattern — zero issue spam).
+- **Hosting & Privacy Split (no private-repo leakage):**
+  - **Public Tier-1 matrix** runs in public `MemberJunction/mj-ci` across **8 public repositories spanning every DAG layer**: Layer 0 (`bizapps-common`, `bizapps-sonar`) → Layer 1 (`bizapps-tasks`) → Layer 2 (`bizapps-accounting`, `bizapps-forms`, `bizapps-collaboration`) → Layers 3–4 (`bizapps-orders`, `bizapps-sales`).
+  - **Non-public / full-estate matrix & skew reports** run inside an **internal/private orchestrator repository** (invoking `mj-ci`'s reusable workflows) so private repository names, build logs, traces, and rolling alarm issues are never exposed publicly.
+- **Branch Pairing Rule (matches minor-bounded contract):**
+  - `app/next` tests ONLY against `MJ/next` (hydrating `mj-dist` from `MJ/next`).
+  - `app/lts/6.x` tests ONLY against matching `MJ/lts/6.x` (hydrating `mj-dist` from `MJ/lts/6.x` — requires extending `MJ/.github/workflows/build.yml` to publish `mj-dist` on pushes to active `lts/*` branches — or testing against published `lts-6.x` npm packages). Never cross-pair `app/next` against `MJ/lts/6.2`, which fails by construction under `<6.4.0`.
+- **Triggers:** Nightly (`04:00 UTC`), pre-release (`workflow_dispatch` before cutting an MJ certified line), and on-demand PR canary (`run-downstream-matrix` label on high-risk MJ PRs).
+- **Ownership & Cost Budget:**
+  - **Owner:** Rotating weekly CI/Release duty engineer owns triaging the single rolling alarm issue (`backstop-alarm.mjs`, red-comments / green-auto-closes) and routing layer-specific breaks to each repo's `CODEOWNERS`.
+  - **Estimated cost:** With `mj-dist` + sibling hydration (~2–4 min/cell vs ~5–10 min unhydrated), 8 public repos × 1–2 active MJ lines ≈ **~0.5–1.5 runner-hours/night** (capped with per-job `timeout-minutes: 30`; actual runner-minute burn tracked in Phase 2).
 
 ### 5.2 DAG-Ordered Multi-App Clean-DB Composition Smoke Test
 
-Single-repo CI cannot catch cross-app SQL view collisions, missing upstream views, duplicate entity/action registrations, or pool teardown races that only occur when multiple BizApps coexist in one database and one `MJAPI` process. This nightly/pre-release workflow builds a **single clean database from scratch** and installs the full BizApps graph in topological order.
+Runs in two tiers mirroring the privacy split: a **public 16-app composition smoke** in `MemberJunction/mj-ci`, and a **full 23-app internal composition smoke** in the private orchestrator repo. Estimated budget: **~1–2 runner-hours/night** across two database lanes (hard-capped at `timeout-minutes: 90` per lane).
 
 ```mermaid
 flowchart TD
   DB["1. Fresh DB Container (SQL Server 2022 + PostgreSQL 17 lanes)"] --> CORE["2. MJ Core Migrate + Seed + Provision mj_rls_codegen and mj_api_svc"]
-  CORE --> DAG["3. Topological Layer Loop (computed dynamically from mj-app.json)"]
+  CORE --> DAG["3. Topological Layer Loop (computed dynamically from mj-app.json, standard customer install path)"]
   DAG --> L0["Layer 0: Common, Sonar"]
-  L0 --> G0["Per-Layer Gate: sp_refreshview + CodeGen (MJ_CODEGEN_NO_AI=1)"]
+  L0 --> G0["Per-Layer Gate: sp_refreshview / PG view check + CodeGen (MJ_CODEGEN_NO_AI=1)"]
   G0 --> L1["Layer 1: Tasks, Secure Messaging, Voting"]
   L1 --> G1["Per-Layer Gate"]
-  G1 --> L2["Layer 2: Accounting, Collaboration, Committees, Contracts, Forms, Issues, Community, Caliber, ..."]
+  G1 --> L2["Layer 2: Accounting, Collaboration, Committees, Contracts, Forms, Issues, Community, ..."]
   L2 --> G2["Per-Layer Gate"]
-  G2 --> L34["Layers 3-4: Orders, FP&A, ATS, Referrals, Marketplace -> Sales, Marketing"]
-  L34 --> BOOT["4. Composed Runtime Verification (Strict Subclasses + Action ClassFactory + Pool Lifecycle + RLS Reconcile + MJAPI Boot)"]
+  G2 --> L34["Layers 3-4: Orders, Referrals -> Sales (+ internal layers in private orchestrator)"]
+  L34 --> BOOT["4. Composed Runtime Verification (Strict Subclasses + Action ClassFactory + Pool Lifecycle + RLS Reconcile + MJAPI Boot + Duplicate-Singleton Check)"]
 ```
 
-#### Deterministic Zero-AI CodeGen Enforcement
-
-- Every CI CodeGen invocation sets **`MJ_CODEGEN_NO_AI=1`** (already wired in `packages/CodeGenLib/src/Config/config.ts:1331`, forcing `advancedGeneration.enableAdvancedGeneration = false`).
-- Add a defensive smoke assertion scanning CodeGen logs for any `AIPromptRunner` / candidate model fallback attempts (`0` allowed when `MJ_CODEGEN_NO_AI=1`), permanently eliminating the 346-model uncredentialed AI thrash observed across 6 repos in `smoke-db-logs/`.
-
-#### Five Hard-Fail Composition Gates (Mapped 1:1 to `smoke-db-logs/` Failures)
+#### Hard-Fail Composition Gates (Mapped to §1.3.E Failure Classes)
 
 | # | Gate | Defect Prevented | Implementation Mechanism |
 |---|---|---|---|
-| **1** | **Per-Layer `sp_refreshview` & View Integrity Gate** | Cascading SQL view failures (`vwTasksGenerated` duplicate `RootParentID` causing 515 hits in `community` + 497 in `referrals`; missing `__mj_BizAppsCommunity.vwCommunityMemberProfiles`). | Immediately after *each* DAG layer migrates + runs CodeGen, execute a SQL check running `sp_refreshview` (SQL Server) / `SELECT * FROM <view> WHERE 1=0` (PostgreSQL) across `__mj` and all installed `__mj_BizApps*` schemas. Fail on the **exact offending layer** before cascading downstream. |
-| **2** | **Strict Entity Subclass Registration Gate (`MJ_SYNC_STRICT_SUBCLASSES=1`)** | Silent fallback to generic `BaseEntity` (`No entity subclass is registered for 'MJ_BizApps_Accounting: Finance Exception Types'`). | Small additive flag in `packages/MetadataSync/src/lib/entity-subclass-guard.ts`: when `MJ_SYNC_STRICT_SUBCLASSES=1`, `DescribeMissingEntitySubclass` throws/exits non-zero instead of logging a warning and continuing. Enabled on all composition smoke and `clean-room-gate` runs. |
-| **3** | **Action & Server ClassFactory Resolution Gate** | Unregistered action drivers (`Could not find a class for action Common.LogActivity.`, 438 hits in `generated2.log`). | After loading all installed apps' `dynamicPackages.server` + class-registration manifests in a headless Node verifier, query `MJ: Actions` for every active `Custom` / `Generated` action and assert `MJGlobal.Instance.ClassFactory.GetRegistration(BaseAction, driverClass)` is non-null. Same check for all non-virtual entities (`BaseEntity` subclass registered). |
-| **4** | **Connection Pool Lifecycle & Clean-Exit Gate** | `Connection pool is closed. Cannot execute SQL query.` (`mj-metadata.log`, `tasks-metadata.log`). | Wrap every `mj migrate`, `mj codegen`, and `mj sync push` invocation in the smoke runner with a structured log assertion failing on `Connection pool is closed`, `UnhandledPromiseRejection`, or non-zero exit — plus track open SQL handles during shutdown so teardown races fail deterministically. |
-| **5** | **Dual-Dialect (SQL Server + PostgreSQL) & Non-Exempt RLS Boot Gate** | Silent PG migration drift (`ats` 63:1, `marketplace` 15:1, `orders` 183:131, `contracts` 26:17, `collaboration` 25:12) and runtime RLS breakage. | Run the full composition on **SQL Server 2022** (blocking) and **PostgreSQL 17** (ratcheted: repos with 100% PG parity are blocking immediately; the 5 asymmetric repos run in a tracked ratchet list that fails if any *new* T-SQL migration lacks a `.pg.sql` counterpart while the backlog burns down). Provision separate `mj_rls_codegen` and non-exempt `mj_api_svc` logins, run `mj rls reconcile --mode=sensitive --skip-classify`, boot `MJAPI`, and verify `/healthcheck` + GraphQL schema introspection. |
+| **1** | **Per-Layer View Integrity Gate** | Cascading SQL view breaks & missing cross-app upstream views. | Immediately after *each* DAG layer migrates + runs deterministic CodeGen (`MJ_CODEGEN_NO_AI=1`, asserting `0` `AIPromptRunner` candidate attempts), execute `sp_refreshview` (SQL Server) / `SELECT * FROM <view> WHERE 1=0` (PostgreSQL) across `__mj` and all installed `__mj_BizApps*` schemas. Fail on the exact offending layer before cascading downstream. |
+| **2** | **Strict Entity Subclass Registration Gate (`MJ_SYNC_STRICT_SUBCLASSES=1`)** | Silent fallback to generic `BaseEntity`. | Additive flag in `packages/MetadataSync/src/lib/entity-subclass-guard.ts`: when `MJ_SYNC_STRICT_SUBCLASSES=1`, `DescribeMissingEntitySubclass` throws/exits non-zero instead of warning and continuing. |
+| **3** | **Action & Entity ClassFactory Resolution Gate** | Unregistered action drivers & entity classes. | After loading all installed apps' `dynamicPackages.server` + manifests (and verifying single-copy `@memberjunction/global`/`core`), query `MJ: Actions` for every active `Custom`/`Generated` action and assert `MJGlobal.Instance.ClassFactory.GetRegistration(BaseAction, driverClass)` is non-null (same for all non-virtual `BaseEntity` subclasses). *Prerequisite: fix existing unregistered classes at the source before enabling the Phase 2 7-night exit gate.* |
+| **4** | **Connection Pool Lifecycle & Clean-Exit Gate** | `Connection pool is closed` teardown races. | Wrap every `mj migrate`, `mj codegen`, and `mj sync push` invocation with: (a) a structured log assertion failing on `Connection pool is closed` or `UnhandledPromiseRejection`, and (b) a clean-shutdown probe checking that CLI commands exit cleanly without dangling active SQL socket handles (`process._getActiveHandles()` diagnostic on non-zero/timeout exit). *Prerequisite: fix pool teardown ordering in MJ before enabling the Phase 2 7-night exit gate.* |
+| **5a** | **Dual-Dialect PostgreSQL Parity & Apply Gate** | Silent PG migration drift. | Run full composition on SQL Server 2022 (blocking) and PostgreSQL 17 (ratcheted: at enable time, compute missing counterparts dynamically by pairing versioned filenames + running MJ's `check-pg-migration-content.mjs` so empty `.pg.sql` stubs fail; any *new* T-SQL migration without a valid `.pg.sql` fails immediately while historical backlogs burn down with named owners/dates). |
+| **5b** | **Non-Exempt RLS Reconcile & `MJAPI` Boot Gate** | Runtime RLS / service-login breakage. | Provision separate `mj_rls_codegen` and non-exempt `mj_api_svc` logins, run `mj rls reconcile --mode=sensitive --skip-classify`, boot `MJAPI`, and assert `/healthcheck` + GraphQL schema introspection succeed. |
 
 ---
 
 ## 6. Zero-Boilerplate Shared Playwright Smoke Harness
 
-### 6.1 Closing the 17/23 E2E Blind Spot
+### 6.1 Closing the 16/23 E2E Blind Spot
 
-Seventeen of 23 `bizapps-*` repositories currently have **zero** browser/UI tests, while the three repos with substantial suites (`sales` 31, `accounting` 8, `collaboration` 8) each built bespoke harnesses with incompatible authentication strategies (headed interactive MSAL login in `sales`, magic-link `sessionStorage` in `accounting`, persona JSON in `collaboration`, and an expiring base64 browser profile secret `E2E_PW_PROFILE_B64` in MJ's `release-test.yml`).
+Sixteen of 23 `bizapps-*` repositories currently have **zero** browser/UI tests, while the repos with domain suites (`bizapps-sales`, `bizapps-accounting`, `bizapps-collaboration`) maintain bespoke auth and boot setups. Shipping **one shared smoke harness** (`reusable-playwright-smoke.yml` + `actions/playwright-smoke` in `MemberJunction/mj-ci`) provides out-of-the-box UI smoke protection with zero boilerplate per repo.
 
-Copying a bespoke Playwright setup into 17 more repos would repeat the exact 250-workflow maintenance trap. Instead, we ship **one shared smoke harness** (`reusable-playwright-smoke.yml` + `actions/playwright-smoke` in `MemberJunction/mj-ci`) that works out of the box with **zero test code required per repo**.
+### 6.2 Metadata-Driven Discovery & Shell Build Budget
 
-### 6.2 How Zero-Boilerplate Discovery Works
+1. **Zero-Config Default:**
+   - The harness boots an ephemeral SQL Server container (migrated via the repo's migrations + upstream deps), boots `MJAPI` (with server packages resolved cleanly inside the single workspace + duplicate-copy check), and serves an `MJExplorer` bundle built with the app's client packages (`mj-app.json#packages.client` + `packages.shared`).
+   - **Shell build strategy:** Because Angular compiles client packages into the Explorer bundle, the Explorer build runs once per app per run (caching Angular's `.angular/cache` + reusing pre-built MJ/sibling `dist/`). Target budget: `<5 minutes` for the Playwright navigation/assertion phase after shell build (total wall clock including Explorer build to be benchmarked in Phase 1 before setting firm SLA targets).
+   - Auto-discovers top-level app routes, registered custom dashboards/resources, and primary entity grids/forms directly from `MJ: Applications`, `NavItems`, and `__mj.Entity` (`SchemaName = <mj-app.json#schema.name>`), bounded to a configurable cap (default: all nav items + top 10 entities).
+2. **Optional `smoke.config.json` (~10–15 lines):** Optional seed-data script hooks, extra deep links, or time-boxed axe-core exclusions with mandatory expiry/issue links.
+3. **Composable with Domain Specs:** Repos with bespoke suites (`sales`, `accounting`, `collaboration`) pass `extra_specs_dir` to reuse the same booted stack and auth session.
 
-1. **Zero-Config Default (metadata-driven):**
-   - The harness boots an ephemeral SQL Server container (using the repo's already-tested migrations + upstream deps), boots `MJAPI` (with the app's server packages linked/installed from hydrated `dist/` — no MJ recompile), and serves a pre-built `MJExplorer` shell containing the app's client packages (`mj-app.json#packages.client`).
-   - It reads the app's `MJ: Applications` and `NavItems` metadata (and the app's owned entities from `__mj.Entity` where `SchemaName = <mj-app.json#schema.name>`) directly from GraphQL to auto-discover:
-     - Every top-level application route / nav item
-     - Every registered custom dashboard / resource component
-     - Primary entity grid views and new/detail forms (bounded to a configurable max count per run, default all app nav items + top 10 entities, so runs stay <5 minutes).
-2. **Optional Declarative Config (`smoke.config.json`, ~10–15 lines):**
-   - Repos can optionally drop a tiny `smoke.config.json` to specify seed-data scripts (e.g., loading sample records so detail forms render real rows), extra routes/deep links, or temporary route-scoped axe-core exclusions with mandatory expiry/issue references.
-3. **Composable with Custom Domain Specs:**
-   - Repos that already maintain rich domain suites (`bizapps-sales`, `bizapps-accounting`, `bizapps-collaboration`) pass `extra_specs_dir: test-harnesses/playwright/specs` to `reusable-playwright-smoke.yml`, reusing the exact same booted stack and auth session rather than maintaining duplicate boot/teardown scripts.
+### 6.3 Headless CI Authentication — Reuse Existing `MJ_DEV_AUTH_ENABLED` *(Confirmed — Decision #5)*
 
-### 6.3 Headless CI Authentication (No Expiring Profiles, No Human Popups)
+Instead of inventing a second server auth bypass switch or distributing expiring `E2E_PW_PROFILE_B64` MSAL profile secrets across 23 repos:
 
-Instead of requiring interactive MSAL sign-in or rotating 30-day `E2E_PW_PROFILE_B64` secrets across 23 repos:
-- Reuse the **local CI auth harness pattern** from `MJ/docker/regression/` (seeded deterministic test user(s) + CI-only local dev auth provider / minted local JWT accepted only when `MJ_CI_TEST_AUTH=1` and bound exclusively to `127.0.0.1`).
-- Zero external IdP flakiness, zero secret distribution to PRs, and works identically locally (`npx @memberjunction/open-app-smoke`) and in GitHub Actions. *(Tracked in Open Decision #5.)*
+- **Reuse MJ's existing local development authentication mechanism** already proven by [`docker/regression/REGRESSION_TESTING.md`](../docker/regression/REGRESSION_TESTING.md) lines 36–40:
+  - `MJAPI` starts with **`MJ_DEV_AUTH_ENABLED=true`** (`LocalDevProvider`, [`packages/MJServer/src/auth/localDevAuth.ts`](../packages/MJServer/src/auth/localDevAuth.ts)), and `MJExplorer` builds with **`EXPLORER_AUTH_TYPE=local`**.
+  - Existing hard security invariants in `localDevAuth.ts` apply unchanged: **off by default**, `/auth/dev-login` accepts requests from **loopback only** (`127.0.0.1` / `localhost` / `::1`, no external `X-Forwarded-For`), and `MJAPI` **refuses to boot** if `MJ_DEV_AUTH_ENABLED` is set while `NODE_ENV === 'production'`.
+- **Additional CI guardrails:**
+  1. `actions/playwright-smoke` sets `MJ_DEV_AUTH_ENABLED=true` **exclusively on the ephemeral CI runner** (never in repo defaults or `.env` templates).
+  2. Add a static CI check in `reusable-repo-checks.yml` (and MJ's guards) that fails if `MJ_DEV_AUTH_ENABLED` is enabled in any committed deployable configuration (`Dockerfile*`, `docker-compose.prod*`, Helm/k8s manifests, production environment configs).
 
 ### 6.4 Universal Runtime Assertions (Executed on Every Auto-Discovered Route)
 
 | Assertion | What It Catches | Enforcement |
 |---|---|---|
 | **Route shell & nav hydration** | Missing Angular `@RegisterClass` manifest entries, broken lazy chunks, `NullInjectorError`, blank screens. | Hard fail |
-| **Zero uncaught `pageerror`** | Runtime TypeScript/Angular exceptions during component init or view rendering. | Hard fail |
-| **Zero `console.error`** | Failed entity loads, missing metadata, Angular template errors (strict, tiny versioned ignore list only for known upstream browser noise — never wildcards). | Hard fail |
-| **Zero GraphQL / HTTP ≥ 400 errors** | Intercepts every `/graphql` response and asserts HTTP 200 and empty/absent `errors[]` — catching broken SQL views, RLS denials, and missing server resolvers end-to-end. | Hard fail |
+| **Zero uncaught `pageerror`** | Runtime TypeScript/Angular exceptions during component init or rendering. | Hard fail |
+| **Zero `console.error`** | Failed entity loads, missing metadata, Angular template errors (tiny versioned allowlist only for known browser noise — never wildcards). | Hard fail |
+| **Zero GraphQL / HTTP ≥ 400 errors** | Intercepts every `/graphql` response and asserts HTTP 200 and absent/empty `errors[]`. | Hard fail |
 | **Zero broken static assets (404)** | Missing JS/CSS/font/image assets in packaged Angular libraries. | Hard fail |
-| **Grid & form render check** | Confirms entity grid renders rows or valid empty-state (no infinite loading spinner >15s) and detail/create form mounts without crash. | Hard fail |
-| **`@axe-core/playwright` WCAG 2.1 AA scan** | Accessibility regressions (missing labels, broken ARIA roles, contrast violations). | Phase 1–2: report + baseline ratchet (`critical` blocks); Phase 3: `critical` + `serious` block. |
-| **Failure diagnostics bundle** | Uploads Playwright `trace.zip`, full-page screenshots, `mjapi.log`, and a structured GraphQL error summary in `$GITHUB_STEP_SUMMARY`. | Always on failure |
+| **Grid & form render check** | Confirms entity grid renders rows or valid empty-state (no spinner >15s) and detail/create form mounts cleanly. | Hard fail |
+| **`@axe-core/playwright` WCAG 2.1 AA scan** | Accessibility regressions. | Phase 1–2: report + baseline ratchet (`critical` blocks); Phase 3: `critical` + `serious` block. |
+| **Failure diagnostics bundle** | Uploads `trace.zip`, screenshots, `mjapi.log`, and GraphQL error summary in `$GITHUB_STEP_SUMMARY` (in private orchestrator for non-public repos). | Always on failure |
 
 ---
 
-## 7. Phased Rollout Plan, Success Metrics, Risks & Open Decisions
+## 7. Phased Rollout Plan, Success Metrics, Risks & Confirmed Decisions
 
 ### 7.1 Phased Rollout Schedule
 
-| Phase | Window | Concrete Deliverables | Exit Gate |
+**Independent Track (ships immediately, unblocked by Phase 0):** Open a standalone PR in `MemberJunction/MJ` sharding `.github/workflows/release-test.yml` via `plan-test-shards.mjs` (bringing release gates from 60–150 min down to ~15–25 min right away).
+
+| Phase | Window & Owner(s) | Concrete Deliverables | Hard Exit Gate |
 |---|---|---|---|
-| **Phase 0: Foundations** | Weeks 1–2 | 1. Stand up `MemberJunction/mj-ci` with Wave 1 reusable workflows, composite actions (`open-app-setup`, `turbo-cache-setup`, `publish-open-app`), Renovate preset, and static security/structure test suite.<br/>2. In `MemberJunction/MJ`: shard `release-test.yml` via `plan-test-shards.mjs`; harden `build.yml` `mj-dist` publication (OCI/GHCR or 30d artifact + host manifests); add `MJ_SYNC_STRICT_SUBCLASSES=1` to `MetadataSync`; add headless Action/Entity ClassFactory verifier script.<br/>3. Confirm org-level `TURBO_TOKEN`, `TURBO_TEAM`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY` access for `bizapps-*` repos. | `mj-ci` self-tests green; MJ `release-test.yml` completes sharded in <25 min; `mj-dist` pull verified from a second repo. |
-| **Phase 1: 3-Repo Pilot** | Weeks 3–4 | Migrate **3 diverse pilot repos** to thin `mj-ci` callers + `remoteCache.signature: true` + Wave 2 gates:<br/>• **`bizapps-common`** (Layer 0, gold-standard workflow source, 74 PG migrations, `clean-room-gate`, `schema-consistency`)<br/>• **`bizapps-accounting`** (Layer 2, `pg-migrations.yml`, 8 Playwright specs, hit `entity-subclass-guard` warning in smoke logs)<br/>• **`bizapps-contact-center`** (immediately closes `test_in_ci=0` for its 41 unit tests + 5 specs and validates zero-boilerplate Playwright smoke on a 0-E2E repo; *optional 4th pilot: `bizapps-forms` to validate `host-truth-gate` + `distribution-gate`*).<br/>Cut at least one real npm OIDC release through `actions/publish-open-app`. | Zero OIDC publish regressions; ruleset contexts migrated cleanly with zero hung PRs; measurable build-time drop & Turbo cache hits recorded on all 3 pilots. |
-| **Phase 2: Estate Rollout & Matrix Launch** | Weeks 5–8 | 1. Migrate remaining 20 `bizapps-*` repos in DAG waves: **Wave 2a** (`tasks`, `sonar`, `secure-messaging`, `voting`) → **Wave 2b** (`forms`, `collaboration`, `committees`, `contracts`, `issues`, `caliber`, `community`, `planning`, `credentialing`) → **Wave 2c** (`orders`, `fpna`, `ats`, `referrals`, `marketplace`, `sales`, `marketing`). Fix `bizapps-community` (0 GHA caching) and onboard `credentialing`/`planning`/`referrals` onto `open-app-setup`.<br/>2. Turn on `<repo>-dist` publication on all Layer 0–3 repos.<br/>3. Run `align-release-line` to unify `mj-app.json` and `@memberjunction/*` bounds across all 23 repos.<br/>4. Launch Nightly **MJ → Tier-1 Compatibility Matrix** and **Full DAG Clean-DB Composition Smoke** (SQL Server blocking + PostgreSQL ratcheted).<br/>5. Enable `reusable-playwright-smoke.yml` across all 17 repos currently at 0 E2E tests. | 23/23 repos consuming pinned `mj-ci` workflows; 23/23 executing unit tests in CI; 23/23 aligned on `mj-app.json` bounds; nightly matrix & composition smoke green for 7 consecutive nights. |
-| **Phase 3: Enforcement & Deprecation** | Weeks 9–10 | 1. Rewrite [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) to replace §2 copy-paste steps with `MemberJunction/mj-ci` caller stubs.<br/>2. Enable weekly org compliance audit workflow checking all `bizapps-*` repos for `mj-ci` pinning, `remoteCache.signature: true`, `test_in_ci`, and ruleset parity.<br/>3. Burn down PG dialect backlog in `ats`, `marketplace`, `orders`, `contracts`, `collaboration` and promote `pg-migrations` from ratchet to strict.<br/>4. Promote Tier-1 Compatibility Matrix & Clean-DB Composition Smoke to pre-release gate for MJ minor/LTS releases. | Zero legacy copy-pasted workflow variants remaining; compliance audit 100% green across estate. |
+| **Phase 0: Foundations & Cache/Graph Proof** | Weeks 1–3<br/>*Owner: Platform / CI Lead* | 1. Stand up `MemberJunction/mj-ci` with strict branch/tag protection (§2.2), Wave 1 reusable workflows, composite actions (`open-app-setup`, `turbo-cache-setup`, `publish-open-app`), Renovate preset (no auto-merge on publish/release), and static security test suite (`pull_request` + `pull_request_target` guards).<br/>2. In `MemberJunction/MJ`: add `dist-manifest.json` provenance to `build.yml` `mj-dist` and enable `mj-dist` on active `lts/*` pushes; add `MJ_SYNC_STRICT_SUBCLASSES=1` to `MetadataSync`; add headless Action/Entity ClassFactory verifier; open/assign prerequisite MJ issues for Failure Classes 3 & 4.<br/>3. Provision dedicated **BizApps Turbo team, token, and signing key** in branch-restricted GitHub Environments.<br/>4. **Joined-workspace Turbo spike (Craig's criteria):** audit/fix all **53 `$TURBO_ROOT$` package `turbo.json` files** + `#4913` root-only keys; fix the **110-package graph gap** between Turbo and `mj-next-workspace.mjs`. | 1. `mj-ci` self-tests & security guards green; branch/tag protections active.<br/>2. **Cache correctness:** mutating `IEntityConfiguration.ts` invalidates Core & emits updated `.d.ts` in joined workspace (all 53 `$TURBO_ROOT$` configs audited/fixed).<br/>3. **Graph equivalence:** 100% parity (275/275) between Turbo's resolved task graph and `mj-next-workspace.mjs` closure before replacing fallback scheduling.<br/>4. **Measured build-time savings:** benchmark wall-clock time avoided (incl. restore overhead) on `common → tasks → accounting`. |
+| **Phase 1: 4-Repo Pilot** | Weeks 4–5<br/>*Owners: Platform/CI Lead + Pilot App Maintainers* | Migrate the confirmed pilot set via the **two-PR ruleset sequence** (§2.3):<br/>• **`bizapps-common`** (Layer 0, `clean-room-gate`, `schema-consistency`, PG ratchet)<br/>• **`bizapps-tasks`** (Layer 1 — completes cascading `MJ → common → tasks → accounting` `dist/` chain)<br/>• **`bizapps-accounting`** (Layer 2, PG gate, 8 domain E2E specs, subclass guard)<br/>• **`Contact Center`** (non-public pilot tracked in internal companion doc — exercises zero-boilerplate Playwright smoke harness on a 0-E2E repo).<br/>*(Defer `bizapps-forms`.)*<br/>Cut at least one real npm OIDC release through `actions/publish-open-app` (clean build, no remote cache). Note: because `common`/`tasks`/`accounting` have no `lts/*` branches today, validate the `lts/*` ruleset + Renovate flow on the first `lts/6.2` repo (`bizapps-collaboration` or `bizapps-forms`) as the entry gate to Wave 2. | Zero OIDC publish regressions; zero hung PRs during two-PR ruleset transitions; end-to-end cascading `MJ → common → tasks → accounting` hydration verified with measured wall-clock savings (incl. restore overhead); Playwright smoke benchmarked on 0-E2E pilot. |
+| **Phase 2: Estate Rollout & Matrix Launch** | Weeks 6–9<br/>*Owners: Platform/CI Lead + Per-Repo CODEOWNERS + Rotating Nightly Duty* | 1. Migrate remaining 19 `bizapps-*` repos in DAG waves (**Wave 2a:** `sonar`, `secure-messaging`, `voting` → **Wave 2b:** `forms`, `collaboration`, `committees`, `contracts`, `issues`, `community`, `credentialing` + non-public Layer 2 repos → **Wave 2c:** `orders`, `referrals`, `sales` + non-public Layers 3–4 repos). Add `open-app-setup` to `bizapps-referrals` and non-public repos lacking it; align `bizapps-credentialing` to `<6.4.0`.<br/>2. Enable `<repo>-dist` + `dist-manifest.json` on all Layer 0–3 repos.<br/>3. Launch Nightly **MJ → Tier-1 Compatibility Matrix** (public 8-repo matrix in `mj-ci`, full-estate matrix in private orchestrator) and **DAG Clean-DB Composition Smoke** (after prerequisite MJ issues for Failure Classes 3 & 4 are resolved).<br/>4. Enable `reusable-playwright-smoke.yml` across all 16 repos currently at 0 E2E tests.<br/>5. Consolidate single-home ownership of shared guard scripts (and decide final home of `renovate.yml` / `dependency-security.yml` / `dependency-pr-gate.yml`). | 23/23 repos on SHA-pinned `mj-ci` workflows; 23/23 executing unit tests (or explicit audited `allow_zero_tests`); 23/23 aligned on minor-bounded `mjVersionRange`; nightly matrix & composition smoke green for 7 consecutive nights with measured cost inside budget. |
+| **Phase 3: Policy Reconciliation & Enforcement** | Weeks 10–11<br/>*Owners: Platform/CI Lead + LTS Process Owner* | 1. **Coordinated doc reconciliation (with LTS process owner sign-off):** update [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) §2 & §4.4, and reconcile [`plans/lts-process.md`](./lts-process.md) §3.2 and [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) on era- vs line-aligned app majors.<br/>2. Enable weekly compliance audit (public repos in `mj-ci`, non-public in private orchestrator).<br/>3. Burn down historical PG gaps (computed by filename pairing + `check-pg-migration-content.mjs`) with named owners/dates and promote `pg-migrations` from ratchet to strict.<br/>4. Promote Tier-1 Matrix & Clean-DB Composition Smoke to pre-release gate for MJ minor/LTS releases. | Zero legacy copy-pasted workflow variants remaining; compliance audit 100% green; all three MJ policy docs aligned and signed off. |
 
 ### 7.2 Success Metrics
 
-| Metric | Verified Baseline | Phase 1 Target (Pilots) | Phase 2–3 Target (Full Estate) |
+| Metric | Verified Baseline (`2026-12-20`) | Phase 1 Target (4 Pilots) | Phase 2–3 Target (Full Estate) |
 |---|---:|---:|---:|
-| Distinct workflow variants across 23 `bizapps-*` repos | **250 files** (e.g. 20 `changes.yml`, 15 `publish.yml`, 14 `build.yml`) | 3 pilot repos on 1 shared version | **1 shared version** per workflow class across 23/23 repos |
-| `bizapps-*` repos using Turbo remote cache + local seeds | **0 / 23** | 3 / 3 pilots (>70% hit rate on warm `next`) | **23 / 23** (>75% hit rate on warm runs) |
-| Upstream compiled `dist/` reuse in `next` mode | MJ only in partial repos; **0** upstream BizApps | MJ + `common` hydrated | **All Layer 0–3** hydrated; `bizapps-sales` compiles only its own packages |
-| `MemberJunction/MJ` `release-test.yml` wall-clock runtime | **60–150 min** (single runner, OOM-prone) | **<25 min** (8-way sharded, zero OOMs) | **<20 min** |
-| `bizapps-*` repos executing unit tests in CI | 21 / 23 (`contact-center` 41 tests skipped; `credentialing` 0) | `contact-center` active | **23 / 23** (or explicit audited `allow_zero_tests`) |
-| `bizapps-*` repos with automated UI/Playwright smoke | **6 / 23** (17 at zero) | +1 pilot (`contact-center`) | **23 / 23** (zero-boilerplate smoke + existing custom suites) |
-| `bizapps-*` repos with PG migration CI gate | **3 / 23** | +1 (`common`) | **100% of repos with migrations** (ratchet → strict) |
-| `mj-app.json` upper-bound consistency | Split (13 `<6.4.0` vs 11 `<7.0.0`; 4 active MJ pins) | 3 / 3 aligned | **23 / 23** aligned to canonical line contract |
-| Clean-DB multi-app composition smoke failure rate | **16 / 66 logs failed** (5 recurring defect classes) | All 5 hard-fail gates live | **0 / N** on nightly `next` + pre-release |
+| Workflow copies across 23 `bizapps-*` repos | **~250 files** (179 across 16 public repos; 10–13 variants per core file) | 4 pilots on 1 pinned `mj-ci` version | **1 shared version** per workflow class across 23/23 repos |
+| `bizapps-*` repos using isolated BizApps Turbo cache + GHA seeds | **0 / 23** | 4 / 4 pilots + measured wall-clock time avoided (incl. restore overhead) | **23 / 23** with net wall-clock reduction vs 5–10 min baseline |
+| Upstream compiled `dist/` reuse in `next` mode | MJ only (`15/16` public repos); **0** upstream BizApps; **0** `lts/*` | `MJ → common → tasks → accounting` chain hydrated w/ provenance match | **All Layer 0–3** hydrated; `bizapps-sales` compiles only its own packages |
+| `MemberJunction/MJ` `release-test.yml` wall-clock runtime | **27–149 min** (last 4 runs: 116–149 min, single runner) | **<25 min** (shipped immediately as standalone PR, 8-way sharded) | **<20 min** |
+| `bizapps-*` repos executing unit tests in CI | 21 / 23 | Pilot coverage gap closed | **23 / 23** (or explicit audited `allow_zero_tests`) |
+| `bizapps-*` repos with automated UI/Playwright smoke | **7 / 23** (16 at zero) | +1 pilot (0-E2E smoke validated & timed) | **23 / 23** (zero-boilerplate smoke + existing domain suites) |
+| `bizapps-*` repos with PG migration CI gate | **3 / 23** | +`common`, +`tasks` (ratchet w/ content check) | **100% of repos with migrations** (ratchet → strict) |
+| `mj-app.json` `mjVersionRange` consistency | `15/16` public at `<6.4.0`, `1/16` (`credentialing`) at `<7.0.0`; 3 MJ docs conflict | 4 / 4 aligned | **23 / 23** aligned + all 3 MJ policy docs reconciled |
+| Clean-DB multi-app composition smoke | **5 defect classes** surfaced in exploratory local bootstrap logs (no automated CI gate yet) | All 5 gates implemented + MJ source fixes landed | **0 failures across 7+ consecutive nightly runs** + pre-release green |
 
 ### 7.3 Risks & Mitigations
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| **npm OIDC publish breaks on reusable workflow migration** (`job_workflow_ref` mismatch) | High (if naive `workflow_call` is used) | High (blocks releases) | Keep `publish` job in caller's `.github/workflows/publish.yml` and call `actions/publish-open-app` **composite action** (§2.4); validate on a real pilot release in Phase 1 before touching the remaining 20 repos. |
-| **GitHub branch rulesets hang PRs on "Expected" after check-name rename** | High (if uncoordinated) | Medium | Use the 3-step scripted ruleset transition (`add new contexts → merge PR → prune old contexts`) per repo; test on `bizapps-contact-center` first. |
-| **Turbo remote cache poisoning from untrusted PRs** | Low (if gated) / Critical (if misconfigured) | Critical | Port MJ's exact `github.event_name != 'pull_request'` env guard + `check-turbo-cache-env.mjs` preflight + `turbo-remote-cache-coverage.test.mjs` static test into `mj-ci`. |
-| **Cross-repo `dist/` artifact expiry or auth failures for internal repos (`bizapps-caliber`)** | Medium | Medium | Prefer GHCR OCI artifacts (`ghcr.io/memberjunction/ci-dist/...`) with deterministic SHA tags + keep automatic source-build fallback via Turbo so an artifact outage slows CI rather than breaking it. |
-| **PostgreSQL parity gate blocks feature PRs in asymmetric repos (`ats`, `marketplace`, `orders`, `contracts`, `collaboration`)** | High (if turned on strict on Day 1) | High | Ship `enable_pg_parity: ratchet` mode first (only newly added T-SQL migrations must ship `.pg.sql`; existing gap list is tracked and can only shrink). |
-| **Playwright smoke flakiness erodes developer trust** | Medium | Medium | Run Playwright smoke initially as nightly + non-blocking PR check during Phase 1–2; use deterministic local CI test auth (no MSAL popups), single serial worker, generous hydration timeouts, and full trace/log upload on failure. Promote to required check only after ≥14 consecutive green nights. |
-| **Coordinating 23 repo migrations creates review fatigue** | Medium | Medium | Automate PR generation + Renovate bumping + ruleset updates via `mj-ci` scripts; roll out in small DAG waves (3 pilots → 4 → 9 → 7). |
+| **Joined-workspace Turbo stale cache (`$TURBO_ROOT$`) or incomplete dependency graph (`110` missing pkgs)** | **High (reproduced in experiments)** | **Critical (silent corrupt builds)** | Hard Phase 0 exit gates: audit/fix all 53 `$TURBO_ROOT$` configs + `#4913`, prove 100% graph equivalence against `mj-next-workspace.mjs`, and retain canonical per-repo compiled `dist/` artifacts across compositions. |
+| **GitHub branch rulesets deadlock PRs during check-name rename** | High (if single-PR swap is attempted) | Medium | Use the non-deadlocking **two-PR sequence** (§2.3: add callers alongside old workflows → swap required contexts across `next`, `main`, and `lts/*` → remove old workflows); treat called job names as major-version semver API. |
+| **Supply-chain compromise via `mj-ci` or auto-merged release bumps** | Low | Critical | Enforce ≥2 CODEOWNERS reviews + immutable `v*` tags on `mj-ci`, SHA-pin all callers, **forbid Renovate auto-merge** on any bump touching publish/release code, and keep publish builds clean (no remote cache, no hydrated `dist/`). |
+| **Turbo remote cache poisoning or cross-estate blast radius** | Low (if isolated) / Critical (if misconfigured) | Critical | Dedicated BizApps Turbo team/token/signing key isolated from `MemberJunction/MJ`; branch-restricted GitHub Environments; guard both `pull_request` AND `pull_request_target` + static `turbo-remote-cache-coverage.test.mjs`. |
+| **npm OIDC trusted-publisher mismatch if caller filename changes** | Low | High (blocks releases) | Keep `publish` job in each repo's `.github/workflows/publish.yml` invoking `actions/publish-open-app` composite action (no npmjs.com publisher config changes needed); verify on a real pilot release in Phase 1. |
+| **Private repo leakage from public `mj-ci` nightly workflows** | Medium (if unseparated) | High | Run only public repos in public `MemberJunction/mj-ci`; run non-public matrix, full 23-app composition smoke, traces, and alarms in an internal/private orchestrator repo. |
+| **PostgreSQL parity gate blocks feature PRs in repos with historical gaps** | High (if strict on Day 1) | High | Ship `enable_pg_parity: ratchet` first (dynamically paired filenames + `check-pg-migration-content.mjs` non-empty check) and burn down historical gaps separately with named owners/dates. |
+| **Playwright smoke flakiness or long Explorer build times** | Medium | Medium | Run nightly + non-blocking on PRs in Phases 1–2; reuse existing loopback-only `MJ_DEV_AUTH_ENABLED` (`LocalDevProvider`); benchmark shell build + smoke duration in Phase 1; promote to required only after ≥14 consecutive green nights. |
 
-### 7.4 Open Decisions for Reviewers (`@cadam11` & `@rkihm-BC`)
+### 7.4 Confirmed Architecture Decisions (Consensus from `@cadam11` & `@rkihm-BC`)
 
-Please confirm or override the default recommendation on each decision below before Phase 0 implementation begins:
+All seven decisions are locked with reviewer consensus:
 
-| # | Decision | Options | Recommended Default |
+| # | Decision | Confirmed Resolution | Key Conditions / Guardrails |
 |---|---|---|---|
-| **1** | **Where reusable workflows & actions live** | **A.** New public repo `MemberJunction/mj-ci` (clean independent semver tags, tiny action checkout, fast self-tests)<br/>**B.** Inside `MemberJunction/MJ/.github/workflows/reusable-*.yml` (no new repo, coupled to MJ repo size & tag namespace) | **Option A (`MemberJunction/mj-ci`)** |
-| **2** | **Cross-repo pre-built `dist/` artifact transport (`mj-dist` & `<repo>-dist`)** | **A.** GHCR OCI artifacts via `oras` (`ghcr.io/memberjunction/ci-dist/<repo>:<sha>`, clean org auth for private/internal repos like `caliber`, flexible retention)<br/>**B.** GitHub Actions artifacts (`actions/upload-artifact` + `gh run download`, zero new registry surface, 30d retention, requires App token for private repos) | **Option A (GHCR OCI)** *(with Option B as fast Phase 0 bridge if GHCR org permissions take time)* |
-| **3** | **Turbo Remote Cache on Pull Requests** | **A.** Match MJ `test.yml`: PRs receive **no** `TURBO_TOKEN` and restore read-only GHA `turbo-v1` / `turbo-test-v1` seeds from `next`<br/>**B.** Stand up a self-hosted read-only-token `TURBO_API` proxy so PRs get cross-PR remote cache *reads* without write capability | **Option A now** *(evaluate Option B only if PR cache hit rates under GHA seeds fall below 70%)* |
-| **4** | **Canonical `mj-app.json` & `@memberjunction/*` peer upper bound** | **A.** Strictly minor-bounded `>=X.Y.Z <X.(Y+1).0` across all released lines (matches `RELEASE_LINES.md` & `check-mj-line.mjs`; update `OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md` §4.4 to match)<br/>**B.** Major-bounded `<7.0.0` / caret `^6.3.0` for schema-less packages only | **Option A (uniform minor-bounded)** |
-| **5** | **Headless CI auth for shared Playwright smoke harness** | **A.** Deterministic local-only CI test-auth mode (`MJ_CI_TEST_AUTH=1` bound to `127.0.0.1`, aligned with `docker/regression/`, zero expiring secrets)<br/>**B.** Shared MSAL/Auth0 service-account profile secret (`E2E_PW_PROFILE_B64`) distributed via Org Secrets | **Option A (local CI test auth)** |
-| **6** | **PG parity enforcement on the 5 asymmetric repos (`ats`, `marketplace`, `orders`, `contracts`, `collaboration`)** | **A.** Ratchet mode first (block any *new* T-SQL migration without `.pg.sql`, burn down historical backlog separately)<br/>**B.** Hard-fail immediately across all historical migrations | **Option A (ratchet-first)** |
-| **7** | **Phase 1 pilot repository selection** | `bizapps-common` (L0 foundation) + `bizapps-accounting` (L2, PG + E2E + subclass guard) + `bizapps-contact-center` (fixes `test_in_ci=0` + first 0-E2E smoke pilot) *(optionally add `bizapps-forms` for `host-truth`/`distribution-gate`)* | **Confirm 3-repo trio (or approve adding `bizapps-forms`)** |
+| **1** | **Shared workflow & action repository** | **Option A — Dedicated public `MemberJunction/mj-ci`** (SHA-pinned, independently versioned) | Protection rules at least as strict as `MJ/next` (≥2 CODEOWNERS reviews, immutable `v*` tags); **no auto-merge** on publish/release bumps; single-home ownership of shared guard scripts and Renovate policy (§2.2). |
+| **2** | **Cross-repo pre-built `dist/` transport** | **Option B — GitHub Actions artifacts first** | Extend `mj-dist` to active `lts/*` lines and add `<repo>-dist` for upstream siblings, each carrying `dist-manifest.json` provenance + exact-upstream match policy (§3.3). Revisit GHCR OCI only with measured limitation + `gh attestation verify` provenance designed in. |
+| **3** | **Turbo remote cache on pull requests** | **Option A — Trusted, read-only GHA cache seeds** | PRs (`pull_request` and `pull_request_target`) receive no write tokens; provision a **dedicated BizApps Turbo team, token, and signing key** isolated from `MemberJunction/MJ` (§3.3). |
+| **4** | **`mj-app.json` & `@memberjunction/*` compatibility bounds** | **Option A — Uniform minor-bounded `>=X.Y.Z <X.(Y+1).0`** | Already live on 15/16 public repos; fix `OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md` §4.4 immediately; explicitly reconcile era- vs line-aligned app majors in `plans/lts-process.md` §3.2 and `packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md` with the LTS process owner (§4.1). |
+| **5** | **Headless CI auth for Playwright smoke harness** | **Option A — Reuse existing `MJ_DEV_AUTH_ENABLED` / `LocalDevProvider`** | No new server auth flag (`packages/MJServer/src/auth/localDevAuth.ts`, loopback-only, refuses `NODE_ENV=production`); set only on ephemeral CI runners + static check forbidding it in committed deployable configs (§6.3). |
+| **6** | **PostgreSQL migration parity enforcement** | **Option A — Ratchet immediately, burn down historical backlog separately** | Compute missing counterparts dynamically by versioned filename pairing at activation + reuse MJ's `check-pg-migration-content.mjs` non-empty check; assign owners/dates to burn down historical gaps (§5.2). |
+| **7** | **Phase 1 pilot repositories** | **`bizapps-common` → `bizapps-tasks` → `bizapps-accounting`, plus `Contact Center` (defer `bizapps-forms`)** | Exercises complete 3-layer public cascading `dist/` hydration chain plus 0-E2E smoke harness (non-public pilot specifics tracked in internal companion doc); validate `lts/*` ruleset + Renovate flow on the first `lts/*`-bearing repo before broad Wave 2 rollout. |
