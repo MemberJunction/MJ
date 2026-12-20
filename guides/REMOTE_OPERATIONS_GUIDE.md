@@ -213,7 +213,9 @@ out in `plans/record-set-processing-and-record-processes.md` §17. Deliberately 
 - **CodeGen emitter**: `RemoteOperationGeneratorBase` (`@memberjunction/codegen-lib`) → `remote_operations.ts`.
 - **Metadata gate**: `RemoteOperationEngineBase` (`@memberjunction/core-entities`).
 - **Operations**: `Template.Run` (`@memberjunction/templates`); `RecordProcess.RunNow` (LongRunning, emits
-  progress) / `GetRunStatus` / `PauseRun` / `ResumeRun` / `CancelRun` (`@memberjunction/record-set-processor`).
+  progress) / `GetRunStatus` / `PauseRun` / `ResumeRun` / `CancelRun` (`@memberjunction/record-set-processor`);
+  `Artifact.ImportDocument` / `Artifact.ExportDocument` (Sync) and `Library.ExportCollection` /
+  `Library.ImportFolder` (LongRunning with live progress, `@memberjunction/server` — lossless OpenXML & ODF round-trip transfer).
 - **Transport**: `DatabaseProviderBase.InternalRouteOperation` → `dispatchRemoteOperationInProcess` (server,
   in `@memberjunction/core`); `GraphQLDataProvider.InternalRouteOperation` (client, `@memberjunction/graphql-dataprovider`);
   the generic `ExecuteRemoteOperationResolver` + `RemoteOperationProgress` subscription (`@memberjunction/server`).

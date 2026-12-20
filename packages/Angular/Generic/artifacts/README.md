@@ -106,6 +106,24 @@ Standalone component (also embedded inside `<mj-artifact-viewer-panel>`) providi
 | `SQL` / `Query` | `QueryVersionDiffComponent` — line-numbered SQL diff with intra-line token highlights |
 | Any JSON / Code / Text | `GitDiffLinesViewComponent` + semantic JSON key-path tree diff (`added`, `removed`, `changed`) |
 
+### Lossless Office/ODF Round-Trip & Library Transfer (`<mj-artifact-transfer-dialog>` / `<mj-library-transfer-panel>`)
+
+Drop-in L2 transfer wrappers (zero `@angular/router` dependency, `--mj-*` tokens, `OnPush`) backed by the 4 typed `MJ: Remote Operations` (`Artifact.ImportDocument`, `Artifact.ExportDocument`, `Library.ExportCollection`, `Library.ImportFolder`):
+
+```html
+<mj-artifact-transfer-dialog
+  [Open]="isTransferOpen"
+  [Mode]="'import'"
+  [TargetCollectionID]="selectedCollectionId"
+  [TargetCollectionName]="selectedCollectionName"
+  [ExportScope]="selectedCollectionId ? 'collection' : 'library'"
+  (TransferCompleted)="onTransferCompleted()"
+  (Closed)="isTransferOpen = false">
+</mj-artifact-transfer-dialog>
+```
+
+Supports single files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.md`, `.csv`), `.zip` archives, full recursive local folders (`webkitdirectory` + drag-and-drop), conflict policies (`NewVersion` / `Rename` / `Skip`), native comment & tracked-change round-trip (`markup` vs `clean`), live `RemoteOperationProgress` bars, and lossless `Patch*Bytes` fidelity summaries.
+
 ### Artifact Type Plugin Viewer (Dynamic Plugin & MS OLE Host)
 
 Automatically resolves and mounts the registered plugin for an artifact type — used both top-level and recursively for inline **MS OLE** embedded artifacts inside Docs, Slides, and Sheets (with `AncestorArtifactIDs` cycle detection):
