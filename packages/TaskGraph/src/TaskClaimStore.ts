@@ -406,7 +406,9 @@ export class TaskClaimStore {
     }
 
     /**
-     * Returns *agent* tasks sitting `In Progress` with no claim at all.
+     * Returns executable workflow steps sitting `In Progress` with no claim at all.
+     * A published graph's parent carries AgentID for attribution. Its status rolls up from
+     * its children, so it never acquires a step claim, including when a worker restarts.
      *
      * This is the anomalous shape D20 anticipates from a human or an agent writing `Status`
      * directly. It is reported rather than silently corrected: the row is evidence of tampering or
@@ -418,7 +420,7 @@ export class TaskClaimStore {
         const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `Status='In Progress' AND ${MachineTaskSQL()} AND ClaimedBy IS NULL`,
+                ExtraFilter: `ParentID IS NOT NULL AND Status='In Progress' AND ${MachineTaskSQL()} AND ClaimedBy IS NULL`,
                 Fields: ['ID', 'Name'],
                 ResultType: 'simple',
                 // Unbounded for the same reason as the sweep above: this is a reconciliation
