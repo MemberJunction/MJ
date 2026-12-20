@@ -27,6 +27,12 @@ export const DESKTOP_CONTROL_NOTE_PROMPT_NAME = 'Realtime Co-Agent - Desktop Con
 /** Seeded `MJ: AI Prompts` name for the desktop-control vision planner prompt. */
 export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME = 'Desktop Control - Vision Planner';
 
+/** Seeded `MJ: AI Prompts` name for the multi-agent meeting-mode turn-taking framing. */
+export const MEETING_FRAMING_PROMPT_NAME = 'Realtime Co-Agent - Meeting Mode Framing';
+
+/** Seeded `MJ: AI Prompts` name for the conversation-artifact workspace framing. */
+export const CONVERSATION_ARTIFACTS_FRAMING_PROMPT_NAME = 'Realtime Co-Agent - Conversation Artifacts Framing';
+
 /** Shared non-escaping Nunjucks environment for rendering realtime prompt templates synchronously. */
 const realtimeTemplateEnv = new nunjucks.Environment(null, {
     autoescape: false,
@@ -151,4 +157,28 @@ export function RenderInteractiveSurfaceFramingFromMetadata(
         supportsDesktopControl: context.SupportsDesktopControl,
         appControlOnly: context.AppControlOnly === true,
     });
+}
+
+/**
+ * Renders {@link MEETING_FRAMING_PROMPT_NAME} from metadata using Nunjucks when present in
+ * {@link AIEngine}'s cache, or returns `null` when metadata is unavailable.
+ */
+export function RenderMeetingFramingFromMetadata(selfNames: readonly string[]): string | null {
+    const templateText = ResolveRealtimePromptTemplate(MEETING_FRAMING_PROMPT_NAME);
+    if (!templateText) {
+        return null;
+    }
+    return RenderRealtimeTemplate(templateText, { selfNames });
+}
+
+/**
+ * Renders {@link CONVERSATION_ARTIFACTS_FRAMING_PROMPT_NAME} from metadata using Nunjucks when
+ * present in {@link AIEngine}'s cache, or returns `null` when metadata is unavailable.
+ */
+export function RenderConversationArtifactsFramingFromMetadata(artifactLines: string): string | null {
+    const templateText = ResolveRealtimePromptTemplate(CONVERSATION_ARTIFACTS_FRAMING_PROMPT_NAME);
+    if (!templateText) {
+        return null;
+    }
+    return RenderRealtimeTemplate(templateText, { artifactLines });
 }

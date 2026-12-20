@@ -311,5 +311,43 @@
     "primaryKey": {
       "ID": "0979949B-3043-4E77-B918-61F5586E4588"
     }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Meeting Mode Framing",
+      "Description": "Multi-agent meeting-mode turn-taking discipline clause injected into realtime co-agent system prompts when joining a shared room.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/co-agent-meeting-framing.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "A88A6571-488B-486A-8FDF-1D17F2400308"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Conversation Artifacts Framing",
+      "Description": "Conversation-artifact framing instructing realtime co-agents how to open, navigate, change mode on, and revise existing artifacts by ID.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/co-agent-conversation-artifacts-framing.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "1803A72E-EE96-4C9F-A072-AA1BF265CBEA"
+    }
   }
 ]
