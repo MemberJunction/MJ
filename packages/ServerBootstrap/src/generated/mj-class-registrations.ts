@@ -258,7 +258,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (642 classes)
+// @memberjunction/core-entities (643 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -848,6 +848,7 @@ import {
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
+    MJUserEffectivePrincipalEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -2319,11 +2320,13 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (34 classes)
+// @memberjunction/server (38 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
+    ArtifactExportDocumentServerOperation,
+    ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
@@ -2342,6 +2345,8 @@ import {
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
@@ -3077,6 +3082,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
+    MJUserEffectivePrincipalEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -3205,11 +3211,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
     UpdateJotFormAction,
-    UpdateSurveyMonkeyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
     WatchNewSurveyMonkeyResponsesAction,
@@ -3409,11 +3415,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJMeetProvider,
     MJMeetTranscriptSource,
     TeamsTranscriptSource,
-    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
     AIPromptExtension,
@@ -3613,11 +3619,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
-    ManagedPromptSectionSummarizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
@@ -3817,11 +3823,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
-    MJRubricBandEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
@@ -4021,11 +4027,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
-    GetFileContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
@@ -4193,6 +4199,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
+    ArtifactExportDocumentServerOperation,
+    ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
@@ -4211,6 +4219,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
@@ -4221,15 +4231,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
@@ -4264,7 +4274,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1814;
+export const CLASS_REGISTRATIONS_COUNT = 1819;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
