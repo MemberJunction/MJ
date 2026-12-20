@@ -14,7 +14,7 @@
  */
 
 import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData, UserCache } from "@memberjunction/sqlserver-dataprovider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
@@ -1967,6 +1967,16 @@ async function loadAgentTools(
     }
 }
 
+/** Status values the agent run list accepts; 'all' applies no status filter. */
+const AGENT_RUN_STATUS_FILTERS = ['Success', 'Failed', 'Running', 'Cancelled', 'all'] as const;
+
+const INVALID_AGENT_RUN_ID = 'Invalid run ID: expected a UUID';
+
+/** Returns the run ID trimmed when it is a well-formed UUID, otherwise null. */
+function agentRunIdOrNull(runId: unknown): string | null {
+    return typeof runId === 'string' && IsValidUUID(runId) ? runId.trim() : null;
+}
+
 /**
  * Registers diagnostic tools for debugging and auditing agent executions.
  *
@@ -1982,19 +1992,23 @@ async function loadAgentTools(
  * @param addToolWithFilter - Function to register tools with filter check
  * @param sessionContext - The authenticated session context
  */
-function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContext: MCPSessionContext): void {
+export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContext: MCPSessionContext): void {
     // Tool 1: List Recent Agent Runs
     addToolWithFilter({
         name: "List_Recent_Agent_Runs",
         description: "Fast query for recent AI agent runs with optional filtering by agent name, status, and date range",
         parameters: z.object({
             agentName: z.string().optional().describe("Filter by agent name (partial match)"),
-            status: z.enum(['Success', 'Failed', 'Running', 'Cancelled', 'all']).default('all').describe("Filter by run status"),
+            status: z.enum(AGENT_RUN_STATUS_FILTERS).default('all').describe("Filter by run status"),
             days: z.number().default(7).describe("Number of days to look back"),
             limit: z.number().default(10).describe("Maximum number of runs to return")
         }),
         scopeInfo: { scopePath: 'agent:monitor', resource: '*' },
         async execute(props) {
+            const status = (props.status ?? 'all') as string;
+            if (!(AGENT_RUN_STATUS_FILTERS as readonly string[]).includes(status)) {
+                return JSON.stringify({ error: `Invalid status filter. Expected one of: ${AGENT_RUN_STATUS_FILTERS.join(', ')}` });
+            }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
             const cutoffDate = new Date();
@@ -2003,10 +2017,10 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             let filter = dateFilter;
             if (props.agentName) {
-                filter += ` AND Agent LIKE '%${props.agentName}%'`;
+                filter += ` AND Agent LIKE '%${EscapeSQLString(String(props.agentName))}%'`;
             }
-            if (props.status !== 'all') {
-                filter += ` AND Status = '${props.status}'`;
+            if (status !== 'all') {
+                filter += ` AND Status = '${status}'`;
             }
 
             const result = await rv.RunView({
@@ -2031,13 +2045,17 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         description: "Comprehensive summary of an agent run with step-level metadata (excludes large I/O data)",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
-            runId: z.string().describe("The agent run ID to summarize")
+            runId: z.string().uuid().describe("The agent run ID to summarize")
         }),
         async execute(props) {
+            const runId = agentRunIdOrNull(props.runId);
+            if (!runId) {
+                return JSON.stringify({ error: INVALID_AGENT_RUN_ID });
+            }
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const agentRun = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', sessionUser);
-            const loaded = await agentRun.Load(props.runId as string);
+            const loaded = await agentRun.Load(runId);
 
             if (!loaded) {
                 return JSON.stringify({ error: "Agent run not found" });
@@ -2047,7 +2065,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID = '${props.runId}'`,
+                ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
@@ -2102,17 +2120,21 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         name: "Get_Agent_Run_Step_Detail",
         description: "Detailed information about a specific step including input/output data with smart truncation",
         parameters: z.object({
-            runId: z.string().describe("The agent run ID"),
+            runId: z.string().uuid().describe("The agent run ID"),
             stepNumber: z.number().describe("The step number to retrieve (1-based)"),
             maxChars: z.number().default(5000).describe("Maximum characters for I/O data (0 = no truncation)")
         }),
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: props.runId as string || '*' }),
         async execute(props) {
+            const runId = agentRunIdOrNull(props.runId);
+            if (!runId) {
+                return JSON.stringify({ error: INVALID_AGENT_RUN_ID });
+            }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID = '${props.runId}'`,
+                ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
             }, sessionUser);
@@ -2165,16 +2187,20 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         description: "Export complete untruncated step data to JSON file for detailed analysis",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
-            runId: z.string().describe("The agent run ID"),
+            runId: z.string().uuid().describe("The agent run ID"),
             stepNumber: z.number().describe("The step number to retrieve (1-based)"),
             outputFile: z.string().optional().describe("File path to write JSON output (optional)")
         }),
         async execute(props) {
+            const runId = agentRunIdOrNull(props.runId);
+            if (!runId) {
+                return JSON.stringify({ error: INVALID_AGENT_RUN_ID });
+            }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID = '${props.runId}'`,
+                ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
             }, sessionUser);
@@ -2193,7 +2219,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             const stepData = step.GetAll();
 
             // Determine output file path
-            const runIdShort = (props.runId as string).substring(0, 8);
+            const runIdShort = runId.substring(0, 8);
             const defaultFile = `./agent-run-${runIdShort}-step-${stepNumber}.json`;
             const filePath = path.resolve(process.cwd(), (props.outputFile as string) || defaultFile);
 
