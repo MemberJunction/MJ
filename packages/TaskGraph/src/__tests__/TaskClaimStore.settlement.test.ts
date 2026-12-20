@@ -232,6 +232,15 @@ describe('reclamation covers every task a dispatcher can execute (R2-1)', () => 
         expect(views[0].ExtraFilter).toContain('PromptID IS NOT NULL');
     });
 
+    it('excludes published workflow parents carrying AgentID from the unclaimed step report', async () => {
+        const { provider, views } = recordingProvider();
+        await store.FindOrphanedInProgress(provider, 'workflow-type', USER);
+        const filter = views[0].ExtraFilter;
+        expect(filter).toContain('ParentID IS NOT NULL AND');
+        expect(filter).toContain('AgentID IS NOT NULL');
+        expect(filter).toContain('ClaimedBy IS NULL');
+    });
+
     it('reports an orphaned PROMPT task rather than leaving it invisible', async () => {
         const { provider, views } = recordingProvider();
         await store.FindOrphanedInProgress(provider, 'workflow-type', USER);

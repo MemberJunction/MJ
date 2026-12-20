@@ -65,6 +65,7 @@ const SATISFIES_DEPENDENT: ReadonlySet<TaskGraphNodeStatus> = new Set<TaskGraphN
 
 /** The minimum a graph algorithm needs to know about a task. */
 export type TaskGraphNode = {
+    joinMode?: 'All' | 'Any';
     id: string;
     status: TaskGraphNodeStatus;
 };
@@ -193,6 +194,11 @@ export function ComputeEligibleTasks(
         // and not Skipped, so its target was never blocked, never skipped, and never ELIGIBLE. The
         // graph sat In Progress forever. Before the failure-semantics work it at least settled
         // Failed; the recovery machinery turned a wrong answer into no answer, which is worse.
+        // Skipped routes do not constitute a winning branch.
+        if (node.joinMode === 'Any' && deps.length > 0) {
+            return deps.some((id) => statusById.get(id) === 'Complete' ||
+                (statusById.get(id) === 'Failed' && handledFailureIDs.has(id)));
+        }
         return deps.every((depId) => {
             const st = statusById.get(depId);
             if (st === undefined) return false;
@@ -221,6 +227,8 @@ export function ComputeTasksToBlock(
 ): string[] {
     const statusById = new Map(nodes.map((n) => [n.id, n.status]));
     const dependentsOf = buildDependentsAdjacency(edges.filter(isGatingEdge));
+    const anyJoins = new Set(nodes.filter((node) => node.joinMode === 'Any').map((node) => node.id));
+    const prerequisites = buildDependsOnAdjacency(edges.filter(isGatingEdge));
 
     // Under `failureSemantics: 'edges'`, a Failed step whose outgoing paths produced a satisfied
     // edge is a HANDLED failure — the flow's recovery path ran, so its dependents must not be
@@ -236,6 +244,9 @@ export function ComputeTasksToBlock(
         const current = frontier.pop()!;
         for (const dependent of dependentsOf.get(current) ?? []) {
             if (seen.has(dependent)) continue;
+            if (anyJoins.has(dependent) && prerequisites.get(dependent)?.some(
+                (id) => !seen.has(id) && statusById.get(id) !== 'Skipped',
+            )) continue;
             seen.add(dependent);
             // Only Pending work gets blocked; anything else is already decided or in flight.
             if (statusById.get(dependent) === 'Pending') {

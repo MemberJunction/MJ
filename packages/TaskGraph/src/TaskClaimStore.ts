@@ -421,8 +421,9 @@ export class TaskClaimStore {
      * This is the anomalous shape D20 anticipates from a person or an agent writing `Status`
      * directly. It is found rather than corrected: the row is evidence of tampering or of a bug, and
      * Record Changes already carries the audit trail. Steps a person completes are excluded because
-     * for them this shape is legitimate, not anomalous. So are the row that stands for a whole workflow
-     * and tasks of any other type: no dispatcher ever claims those.
+     * for them this shape is legitimate, not anomalous. So are tasks of any other type, and the row that
+     * stands for a whole workflow: it can carry an `AgentID` for attribution, but its status rolls up
+     * from its children, so no dispatcher ever claims it, even after a restart.
      *
      * Only reads. The caller decides what to say and how often, because the same orphan is found on
      * every pass until somebody resolves it.
