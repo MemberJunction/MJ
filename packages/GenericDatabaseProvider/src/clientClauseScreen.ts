@@ -412,9 +412,7 @@ export class ClientClauseScreen {
      * Refuses a filter or sort on `MJ: Record Changes` that names `ChangesJSON`, `FullRecordJSON` or
      * `ChangesDescription`, for every caller except the system user. A name is matched in any case,
      * bracketed or quoted, and with or without a qualifier (`rc.FullRecordJSON`); text inside a
-     * string literal is not a name. On that entity a clause may also not name its base view as a
-     * value, use `*`, or sort by column position. Filter on Entity, EntityID, RecordID, Type or
-     * ChangedAt instead.
+     * string literal is not a name. Filter on Entity, EntityID, RecordID, Type or ChangedAt instead.
      */
     public static AssertNoRestrictedColumns(
         target: EntityInfo | null | undefined,

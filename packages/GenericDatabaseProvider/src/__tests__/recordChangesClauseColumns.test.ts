@@ -40,7 +40,7 @@ describe.each(DIALECTS)('ClientClauseScreen — Record Changes columns (%s)', (_
         expect(() => screen({ OrderBy: orderBy }, dialect, USER, RECORD_CHANGES)).toThrow(/Invalid OrderBy: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
     });
 
-    it('refuses the view used as a value and a star', () => {
+    it('refuses other clause forms on this entity', () => {
         expect(() => screen({ ExtraFilter: "CAST(vwRecordChanges AS text) LIKE '%a%'" }, dialect, USER, RECORD_CHANGES)).toThrow(/'vwRecordChanges' cannot be used/);
         expect(() => screen({ ExtraFilter: 'CHECKSUM(*) = 1' }, dialect, USER, RECORD_CHANGES)).toThrow(/'\*' cannot be used/);
     });
