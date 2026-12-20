@@ -7,6 +7,7 @@ import {
     type RowFilterParameterBinder,
 } from '../generic/securityInfo';
 import { ProviderBase } from '../generic/providerBase';
+import { ComputeRunQueryRLSScopeKey } from '../generic/rlsSessionIdentity';
 import type { IMetadataProvider } from '../generic/interfaces';
 import type { RunViewParams } from '../views/runView';
 
@@ -389,5 +390,41 @@ describe('EntityInfo — Impersonation scopeMode (target vs targetWithinActor)',
             probe.ExposeComputeRLS(params, impActor2Bounded),
         ]);
         expect(rlsSet.size).toBe(3);
+    });
+
+    it('isolates ComputeRunQueryRLSScopeKey across non-impersonated, target, and targetWithinActor sessions', () => {
+        const plain = buildUser(TARGET_USER_ID, [TENANT_ROLE_ID]);
+        const impActor1Target = buildUser(TARGET_USER_ID, [TENANT_ROLE_ID]);
+        impActor1Target.ImpersonationContext = {
+            ActorUserID: ACTOR_T1_ID,
+            TargetUserID: TARGET_USER_ID,
+            APIKeyID: API_KEY_ID,
+            Mode: 'ViewAs',
+            ScopeMode: 'target',
+        };
+        const impActor1Bounded = buildUser(TARGET_USER_ID, [TENANT_ROLE_ID]);
+        impActor1Bounded.ImpersonationContext = {
+            ActorUserID: ACTOR_T1_ID,
+            TargetUserID: TARGET_USER_ID,
+            APIKeyID: API_KEY_ID,
+            Mode: 'ViewAs',
+            ScopeMode: 'targetWithinActor',
+        };
+        const impActor2Bounded = buildUser(TARGET_USER_ID, [TENANT_ROLE_ID]);
+        impActor2Bounded.ImpersonationContext = {
+            ActorUserID: ACTOR_T2_ID,
+            TargetUserID: TARGET_USER_ID,
+            APIKeyID: API_KEY_ID,
+            Mode: 'ViewAs',
+            ScopeMode: 'targetWithinActor',
+        };
+
+        const keys = new Set([
+            ComputeRunQueryRLSScopeKey(plain),
+            ComputeRunQueryRLSScopeKey(impActor1Target),
+            ComputeRunQueryRLSScopeKey(impActor1Bounded),
+            ComputeRunQueryRLSScopeKey(impActor2Bounded),
+        ]);
+        expect(keys.size).toBe(4);
     });
 });

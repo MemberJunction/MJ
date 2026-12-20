@@ -506,9 +506,9 @@ export const UserImpersonationChecks: NamedCheck[] = [
 
                     // Write attempt refused at DataHook + Apollo GraphQL layer (even on MJ: Dashboards where UI holds full CRUD)
                     const fakeWrite = await dbProvider.GetEntityObject('MJ: Dashboards', sessionTarget);
-                    const saveVerdict = ImpersonationPreSaveHook(fakeWrite, sessionTarget);
+                    const saveVerdict = await ImpersonationPreSaveHook(fakeWrite, sessionTarget);
                     Assert(typeof saveVerdict === 'string', 'BaseEntity Save must be refused in ViewAs mode');
-                    const deleteVerdict = ImpersonationPreDeleteHook(fakeWrite, sessionTarget);
+                    const deleteVerdict = await ImpersonationPreDeleteHook(fakeWrite, sessionTarget);
                     Assert(typeof deleteVerdict === 'string', 'BaseEntity Delete must be refused in ViewAs mode');
 
                     const gqlErrors = await ValidateImpersonationWebSocketSubscribe(
@@ -882,8 +882,8 @@ export const UserImpersonationChecks: NamedCheck[] = [
                     );
                     Assert(readRes.Success, `Normal RunView must succeed with feature=${flagState}: ${readRes.ErrorMessage}`);
                     const probeEntity = await dbProvider.GetEntityObject('MJ: Dashboards', fx.target);
-                    AssertEqual(ImpersonationPreSaveHook(probeEntity, fx.target), true, `Normal PreSaveHook must pass with feature=${flagState}`);
-                    AssertEqual(ImpersonationPreDeleteHook(probeEntity, fx.target), true, `Normal PreDeleteHook must pass with feature=${flagState}`);
+                    AssertEqual(await ImpersonationPreSaveHook(probeEntity, fx.target), true, `Normal PreSaveHook must pass with feature=${flagState}`);
+                    AssertEqual(await ImpersonationPreDeleteHook(probeEntity, fx.target), true, `Normal PreDeleteHook must pass with feature=${flagState}`);
                 }
             });
         },

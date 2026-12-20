@@ -64,7 +64,7 @@ import {
     type ImpersonationPolicyTarget,
 } from '../auth/impersonationTargetPolicy.js';
 import {
-    BuildEffectiveImpersonationEntityDenyPattern,
+    BuildEffectiveImpersonationEntityDenyPatterns,
     ClampUserImpersonationTtlMinutes,
     IsUserImpersonationEnabled,
     IsUserImpersonationWritesEnabled,
@@ -1025,13 +1025,41 @@ export class UserImpersonationResolver extends ResolverBase {
                 RoleIDs: roleIdSet,
             };
             const policyContext = { Provider: provider, PrivilegedUser: privilegedUser };
-            const { policy: targetPolicy } = ResolveImpersonationTargetPolicy();
-            const policyDecision = await EvaluateImpersonationTargetPolicy(
-                targetPolicy,
-                policyActor,
-                policyTarget,
-                policyContext
-            );
+            let targetPolicy: ReturnType<typeof ResolveImpersonationTargetPolicy>['policy'];
+            let policyDecision: Awaited<ReturnType<typeof EvaluateImpersonationTargetPolicy>>;
+            try {
+                targetPolicy = ResolveImpersonationTargetPolicy().policy;
+                policyDecision = await EvaluateImpersonationTargetPolicy(
+                    targetPolicy,
+                    policyActor,
+                    policyTarget,
+                    policyContext
+                );
+            } catch (err) {
+                LogError(
+                    `Impersonation target policy instantiation failed closed: ${err instanceof Error ? err.message : String(err)}`
+                );
+                await this.tryWriteAuditLog(provider, privilegedUser, context, {
+                    auditTypeName: USER_IMPERSONATION_AUDIT_LOG_TYPES.Denied,
+                    status: 'Failed',
+                    actorUserId: actorUser.ID,
+                    targetUserId: cleanTargetUserId,
+                    description: 'Denied MJStartUserImpersonation (POLICY_ERROR): Target eligibility policy instantiation failed.',
+                    details: {
+                        action: 'MJStartUserImpersonation',
+                        resultCode: 'POLICY_ERROR',
+                        actorUserId: actorUser.ID,
+                        targetUserId: cleanTargetUserId,
+                        targetRoles: roleNames,
+                        reason: 'Target eligibility policy instantiation failed.',
+                    },
+                });
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_ERROR',
+                    Message: 'Target eligibility policy evaluation failed.',
+                };
+            }
             if (!policyDecision.allowed) {
                 const denialCode = policyDecision.error ? 'POLICY_ERROR' : 'FORBIDDEN_TARGET';
                 await this.tryWriteAuditLog(provider, privilegedUser, context, {
@@ -1181,35 +1209,38 @@ export class UserImpersonationResolver extends ResolverBase {
             const denyScopePathsToAttach = effectiveReadOnly
                 ? ['view:run', 'entity:read']
                 : [...IMPERSONATION_ENTITY_DENY_SCOPE_PATHS];
+            const denyPatterns = BuildEffectiveImpersonationEntityDenyPatterns(
+                IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN,
+                resolvedCfg
+            );
             for (const denyPath of denyScopePathsToAttach) {
                 const denyScopeId = scopeByPath.get(denyPath);
                 if (!denyScopeId) {
                     continue;
                 }
-                const denyEntity = await provider.GetEntityObject<MJAPIKeyScopeEntity>(
-                    'MJ: API Key Scopes',
-                    privilegedUser
-                );
-                denyEntity.NewRecord();
-                denyEntity.APIKeyID = created.APIKeyId;
-                denyEntity.ScopeID = denyScopeId;
-                denyEntity.ResourcePattern = BuildEffectiveImpersonationEntityDenyPattern(
-                    IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN,
-                    resolvedCfg
-                );
-                denyEntity.PatternType = 'Include';
-                denyEntity.IsDeny = true;
-                denyEntity.Priority = 1000;
+                for (const denyPatternChunk of denyPatterns) {
+                    const denyEntity = await provider.GetEntityObject<MJAPIKeyScopeEntity>(
+                        'MJ: API Key Scopes',
+                        privilegedUser
+                    );
+                    denyEntity.NewRecord();
+                    denyEntity.APIKeyID = created.APIKeyId;
+                    denyEntity.ScopeID = denyScopeId;
+                    denyEntity.ResourcePattern = denyPatternChunk;
+                    denyEntity.PatternType = 'Include';
+                    denyEntity.IsDeny = true;
+                    denyEntity.Priority = 1000;
 
-                if (!(await denyEntity.Save())) {
-                    await this.revokeImpersonationKey(engine, provider, privilegedUser, created.APIKeyId, {
-                        deleteKeyRowOnRollback: true,
-                    });
-                    return {
-                        Success: false,
-                        ResultCode: 'KEY_SCOPE_FAILED',
-                        Message: 'Failed to attach sensitive-entity deny scopes to temporary impersonation key.',
-                    };
+                    if (!(await denyEntity.Save())) {
+                        await this.revokeImpersonationKey(engine, provider, privilegedUser, created.APIKeyId, {
+                            deleteKeyRowOnRollback: true,
+                        });
+                        return {
+                            Success: false,
+                            ResultCode: 'KEY_SCOPE_FAILED',
+                            Message: 'Failed to attach sensitive-entity deny scopes to temporary impersonation key.',
+                        };
+                    }
                 }
             }
 

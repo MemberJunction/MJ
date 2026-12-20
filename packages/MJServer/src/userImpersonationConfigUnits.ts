@@ -11,6 +11,9 @@ export const USER_IMPERSONATION_DEFAULT_TTL_MINUTES = 15;
 /** Hard upper ceiling (minutes) for temporary impersonation API keys (60 minutes). */
 export const USER_IMPERSONATION_MAX_TTL_MINUTES = 60;
 
+/** Max chars per MJ: API Key Scopes.ResourcePattern chunk (column limit is nvarchar(750)). */
+export const MAX_IMPERSONATION_DENY_PATTERN_LENGTH = 700; // 50-char headroom below nvarchar(750) DB limit
+
 /**
  * Baseline privileged role names whose holders may NEVER be listed or impersonated.
  * Deployments may configure `userImpersonation.protectedTargetRoles` to extend this baseline;
@@ -329,29 +332,72 @@ export function ClampUserImpersonationTtlMinutes(
  * `additionalBlockedEntities`. Strictly additive — never subtracts built-in entries.
  * Strips commas and newlines from host entries so glob list syntax cannot be corrupted.
  */
+function collectEffectiveDenyPatternEntries(
+    basePattern: string,
+    resolvedConfig: Pick<ResolvedUserImpersonationConfig, 'additionalBlockedEntities'>
+): string[] {
+    const seen = new Set<string>();
+    const entries: string[] = [];
+    for (const raw of basePattern.split(',')) {
+        const trimmed = raw.trim();
+        if (trimmed && !seen.has(trimmed.toLowerCase())) {
+            seen.add(trimmed.toLowerCase());
+            entries.push(trimmed);
+        }
+    }
+    for (const rawExtra of resolvedConfig.additionalBlockedEntities) {
+        const sanitized = rawExtra.replace(/[,\r\n]+/g, '').trim();
+        if (sanitized && !seen.has(sanitized.toLowerCase())) {
+            seen.add(sanitized.toLowerCase());
+            entries.push(sanitized);
+        }
+    }
+    return entries;
+}
+
+/**
+ * Splits MJ's built-in sensitive-entity deny list unioned with host-configured
+ * `additionalBlockedEntities` into comma-joined chunks each `<= maxLength` characters
+ * (default {@link MAX_IMPERSONATION_DENY_PATTERN_LENGTH} = 700) so saving to
+ * `MJ: API Key Scopes.ResourcePattern` (`nvarchar(750)`) never overflows or truncates.
+ * Strictly additive — never subtracts built-in entries.
+ */
+export function BuildEffectiveImpersonationEntityDenyPatterns(
+    basePattern: string,
+    resolvedConfig: Pick<ResolvedUserImpersonationConfig, 'additionalBlockedEntities'> = ResolveUserImpersonationConfig(),
+    maxLength: number = MAX_IMPERSONATION_DENY_PATTERN_LENGTH
+): string[] {
+    const entries = collectEffectiveDenyPatternEntries(basePattern, resolvedConfig);
+    if (entries.length === 0) {
+        return [];
+    }
+    const effectiveLimit = Math.max(1, maxLength);
+    const chunks: string[] = [];
+    let current = '';
+    for (const entry of entries) {
+        if (!current) {
+            current = entry;
+        } else if (current.length + 1 + entry.length <= effectiveLimit) {
+            current = `${current},${entry}`;
+        } else {
+            chunks.push(current);
+            current = entry;
+        }
+    }
+    if (current) {
+        chunks.push(current);
+    }
+    return chunks;
+}
+
+/**
+ * Unions MJ's built-in sensitive-entity API-key deny pattern with host-configured
+ * `additionalBlockedEntities`. Prefer {@link BuildEffectiveImpersonationEntityDenyPatterns}
+ * when writing `MJ: API Key Scopes.ResourcePattern` rows so the `nvarchar(750)` limit is respected.
+ */
 export function BuildEffectiveImpersonationEntityDenyPattern(
     basePattern: string,
     resolvedConfig: Pick<ResolvedUserImpersonationConfig, 'additionalBlockedEntities'> = ResolveUserImpersonationConfig()
 ): string {
-    const extras = resolvedConfig.additionalBlockedEntities
-        .map((name) => name.replace(/[,\r\n]+/g, '').trim())
-        .filter(Boolean);
-    if (extras.length === 0) {
-        return basePattern;
-    }
-    const existingLower = new Set(
-        basePattern
-            .split(',')
-            .map((p) => p.trim().toLowerCase())
-            .filter(Boolean)
-    );
-    const additions: string[] = [];
-    for (const extra of extras) {
-        const key = extra.toLowerCase();
-        if (!existingLower.has(key)) {
-            existingLower.add(key);
-            additions.push(extra);
-        }
-    }
-    return additions.length > 0 ? `${basePattern},${additions.join(',')}` : basePattern;
+    return collectEffectiveDenyPatternEntries(basePattern, resolvedConfig).join(',');
 }

@@ -6,6 +6,25 @@ import {
 } from '@memberjunction/core';
 import { MJGlobal, NormalizeUUID } from '@memberjunction/global';
 
+/** Bounded timeout for host-registered impersonation policy callbacks (prevents login/list DoS). */
+export const IMPERSONATION_POLICY_TIMEOUT_MS = 10_000; // 10s ceiling bounding async host policy hooks
+
+async function withPolicyTimeout<T>(label: string, fn: () => Promise<T>, timeoutMs: number = IMPERSONATION_POLICY_TIMEOUT_MS): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            fn(),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`Impersonation target policy ${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+    }
+}
+
 /** Authenticated operator attempting to list or impersonate targets. */
 export interface ImpersonationPolicyActor {
     readonly ID: string;
@@ -188,7 +207,9 @@ export async function FilterImpersonationCandidatesByPolicy(
         inputById.set(NormalizeUUID(candidate.ID), candidate);
     }
 
-    const filtered = await policy.FilterCandidates(actor, candidates, context);
+    const filtered = await withPolicyTimeout('FilterCandidates', () =>
+        policy.FilterCandidates(actor, candidates, context)
+    );
     if (!Array.isArray(filtered)) {
         throw new Error('Impersonation target policy FilterCandidates must return an array.');
     }
@@ -220,7 +241,9 @@ export async function EvaluateImpersonationTargetPolicy(
     context: ImpersonationPolicyContext
 ): Promise<{ readonly allowed: boolean; readonly error: boolean; readonly reason: string }> {
     try {
-        const decision = await policy.CanImpersonate(actor, target, context);
+        const decision = await withPolicyTimeout('CanImpersonate', () =>
+            policy.CanImpersonate(actor, target, context)
+        );
         if (decision === true) {
             return { allowed: true, error: false, reason: 'Allowed by impersonation target policy.' };
         }
@@ -258,7 +281,9 @@ export async function ResolveImpersonationScopeModeByPolicy(
         return 'targetWithinActor';
     }
     try {
-        const decision = await policy.ResolveScopeMode(actor, target, configuredScopeMode, context);
+        const decision = await withPolicyTimeout('ResolveScopeMode', () =>
+            policy.ResolveScopeMode(actor, target, configuredScopeMode, context)
+        );
         if (decision === 'target' || decision === 'targetWithinActor') {
             return decision;
         }

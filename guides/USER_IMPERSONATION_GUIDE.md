@@ -328,7 +328,7 @@ Security invariants:
 Set `userImpersonation.scopeMode: 'targetWithinActor'` (or `MJ_USER_IMPERSONATION_SCOPE_MODE=targetWithinActor`) — or return `'targetWithinActor'` per operator from `BaseImpersonationTargetPolicy.ResolveScopeMode`.
 
 - Default is `'target'` (unchanged: every RLS filter resolves as the target user).
-- With `'targetWithinActor'`, `EntityInfo.GetEffectiveRowFilterWhereClause` composes `(<target clause>) AND (<actor clause>)` across `RunView`, `RunViews`, single-record `Load`, FK/related-record loads, `RunQuery` entity-hop predicates, and `ResolverBase`.
+- With `'targetWithinActor'`, `EntityInfo.GetEffectiveRowFilterWhereClause` composes `(<target clause>) AND (<actor clause>)` across `RunView`, `RunViews`, single-record `Load`, FK/related-record loads, `RunQuery` entity-hop predicates, and `ResolverBase`. Saved queries also screen rendered SQL against the actor ceiling (even when `Status = 'Approved'` or role-listed), bypass `exemptFromDraftScreen` and TTL cache hits, reject external data sources and `{{ Context.* }}` templates, and isolate `ComputeRunQueryRLSScopeKey` by `(ActorUserID, ScopeMode)`.
 - Operators who hold a valid permission and are genuinely RLS-exempt on an entity contribute no extra clause; operators lacking permission or holding a `Deny` row fail closed to `(1=0)`.
 - Native database RLS app-layer skips (`SkipRoleClause`) are disabled under `targetWithinActor` because DB session context stamps only the target user, never the actor ceiling.
 - Missing or nested actor context fails closed (`AuthenticationError` / `(1=0)`), and legacy impersonation keys without an `actorUserId` are refused.
@@ -337,8 +337,8 @@ Set `userImpersonation.scopeMode: 'targetWithinActor'` (or `MJ_USER_IMPERSONATIO
 
 ### 3. Additive Blocked Entities & Private Unanchored Conversation Blocking
 
-- `userImpersonation.additionalBlockedEntities: string[]` — unioned additively (case-insensitive, deduplicated) with `IMPERSONATION_FORBIDDEN_ENTITY_NAMES` across Layer 4 data hooks, `ResolverBase`, REST routes, `DatasetResolver`, `SearchEntitiesResolver`, `EntityRecordNameResolver`, and the API key's `Priority = 1000, IsDeny = true` scope rules. Never subtractive.
-- `userImpersonation.blockUnanchoredConversations: boolean` (env: `MJ_USER_IMPERSONATION_BLOCK_UNANCHORED_CONVERSATIONS`, default `false`) — when `true`, blocks **all** unanchored private 1:1 `MJ: Conversations` (`AnchorType IS NULL` or empty) and their `MJ: Conversation Details`, including the target user's own, across `PreRunView`, `PostRunView`, `ResolverBase`, `PreSave`, and `PreDelete`.
+- `userImpersonation.additionalBlockedEntities: string[]` — unioned additively (case-insensitive, deduplicated) with `IMPERSONATION_FORBIDDEN_ENTITY_NAMES` across Layer 4 data hooks, `ResolverBase`, REST routes, `DatasetResolver`, `SearchEntitiesResolver`, `EntityRecordNameResolver`, `IsSavedQueryForbiddenDuringImpersonation` (including explicit `'MJ: Users'`), and chunked `<= 700`-char `Priority = 1000, IsDeny = true` `MJ: API Key Scopes` rows (`nvarchar(750)` safe). Never subtractive.
+- `userImpersonation.blockUnanchoredConversations: boolean` (env: `MJ_USER_IMPERSONATION_BLOCK_UNANCHORED_CONVERSATIONS`, default `false`) — when `true`, blocks **all** unanchored private 1:1 `MJ: Conversations` (`AnchorType IS NULL` or whitespace-only) plus **all** direct (`Conversation Details`, `Conversation Artifacts`, `Conversation Branches`, `Conversation Skills`) and detail (`Conversation Detail Attachments`, `Conversation Detail Artifacts`, `Conversation Detail Ratings`) child entities — including SQL subquery `ExtraFilter` pushdown on `count_only`, `PostRunView`, `ResolverBase`, async `PreSave`/`PreDelete` (incl. re-anchor blocking), and `HomeConversationResolver`. Additionally, every v1 impersonated request re-verifies the operator's `User Impersonation` (and `ActAs` write) authorization via `UserCache`.
 
 ---
 

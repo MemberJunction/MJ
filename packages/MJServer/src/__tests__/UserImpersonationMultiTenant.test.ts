@@ -36,6 +36,7 @@ import {
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJGlobal } from '@memberjunction/global';
 import type { Request, Response, NextFunction } from 'express';
 import {
@@ -51,7 +52,10 @@ import {
 } from '../auth/impersonationTargetPolicy.js';
 import {
     CreateImpersonationHttpGuardMiddleware,
+    IMPERSONATION_CONVERSATION_DETAIL_CHILD_ENTITIES,
+    IMPERSONATION_CONVERSATION_DIRECT_CHILD_ENTITIES,
     IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
+    IsSavedQueryForbiddenDuringImpersonation,
     ImpersonationPostRunViewHook,
     ImpersonationPreDeleteHook,
     ImpersonationPreRunViewHook,
@@ -66,15 +70,20 @@ import {
 import { CloneUserForSessionContext } from '../auth/sessionUserClone.js';
 import {
     BuildEffectiveImpersonationEntityDenyPattern,
+    BuildEffectiveImpersonationEntityDenyPatterns,
+    MAX_IMPERSONATION_DENY_PATTERN_LENGTH,
     RegisterServerUserImpersonationConfig,
     ResolveUserImpersonationConfig,
     UserImpersonationConfigSchema,
     UserImpersonationDefaultsFromEnv,
 } from '../userImpersonationConfigUnits.js';
 import {
+    IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN,
     UserImpersonationResolver,
     USER_IMPERSONATION_AUDIT_LOG_TYPES,
 } from '../resolvers/UserImpersonationResolver.js';
+import { HomeConversationResolver } from '../resolvers/HomeConversationResolver.js';
+import { SearchKnowledgeStreamResolver } from '../resolvers/SearchKnowledgeStreamResolver.js';
 import type { AppContext, UserPayload } from '../types.js';
 
 const SYSTEM_ID = '00000000-0000-4000-8000-000000000001';
@@ -561,7 +570,7 @@ describe('MJ#7804 — Multi-Tenant User Impersonation Options', () => {
     });
 
     describe('Option 3 — additionalBlockedEntities & blockUnanchoredConversations', () => {
-        it('blocks additionalBlockedEntities across helpers, hooks, and REST middleware while keeping built-ins non-subtractive', () => {
+        it('blocks additionalBlockedEntities across helpers, hooks, and REST middleware while keeping built-ins non-subtractive', async () => {
             RegisterServerUserImpersonationConfig({
                 enabled: true,
                 allowWrites: true,
@@ -593,8 +602,8 @@ describe('MJ#7804 — Multi-Tenant User Impersonation Options', () => {
 
             // PreSave & PreDelete refuse in ActAs mode
             const fakeNote = { EntityInfo: { Name: 'MJ: AI Agent Notes' } as EntityInfo, IsSaved: true } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(fakeNote, target)).toBe('string');
-            expect(typeof ImpersonationPreDeleteHook(fakeNote, target)).toBe('string');
+            expect(typeof (await ImpersonationPreSaveHook(fakeNote, target))).toBe('string');
+            expect(typeof (await ImpersonationPreDeleteHook(fakeNote, target))).toBe('string');
 
             // REST HTTP guard refuses
             const mw = CreateImpersonationHttpGuardMiddleware('/graphql');
@@ -652,7 +661,8 @@ describe('MJ#7804 — Multi-Tenant User Impersonation Options', () => {
             expect(IsConversationAllowedDuringImpersonation({ UserID: TARGET_T2_ID, AnchorType: 'Record' }, TARGET_T1_ID)).toBe(true);
 
             const params = ImpersonationPreRunViewHook({ EntityName: 'MJ: Conversations' }, target);
-            expect(params.ExtraFilter).toBe("(AnchorType IS NOT NULL AND AnchorType <> '')");
+            expect(params.ExtraFilter).toContain("AnchorType IS NOT NULL");
+            expect(params.ExtraFilter).toContain("LTRIM(RTRIM(");
             expect(params.ExtraFilter).not.toContain(TARGET_T1_ID);
 
             const filtered = await ImpersonationPostRunViewHook(
@@ -677,15 +687,15 @@ describe('MJ#7804 — Multi-Tenant User Impersonation Options', () => {
                 IsSaved: true,
                 Fields: [{ Name: 'AnchorType', Value: null, OldValue: null, Dirty: false }],
             } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(unanchoredEntity, target)).toBe('string');
-            expect(typeof ImpersonationPreDeleteHook(unanchoredEntity, target)).toBe('string');
+            expect(typeof (await ImpersonationPreSaveHook(unanchoredEntity, target))).toBe('string');
+            expect(typeof (await ImpersonationPreDeleteHook(unanchoredEntity, target))).toBe('string');
 
             const anchoredEntity = {
                 EntityInfo: { Name: 'MJ: Conversations' } as EntityInfo,
                 IsSaved: true,
                 Fields: [{ Name: 'AnchorType', Value: 'Record', OldValue: 'Record', Dirty: false }],
             } as unknown as BaseEntity;
-            expect(ImpersonationPreSaveHook(anchoredEntity, target)).toBe(true);
+            expect(await ImpersonationPreSaveHook(anchoredEntity, target)).toBe(true);
         });
     });
 
@@ -722,7 +732,7 @@ describe('MJ#7804 — Multi-Tenant User Impersonation Options', () => {
             expect(cloned.ImpersonationActorUser).toBe(actor);
         });
 
-        it('fails closed in PreRunView/PreSave/PreDelete when ALS has targetWithinActor but UserInfo lost actorUser', () => {
+        it('fails closed in PreRunView/PreSave/PreDelete when ALS has targetWithinActor but UserInfo lost actorUser', async () => {
             RegisterServerUserImpersonationConfig({ enabled: true, allowWrites: true });
             const unstampedTarget = makeUser({ id: TARGET_T1_ID, name: 'Target', email: 't@x.test' });
             const session = {
@@ -735,15 +745,277 @@ describe('MJ#7804 — Multi-Tenant User Impersonation Options', () => {
                 scopeMode: 'targetWithinActor' as const,
             };
 
-            RunWithImpersonationSession(session, () => {
+            await RunWithImpersonationSession(session, async () => {
                 expect(() =>
                     ImpersonationPreRunViewHook({ EntityName: 'Tenant Records' }, unstampedTarget)
                 ).toThrow();
 
                 const entity = { EntityInfo: { Name: 'Tenant Records' } as EntityInfo, IsSaved: true } as unknown as BaseEntity;
-                expect(typeof ImpersonationPreSaveHook(entity, unstampedTarget)).toBe('string');
-                expect(typeof ImpersonationPreDeleteHook(entity, unstampedTarget)).toBe('string');
+                expect(typeof (await ImpersonationPreSaveHook(entity, unstampedTarget))).toBe('string');
+                expect(typeof (await ImpersonationPreDeleteHook(entity, unstampedTarget))).toBe('string');
             });
+        });
+    });
+
+    describe('Phase 2 Security Review Fixes (Blockers 2-4 & P2-2/P2-3)', () => {
+        it('Blocker 2: IsSavedQueryForbiddenDuringImpersonation unions additionalBlockedEntities and honors explicit MJ: Users block', () => {
+            const allEntities = [
+                { Name: 'MJ: Users', SchemaName: '__mj', BaseView: 'vwUsers', BaseTable: 'User' },
+                { Name: 'MJ: Credentials', SchemaName: '__mj', BaseView: 'vwCredentials', BaseTable: 'Credential' },
+                { Name: 'MJ: AI Agent Notes', SchemaName: '__mj', BaseView: 'vwAIAgentNotes', BaseTable: 'AIAgentNote' },
+            ];
+            RegisterServerUserImpersonationConfig({ enabled: true, additionalBlockedEntities: [] });
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: 'MJ: Users' }] }, allEntities)).toBe(false);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ SQL: 'SELECT ID FROM __mj.vwUsers' }, allEntities)).toBe(false);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: 'MJ: Credentials' }] }, allEntities)).toBe(true);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ SQL: 'SELECT ID FROM __mj.vwCredentials' }, allEntities)).toBe(true);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: 'MJ: AI Agent Notes' }] }, allEntities)).toBe(false);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ SQL: 'SELECT ID FROM __mj.vwAIAgentNotes' }, allEntities)).toBe(false);
+
+            RegisterServerUserImpersonationConfig({
+                enabled: true,
+                additionalBlockedEntities: ['MJ: AI Agent Notes', '  MJ: Users  '],
+            });
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: 'MJ: AI Agent Notes' }] }, allEntities)).toBe(true);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: '  mj: ai agent notes ' }] }, allEntities)).toBe(true);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ SQL: 'SELECT ID FROM __mj.vwAIAgentNotes' }, allEntities)).toBe(true);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: 'MJ: Users' }] }, allEntities)).toBe(true);
+            expect(IsSavedQueryForbiddenDuringImpersonation({ SQL: 'SELECT ID FROM __mj.vwUsers' }, allEntities)).toBe(true);
+            // Built-in secret entities remain blocked
+            expect(IsSavedQueryForbiddenDuringImpersonation({ Entities: [{ Entity: 'MJ: Credentials' }] }, allEntities)).toBe(true);
+        });
+
+        it('Blocker 3a: pushes dialect-safe subquery ExtraFilter for ALL direct & detail conversation children incl. count_only, fails closed if metadata missing', () => {
+            RegisterServerUserImpersonationConfig({ enabled: true, blockUnanchoredConversations: true });
+
+            const makeProvider = (platform: 'sqlserver' | 'postgresql', withMeta: boolean): IMetadataProvider => ({
+                PlatformKey: platform,
+                Entities: withMeta
+                    ? [
+                          { Name: 'MJ: Conversations', SchemaName: '__mj', BaseView: 'vwConversations' },
+                          { Name: 'MJ: Conversation Details', SchemaName: '__mj', BaseView: 'vwConversationDetails' },
+                      ]
+                    : [],
+                EntityByName(name: string) {
+                    return (this.Entities as Array<{ Name: string }>).find((e) => e.Name.toLowerCase() === name.toLowerCase());
+                },
+            } as unknown as IMetadataProvider);
+
+            const targetSql = makeUser({ id: TARGET_T1_ID, name: 'Target', email: 't@x.test' });
+            Object.defineProperty(targetSql, 'OwningProvider', { configurable: true, value: makeProvider('sqlserver', true) });
+            StampImpersonationSession(targetSql, {
+                apiKeyId: API_KEY_ID,
+                mode: 'ViewAs',
+                readOnly: true,
+                actorUserId: ACTOR_T1_ID,
+                targetUserId: TARGET_T1_ID,
+            });
+
+            // SQL Server count_only on root closes tab/CR/LF whitespace bypass
+            const rootSql = ImpersonationPreRunViewHook({ EntityName: 'MJ: Conversations', ResultType: 'count_only' }, targetSql);
+            expect(rootSql.ExtraFilter).toContain('CHAR(9)');
+            expect(rootSql.ExtraFilter).toContain('CHAR(10)');
+            expect(rootSql.ExtraFilter).toContain('CHAR(13)');
+
+            // Every direct child gets subquery against [__mj].[vwConversations]
+            for (const directChild of IMPERSONATION_CONVERSATION_DIRECT_CHILD_ENTITIES) {
+                const res = ImpersonationPreRunViewHook({ EntityName: directChild, ResultType: 'count_only' }, targetSql);
+                expect(res.ExtraFilter).toContain('ConversationID IN (SELECT ID FROM [__mj].[vwConversations]');
+            }
+
+            // Every detail child gets nested subquery against vwConversationDetails -> vwConversations
+            for (const detailChild of IMPERSONATION_CONVERSATION_DETAIL_CHILD_ENTITIES) {
+                const res = ImpersonationPreRunViewHook({ EntityName: detailChild, ResultType: 'count_only' }, targetSql);
+                expect(res.ExtraFilter).toContain('ConversationDetailID IN (SELECT ID FROM [__mj].[vwConversationDetails]');
+                expect(res.ExtraFilter).toContain('[__mj].[vwConversations]');
+            }
+
+            // PostgreSQL uses quoted identifiers and BTRIM
+            const targetPg = makeUser({ id: TARGET_T1_ID, name: 'Target', email: 't@x.test' });
+            Object.defineProperty(targetPg, 'OwningProvider', { configurable: true, value: makeProvider('postgresql', true) });
+            StampImpersonationSession(targetPg, {
+                apiKeyId: API_KEY_ID,
+                mode: 'ViewAs',
+                readOnly: true,
+                actorUserId: ACTOR_T1_ID,
+                targetUserId: TARGET_T1_ID,
+            });
+            const pgChild = ImpersonationPreRunViewHook({ EntityName: 'MJ: Conversation Details', ResultType: 'count_only' }, targetPg);
+            expect(pgChild.ExtraFilter).toContain('"__mj"."vwConversations"');
+            expect(pgChild.ExtraFilter).toContain('BTRIM(AnchorType');
+
+            // Missing metadata fails closed to (1=0)
+            const targetNoMeta = makeUser({ id: TARGET_T1_ID, name: 'Target', email: 't@x.test' });
+            Object.defineProperty(targetNoMeta, 'OwningProvider', { configurable: true, value: makeProvider('sqlserver', false) });
+            StampImpersonationSession(targetNoMeta, {
+                apiKeyId: API_KEY_ID,
+                mode: 'ViewAs',
+                readOnly: true,
+                actorUserId: ACTOR_T1_ID,
+                targetUserId: TARGET_T1_ID,
+            });
+            expect(ImpersonationPreRunViewHook({ EntityName: 'MJ: Conversation Details', ResultType: 'count_only' }, targetNoMeta).ExtraFilter).toBe('(1=0)');
+            expect(ImpersonationPreRunViewHook({ EntityName: 'MJ: Conversation Detail Attachments', ResultType: 'count_only' }, targetNoMeta).ExtraFilter).toBe('(1=0)');
+        });
+
+        it('Blocker 3b: blocks whitespace-only AnchorType, ActAs re-anchor & child mutations, and HomeConversationResolver', async () => {
+            RegisterServerUserImpersonationConfig({ enabled: true, allowWrites: true, blockUnanchoredConversations: true });
+            expect(IsConversationAllowedDuringImpersonation({ UserID: TARGET_T1_ID, AnchorType: '\t\n  ' }, TARGET_T1_ID)).toBe(false);
+
+            const target = makeUser({ id: TARGET_T1_ID, name: 'Target', email: 't@x.test' });
+            StampImpersonationSession(target, {
+                apiKeyId: API_KEY_ID,
+                mode: 'ActAs',
+                readOnly: false,
+                actorUserId: ACTOR_T1_ID,
+                targetUserId: TARGET_T1_ID,
+            });
+
+            // Re-anchoring an existing unanchored conversation must be refused
+            const reanchorAttempt = {
+                EntityInfo: { Name: 'MJ: Conversations' } as EntityInfo,
+                IsSaved: true,
+                Fields: [{ Name: 'AnchorType', Value: 'Record', OldValue: null, Dirty: true }],
+            } as unknown as BaseEntity;
+            expect(typeof (await ImpersonationPreSaveHook(reanchorAttempt, target))).toBe('string');
+
+            // Creating a direct child without valid anchored ConversationID must be refused
+            const missingConvChild = {
+                EntityInfo: { Name: 'MJ: Conversation Details' } as EntityInfo,
+                IsSaved: false,
+                Fields: [{ Name: 'ConversationID', Value: '', OldValue: null, Dirty: true }],
+            } as unknown as BaseEntity;
+            expect(typeof (await ImpersonationPreSaveHook(missingConvChild, target))).toBe('string');
+
+            // Creating a detail child referencing an unanchored conversation must be refused via RunView lookup
+            const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (params: RunViewParams) => {
+                    if (params.EntityName === 'MJ: Conversations') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: CONV_UNANCHORED_TARGET_ID, UserID: TARGET_T1_ID, AnchorType: '  \t ' }],
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                        } as RunViewResult;
+                    }
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', ConversationID: CONV_UNANCHORED_TARGET_ID }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                    } as RunViewResult;
+                }),
+            } as unknown as RunView);
+            try {
+                const sys = makeUser({ id: SYSTEM_ID, name: 'Sys', email: 'sys@x.test', type: 'System' });
+                const md = { Entities: [] } as unknown as IMetadataProvider;
+                Object.defineProperty(target, 'OwningProvider', { configurable: true, value: md });
+                vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(sys);
+
+                const unanchoredDetail = {
+                    EntityInfo: { Name: 'MJ: Conversation Details' } as EntityInfo,
+                    IsSaved: false,
+                    Fields: [{ Name: 'ConversationID', Value: CONV_UNANCHORED_TARGET_ID, OldValue: null, Dirty: true }],
+                } as unknown as BaseEntity;
+                expect(typeof (await ImpersonationPreSaveHook(unanchoredDetail, target))).toBe('string');
+                expect(typeof (await ImpersonationPreDeleteHook(unanchoredDetail, target))).toBe('string');
+
+                const unanchoredAttachment = {
+                    EntityInfo: { Name: 'MJ: Conversation Detail Attachments' } as EntityInfo,
+                    IsSaved: true,
+                    Fields: [{ Name: 'ConversationDetailID', Value: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', OldValue: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', Dirty: false }],
+                } as unknown as BaseEntity;
+                expect(typeof (await ImpersonationPreDeleteHook(unanchoredAttachment, target))).toBe('string');
+            } finally {
+                runViewSpy.mockRestore();
+            }
+
+            // HomeConversationResolver refuses Get/ResolveOrCreate/Set during impersonation when blockUnanchoredConversations=true
+            const homeResolver = new HomeConversationResolver();
+            const ctx = {
+                userPayload: { userRecord: target, email: target.Email, sessionId: 's-home' },
+                providers: [{ type: 'Read-Write', provider: {} as IMetadataProvider }],
+            } as unknown as AppContext;
+            const getRes = await homeResolver.GetHomeConversation('', ctx);
+            expect(getRes.Success).toBe(false);
+            expect(getRes.ConversationID).toBeNull();
+            const resolveRes = await homeResolver.ResolveOrCreateHomeConversation('', null, null, ctx);
+            expect(resolveRes.Success).toBe(false);
+            const setRes = await homeResolver.SetHomeConversation('', CONV_UNANCHORED_TARGET_ID, ctx);
+            expect(setRes.Success).toBe(false);
+        });
+
+        it('Blocker 4: BuildEffectiveImpersonationEntityDenyPatterns chunks >700-char lists and saves one deny scope row per chunk', async () => {
+            const manyEntities = Array.from({ length: 15 }, (_, i) => `TenantApp: VeryLongSensitiveEntityName_${i}_Secret`);
+            RegisterServerUserImpersonationConfig({
+                enabled: true,
+                additionalBlockedEntities: manyEntities,
+            });
+            const chunks = BuildEffectiveImpersonationEntityDenyPatterns(IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN);
+            expect(chunks.length).toBeGreaterThan(1);
+            for (const chunk of chunks) {
+                expect(chunk.length).toBeLessThanOrEqual(MAX_IMPERSONATION_DENY_PATTERN_LENGTH);
+            }
+            const flattened = chunks.flatMap((c) => c.split(',').map((s) => s.trim().toLowerCase()));
+            for (const ent of manyEntities) {
+                expect(flattened).toContain(ent.toLowerCase());
+            }
+
+            // Verify StartUserImpersonation writes one ResourcePattern chunk row per chunk per scope action
+            const savedPatterns: string[] = [];
+            const { resolver, context } = buildMockHarness({ scopeDenyPatterns: savedPatterns });
+            const startRes = await resolver.MJStartUserImpersonation({ TargetUserID: TARGET_T1_ID, Reason: 'chunk test' }, context);
+            expect(startRes.Success).toBe(true);
+            for (const pat of savedPatterns) {
+                expect(pat.length).toBeLessThanOrEqual(MAX_IMPERSONATION_DENY_PATTERN_LENGTH);
+            }
+            expect(savedPatterns.length).toBeGreaterThanOrEqual(chunks.length);
+            for (const chunk of chunks) {
+                expect(savedPatterns).toContain(chunk);
+            }
+        });
+
+        it('P2-2: throwing policy constructor fails closed with POLICY_ERROR and writes Denied audit row', async () => {
+            RegisterServerUserImpersonationConfig({ enabled: true });
+            class BrokenCtorPolicy extends BaseImpersonationTargetPolicy {
+                constructor() {
+                    super();
+                    throw new Error('policy init exploded');
+                }
+            }
+            cleanups.push(registerTempPolicy(BrokenCtorPolicy));
+
+            const auditRecords: Array<Record<string, unknown>> = [];
+            const { resolver, context } = buildMockHarness({ auditRecords });
+            const startRes = await resolver.MJStartUserImpersonation({ TargetUserID: TARGET_T1_ID, Reason: 'ctor boom' }, context);
+            expect(startRes.Success).toBe(false);
+            expect(startRes.ResultCode).toBe('POLICY_ERROR');
+            expect(auditRecords.some((r) => r.AuditLogTypeID === AUDIT_TYPE_DENIED_ID)).toBe(true);
+        });
+
+        it('P2-3: SearchKnowledgeStreamResolver enforces search:execute API key scope authorization', async () => {
+            const resolver = new SearchKnowledgeStreamResolver();
+            const scopeSpy = vi
+                .spyOn(resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }, 'CheckAPIKeyScopeAuthorization')
+                .mockRejectedValue(new Error('Forbidden: missing search:execute scope'));
+            const payload = {
+                email: 't@x.test',
+                sessionId: 's-search',
+                userRecord: makeUser({ id: TARGET_T1_ID, name: 'Target', email: 't@x.test' }),
+            } as unknown as UserPayload;
+            const res = await resolver.StreamScopedSearch(
+                'secret query',
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                { userPayload: payload } as unknown as AppContext
+            );
+            expect(scopeSpy).toHaveBeenCalledWith('search:execute', '*', payload);
+            expect(res.Success).toBe(false);
+            expect(res.ErrorMessage).toContain('search:execute');
         });
     });
 });

@@ -8,6 +8,8 @@ import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
 import {
+  DoRolesHoldImpersonationReadAuthorization,
+  DoRolesHoldImpersonationWriteAuthorization,
   EvaluateTargetImpersonationEligibility,
   ParseImpersonationKeyLabel,
   RunWithImpersonationSession,
@@ -545,13 +547,45 @@ export const GetUserPayload = async (
           let effectiveScopeMode = impConfig.scopeMode;
           let actorForCeiling: ReturnType<typeof CloneUserForSessionContext> | undefined;
 
+          let cachedActor = parsedImpersonation.actorUserId
+            ? UserCache.Instance.UserByID(parsedImpersonation.actorUserId)
+            : undefined;
+          // Always re-verify the impersonating operator still holds User Impersonation authorization
+          // (and direct ActAs write auth when readOnly is false) on every v1 impersonated request.
+          if (parsedImpersonation.format === 'v1') {
+            if (!parsedImpersonation.actorUserId || !cachedActor || cachedActor.IsActive === false) {
+              throw new AuthenticationError(
+                'Impersonating operator account is missing or inactive'
+              );
+            }
+            const actorRoleIds = new Set(
+              (cachedActor.UserRoles ?? [])
+                .map((ur) => (ur.RoleID ? NormalizeUUID(ur.RoleID) : ''))
+                .filter(Boolean)
+            );
+            const auths = md?.Authorizations ?? [];
+            const authRoles = md?.AuthorizationRoles ?? [];
+            if (!DoRolesHoldImpersonationReadAuthorization(actorRoleIds, auths, authRoles, cachedActor).Allowed) {
+              throw new AuthenticationError(
+                'Impersonating operator no longer holds User Impersonation authorization'
+              );
+            }
+            if (
+              !parsedImpersonation.readOnly &&
+              !DoRolesHoldImpersonationWriteAuthorization(actorRoleIds, auths, authRoles).Allowed
+            ) {
+              throw new AuthenticationError(
+                'Impersonating operator no longer holds ActAs write authorization'
+              );
+            }
+          }
+
           if (isCustomPolicy || impConfig.scopeMode === 'targetWithinActor') {
             if (!parsedImpersonation.actorUserId) {
               throw new AuthenticationError(
                 'Impersonation key lacks actor identity required by policy or scopeMode'
               );
             }
-            const cachedActor = UserCache.Instance.UserByID(parsedImpersonation.actorUserId);
             if (!cachedActor || cachedActor.IsActive === false) {
               throw new AuthenticationError(
                 'Impersonating operator account is missing or inactive'

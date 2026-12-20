@@ -42,11 +42,15 @@ vi.mock('@memberjunction/api-keys', () => ({
     GetAPIKeyEngine: mockGetAPIKeyEngine,
 }));
 
-import { UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, Metadata, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { GetUserPayload } from '../context.js';
-import { BuildImpersonationKeyLabel } from '../auth/impersonationGuard.js';
+import {
+    BuildImpersonationKeyLabel,
+    USER_IMPERSONATION_AUTHORIZATION_NAME,
+    USER_IMPERSONATION_WRITE_AUTHORIZATION_NAME,
+} from '../auth/impersonationGuard.js';
 import { BaseImpersonationTargetPolicy } from '../auth/impersonationTargetPolicy.js';
 import { RegisterServerUserImpersonationConfig } from '../userImpersonationConfigUnits.js';
 import type { DataSourceInfo } from '../types.js';
@@ -54,16 +58,64 @@ import type { DataSourceInfo } from '../types.js';
 const ACTOR_USER_ID = '11111111-1111-4111-8111-111111111111';
 const TARGET_USER_ID = '22222222-2222-4222-8222-222222222222';
 const KEY_ID = '66666666-6666-4666-8666-666666666666';
+const SUPPORT_ROLE_ID = '77777777-7777-4777-8777-777777777777';
+const READ_AUTH_ID = '88888888-8888-4888-8888-888888888881';
+const WRITE_AUTH_ID = '88888888-8888-4888-8888-888888888882';
 
-function makeUser(opts: { id: string; name: string; email: string; type?: string; isActive?: boolean }): UserInfo {
+function makeUser(opts: {
+    id: string;
+    name: string;
+    email: string;
+    type?: string;
+    isActive?: boolean;
+    roles?: Array<{ RoleID: string; Role: string }>;
+}): UserInfo {
     return new UserInfo(null, {
         ID: opts.id,
         Name: opts.name,
         Email: opts.email,
         Type: opts.type ?? 'User',
         IsActive: opts.isActive ?? true,
-        UserRoles: [],
+        UserRoles: (opts.roles ?? []).map((r) => ({ UserID: opts.id, RoleID: r.RoleID, Role: r.Role })),
     });
+}
+
+function stubImpersonationAuths(opts?: { includeWriteRole?: boolean }): () => void {
+    const readAuth = new AuthorizationInfo({
+        ID: READ_AUTH_ID,
+        Name: USER_IMPERSONATION_AUTHORIZATION_NAME,
+        IsActive: true,
+    });
+    const readRole = new AuthorizationRoleInfo({
+        ID: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+        AuthorizationID: READ_AUTH_ID,
+        RoleID: SUPPORT_ROLE_ID,
+        Role: 'Support Impersonator',
+        Type: 'Allow',
+    });
+    const writeAuth = new AuthorizationInfo({
+        ID: WRITE_AUTH_ID,
+        Name: USER_IMPERSONATION_WRITE_AUTHORIZATION_NAME,
+        IsActive: true,
+    });
+    const authRoles: AuthorizationRoleInfo[] = [readRole];
+    if (opts?.includeWriteRole) {
+        const writeRole = new AuthorizationRoleInfo({
+            ID: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2',
+            AuthorizationID: WRITE_AUTH_ID,
+            RoleID: SUPPORT_ROLE_ID,
+            Role: 'Support Impersonator',
+            Type: 'Allow',
+        });
+        authRoles.push(writeRole);
+    }
+    const spy = vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({
+        Authorizations: [readAuth, writeAuth],
+        AuthorizationRoles: authRoles,
+    } as unknown as typeof Metadata.Provider);
+    return () => {
+        spy.mockRestore();
+    };
 }
 
 function registerTempPolicy(policyClass: new () => BaseImpersonationTargetPolicy): () => void {
@@ -163,8 +215,14 @@ describe('GetUserPayload — Multi-Tenant Policy & targetWithinActor Per-Request
 
     it('stamps ScopeMode and cloned ImpersonationActorUser on allowed request, and revokes mid-session when policy flips false', async () => {
         cleanups.push(registerTempPolicy(DynamicTogglePolicy));
+        cleanups.push(stubImpersonationAuths());
         const target = makeUser({ id: TARGET_USER_ID, name: 'Target', email: 't@x.test' });
-        const actor = makeUser({ id: ACTOR_USER_ID, name: 'Actor', email: 'a@x.test' });
+        const actor = makeUser({
+            id: ACTOR_USER_ID,
+            name: 'Actor',
+            email: 'a@x.test',
+            roles: [{ RoleID: SUPPORT_ROLE_ID, Role: 'Support Impersonator' }],
+        });
         vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) =>
             id.toLowerCase() === TARGET_USER_ID ? target : actor
         );
@@ -194,5 +252,60 @@ describe('GetUserPayload — Multi-Tenant Policy & targetWithinActor Per-Request
         await expect(
             GetUserPayload('', 'sess', mockDataSources, 'http://localhost/', undefined, 'mj_sk_test')
         ).rejects.toThrow();
+    });
+
+    it('P2-1: immediately rejects v1 impersonation request when actor loses User Impersonation or ActAs write authorization mid-session', async () => {
+        cleanups.push(stubImpersonationAuths({ includeWriteRole: false }));
+        const target = makeUser({ id: TARGET_USER_ID, name: 'Target', email: 't@x.test' });
+        const demotedActor = makeUser({ id: ACTOR_USER_ID, name: 'Actor', email: 'a@x.test', roles: [] });
+        const readAuthorizedActor = makeUser({
+            id: ACTOR_USER_ID,
+            name: 'Actor',
+            email: 'a@x.test',
+            roles: [{ RoleID: SUPPORT_ROLE_ID, Role: 'Support Impersonator' }],
+        });
+
+        // 1. Demoted actor (no read auth role) rejected even for default ViewAs / scopeMode=target
+        vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) =>
+            id.toLowerCase() === TARGET_USER_ID ? target : demotedActor
+        );
+        mockGetAPIKeyEngine.mockReturnValue({
+            ValidateAPIKey: vi.fn().mockResolvedValue({
+                IsValid: true,
+                User: target,
+                APIKeyId: KEY_ID,
+                APIKeyHash: 'hash',
+                APIKey: {
+                    Label: BuildImpersonationKeyLabel('ViewAs', ACTOR_USER_ID, TARGET_USER_ID),
+                    ExpiresAt: new Date(Date.now() + 600_000),
+                },
+            }),
+            GetRowFilterBindingsForKey: vi.fn().mockReturnValue([]),
+        });
+        await expect(
+            GetUserPayload('', 'sess', mockDataSources, 'http://localhost/', undefined, 'mj_sk_demoted')
+        ).rejects.toThrow(/Unable to authenticate user|no longer holds User Impersonation authorization/i);
+
+        // 2. Actor with read auth but revoked ActAs write auth rejected for RW/ActAs key
+        RegisterServerUserImpersonationConfig({ enabled: true, allowWrites: true, scopeMode: 'target' });
+        vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) =>
+            id.toLowerCase() === TARGET_USER_ID ? target : readAuthorizedActor
+        );
+        mockGetAPIKeyEngine.mockReturnValue({
+            ValidateAPIKey: vi.fn().mockResolvedValue({
+                IsValid: true,
+                User: target,
+                APIKeyId: KEY_ID,
+                APIKeyHash: 'hash',
+                APIKey: {
+                    Label: BuildImpersonationKeyLabel('ActAs', ACTOR_USER_ID, TARGET_USER_ID),
+                    ExpiresAt: new Date(Date.now() + 600_000),
+                },
+            }),
+            GetRowFilterBindingsForKey: vi.fn().mockReturnValue([]),
+        });
+        await expect(
+            GetUserPayload('', 'sess', mockDataSources, 'http://localhost/', undefined, 'mj_sk_revoked_write')
+        ).rejects.toThrow(/Unable to authenticate user|no longer holds ActAs write authorization/i);
     });
 });

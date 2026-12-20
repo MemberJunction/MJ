@@ -3865,7 +3865,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // authorizes with the proper error message. Query metadata missing from the
                     // provider cache ⇒ ALSO fall through (never serve rows we cannot authorize);
                     // that costs one query run, not correctness.
-                    if (cached && serveFromSlot && executionUser) {
+                    if (
+                        cached &&
+                        serveFromSlot &&
+                        executionUser &&
+                        executionUser.ImpersonationContext?.ScopeMode !== 'targetWithinActor'
+                    ) {
                         if (queryAuth.resolvable) {
                             // Metadata can answer — enforce it. `authorized` comes from the
                             // provider's STRONGEST available check (B45): the base enforces
