@@ -25,6 +25,84 @@ Start from the repository root after building dependencies. These are current te
 
 Useful starting points include the [CDP goal tests](../../packages/AI/RemoteBrowser/Cdp/src/__tests__/computer-use-goal.test.ts), [human takeover](../../packages/AI/RemoteBrowser/Server/src/__tests__/engine-goal-pause.test.ts), [resolver recovery](../../packages/MJServer/src/__tests__/RemoteBrowserActionRecovery.test.ts), [shared-surface tests](../../packages/RealtimeRuntime/src/__tests__/shared-surface-control.test.ts), [Explorer parity](../../packages/Angular/Explorer/explorer-app/src/__tests__/explorer-client-tools.test.ts) and [unpacked extension harness](../../packages/BrowserExtension/Builder/src/__tests__/four-brand-playwright.e2e.test.ts). Use a real engine for the final path even where current unit tests inject a fake.
 
+## Reproducing the core failures
+
+On the reviewed revision, one real Chromium run through `CdpRemoteBrowserSession.RunComputerUseGoal` exposed two independent failures. A button changed the title and background. During judgment, a fresh screenshot differed from the original. The engine passed the **original** screenshot to the judge and returned it again in `FinalScreenshot`. After the goal, the same session could no longer inspect the page.
+
+| Observation | Measured on the PR base | Required regression assertion |
+| --- | --- | --- |
+| G3 · Evidence freshness | `judgeSawBefore=true` and `resultHasBefore=true` | Judge sees the changed frame. Any returned frame reflects that state. A private projection omits it. |
+| G17 · Page lifetime | `canInspectAgain=false` | Same page can be inspected and still has the changed title. A second goal can use it. |
+
+The controller and judge responses are scripted. The positive verdict is intentional. This tests the engine’s evidence and page lifecycle, independently of model accuracy. The fixture changes only the DOM and makes no claim about server persistence.
+
+<details>
+<summary>Run the reproduction from the repository root with ComputerUse and RemoteBrowser/Cdp built</summary>
+
+Use a fresh Node process, since this sets the session's engine factory. It needs Playwright Chromium, opens only a loopback fixture and uses no model credentials.
+
+```bash
+(cd packages/AI/ComputerUse && node --input-type=module <<'NODE'
+import { createServer } from 'node:http'
+import { chromium } from 'playwright'
+import {
+    BrowserConfig, ClickAction, ComputerUseEngine, ControllerPromptResponse,
+    JudgePromptResponse, PlaywrightBrowserAdapter
+} from './dist/index.js'
+import { CdpRemoteBrowserSession } from '../RemoteBrowser/Cdp/dist/index.js'
+
+const site = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' })
+    res.end(`<button id="save" onclick="document.body.style.background='blue';
+              document.title='Changed';this.textContent='Saved'">Save</button>`)
+})
+await new Promise(resolve => site.listen(0, '127.0.0.1', resolve))
+const server = await chromium.launchServer({ headless: true })
+const adapter = new PlaywrightBrowserAdapter()
+let before, after, judged, finalFrame
+class FixtureEngine extends ComputerUseEngine {
+    async executeControllerPrompt() {
+        const click = Object.assign(new ClickAction(), { Selector: '#save', X: 10, Y: 10 })
+        return Object.assign(new ControllerPromptResponse(), { Actions: [click], RequestJudgement: true })
+    }
+    async executeJudgePrompt(request) {
+        if (await adapter.GetTitle() !== 'Changed') throw Error('Fixture click failed')
+        after = await adapter.CaptureScreenshot()
+        judged = request.CurrentScreenshot
+        return Object.assign(new JudgePromptResponse(), {
+            RawResponse: JSON.stringify({ done: true, confidence: 1, reason: 'scripted' })
+        })
+    }
+    async Run(params) {
+        const result = await super.Run(params)
+        finalFrame = result.FinalScreenshot
+        return result
+    }
+}
+try {
+    await adapter.Launch(Object.assign(new BrowserConfig(), { Connect: server.wsEndpoint() }))
+    const session = new CdpRemoteBrowserSession(adapter, server.wsEndpoint(), {}, { Release: async () => {} })
+    CdpRemoteBrowserSession.SetGoalEngineFactory(() => new FixtureEngine())
+    await adapter.Navigate('http://127.0.0.1:' + site.address().port)
+    const first = await session.ExecuteAction({ Kind: 'inspect' })
+    before = await adapter.CaptureScreenshot()
+    const goal = await session.RunComputerUseGoal('Click Save', { MaxSteps: 1 })
+    if (!first.Success || !after || before === after) throw Error('Invalid fixture')
+    const next = await session.ExecuteAction({ Kind: 'inspect' }).catch(() => null)
+    console.log({ status: goal.Status, judgeSawBefore: judged === before,
+        resultHasBefore: finalFrame === before, canInspectAgain: next?.Success === true })
+    await session.Close()
+} finally {
+    await adapter.Close()
+    await server.close()
+    site.close()
+}
+NODE
+)
+```
+
+</details>
+
 ## Core reuse gate
 
 Keep one table of inputs and expected transitions in the ComputerUse package. Run it against the pure controls and through the production entry points below. Instrument the real executor through a test observer at its admission, receipt and assessment hooks. Substitute the external model and input device where needed. Do not mock the engine, shared rules or final result serializer.

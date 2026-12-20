@@ -46,7 +46,7 @@ A new browser or desktop host should implement target discovery, authorization, 
 
 ## What MJ already has
 
-Source links reflect the [reviewed application revision](https://github.com/MemberJunction/MJ/commit/d3a5e5243a3f2985673709a7a10bb0db4e9f5765). The findings below come from code inspection. The symptoms in the original proposal still need measured reproductions.
+Source links reflect the [reviewed application revision](https://github.com/MemberJunction/MJ/commit/d3a5e5243a3f2985673709a7a10bb0db4e9f5765). The review reproduced G3’s stale judge frame and G17’s lost browser page in [one real Chromium run](03-live-playwright-and-e2e-test-plan.md#reproducing-the-core-failures). The other findings are based on source inspection and reported symptoms. Device-level reproduction and performance baselines remain open.
 
 | Surface | Existing path | Decision |
 | --- | --- | --- |
