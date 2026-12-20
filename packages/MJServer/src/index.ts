@@ -273,6 +273,7 @@ export {
     type ServerExternalEmailVerificationInput,
 } from './auth/serverEmailVerification.js';
 export * from './auth/impersonationGuard.js';
+export * from './auth/impersonationTargetPolicy.js';
 export * from './userImpersonationConfigUnits.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
 // integrators are told to copy into their OWN package — resolves through it, and `package.json`

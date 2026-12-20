@@ -1361,6 +1361,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!user || isMaterializedTarget) {
             return false;
         }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            return false;
+        }
         if (!this.EnableRLSSessionStamping) {
             return false;
         }
@@ -1423,6 +1427,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         isMaterializedTarget = false
     ): boolean {
         if (!user || isMaterializedTarget) {
+            return false;
+        }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
             return false;
         }
         const entries = GetServerSecurityPredicateEntries(params);

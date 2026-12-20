@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ImpersonationScopeMode } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 
 /** Minimum allowed lifetime (minutes) for temporary impersonation API keys. */
@@ -73,6 +74,15 @@ export const UserImpersonationConfigSchema = z.object({
         .array(z.string())
         .optional()
         .default([...DEFAULT_PROTECTED_TARGET_ROLES]),
+    scopeMode: z
+        .enum(['target', 'targetWithinActor'])
+        .optional()
+        .default('target'),
+    additionalBlockedEntities: z
+        .array(z.string())
+        .optional()
+        .default([]),
+    blockUnanchoredConversations: strictBooleanOrDefaultFalse,
 });
 
 export type UserImpersonationConfig = z.infer<typeof UserImpersonationConfigSchema>;
@@ -83,6 +93,35 @@ export interface ResolvedUserImpersonationConfig {
     readonly defaultTtlMinutes: number;
     readonly maxTtlMinutes: number;
     readonly protectedTargetRoles: readonly string[];
+    readonly scopeMode: ImpersonationScopeMode;
+    readonly additionalBlockedEntities: readonly string[];
+    readonly blockUnanchoredConversations: boolean;
+}
+
+function resolveScopeModeValue(raw: string | undefined): ImpersonationScopeMode {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed === 'target') {
+        return 'target';
+    }
+    if (trimmed === 'targetWithinActor') {
+        return 'targetWithinActor';
+    }
+    // Fail closed to the tighter ceiling when an unrecognized non-empty value is supplied.
+    return 'targetWithinActor';
+}
+
+function normalizeAdditionalBlockedEntities(raw: readonly string[] | undefined): string[] {
+    if (!Array.isArray(raw) || raw.length === 0) {
+        return [];
+    }
+    const deduped = new Map<string, string>();
+    for (const entry of raw) {
+        const trimmed = typeof entry === 'string' ? entry.trim() : '';
+        if (trimmed && !deduped.has(trimmed.toLowerCase())) {
+            deduped.set(trimmed.toLowerCase(), trimmed);
+        }
+    }
+    return Array.from(deduped.values());
 }
 
 function clampTtlCeiling(raw: number | undefined, fallback: number): number {
@@ -109,12 +148,21 @@ export function UserImpersonationDefaultsFromEnv(
     const maxTtlMinutes = clampTtlCeiling(rawMaxTtl, USER_IMPERSONATION_MAX_TTL_MINUTES);
     const defaultTtlMinutes = Math.min(USER_IMPERSONATION_DEFAULT_TTL_MINUTES, maxTtlMinutes);
 
+    const rawScopeMode = env.MJ_USER_IMPERSONATION_SCOPE_MODE;
+    const scopeMode: ImpersonationScopeMode =
+        rawScopeMode !== undefined && rawScopeMode.trim() !== ''
+            ? resolveScopeModeValue(rawScopeMode)
+            : 'target';
+
     return {
         enabled: env.MJ_ENABLE_USER_IMPERSONATION === 'true',
         allowWrites: env.MJ_USER_IMPERSONATION_ALLOW_WRITES === 'true',
         defaultTtlMinutes,
         maxTtlMinutes,
         protectedTargetRoles: [...DEFAULT_PROTECTED_TARGET_ROLES],
+        scopeMode,
+        additionalBlockedEntities: [],
+        blockUnanchoredConversations: env.MJ_USER_IMPERSONATION_BLOCK_UNANCHORED_CONVERSATIONS === 'true',
     };
 }
 
@@ -209,12 +257,31 @@ export function ResolveUserImpersonationConfig(
     }
     const protectedTargetRoles = Array.from(mergedProtectedRoles.values());
 
+    const envScopeModeRaw = env.MJ_USER_IMPERSONATION_SCOPE_MODE;
+    const scopeMode: ImpersonationScopeMode =
+        envScopeModeRaw !== undefined && envScopeModeRaw.trim() !== ''
+            ? resolveScopeModeValue(envScopeModeRaw)
+            : cfg?.scopeMode !== undefined
+                ? resolveScopeModeValue(cfg.scopeMode)
+                : 'target';
+
+    const additionalBlockedEntities = normalizeAdditionalBlockedEntities(cfg?.additionalBlockedEntities);
+
+    const envBlockConvRaw = env.MJ_USER_IMPERSONATION_BLOCK_UNANCHORED_CONVERSATIONS;
+    const blockUnanchoredConversations =
+        envBlockConvRaw !== undefined && envBlockConvRaw.trim() !== ''
+            ? envBlockConvRaw.trim() === 'true'
+            : cfg?.blockUnanchoredConversations === true;
+
     return {
         enabled,
         allowWrites,
         defaultTtlMinutes,
         maxTtlMinutes,
         protectedTargetRoles,
+        scopeMode,
+        additionalBlockedEntities,
+        blockUnanchoredConversations,
     };
 }
 
@@ -255,4 +322,36 @@ export function ClampUserImpersonationTtlMinutes(
         return defaultTtl;
     }
     return Math.min(ceiling, Math.max(USER_IMPERSONATION_MIN_TTL_MINUTES, Math.round(rawMinutes)));
+}
+
+/**
+ * Unions MJ's built-in sensitive-entity API-key deny pattern with host-configured
+ * `additionalBlockedEntities`. Strictly additive — never subtracts built-in entries.
+ * Strips commas and newlines from host entries so glob list syntax cannot be corrupted.
+ */
+export function BuildEffectiveImpersonationEntityDenyPattern(
+    basePattern: string,
+    resolvedConfig: Pick<ResolvedUserImpersonationConfig, 'additionalBlockedEntities'> = ResolveUserImpersonationConfig()
+): string {
+    const extras = resolvedConfig.additionalBlockedEntities
+        .map((name) => name.replace(/[,\r\n]+/g, '').trim())
+        .filter(Boolean);
+    if (extras.length === 0) {
+        return basePattern;
+    }
+    const existingLower = new Set(
+        basePattern
+            .split(',')
+            .map((p) => p.trim().toLowerCase())
+            .filter(Boolean)
+    );
+    const additions: string[] = [];
+    for (const extra of extras) {
+        const key = extra.toLowerCase();
+        if (!existingLower.has(key)) {
+            existingLower.add(key);
+            additions.push(extra);
+        }
+    }
+    return additions.length > 0 ? `${basePattern},${additions.join(',')}` : basePattern;
 }

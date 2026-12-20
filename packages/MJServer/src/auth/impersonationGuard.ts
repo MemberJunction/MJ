@@ -25,6 +25,7 @@ import {
     ServerOperationScopeManager,
     WellKnownUserSource,
     type IMetadataProvider,
+    type ImpersonationScopeMode,
     type PlatformSQL,
     type PostRunViewHook,
     type PreDeleteHook,
@@ -78,6 +79,7 @@ export interface ImpersonationSessionInfo {
     readonly actorUserId: string | null;
     readonly targetUserId: string;
     readonly expiresAtMs?: number;
+    readonly scopeMode?: ImpersonationScopeMode;
 }
 
 export interface ParsedImpersonationKeyLabel {
@@ -586,11 +588,19 @@ export function StampImpersonationSession(
         readonly actorUserId: string | null;
         readonly targetUserId: string;
         readonly expiresAtMs?: number;
+        readonly scopeMode?: ImpersonationScopeMode;
+        readonly actorUser?: UserInfo;
     }
 ): ImpersonationSessionInfo {
     const writesCurrentlyPermitted = IsUserImpersonationWritesEnabled();
     const effectiveReadOnly = input.readOnly || input.mode !== 'ActAs' || !writesCurrentlyPermitted;
     const effectiveMode: ImpersonationMode = effectiveReadOnly ? 'ViewAs' : 'ActAs';
+    const effectiveScopeMode: ImpersonationScopeMode = input.scopeMode ?? 'target';
+    if (effectiveScopeMode === 'targetWithinActor' && (!input.actorUser || input.actorUser.ImpersonationContext)) {
+        throw new Error(
+            "StampImpersonationSession requires an un-impersonated actorUser when scopeMode is 'targetWithinActor'."
+        );
+    }
     const frozen: ImpersonationSessionInfo = Object.freeze({
         isImpersonating: true,
         apiKeyId: input.apiKeyId,
@@ -599,6 +609,7 @@ export function StampImpersonationSession(
         actorUserId: input.actorUserId ? NormalizeUUID(input.actorUserId) : null,
         targetUserId: NormalizeUUID(input.targetUserId),
         ...(input.expiresAtMs !== undefined ? { expiresAtMs: input.expiresAtMs } : {}),
+        ...(effectiveScopeMode === 'targetWithinActor' ? { scopeMode: 'targetWithinActor' as const } : {}),
     });
     impersonationByUser.set(userRecord, frozen);
     userRecord.ImpersonationContext = Object.freeze({
@@ -606,7 +617,10 @@ export function StampImpersonationSession(
         TargetUserID: frozen.targetUserId,
         APIKeyID: frozen.apiKeyId,
         Mode: frozen.mode,
+        ...(effectiveScopeMode === 'targetWithinActor' ? { ScopeMode: 'targetWithinActor' as const } : {}),
     });
+    userRecord.ImpersonationActorUser =
+        effectiveScopeMode === 'targetWithinActor' ? input.actorUser : undefined;
     return frozen;
 }
 
@@ -622,7 +636,10 @@ export function CopyImpersonationSessionToClone(source: UserInfo, clone: UserInf
             TargetUserID: existing.targetUserId,
             APIKeyID: existing.apiKeyId,
             Mode: existing.mode,
+            ...(existing.scopeMode ? { ScopeMode: existing.scopeMode } : {}),
         });
+        clone.ImpersonationActorUser =
+            existing.scopeMode === 'targetWithinActor' ? source.ImpersonationActorUser : undefined;
     }
 }
 
@@ -763,6 +780,10 @@ export function IsEntityForbiddenDuringImpersonation(
         return false;
     }
     if (FORBIDDEN_ENTITY_LOWER_SET.has(normalized)) {
+        return true;
+    }
+    const additionalBlocked = ResolveUserImpersonationConfig().additionalBlockedEntities;
+    if (additionalBlocked.some((entry) => entry.toLowerCase() === normalized)) {
         return true;
     }
     if (SENSITIVE_ENTITY_NAME_PATTERN.test(trimmed)) {
@@ -1757,6 +1778,30 @@ interface ConversationDetailOwnershipRow {
     ConversationID?: string | null;
 }
 
+/**
+ * Shared ownership/privacy check for `MJ: Conversations` rows during impersonation.
+ * - Anchored conversations (`AnchorType` non-empty) remain governed by normal entity RLS.
+ * - Unanchored 1:1 conversations are blocked completely when
+ *   `userImpersonation.blockUnanchoredConversations` is `true`; otherwise restricted strictly
+ *   to `UserID = targetUserId` (existing default).
+ */
+export function IsConversationAllowedDuringImpersonation(
+    conversation: { readonly UserID?: string | null; readonly AnchorType?: string | null } | null | undefined,
+    targetUserId: string,
+    blockUnanchored: boolean = ResolveUserImpersonationConfig().blockUnanchoredConversations
+): boolean {
+    if (!conversation || typeof conversation !== 'object') {
+        return false;
+    }
+    if (typeof conversation.AnchorType === 'string' && conversation.AnchorType.trim().length > 0) {
+        return true;
+    }
+    if (blockUnanchored) {
+        return false;
+    }
+    return Boolean(conversation.UserID && UUIDsEqual(conversation.UserID, targetUserId));
+}
+
 function appendClauseToSqlFilter(
     existingFilter: string | PlatformSQL | undefined,
     clause: string
@@ -1847,6 +1892,16 @@ export const ImpersonationPreRunViewHook: PreRunViewHook = (
         );
     }
 
+    if (
+        session.scopeMode === 'targetWithinActor' &&
+        (contextUser?.ImpersonationContext?.ScopeMode !== 'targetWithinActor' ||
+            !contextUser?.ImpersonationActorUser)
+    ) {
+        throw new AuthorizationError(
+            "Impersonation actor ceiling context is missing for 'targetWithinActor' RunView."
+        );
+    }
+
     const entityName = resolveRunViewTargetEntityName(params);
     if (!entityName) {
         throw new AuthorizationError(
@@ -1865,12 +1920,15 @@ export const ImpersonationPreRunViewHook: PreRunViewHook = (
         nextParams = { ...nextParams, SaveViewResults: false };
     }
 
-    // Isolate personal 1:1 unanchored conversations to the impersonated target user only.
+    // Isolate personal 1:1 unanchored conversations (block entirely when opted in, else target-only).
     if (
         entityName.trim().toLowerCase() === 'mj: conversations' &&
         IsValidUUID(session.targetUserId)
     ) {
-        const ownerClause = `(AnchorType IS NOT NULL OR UserID = '${EscapeSQLString(session.targetUserId)}')`;
+        const blockUnanchored = ResolveUserImpersonationConfig().blockUnanchoredConversations;
+        const ownerClause = blockUnanchored
+            ? "(AnchorType IS NOT NULL AND AnchorType <> '')"
+            : `(AnchorType IS NOT NULL OR UserID = '${EscapeSQLString(session.targetUserId)}')`;
         nextParams = {
             ...nextParams,
             ExtraFilter: appendClauseToSqlFilter(nextParams.ExtraFilter, ownerClause),
@@ -1896,16 +1954,11 @@ export const ImpersonationPostRunViewHook: PostRunViewHook = async (
 
     const entityLower = resolveRunViewTargetEntityName(params).toLowerCase();
     if (entityLower === 'mj: conversations') {
+        const blockUnanchored = ResolveUserImpersonationConfig().blockUnanchoredConversations;
         const rows = results.Results as ConversationOwnershipRow[];
-        const permitted = rows.filter((row) => {
-            if (!row || typeof row !== 'object') {
-                return false;
-            }
-            if (row.AnchorType) {
-                return true;
-            }
-            return Boolean(row.UserID && UUIDsEqual(row.UserID, session.targetUserId));
-        });
+        const permitted = rows.filter((row) =>
+            IsConversationAllowedDuringImpersonation(row, session.targetUserId, blockUnanchored)
+        );
         if (permitted.length === rows.length) {
             return results;
         }
@@ -1955,12 +2008,13 @@ export const ImpersonationPostRunViewHook: PostRunViewHook = async (
         if (!convRes.Success) {
             return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
+        const blockUnanchored = ResolveUserImpersonationConfig().blockUnanchoredConversations;
         const allowedConvIds = new Set<string>();
         for (const conv of convRes.Results ?? []) {
             if (!conv.ID) {
                 continue;
             }
-            if (conv.AnchorType || (conv.UserID && UUIDsEqual(conv.UserID, session.targetUserId))) {
+            if (IsConversationAllowedDuringImpersonation(conv, session.targetUserId, blockUnanchored)) {
                 allowedConvIds.add(NormalizeUUID(conv.ID));
             }
         }
@@ -2054,8 +2108,25 @@ export const ImpersonationPreSaveHook: PreSaveHook = (
         return true;
     }
 
+    if (
+        session.scopeMode === 'targetWithinActor' &&
+        (contextUser?.ImpersonationContext?.ScopeMode !== 'targetWithinActor' ||
+            !contextUser?.ImpersonationActorUser)
+    ) {
+        return "Impersonation actor ceiling context is missing for 'targetWithinActor' mutation.";
+    }
+
     if (IsEntityWriteForbiddenDuringImpersonation(entityName, contextUser, entity.EntityInfo)) {
         return `Modifying '${entityName}' is prohibited during user impersonation sessions.`;
+    }
+    if (
+        entityLower === 'mj: conversations' &&
+        ResolveUserImpersonationConfig().blockUnanchoredConversations
+    ) {
+        const anchorState = readEntityFieldValueAndDirty(entity, 'AnchorType');
+        if (!anchorState.value || !anchorState.value.trim()) {
+            return "Modifying unanchored private 'MJ: Conversations' is prohibited during user impersonation sessions.";
+        }
     }
     return true;
 };
@@ -2074,9 +2145,25 @@ export const ImpersonationPreDeleteHook: PreDeleteHook = (
     if (session.readOnly) {
         return "Delete operations are disabled during Read-Only ('View As User') impersonation sessions.";
     }
+    if (
+        session.scopeMode === 'targetWithinActor' &&
+        (contextUser?.ImpersonationContext?.ScopeMode !== 'targetWithinActor' ||
+            !contextUser?.ImpersonationActorUser)
+    ) {
+        return "Impersonation actor ceiling context is missing for 'targetWithinActor' deletion.";
+    }
     const entityName = entity.EntityInfo?.Name ?? '';
     if (IsEntityWriteForbiddenDuringImpersonation(entityName, contextUser, entity.EntityInfo)) {
         return `Deleting '${entityName}' is prohibited during user impersonation sessions.`;
+    }
+    if (
+        entityName.trim().toLowerCase() === 'mj: conversations' &&
+        ResolveUserImpersonationConfig().blockUnanchoredConversations
+    ) {
+        const anchorState = readEntityFieldValueAndDirty(entity, 'AnchorType');
+        if (!anchorState.value || !anchorState.value.trim()) {
+            return "Deleting unanchored private 'MJ: Conversations' is prohibited during user impersonation sessions.";
+        }
     }
     return true;
 };

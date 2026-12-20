@@ -74,6 +74,7 @@ import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import {
   GetImpersonationSession,
   IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
+  IsConversationAllowedDuringImpersonation,
   IsEntityForbiddenDuringImpersonation,
 } from '../auth/impersonationGuard.js';
 import sql from 'mssql';
@@ -453,8 +454,10 @@ export class ResolverBase {
       }
       if (entityName === 'MJ: Conversations') {
         if (
-          !dataObject.AnchorType &&
-          (!dataObject.UserID || !UUIDsEqual(dataObject.UserID, impersonationSession.targetUserId))
+          !IsConversationAllowedDuringImpersonation(
+            { UserID: dataObject.UserID, AnchorType: dataObject.AnchorType },
+            impersonationSession.targetUserId
+          )
         ) {
           return false;
         }
@@ -481,9 +484,7 @@ export class ResolverBase {
         );
         const parentConv = convRes.Success ? convRes.Results?.[0] : undefined;
         if (
-          !parentConv ||
-          (!parentConv.AnchorType &&
-            (!parentConv.UserID || !UUIDsEqual(parentConv.UserID, impersonationSession.targetUserId)))
+          !IsConversationAllowedDuringImpersonation(parentConv, impersonationSession.targetUserId)
         ) {
           return false;
         }
