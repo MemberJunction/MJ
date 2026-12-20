@@ -1077,6 +1077,7 @@ export class RunViewResolver extends ResolverBase {
           },
           provider,
           user,
+          item.params.EntityName,
         );
       }
 
