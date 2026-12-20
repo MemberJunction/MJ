@@ -3145,26 +3145,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             for (const item of allResults) {
-                const rowBearing = item as { viewIndex: number; results?: T[]; rowCount?: number };
-                if (!Array.isArray(rowBearing.results)) {
-                    continue;
-                }
+                const rowBearing = item as { viewIndex: number; results?: T[]; rowCount?: number; differentialData?: { updatedRows?: unknown[] } };
                 const viewParams = params[rowBearing.viewIndex]?.params;
                 if (!viewParams) {
                     continue;
                 }
-                const hooked = await this.RunPostRunViewHooks(
-                    viewParams,
-                    {
-                        Success: true,
-                        Results: rowBearing.results,
-                        RowCount: rowBearing.results.length,
-                        TotalRowCount: rowBearing.rowCount ?? rowBearing.results.length,
-                    } as unknown as RunViewResult<T>,
-                    user,
-                );
-                if (hooked && Array.isArray(hooked.Results)) {
-                    rowBearing.results = hooked.Results as T[];
+                if (Array.isArray(rowBearing.results)) {
+                    rowBearing.results = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
+                }
+                if (Array.isArray(rowBearing.differentialData?.updatedRows)) {
+                    rowBearing.differentialData.updatedRows = await this.rowsPassingPostRunViewHooks(
+                        viewParams,
+                        rowBearing.differentialData.updatedRows,
+                        undefined,
+                        user,
+                    );
                 }
             }
 
@@ -3284,6 +3279,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // miss. The subset/aggregate differential gate routes aggregate-bearing params through
         // THIS path, which makes the omission total rather than occasional.
         return { viewIndex, status: 'stale', results: result.Results, maxUpdatedAt, rowCount: result.TotalRowCount, aggregateResults: result.AggregateResults };
+    }
+
+    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep. */
+    private async rowsPassingPostRunViewHooks<R>(
+        viewParams: RunViewParams,
+        rows: R[],
+        totalRowCount: number | undefined,
+        user: UserInfo | undefined,
+    ): Promise<R[]> {
+        const hooked = await this.RunPostRunViewHooks(
+            viewParams,
+            { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: totalRowCount ?? rows.length } as unknown as RunViewResult<R>,
+            user,
+        );
+        return hooked && Array.isArray(hooked.Results) ? (hooked.Results as R[]) : rows;
     }
 
     /**
