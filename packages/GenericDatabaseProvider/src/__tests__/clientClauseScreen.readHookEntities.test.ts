@@ -1,11 +1,11 @@
 /**
  * `ClientClauseScreen.AssertUnscopedRead` for entities whose row-level reads a server RunView hook
  * decides (`RegisterEntityScopedPostRunViewHook`). A client clause that names such an entity's
- * base view is refused for every user other than the system user; reading the entity with RunView
- * is the supported path.
+ * base view is refused for every user, the system user included; reading the entity with RunView is
+ * the supported path.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { ClearAllDataHooks, RegisterEntityScopedPostRunViewHook, SetSystemUserLookup, type EntityInfo, type PostRunViewHook, type UserInfo } from '@memberjunction/core';
+import { ClearAllDataHooks, RegisterEntityScopedPostRunViewHook, type EntityInfo, type PostRunViewHook, type UserInfo } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { ClientClauseScreen } from '../clientClauseScreen';
 
@@ -49,12 +49,10 @@ describe('ClientClauseScreen — entities with server read hooks', () => {
     beforeEach(() => {
         ClearAllDataHooks();
         RegisterEntityScopedPostRunViewHook(passThroughHook, ['MJ: Conversations', 'MJ: Conversation Details']);
-        SetSystemUserLookup(() => ({ ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e' }) as UserInfo);
     });
 
     afterEach(() => {
         ClearAllDataHooks();
-        SetSystemUserLookup(null);
     });
 
     it('refuses AssertUnscopedRead for each entity for a named user, with the RunView hint', () => {
@@ -70,16 +68,11 @@ describe('ClientClauseScreen — entities with server read hooks', () => {
             expect(screen(clause, label, USER, PG)).toThrow(/enforces row-level access in server RunView hooks/);
         });
 
-        it(`allows a ${label} subquery over ${view} for the system user`, () => {
-            expect(screen(clause, label, SYSTEM_USER, MSSQL)).not.toThrow();
-            expect(screen(clause, label, SYSTEM_USER, PG)).not.toThrow();
+        it(`refuses a ${label} subquery over ${view} for the system user too`, () => {
+            expect(screen(clause, label, SYSTEM_USER, MSSQL)).toThrow(/enforces row-level access in server RunView hooks/);
+            expect(screen(clause, label, SYSTEM_USER, PG)).toThrow(/enforces row-level access in server RunView hooks/);
         });
     }
-
-    it('refuses the system user too when no system user lookup is registered', () => {
-        SetSystemUserLookup(null);
-        expect(screen(CLAUSES[0].clause, 'ExtraFilter', SYSTEM_USER)).toThrow(/enforces row-level access in server RunView hooks/);
-    });
 
     it('still allows a subquery over an entity without a read hook', () => {
         expect(screen("ID IN (SELECT ID FROM __mj.vwAccounts WHERE Name = 'a')", 'ExtraFilter', USER)).not.toThrow();
