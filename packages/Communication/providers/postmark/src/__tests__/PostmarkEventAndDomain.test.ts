@@ -1,0 +1,397 @@
+/**
+ * Unit tests for PostmarkProvider compliance, event webhook normalization,
+ * domain authentication (DKIM + Return-Path + DMARC), and suppression removal.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { mockResolveTxt, drainResponseBodyMock } = vi.hoisted(() => ({
+    mockResolveTxt: vi.fn(),
+    drainResponseBodyMock: vi.fn(),
+}));
+
+vi.mock('node:dns/promises', () => ({
+    default: {
+        resolveTxt: mockResolveTxt,
+    },
+    resolveTxt: mockResolveTxt,
+}));
+
+vi.mock('@memberjunction/communication-types', async () => ({
+    ...(await vi.importActual<{ ParseEmailAddressList: (headerValue: string | null | undefined) => string[] }>(
+        '../../../../base-types/src/AddressUtils'
+    )),
+    BaseCommunicationProvider: class {
+        getSupportedOperations() {
+            return [];
+        }
+    },
+    resolveCredentialValue: (
+        requestVal: string | undefined,
+        envVal: string | undefined,
+        disableFallback: boolean
+    ) => {
+        if (requestVal) return requestVal;
+        if (!disableFallback && envVal) return envVal;
+        return undefined;
+    },
+    validateRequiredCredentials: (
+        creds: Record<string, unknown>,
+        required: string[],
+        provider: string
+    ) => {
+        for (const key of required) {
+            if (!creds[key]) {
+                throw new Error(`${provider}: Missing required credential: ${key}`);
+            }
+        }
+    },
+}));
+
+vi.mock('@memberjunction/global', () => ({
+    RegisterClass: () => (target: unknown) => target,
+}));
+
+vi.mock('@memberjunction/core', () => ({
+    LogError: vi.fn(),
+    LogStatus: vi.fn(),
+}));
+
+vi.mock('dotenv', () => ({
+    default: { config: vi.fn() },
+}));
+
+vi.mock('../config.js', () => ({
+    SERVER_TOKEN: 'env-postmark-server-token',
+    ACCOUNT_TOKEN: 'env-postmark-account-token',
+    MESSAGE_STREAM: undefined,
+    WEBHOOK_SECRET: undefined,
+}));
+
+vi.mock('@memberjunction/network-utils', async () => {
+    const actual = await vi.importActual<Record<string, unknown>>('@memberjunction/network-utils');
+    return {
+        ...actual,
+        DrainResponseBody: (...args: unknown[]) => drainResponseBodyMock(...args),
+    };
+});
+
+import {
+    NormalizePostmarkWebhookEvents,
+    PostmarkProvider,
+    VerifyPostmarkWebhookAuth,
+} from '../PostmarkProvider.js';
+import type { ProcessedMessage } from '@memberjunction/communication-types';
+
+function createMessage(overrides: Partial<ProcessedMessage> = {}): ProcessedMessage {
+    return {
+        From: 'sender@example.com',
+        FromName: 'Test Sender',
+        To: 'recipient@example.com',
+        ProcessedSubject: 'Compliance Test',
+        ProcessedBody: 'Plain text',
+        ProcessedHTMLBody: '<p>HTML</p>',
+        ...overrides,
+    } as unknown as ProcessedMessage;
+}
+
+describe('PostmarkProvider — Outbound compliance & tracking', () => {
+    let provider: PostmarkProvider;
+    const fetchMock = vi.fn();
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.stubGlobal('fetch', fetchMock);
+        provider = new PostmarkProvider();
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('passes Headers verbatim, disables Postmark tracking when DisableProviderTracking is true, and sets mj_log_id Metadata', async () => {
+        fetchMock.mockResolvedValue(
+            new Response(JSON.stringify({ MessageID: 'pm-1', ErrorCode: 0, Message: 'OK' }), {
+                status: 200,
+            })
+        );
+
+        await provider.SendSingleMessage(
+            createMessage({
+                Headers: {
+                    'List-Unsubscribe': '<https://api.example.com/comms/unsubscribe?token=abc>',
+                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
+                DisableProviderTracking: true,
+                CorrelationLogID: 'log-uuid-123',
+            })
+        );
+
+        const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        const body = JSON.parse(init.body as string) as Record<string, unknown>;
+        expect(body['Headers']).toEqual([
+            { Name: 'List-Unsubscribe', Value: '<https://api.example.com/comms/unsubscribe?token=abc>' },
+            { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' },
+        ]);
+        expect(body['TrackOpens']).toBe(false);
+        expect(body['TrackLinks']).toBe('None');
+        expect(body['Metadata']).toEqual({ mj_log_id: 'log-uuid-123' });
+    });
+});
+
+describe('PostmarkProvider — Event Webhook authentication & normalization', () => {
+    let provider: PostmarkProvider;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        provider = new PostmarkProvider();
+    });
+
+    it('fails closed (401) when no webhook auth secret is configured on Event Webhooks', async () => {
+        const res = await provider.ParseNotification({
+            RawBody: JSON.stringify({
+                RecordType: 'Delivery',
+                MessageID: 'pm-1',
+                Recipient: 'user@example.com',
+                DeliveredAt: '2026-12-20T12:00:00Z',
+            }),
+            Headers: { 'content-type': 'application/json' },
+            QueryParams: {},
+        });
+
+        expect(res.Success).toBe(false);
+        expect(res.SignatureValid).toBe(false);
+        expect(res.SuggestedResponseStatus).toBe(401);
+    });
+
+    it('verifies HTTP Basic Auth and normalizes Delivery, Bounce, SpamComplaint, Open, Click, and SubscriptionChange', async () => {
+        const basicHeader = `Basic ${Buffer.from('pmuser:pmpass').toString('base64')}`;
+        const auth = VerifyPostmarkWebhookAuth(
+            { authorization: basicHeader },
+            { webhookBasicAuthUsername: 'pmuser', webhookBasicAuthPassword: 'pmpass' }
+        );
+        expect(auth.Valid).toBe(true);
+
+        const deliveryRes = await provider.ParseNotification(
+            {
+                RawBody: JSON.stringify({
+                    RecordType: 'Delivery',
+                    MessageID: 'pm-deliv-1',
+                    Recipient: 'User@Example.com',
+                    DeliveredAt: '2026-12-20T12:00:00Z',
+                    Metadata: { mj_log_id: 'log-42' },
+                }),
+                Headers: { 'content-type': 'application/json', authorization: basicHeader },
+                QueryParams: {},
+            },
+            { webhookBasicAuthUsername: 'pmuser', webhookBasicAuthPassword: 'pmpass' }
+        );
+
+        expect(deliveryRes.Success).toBe(true);
+        expect(deliveryRes.SignatureValid).toBe(true);
+        expect(deliveryRes.Notifications).toHaveLength(1);
+        const activity = deliveryRes.Notifications[0].ActivityEvents?.[0];
+        expect(activity?.EventType).toBe('Delivered');
+        expect(activity?.NormalizedAddress).toBe('user@example.com');
+        expect(activity?.CommunicationLogID).toBe('log-42');
+        expect(activity?.ProviderMessageID).toBe('pm-deliv-1');
+    });
+
+    it('maps all Postmark RecordTypes and bounce classifications accurately', () => {
+        const events = NormalizePostmarkWebhookEvents([
+            {
+                RecordType: 'Bounce',
+                ID: 1001,
+                Type: 'HardBounce',
+                TypeCode: 1,
+                Email: 'hard@example.com',
+                MessageID: 'm1',
+                Description: 'Unknown user',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Bounce',
+                ID: 1002,
+                Type: 'SoftBounce',
+                TypeCode: 4096,
+                Email: 'soft@example.com',
+                MessageID: 'm2',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'SpamComplaint',
+                ID: 1003,
+                Type: 'SpamComplaint',
+                TypeCode: 512,
+                Email: 'spam@example.com',
+                MessageID: 'm3',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Open',
+                Recipient: 'open@example.com',
+                MessageID: 'm4',
+                UserAgent: 'Mozilla/5.0',
+                ReceivedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Click',
+                Recipient: 'click@example.com',
+                MessageID: 'm5',
+                OriginalLink: 'https://example.com/offer',
+                ReceivedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'SubscriptionChange',
+                Recipient: 'unsub@example.com',
+                MessageID: 'm6',
+                SuppressSending: true,
+                ChangedAt: '2026-12-20T12:00:00Z',
+            },
+        ]);
+
+        expect(events.map((e) => e.EventType)).toEqual([
+            'Hard Bounce',
+            'Soft Bounce',
+            'Spam Complaint',
+            'Opened',
+            'Clicked',
+            'Unsubscribed',
+        ]);
+        expect(events[0].BounceCode).toBe('1');
+        expect(events[0].BounceReason).toBe('Unknown user');
+        expect(events[4].TargetURL).toBe('https://example.com/offer');
+    });
+});
+
+describe('PostmarkProvider — Domain Authentication & Suppression Sync', () => {
+    let provider: PostmarkProvider;
+    const fetchMock = vi.fn();
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.stubGlobal('fetch', fetchMock);
+        provider = new PostmarkProvider();
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('CreateDomainAuthentication registers domain with Account Token and maps DKIM + ReturnPath DNS records', async () => {
+        fetchMock.mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    ID: 36737,
+                    Name: 'example.com',
+                    DKIMVerified: false,
+                    DKIMPendingHost: '20261220pm._domainkey.example.com',
+                    DKIMPendingTextValue: 'k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC',
+                    ReturnPathDomain: 'pm-bounces.example.com',
+                    ReturnPathDomainVerified: false,
+                    ReturnPathDomainCNAMEValue: 'pm.mtasv.net',
+                }),
+                { status: 200 }
+            )
+        );
+
+        const res = await provider.CreateDomainAuthentication({ Domain: 'example.com' });
+
+        expect(res.Success).toBe(true);
+        expect(res.ProviderDomainID).toBe('36737');
+        expect(res.DNSRecords).toEqual([
+            {
+                Type: 'TXT',
+                Purpose: 'DKIM',
+                Host: '20261220pm._domainkey.example.com',
+                Value: 'k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC',
+                Validated: false,
+            },
+            {
+                Type: 'CNAME',
+                Purpose: 'ReturnPath',
+                Host: 'pm-bounces.example.com',
+                Value: 'pm.mtasv.net',
+                Validated: false,
+            },
+        ]);
+        const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        expect(url).toBe('https://api.postmarkapp.com/domains');
+        expect((init.headers as Record<string, string>)['X-Postmark-Account-Token']).toBe(
+            'env-postmark-account-token'
+        );
+    });
+
+    it('VerifyDomainAuthentication verifies DKIM, Return-Path, and _dmarc TXT record', async () => {
+        const verifiedDomain = {
+            ID: 36737,
+            Name: 'example.com',
+            DKIMVerified: true,
+            DKIMHost: '20261220pm._domainkey.example.com',
+            DKIMTextValue: 'k=rsa; p=KEY',
+            ReturnPathDomain: 'pm-bounces.example.com',
+            ReturnPathDomainVerified: true,
+            ReturnPathDomainCNAMEValue: 'pm.mtasv.net',
+        };
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify(verifiedDomain), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify(verifiedDomain), { status: 200 }));
+        mockResolveTxt.mockResolvedValue([['v=DMARC1; p=quarantine;']]);
+
+        const res = await provider.VerifyDomainAuthentication({
+            ProviderDomainID: '36737',
+            Domain: 'example.com',
+        });
+
+        expect(res.Success).toBe(true);
+        expect(res.Verified).toBe(true);
+        expect(res.DNSRecords).toHaveLength(3);
+        expect(res.DNSRecords.find((r) => r.Purpose === 'DMARC')?.Validated).toBe(true);
+    });
+
+    it('DeleteDomainAuthentication is idempotent on 404 and drains response body', async () => {
+        fetchMock.mockResolvedValue(new Response('', { status: 404 }));
+
+        const res = await provider.DeleteDomainAuthentication({ ProviderDomainID: '36737' });
+        expect(res.Success).toBe(true);
+        expect(drainResponseBodyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('RemoveSuppression calls POST /message-streams/:stream/suppressions/delete and checks entry status', async () => {
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    Suppressions: [{ EmailAddress: 'bounced@example.com', Status: 'Deleted', Message: 'OK' }],
+                }),
+                { status: 200 }
+            )
+        );
+
+        const okRes = await provider.RemoveSuppression('Bounced@Example.com', 'bounces');
+        expect(okRes.Success).toBe(true);
+        const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        expect(url).toBe('https://api.postmarkapp.com/message-streams/outbound/suppressions/delete');
+        expect(init.method).toBe('POST');
+        expect(JSON.parse(init.body as string)).toEqual({
+            Suppressions: [{ EmailAddress: 'bounced@example.com' }],
+        });
+
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    Suppressions: [
+                        {
+                            EmailAddress: 'spam@example.com',
+                            Status: 'Failed',
+                            Message: 'SpamComplaint suppressions cannot be deleted via API',
+                        },
+                    ],
+                }),
+                { status: 200 }
+            )
+        );
+
+        const failedRes = await provider.RemoveSuppression('spam@example.com', 'spam_reports');
+        expect(failedRes.Success).toBe(false);
+        expect(failedRes.ErrorMessage).toContain('SpamComplaint');
+    });
+});

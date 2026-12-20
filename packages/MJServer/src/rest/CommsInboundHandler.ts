@@ -262,6 +262,23 @@ export function VerifyInboundNotificationAuthentication(
         return { Authenticated: false, Reason: 'Missing or invalid SendGrid Inbound Parse shared secret.' };
     }
 
+    if (key === 'postmark') {
+        if (parseResult.SignatureValid === true) {
+            return { Authenticated: true, Reason: 'Postmark webhook authentication verified.' };
+        }
+        const presented = extractPresentedSharedSecrets(headers);
+        if (expectedHashes.length === 0) {
+            return {
+                Authenticated: false,
+                Reason: 'Postmark Inbound Webhook requires a configured shared secret or subscription ClientStateHash.',
+            };
+        }
+        if (presented.some((secret) => matchesAnyExpectedHash(secret, expectedHashes))) {
+            return { Authenticated: true, Reason: 'Postmark Inbound Webhook shared secret verified.' };
+        }
+        return { Authenticated: false, Reason: 'Missing or invalid Postmark Inbound Webhook shared secret.' };
+    }
+
     if (key === 'gmail') {
         const presented = extractPresentedSharedSecrets(headers);
         if (expectedHashes.length === 0) {
@@ -316,6 +333,7 @@ function normalizeProviderLookupName(providerKey: string): string[] {
     const key = providerKey.trim().toLowerCase();
     if (key === 'twilio') return ['twilio'];
     if (key === 'sendgrid') return ['sendgrid'];
+    if (key === 'postmark') return ['postmark'];
     if (key === 'msgraph' || key === 'microsoftgraph' || key === 'microsoft-graph') {
         return ['microsoft graph', 'msgraph', 'ms graph'];
     }

@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "serverToken": {
+      "type": "string",
+      "title": "Server API Token",
+      "description": "Postmark Server API token (X-Postmark-Server-Token) used for sending emails, inbound webhooks, and suppression management.",
+      "isSecret": true,
+      "order": 0
+    },
+    "accountToken": {
+      "type": "string",
+      "title": "Account API Token",
+      "description": "Optional Postmark Account API token (X-Postmark-Account-Token) required for Sending Domain Authentication (/domains).",
+      "isSecret": true,
+      "order": 1
+    },
+    "messageStream": {
+      "type": "string",
+      "title": "Message Stream",
+      "description": "Optional Postmark Message Stream ID (defaults to 'outbound').",
+      "isSecret": false,
+      "order": 2
+    },
+    "webhookSecret": {
+      "type": "string",
+      "title": "Webhook Secret",
+      "description": "Shared secret verified on Postmark Event and Inbound webhooks via X-MJ-Webhook-Secret, X-Postmark-Webhook-Secret, Authorization: Bearer, or HTTP Basic Auth.",
+      "isSecret": true,
+      "order": 3
+    },
+    "webhookBasicAuthUsername": {
+      "type": "string",
+      "title": "Webhook Basic Auth Username",
+      "description": "Optional HTTP Basic Auth username configured on the Postmark webhook URL.",
+      "isSecret": false,
+      "order": 4
+    },
+    "webhookBasicAuthPassword": {
+      "type": "string",
+      "title": "Webhook Basic Auth Password",
+      "description": "Optional HTTP Basic Auth password configured on the Postmark webhook URL.",
+      "isSecret": true,
+      "order": 5
+    }
+  },
+  "required": ["serverToken"]
+}

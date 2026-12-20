@@ -985,6 +985,11 @@ import {
     MSGraphProvider,
 } from '@memberjunction/communication-ms-graph';
 
+// @memberjunction/communication-postmark (1 classes)
+import {
+    PostmarkProvider,
+} from '@memberjunction/communication-postmark';
+
 // @memberjunction/communication-sendgrid (1 classes)
 import {
     SendGridProvider,
@@ -3164,6 +3169,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     OpenAISipBridge,
     ExpoPushProvider,
     MSGraphProvider,
+    PostmarkProvider,
     SendGridProvider,
     DataContextItemServer,
     MJLibraryEntityExtended,

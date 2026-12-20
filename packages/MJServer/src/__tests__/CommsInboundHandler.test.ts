@@ -338,4 +338,71 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
             }
         );
     });
+
+    it('enforces shared secret on Postmark Inbound Webhook and enqueues verified Email notifications', async () => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const secret = 'postmark-inbound-secret-99';
+        const secretHash = ComputeClientStateHash(secret);
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: makeFakeProvider({
+                    Success: true,
+                    SignatureValid: undefined,
+                    Notifications: [
+                        {
+                            Kind: 'message',
+                            ChangeType: 'created',
+                            MessageIDs: ['pm-in-1'],
+                            Identifier: 'support@example.com',
+                            Message: {
+                                From: 'customer@example.com',
+                                To: 'support@example.com',
+                                Subject: 'Postmark Inbound',
+                                Body: 'Hello via Postmark',
+                            },
+                        },
+                    ],
+                }),
+                CredentialID: credentialId,
+                Credentials: null,
+                Subscriptions: [
+                    {
+                        ID: SUB_ID,
+                        BaseMessageTypeID: EMAIL_TYPE_ID,
+                        ClientStateHash: secretHash,
+                        AddressOrMailbox: 'support@example.com',
+                        Status: 'Active',
+                    },
+                ],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                const unauth = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ From: 'customer@example.com', To: 'support@example.com' }),
+                });
+                expect(unauth.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+
+                const authed = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        'x-mj-webhook-secret': secret,
+                    },
+                    body: JSON.stringify({ From: 'customer@example.com', To: 'support@example.com' }),
+                });
+                expect(authed.status).toBe(202);
+                expect(enqueued).toHaveLength(1);
+                expect(enqueued[0].Channel).toBe('Email');
+                expect(enqueued[0].ProviderKey).toBe('postmark');
+            }
+        );
+    });
 });
