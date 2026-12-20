@@ -29,6 +29,12 @@ export const WORKFLOW_FIELDS: readonly string[] = [
     'EnvironmentID', 'StepType', 'ParentID', 'Configuration',
 ];
 
+/** What the person a Pending Human step is assigned to may set when they complete or reject it: its status and its output. */
+export const ASSIGNEE_SETTLE_FIELDS: readonly string[] = ['Status', 'OutputPayload'];
+
+/** The statuses that person may move the step to: `Complete`, or `Failed` to reject it. */
+const ASSIGNEE_SETTLE_STATUSES = ['Complete', 'Failed'];
+
 /** `Configuration` keys anyone who may edit the row may change (the editor's node positions). */
 const FREE_CONFIGURATION_KEYS = ['layout'];
 
@@ -49,6 +55,19 @@ interface CheckedTaskSave {
     StepType: unknown;
     /** The one `Define` a transaction variable takes `ParentID` from, when it was checked as a plain task. */
     ParentDefine: TransactionVariable | null;
+    /** Whether the row, as read from the database, is a Pending Human step its assignee (the caller) may settle. */
+    AssigneeMaySettle: boolean;
+}
+
+/** The columns of a task the save checks read. */
+interface StoredTaskRow {
+    ParentID: string | null;
+    TypeID: string;
+    StepType: string | null;
+    Status: string;
+    UserID: string | null;
+    AgentID: string | null;
+    AgentRunID: string | null;
 }
 
 /** A refused save: the first field concerned, and why. */
@@ -122,6 +141,10 @@ export function TaskSaveRefusal(facts: TaskSaveFacts, changedFields: readonly st
  * create one, or change the fields the task graph owns ({@link WORKFLOW_STEP_FIELDS}, {@link WORKFLOW_FIELDS}).
  * Other tasks are unaffected.
  *
+ * One exception: the person a Pending Human step is assigned to may complete or reject it (its status and
+ * output only) when its workflow has no agent and no agent run, since the task graph raises no request for
+ * such a step. Decided from the step and workflow as read from the database.
+ *
  * `Save()` reads what the row is before the base save validates, and the synchronous `Validate()` applies the
  * rule, so it also runs when a transaction variable sets a field at submit.
  */
@@ -183,10 +206,27 @@ export class MJTaskEntityServer extends MJTaskEntity {
         if (IsSetByTransactionVariable(this, SHAPE_VARIABLE_FIELDS)) {
             return { Field: 'TypeID', Message: 'A task\'s ID, TypeID and StepType cannot be set from a transaction variable.' };
         }
+        const changed = this.changedFields();
+        const checkedFields = this.assigneeSettles(checked) ? changed.filter((field) => !ASSIGNEE_SETTLE_FIELDS.includes(field)) : changed;
+        const refusal = TaskSaveRefusal(checked.Facts, checkedFields);
+        if (refusal) {
+            return refusal;
+        }
         if (!this.stillAsChecked(checked)) {
             return { Field: 'ParentID', Message: 'The task\'s ParentID, TypeID or StepType changed after this save was checked.' };
         }
-        return TaskSaveRefusal(checked.Facts, this.changedFields());
+        return null;
+    }
+
+    /**
+     * Whether this save is the assignee completing or rejecting their own Pending Human step (see
+     * {@link CheckedTaskSave.AssigneeMaySettle}): it moves the status to `Complete` or `Failed` and sets neither
+     * {@link ASSIGNEE_SETTLE_FIELDS} field from a transaction variable. Every other field it changes is still checked.
+     */
+    private assigneeSettles(checked: CheckedTaskSave): boolean {
+        return checked.AssigneeMaySettle &&
+            ASSIGNEE_SETTLE_STATUSES.includes(this.Status) &&
+            !IsSetByTransactionVariable(this, ASSIGNEE_SETTLE_FIELDS);
     }
 
     /**
@@ -220,18 +260,43 @@ export class MJTaskEntityServer extends MJTaskEntity {
 
     /** The facts for this save, with the values they were read for, or null when they could not be read. */
     private async resolveChecked(): Promise<CheckedTaskSave | null> {
-        const facts = await this.resolveFacts();
-        if (!facts) return null;
+        const workflowTypeID = await this.readWorkflowTypeID();
+        if (workflowTypeID === undefined) return null;
+        const facts = await this.resolveFacts(workflowTypeID);
         const parentDefine = IsSetByTransactionVariable(this, ['ParentID']) ? this.provenParentDefine() : null;
-        return { Facts: facts, ParentID: this.ParentID, TypeID: this.TypeID, StepType: this.StepType, ParentDefine: parentDefine };
+        const settleCandidate = facts.Stored === 'WorkflowStep' && this.GetFieldByName('Status')?.Dirty === true;
+        const assigneeMaySettle = settleCandidate ? await this.storedStepAwaitsCaller(workflowTypeID) : false;
+        return {
+            Facts: facts, ParentID: this.ParentID, TypeID: this.TypeID, StepType: this.StepType,
+            ParentDefine: parentDefine, AssigneeMaySettle: assigneeMaySettle,
+        };
     }
 
-    /** What the row is as stored and as it will be written, or null when that could not be read. */
-    private async resolveFacts(): Promise<TaskSaveFacts | null> {
-        const workflowTypeID = await this.readWorkflowTypeID();
-        if (workflowTypeID === undefined) {
-            return null;
-        }
+    /**
+     * Whether this step, read from the database, is a Pending Human step assigned to the caller, in a workflow with
+     * no agent and no agent run (one for which the task graph raises no request), and this save keeps what it is.
+     */
+    private async storedStepAwaitsCaller(workflowTypeID: string | null): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (!user || typeof this.ID !== 'string' || !IsValidUUID(this.ID) || workflowTypeID == null) return false;
+        const step = await this.readTask(this.ID);
+        const awaits = !!step && step.StepType === 'Human' && step.Status === 'Pending' && step.AgentID == null &&
+            typeof step.UserID === 'string' && UUIDsEqual(step.UserID, user.ID) &&
+            typeof step.ParentID === 'string' && IsValidUUID(step.ParentID);
+        if (!step || !awaits || !this.keepsStored(step)) return false;
+        const workflow = await this.readTask(step.ParentID as string);
+        return !!workflow && workflow.ParentID == null && UUIDsEqual(workflow.TypeID, workflowTypeID) &&
+            workflow.AgentID == null && workflow.AgentRunID == null;
+    }
+
+    /** Whether this row still carries the stored row's parent, step type, assignee and agent. */
+    private keepsStored(step: StoredTaskRow): boolean {
+        const same = (a: unknown, b: unknown) => (a == null || b == null ? a == null && b == null : typeof a === 'string' && typeof b === 'string' && UUIDsEqual(a, b));
+        return same(this.ParentID, step.ParentID) && this.StepType === step.StepType && same(this.UserID, step.UserID) && same(this.AgentID, step.AgentID);
+    }
+
+    /** What the row is as stored and as it will be written. */
+    private async resolveFacts(workflowTypeID: string | null): Promise<TaskSaveFacts> {
         const storedParent = this.stored('ParentID');
         const storedParentIsWorkflow = typeof storedParent === 'string' ? await this.isWorkflow(storedParent, workflowTypeID) : false;
         const stored = this.IsSaved
@@ -284,13 +349,25 @@ export class MJTaskEntityServer extends MJTaskEntity {
     private async isWorkflow(taskID: string, workflowTypeID: string | null): Promise<boolean> {
         if (workflowTypeID == null) return false;
         if (!IsValidUUID(taskID)) return true;
-        const read = await new RunView(this.RunViewProviderToUse).RunView<{ ParentID: string | null; TypeID: string }>(
-            { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${EscapeSQLString(taskID)}'`, Fields: ['ParentID', 'TypeID'], ResultType: 'simple', MaxRows: 1, BypassCache: true },
-            this.ContextCurrentUser,
-        );
-        const row = read.Success ? read.Results?.[0] : undefined;
+        const row = await this.readTask(taskID);
         if (!row) return true;
         return row.ParentID == null && UUIDsEqual(row.TypeID, workflowTypeID);
+    }
+
+    /** Task `taskID` as stored, as the saving user reads it; null when it cannot be read. */
+    private async readTask(taskID: string): Promise<StoredTaskRow | null> {
+        const read = await new RunView(this.RunViewProviderToUse).RunView<StoredTaskRow>(
+            {
+                EntityName: 'MJ: Tasks',
+                ExtraFilter: `ID='${EscapeSQLString(taskID)}'`,
+                Fields: ['ParentID', 'TypeID', 'StepType', 'Status', 'UserID', 'AgentID', 'AgentRunID'],
+                ResultType: 'simple',
+                MaxRows: 1,
+                BypassCache: true,
+            },
+            this.ContextCurrentUser,
+        );
+        return (read.Success ? read.Results?.[0] : undefined) ?? null;
     }
 
     /** The workflow task type's ID (oldest first, as the dispatcher reads it), null when there is none, undefined when the read failed. */
