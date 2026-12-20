@@ -1326,3 +1326,16 @@ flowchart LR
 
 1. Provision a clean MoreCheese demo database (`MemberJunction/more-cheese`) with `MJ: Dashboards`, `MJ: User Views`, `MJ: Queries`, and `MJ: Components` synced.
 2. Create one non-admin student account per learner using `mj user clone --from demo.user@morecheese.org --email <student> ...` plus role-test accounts (`Executive`, `Finance`, `Membership Leadership`, `Administrator`, `UI`) — or enable [**User Impersonation**](USER_IMPERSONATION_GUIDE.md) for instructors to demonstrate live 3-tier Role Layer switching and FLS/RLS scoping in front of the class without logging out.
+
+---
+
+## Related Guides & Package References
+
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Chrome, design tokens, `NotifyLoadComplete`, and widget authoring
+- [Data Explorer Guide](DATA_EXPLORER_GUIDE.md) — Interactive browsing surface paired with dashboards
+- [User Views and Data Explorer Guide](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) — Saved views powering dashboard data grids
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Deep-linking dashboard tabs and query params
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Rules for cost/spend widgets and analytics dashboards
+- [`packages/Angular/Explorer/dashboards/CLAUDE.md`](../packages/Angular/Explorer/dashboards/CLAUDE.md) — Explorer dashboard package conventions
+- [`packages/Angular/Explorer/dashboards/README.md`](../packages/Angular/Explorer/dashboards/README.md) — Dashboard catalog and module overview
+- [`packages/Angular/Explorer/explorer-core/README.md`](../packages/Angular/Explorer/explorer-core/README.md) — Explorer shell and resource registration

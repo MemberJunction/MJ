@@ -228,3 +228,12 @@ Permission evaluation uses the existing `RunView` pipeline — no separate permi
 - An admin UI for "enable search on this entity" — metadata + `mj sync` is the v1 surface.
 
 See **[plans/entity-search-via-entity-document.md](../plans/entity-search-via-entity-document.md)** for the original design discussion and the deferred ideas.
+
+---
+
+## Related Guides & Package References
+
+- [Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md) — Choosing the right MJ search API
+- [Search Scopes & RAG+ Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md) — Combining entity search with scoped RAG+
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — FLS filtering of search inputs and outputs
+- [`packages/SearchEngine/README.md`](../packages/SearchEngine/README.md) — `SearchEntity` / `SearchEntities` implementation

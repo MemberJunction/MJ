@@ -588,7 +588,10 @@ export class NavigationService implements OnDestroy {
         // (possibly days ago, possibly under an older origin schema).
         this.refreshSourceContext(existing.id, options);
         // Before activation, so the URL synced for the focused tab already
-        // carries it; the mounted record switches via OnQueryParamsChanged.
+        // carries them; the mounted record switches via OnQueryParamsChanged.
+        if (options?.queryParams) {
+          this.applyQueryParamsToTab(existing.id, options.queryParams);
+        }
         this.applyFormMode(existing.id, options);
         // The activation assert applies to RE-opens too — the same-click
         // stale-stomp that motivated it for fresh opens is equally possible
@@ -648,6 +651,9 @@ export class NavigationService implements OnDestroy {
       tabId = this.workspaceManager.OpenTabForced(request, appColor);
     } else {
       tabId = this.workspaceManager.OpenTab(request, appColor);
+    }
+    if (options?.queryParams) {
+      this.applyQueryParamsToTab(tabId, options.queryParams);
     }
     this.applyFormMode(tabId, options);
 
@@ -1140,6 +1146,19 @@ export class NavigationService implements OnDestroy {
     const appColor = this.getDefaultAppColor();
     let forceNew = this.shouldForceNewTab(options);
 
+    // Dedup across open artifact tabs (case-insensitive UUID match) so deep-link
+    // query params land synchronously on the existing tab before activation.
+    if (!forceNew) {
+      const existing = this.findOpenArtifactTab(artifactId);
+      if (existing) {
+        if (options?.queryParams) {
+          this.applyQueryParamsToTab(existing.id, options.queryParams);
+        }
+        this.workspaceManager.SetActiveTab(existing.id);
+        return existing.id;
+      }
+    }
+
     const request: TabRequest = {
       ApplicationId: appId,
       Title: artifactName || `Artifact - ${artifactId}`,
@@ -1155,11 +1174,32 @@ export class NavigationService implements OnDestroy {
     // Handle transition from single-resource mode
     forceNew = this.handleSingleResourceModeTransition(forceNew, request);
 
-    if (forceNew) {
-      return this.workspaceManager.OpenTabForced(request, appColor);
-    } else {
-      return this.workspaceManager.OpenTab(request, appColor);
+    const tabId = forceNew
+      ? this.workspaceManager.OpenTabForced(request, appColor)
+      : this.workspaceManager.OpenTab(request, appColor);
+    if (options?.queryParams) {
+      this.applyQueryParamsToTab(tabId, options.queryParams);
     }
+    return tabId;
+  }
+
+  /**
+   * Find an already-open tab displaying the given artifact ID (case-insensitive UUID match).
+   */
+  private findOpenArtifactTab(artifactId: string): { id: string } | null {
+    const config = this.workspaceManager.GetConfiguration?.();
+    const match = config?.tabs.find(t => {
+      const resType = (t.configuration?.['resourceType'] as string | undefined)?.trim().toLowerCase();
+      if (resType !== 'artifacts') {
+        return false;
+      }
+      const tabRecordId = t.resourceRecordId
+        || (t.configuration?.['recordId'] as string | undefined)
+        || (t.configuration?.['artifactId'] as string | undefined)
+        || '';
+      return UUIDsEqual(tabRecordId, artifactId);
+    });
+    return match ? { id: match.id } : null;
   }
 
   /**

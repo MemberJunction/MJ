@@ -188,3 +188,14 @@ At runtime, `WebExtensionBrowserBridge` (`@memberjunction/browser-extension-host
 - Before dispatching any verb on `LocalBrowserChannel.ApplyVerb()`, `BuildPreActSupervisorContext()` constructs a strictly sanitized `PreActSupervisorContext` containing only verb, actor, target URL/hostname, boolean selector/index flags, active permission/control metadata, redaction markers for inputs, `RunPrivacyMode`, and `TenantOrganizationID` — zero raw DOM nodes, HTML excerpts, or screenshot pixels ever cross the supervisor hook.
 - Session handoffs (`MJExtensionBridgeService` and `ExtensionSessionHandoffCoordinator`) and Side Panel agent contexts propagate `RunPrivacyMode: 'EphemeralPayload'` by default.
 
+---
+
+## Related Guides & Package References
+
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — In-page client tool dispatch and stale-target rejection in Explorer
+- [Chat Extensibility Guide](CHAT_EXTENSIBILITY_GUIDE.md) — Side-panel chat slots and session handoffs
+- [Remote Browser Guide](REMOTE_BROWSER_GUIDE.md) — Server-side remote browser alternative for headless automation
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Data minimization and privacy constraints for agent contexts
+- [Public-Facing Architecture Guide](PUBLIC_FACING_ARCHITECTURE_GUIDE.md) — Edge and client trust boundaries
+- [`packages/Angular/Generic/agent-client/README.md`](../packages/Angular/Generic/agent-client/README.md) — Shared client-side agent SDK
+
