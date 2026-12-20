@@ -33,6 +33,7 @@ import {
     InMemoryLocalStorageProvider,
     Metadata,
     RunView,
+    IsPostRunViewProtectedEntity,
     RunViewParams,
     RunViewResult,
     RunViewWithCacheCheckParams,
@@ -2439,6 +2440,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // standard execution path, which dispatches to the external driver and TTL-caches
                 // correctly via runFullQueryAndCacheResult. Mirrors the AfterKey bypass above.
                 if (entityInfo.ExternalDataSourceID) {
+                    itemsWithoutCacheCheck.push({ index: i, item });
+                    continue;
+                }
+
+                // A PostRunView-protected entity filters rows per caller from other tables, whose
+                // changes the COUNT/MAX status check cannot see: never answer 'current' or with a
+                // differential, always run the full query and its PostRunView hooks.
+                if (IsPostRunViewProtectedEntity(entityInfo.Name)) {
                     itemsWithoutCacheCheck.push({ index: i, item });
                     continue;
                 }
