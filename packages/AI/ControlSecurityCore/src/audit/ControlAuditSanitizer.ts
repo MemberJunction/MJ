@@ -90,9 +90,9 @@ const INLINE_SECRET_KV_PATTERN = /\b(password|passcode|secret|token|apikey|api_k
 
 function redactInlineSecrets(raw: string): string {
     return raw
-        .replace(DATA_URI_REDACT_PATTERN, REDACTED_SENTINEL)
-        .replace(URL_QUERY_REDACT_PATTERN, `$1?${REDACTED_SENTINEL}`)
-        .replace(INLINE_SECRET_KV_PATTERN, `$1=${REDACTED_SENTINEL}`);
+        .replace(DATA_URI_REDACT_PATTERN, () => REDACTED_SENTINEL)
+        .replace(URL_QUERY_REDACT_PATTERN, (_match: string, baseUrl: string) => `${baseUrl}?${REDACTED_SENTINEL}`)
+        .replace(INLINE_SECRET_KV_PATTERN, (_match: string, key: string) => `${key}=${REDACTED_SENTINEL}`);
 }
 
 function buildSafeActionSummary(
