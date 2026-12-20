@@ -1,7 +1,8 @@
 /**
  * Unit tests for `MJTaskEntityServer`: saves of workflow rows outside the task graph.
  *
- * The generated base is mocked to a settable stub whose `Save()` runs `Validate()`, as `BaseEntity.Save()` does.
+ * The generated base is mocked to a settable stub whose `Save()` runs `Validate()` except for a `ReplayOnly` save, as
+ * `BaseEntity.Save()` does.
  * The task graph's scope is entered the way `SaveAsTaskGraph` (`@memberjunction/task-graph`) enters it: an
  * `AsyncLocalStorage` in the global object store under `TASK_GRAPH_WRITE_SCOPE_STORE_KEY`.
  */
@@ -17,9 +18,12 @@ const WORKFLOW_TYPE = '11111111-1111-1111-1111-111111111111';
 const OTHER_TYPE = '22222222-2222-2222-2222-222222222222';
 const WORKFLOW = '33333333-3333-3333-3333-333333333333';
 const PLAIN_PARENT = '44444444-4444-4444-4444-444444444444';
+const HUMAN_STEP = '66666666-6666-4666-8666-666666666666';
+const ASSIGNEE = { ID: '77777777-7777-4777-8777-777777777777' };
+const SOMEONE_ELSE = { ID: '88888888-8888-4888-8888-888888888888' };
 
-/** Stored task rows the parent lookup reads, by ID. */
-const storedTasks = new Map<string, { ParentID: string | null; TypeID: string }>();
+/** Stored task rows the task lookups read, by ID. */
+const storedTasks = new Map<string, Record<string, unknown>>();
 let workflowTypeExists = true;
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -57,9 +61,13 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         private value(name: string): unknown {
             return this.Fields.get(name)?.Value ?? null;
         }
+        public get ID() { return this.value('ID'); }
         public get ParentID() { return this.value('ParentID'); }
         public get TypeID() { return this.value('TypeID'); }
         public get StepType() { return this.value('StepType'); }
+        public get Status() { return this.value('Status'); }
+        public get UserID() { return this.value('UserID'); }
+        public get AgentID() { return this.value('AgentID'); }
         public get Configuration() { return this.value('Configuration'); }
         public GetFieldByName(name: string): Field | null {
             return this.Fields.get(name) ?? null;
@@ -70,7 +78,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public RegisterResultHistoryEntry(result: { Success: boolean; Message: string }): void {
             this.Results.push(result);
         }
-        public async Save(): Promise<boolean> {
+        public async Save(options?: { ReplayOnly?: boolean }): Promise<boolean> {
+            if (options?.ReplayOnly) {
+                this.Written = true;
+                return true;
+            }
             const result = this.Validate();
             if (!result.Success) {
                 this.Results.push({ Success: false, Message: JSON.stringify(result.Errors) });
@@ -85,10 +97,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 
 import { TASK_GRAPH_WRITE_SCOPE_STORE_KEY } from '@memberjunction/ai-core-plus';
 import { MJGlobal } from '@memberjunction/global';
-import { MJTaskEntityServer } from '../custom/MJTaskEntityServer.server';
+import { MJTaskEntityServer, WORKFLOW_FIELDS, WORKFLOW_STEP_FIELDS } from '../custom/MJTaskEntityServer.server';
 
 type Stub = {
     IsSaved: boolean;
+    ContextCurrentUser: unknown;
     TransactionGroup: unknown;
     Fields: Map<string, Field>;
     Results: { Success: boolean; Message: string }[];
@@ -100,7 +113,8 @@ function task(stored: Record<string, unknown>, changes: Record<string, unknown> 
     const entity = new MJTaskEntityServer();
     const stub = entity as unknown as Stub;
     stub.IsSaved = saved;
-    for (const name of ['ParentID', 'TypeID', 'StepType', 'Status', 'InputPayload', 'ActionID', 'Configuration', 'PercentComplete', 'DueAt']) {
+    const names = new Set(['ID', 'Status', 'AgentID', 'PercentComplete', 'DueAt', ...WORKFLOW_STEP_FIELDS, ...WORKFLOW_FIELDS]);
+    for (const name of names) {
         const old = stored[name] ?? null;
         const changed = name in changes;
         stub.Fields.set(name, { Dirty: changed, OldValue: old, Value: changed ? changes[name] : old });
@@ -121,23 +135,47 @@ function asTaskGraph<T>(work: () => Promise<T>): Promise<T> {
 beforeEach(() => {
     workflowTypeExists = true;
     storedTasks.clear();
-    storedTasks.set(WORKFLOW, { ParentID: null, TypeID: WORKFLOW_TYPE });
+    storedTasks.set(WORKFLOW, { ParentID: null, TypeID: WORKFLOW_TYPE, AgentID: null, AgentRunID: null });
     storedTasks.set(PLAIN_PARENT, { ParentID: null, TypeID: OTHER_TYPE });
 });
 
+/** The fields each list must hold, written out so that dropping one from the code fails a test. */
+const EXPECTED_STEP_FIELDS = [
+    'InputPayload', 'OutputPayload', 'Name', 'Description', 'Status', 'UserID',
+    'StepType', 'ActionID', 'AgentID', 'PromptID', 'ParentID', 'TypeID', 'Configuration',
+];
+const EXPECTED_WORKFLOW_FIELDS = [
+    'InputPayload', 'OutputPayload', 'AgentRunID', 'UserID', 'ConversationDetailID', 'TypeID',
+    'EnvironmentID', 'StepType', 'ParentID', 'Configuration',
+];
+
+/** A value for `field` that differs from any stored fixture value. */
+function changedValue(field: string): unknown {
+    const values: Record<string, unknown> = {
+        ParentID: PLAIN_PARENT,
+        TypeID: OTHER_TYPE,
+        StepType: 'Agent',
+        Status: 'Pending',
+        Configuration: '{"action":{"params":{}}}',
+    };
+    return field in values ? values[field] : `${field}-changed`;
+}
+
 describe('MJTaskEntityServer: workflow step fields', () => {
-    it.each([
-        ['Status', 'Pending'],
-        ['InputPayload', '{"x":1}'],
-        ['ActionID', 'a2'],
-        ['ParentID', PLAIN_PARENT],
-        ['TypeID', OTHER_TYPE],
-        ['Configuration', '{"action":{"params":{}}}'],
-    ])('refuses a plain save that changes %s', async (field, value) => {
-        const entity = step({ [field]: value });
+    it('lists exactly the expected step fields', () => {
+        expect([...WORKFLOW_STEP_FIELDS].sort()).toEqual([...EXPECTED_STEP_FIELDS].sort());
+    });
+
+    it.each(EXPECTED_STEP_FIELDS)('refuses a plain save that changes %s', async (field) => {
+        const entity = step({ [field]: changedValue(field) });
         expect(await entity.Save()).toBe(false);
         expect((entity as unknown as Stub).Written).toBe(false);
-        expect(JSON.stringify((entity as unknown as Stub).Results)).toContain(field);
+        expect(JSON.stringify((entity as unknown as Stub).Results)).toContain(`${field} of a workflow step`);
+    });
+
+    it('counts a child as a step by its step type alone, or by the workflow type alone', async () => {
+        expect(await task({ ParentID: PLAIN_PARENT, TypeID: OTHER_TYPE, StepType: 'Action', Status: 'Failed' }, { Status: 'Pending' }).Save()).toBe(false);
+        expect(await task({ ParentID: PLAIN_PARENT, TypeID: WORKFLOW_TYPE, Status: 'Failed' }, { Status: 'Pending' }).Save()).toBe(false);
     });
 
     it('refuses a step of a workflow identified only by its parent', async () => {
@@ -170,8 +208,14 @@ describe('MJTaskEntityServer: workflow step fields', () => {
 describe('MJTaskEntityServer: workflows', () => {
     const workflow = (changes: Record<string, unknown>) => task({ ParentID: null, TypeID: WORKFLOW_TYPE, Status: 'In Progress' }, changes);
 
-    it('refuses a plain save that changes the InputPayload of a workflow', async () => {
-        expect(await workflow({ InputPayload: '{"x":2}' }).Save()).toBe(false);
+    it('lists exactly the expected workflow fields', () => {
+        expect([...WORKFLOW_FIELDS].sort()).toEqual([...EXPECTED_WORKFLOW_FIELDS].sort());
+    });
+
+    it.each(EXPECTED_WORKFLOW_FIELDS)('refuses a plain save that changes %s of a workflow', async (field) => {
+        const entity = workflow({ [field]: changedValue(field) });
+        expect(await entity.Save()).toBe(false);
+        expect(JSON.stringify((entity as unknown as Stub).Results)).toContain(`${field} of a workflow can`);
     });
 
     it('accepts other fields of a workflow, and the InputPayload through the task graph', async () => {
@@ -247,10 +291,18 @@ describe('MJTaskEntityServer: transaction variables', () => {
         expect(await entity.Save()).toBe(false);
     });
 
-    it('refuses a parent set from anything but a task checked as a plain task', async () => {
+    it.each(['ID', 'TypeID', 'StepType'])('refuses %s set from a variable', async (field) => {
+        const entity = task({}, { TypeID: OTHER_TYPE }, false);
+        (entity as unknown as Stub).TransactionGroup = group(entity, field, {});
+        expect(await entity.Save()).toBe(false);
+        expect(JSON.stringify((entity as unknown as Stub).Results)).toContain('cannot be set from a transaction variable');
+    });
+
+    it('refuses a parent set from anything but a task checked as a plain task, as creating a step', async () => {
         const entity = task({}, { TypeID: OTHER_TYPE }, false);
         (entity as unknown as Stub).TransactionGroup = group(entity, 'ParentID', {});
         expect(await entity.Save()).toBe(false);
+        expect(JSON.stringify((entity as unknown as Stub).Results)).toContain('can only be created through the task graph');
     });
 
     it('accepts a plain sub-task whose parent is a new plain task in the same group', async () => {
@@ -268,6 +320,7 @@ describe('MJTaskEntityServer: transaction variables', () => {
         tg.Variables.push({ EntityObject: child, Type: 'Use', Name: 'w', FieldName: 'ParentID' });
         (child as unknown as Stub).TransactionGroup = tg;
         expect(await child.Save()).toBe(false);
+        expect(JSON.stringify((child as unknown as Stub).Results)).toContain('can only be created through the task graph');
     });
 
     it('refuses a second Define of the name ParentID is taken from', async () => {
@@ -300,5 +353,98 @@ describe('MJTaskEntityServer: transaction variables', () => {
         tg.Variables[0].IsProcessed = true;
         tg.Variables[0].ProcessedValue = WORKFLOW;
         expect(substituteParent(child, WORKFLOW)).toBe(false);
+    });
+});
+
+describe('MJTaskEntityServer: the assignee settling a Human step', () => {
+    const humanStep = { ID: HUMAN_STEP, ParentID: WORKFLOW, TypeID: WORKFLOW_TYPE, StepType: 'Human', Status: 'Pending', UserID: ASSIGNEE.ID, AgentID: null };
+
+    /** The stored Human step, saved by `user` with `changes`; `stored` overrides the stored row (both the loaded and the database copy). */
+    function settle(changes: Record<string, unknown>, user: { ID: string } = ASSIGNEE, stored: Record<string, unknown> = {}): MJTaskEntityServer {
+        const row = { ...humanStep, ...stored };
+        storedTasks.set(HUMAN_STEP, row);
+        const entity = task(row, changes);
+        (entity as unknown as Stub).ContextCurrentUser = user;
+        return entity;
+    }
+
+    const complete = { Status: 'Complete', OutputPayload: '{"approved":true}' };
+
+    it('lets the assignee complete or reject their own Pending Human step', async () => {
+        const completed = settle(complete);
+        expect(await completed.Save()).toBe(true);
+        expect((completed as unknown as Stub).Written).toBe(true);
+        expect(await settle({ Status: 'Failed' }).Save()).toBe(true);
+    });
+
+    it('refuses anyone but the assignee', async () => {
+        expect(await settle(complete, SOMEONE_ELSE).Save()).toBe(false);
+    });
+
+    it('refuses moving the step to any other status', async () => {
+        expect(await settle({ Status: 'In Progress' }).Save()).toBe(false);
+        expect(await settle({ OutputPayload: '{}' }).Save()).toBe(false);
+    });
+
+    it.each(EXPECTED_STEP_FIELDS.filter((field) => field !== 'Status' && field !== 'OutputPayload'))(
+        'refuses the assignee changing %s in the same save',
+        async (field) => {
+            expect(await settle({ ...complete, [field]: changedValue(field) }).Save()).toBe(false);
+        },
+    );
+
+    it.each(['Skipped', 'Cancelled', 'Blocked', 'Failed', 'In Progress', 'Complete'])('refuses a step stored as %s', async (status) => {
+        expect(await settle({ Status: status === 'Complete' ? 'Failed' : 'Complete' }, ASSIGNEE, { Status: status }).Save()).toBe(false);
+    });
+
+    it('refuses a step that is not a Human step, or that has an agent', async () => {
+        expect(await settle(complete, ASSIGNEE, { StepType: 'Action' }).Save()).toBe(false);
+        expect(await settle(complete, ASSIGNEE, { AgentID: '99999999-9999-4999-8999-999999999999' }).Save()).toBe(false);
+    });
+
+    it('refuses a step whose workflow has an agent run or an agent', async () => {
+        storedTasks.set(WORKFLOW, { ParentID: null, TypeID: WORKFLOW_TYPE, AgentID: null, AgentRunID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+        expect(await settle(complete).Save()).toBe(false);
+        storedTasks.set(WORKFLOW, { ParentID: null, TypeID: WORKFLOW_TYPE, AgentID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', AgentRunID: null });
+        expect(await settle(complete).Save()).toBe(false);
+    });
+
+    it('refuses a Human step whose parent is not a workflow', async () => {
+        expect(await settle(complete, ASSIGNEE, { ParentID: PLAIN_PARENT }).Save()).toBe(false);
+        storedTasks.set(WORKFLOW, { ParentID: PLAIN_PARENT, TypeID: WORKFLOW_TYPE, AgentID: null, AgentRunID: null });
+        expect(await settle(complete).Save()).toBe(false);
+    });
+
+    it('refuses a save whose unchanged fields differ from the row in the database', async () => {
+        const entity = settle(complete);
+        (entity as unknown as Stub).Fields.set('AgentID', { Dirty: false, OldValue: '99999999-9999-4999-8999-999999999999', Value: '99999999-9999-4999-8999-999999999999' });
+        expect(await entity.Save()).toBe(false);
+    });
+
+    it('refuses a step whose workflow cannot be read', async () => {
+        storedTasks.delete(WORKFLOW);
+        expect(await settle(complete).Save()).toBe(false);
+    });
+
+    it('decides from the row in the database, not the values the save was loaded with', async () => {
+        const entity = settle(complete);
+        storedTasks.set(HUMAN_STEP, { ...humanStep, Status: 'Skipped' });
+        expect(await entity.Save()).toBe(false);
+        const reassigned = settle(complete);
+        storedTasks.set(HUMAN_STEP, { ...humanStep, UserID: SOMEONE_ELSE.ID });
+        expect(await reassigned.Save()).toBe(false);
+    });
+
+    it('refuses the status or output set from a transaction variable', async () => {
+        for (const field of ['Status', 'OutputPayload']) {
+            const entity = settle(complete);
+            (entity as unknown as Stub).TransactionGroup = {
+                Variables: [
+                    { EntityObject: {}, Type: 'Define', Name: 'v', FieldName: 'ID' },
+                    { EntityObject: entity, Type: 'Use', Name: 'v', FieldName: field },
+                ],
+            };
+            expect(await entity.Save()).toBe(false);
+        }
     });
 });

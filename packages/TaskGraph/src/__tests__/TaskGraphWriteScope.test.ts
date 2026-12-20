@@ -8,6 +8,7 @@ import { MJGlobal } from '@memberjunction/global';
 import { TASK_GRAPH_WRITE_SCOPE_STORE_KEY } from '@memberjunction/ai-core-plus';
 import { SaveAsTaskGraph } from '../TaskGraphWriteScope';
 import { TaskGraphService, type TaskGraphSubmitContext } from '../TaskGraphService';
+import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 
 /** Whether the scope is active, read the way `MJTaskEntityServer` reads it. */
 function scopeActive(): boolean {
@@ -70,5 +71,27 @@ describe('TaskGraphService.Retry saves through the task graph scope', () => {
 
         expect(step.savedInScope).toEqual([true]);
         expect(blocked.savedInScope).toEqual([true]);
+    });
+});
+
+describe('TaskGraphDispatcher settles an answered Human step through the task graph scope', () => {
+    it('saves the settled step inside the scope', async () => {
+        const human = taskRow({ ID: 'human-1', ParentID: 'graph-1', StepType: 'Human', Status: 'Pending' });
+        const answered = { ID: 'request-1', Status: 'Approved', ResponseData: '{"approved":true}', Comments: null };
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Tasks') return { Success: true, Results: [human] };
+                const terminal = (params.ExtraFilter ?? '').includes("'Approved'");
+                return { Success: true, Results: terminal ? [answered] : [] };
+            }),
+        } as unknown as RunView);
+        const contextUser = { ID: 'dispatcher', Type: 'Owner' } as unknown as UserInfo;
+        const dispatcher = new TaskGraphDispatcher({ CreateProvider: vi.fn() }, { RunAgentForTask: vi.fn() }, contextUser, { InstanceID: 'scope-test' });
+        const settle = (dispatcher as unknown as { settleAnsweredHumanTasks(p: IMetadataProvider, id: string): Promise<void> }).settleAnsweredHumanTasks;
+
+        await settle.call(dispatcher, {} as IMetadataProvider, 'graph-1');
+
+        expect(human.savedInScope).toEqual([true]);
+        expect((human as unknown as { Status: string }).Status).toBe('Complete');
     });
 });
