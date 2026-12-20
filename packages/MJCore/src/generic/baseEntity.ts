@@ -10559,36 +10559,68 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Retrieves all descendant records in the hierarchy under this record using a single RunView query.
-     * @param optionsOrMaxDepth Optional maximum relative depth to retrieve, or an options object.
-     * @returns Array of descendant entity instances ordered by hierarchy depth.
+     * Retrieves descendants through visible parent links, in breadth-first order.
+     * @param options Maximum relative depth (children are depth one), or traversal options.
+     * @throws If a lookup fails or returns an incomplete level.
      */
     public async GetDescendants<T extends BaseEntity = this>(options?: { parentFieldName?: string; maxDepth?: number } | number): Promise<T[]> {
         const maxDepth = typeof options === 'number' ? options : options?.maxDepth;
         const parentFieldName = typeof options === 'object' ? options?.parentFieldName : undefined;
         const fkField = this.getRecursiveForeignKeyField(parentFieldName);
-        if (!fkField) {
+        // Explicit selectors resolve by field name or code name, even for unrelated fields.
+        if (!fkField || !(UUIDsEqual(fkField.RelatedEntityID, this.EntityInfo.ID) || fkField.RelatedEntity === this.EntityInfo.Name)) {
             LogError(`BaseEntity.GetDescendants(): No recursive foreign key field found on entity ${this.EntityInfo?.Name}`);
             return [];
         }
-        const pkName = this.FirstPrimaryKey.Name; // first-pk-ok: getRecursiveForeignKeyField already gates hierarchy traversal to single-column keys
-        const rootId = this.Get(pkName);
-        if (!rootId) return [];
-
-        const rootFieldName = `Root${fkField.Name}`;
-        const depthFieldName = `${fkField.Name}Depth`;
-        const filter = maxDepth != null
-            ? `${rootFieldName} = '${rootId}' AND ${depthFieldName} <= ${maxDepth}`
-            : `${rootFieldName} = '${rootId}'`;
+        const pk = this.FirstPrimaryKey; // first-pk-ok: getRecursiveForeignKeyField requires a single-column key
+        if (pk.Value == null || pk.Value === '' || (maxDepth != null && maxDepth < 1)) return [];
 
         const rv = new RunView(this.RunViewProviderToUse);
-        const result = await rv.RunView<T>({
-            EntityName: this.EntityInfo.Name,
-            ExtraFilter: filter,
-            OrderBy: `${depthFieldName} ASC`,
-        }, this._contextCurrentUser);
+        const user = this._contextCurrentUser;
+        const entityName = this.EntityInfo.Name;
+        const loadChildren = async (parents: string[]) => {
+            // Use the same IN-list budget as batched child hydration, without limiting the level width.
+            const chunkSize = BaseEntity.ISABatchChunkSize;
+            const queries: RunViewParams[] = [];
+            for (let i = 0; i < parents.length; i += chunkSize) {
+                queries.push({
+                    EntityName: entityName,
+                    ExtraFilter: BaseEntity.buildChildPkInFilter(fkField, parents.slice(i, i + chunkSize)),
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                });
+            }
+            const batches = queries.length === 1
+                ? [await rv.RunView<T>(queries[0], user)]
+                : await rv.RunViews<T>(queries, user);
+            if (batches.length !== queries.length) throw new Error(`Missing descendant results for ${entityName}`);
+            return batches.flatMap(batch => {
+                if (!batch?.Success) throw new Error(batch?.ErrorMessage || `Descendant lookup failed for ${entityName}`);
+                if (!batch.Results || batch.TotalRowCountIsLowerBound || (batch.TotalRowCount ?? batch.RowCount) > batch.Results.length) {
+                    throw new Error(`Incomplete descendant results for ${entityName}`);
+                }
+                return batch.Results;
+            });
+        };
 
-        return result.Success ? (result.Results ?? []) : [];
+        // Only expand records the caller could read. Seed the visited set to exclude this record even on a cycle.
+        let parents = [String(pk.Value)];
+        const visited = new Set([CanonicalPrimaryKeyValue(parents[0], pk.IsUniqueIdentifier)]);
+        const descendants: T[] = [];
+        for (let depth = 1; parents.length && (maxDepth == null || depth <= maxDepth); depth++) {
+            const children = await loadChildren(parents);
+            parents = [];
+            for (const child of children) {
+                const value = child.FirstPrimaryKey.Value; // first-pk-ok: same single-key entity as the starting record
+                if (value == null || value === '') throw new Error(`Missing descendant key for ${entityName}`);
+                const key = CanonicalPrimaryKeyValue(String(value), pk.IsUniqueIdentifier);
+                if (visited.has(key)) continue;
+                visited.add(key);
+                descendants.push(child);
+                parents.push(String(value));
+            }
+        }
+        return descendants;
     }
 
     /**
