@@ -1955,7 +1955,7 @@ export class TaskGraphService {
                         dep.ExclusiveGroup = edge.exclusiveGroup ?? null;
                         dep.Priority = edge.priority ?? 0;
                         dep.Sequence = edge.sequence ?? 0;
-                        if (!(await dep.Save())) {
+                        if (!(await SaveAsTaskGraph(dep))) {
                             throw new Error(
                                 `Could not create dependency ${node.tempId} -> ${edge.tempId}: ${dep.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                             );

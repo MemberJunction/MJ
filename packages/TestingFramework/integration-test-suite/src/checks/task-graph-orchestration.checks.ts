@@ -29,7 +29,7 @@ import { BaseRemotableOperation, RunView } from '@memberjunction/core';
 import { TASK_GRAPH_WORKFLOW_TYPE_NAME, type TaskGraphSpec, type WorkflowSpec } from '@memberjunction/ai-core-plus';
 import { MJScheduledJobEntity, MJTaskEntity, MJTaskTypeEntity } from '@memberjunction/core-entities';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
-import { EXECUTE_AGENT_ACTION, LoadTaskGraphOperations, LoadWorkflowOperations, RUN_WORKFLOW_JOB_TYPE, TaskGraphService, WorkflowSpecSync, type WorkflowAgentWriter } from '@memberjunction/task-graph';
+import { DeleteAsTaskGraph, EXECUTE_AGENT_ACTION, LoadTaskGraphOperations, LoadWorkflowOperations, RUN_WORKFLOW_JOB_TYPE, TaskGraphService, WorkflowSpecSync, type WorkflowAgentWriter } from '@memberjunction/task-graph';
 import { Assert, AssertEqual, settle } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
@@ -977,16 +977,16 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-orchestration', 
                     { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${ids})`, ResultType: 'entity_object' }, ctx.User,
                 );
                 for (const dep of (depRes.Results ?? []) as Array<{ Delete: () => Promise<boolean> }>) {
-                    await dep.Delete();
+                    await DeleteAsTaskGraph(dep);
                 }
             }
-            for (const child of children) await child.Delete();
+            for (const child of children) await DeleteAsTaskGraph(child);
 
             const parentRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJTaskEntity>(
                 { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${parentID}'`, ResultType: 'entity_object' }, ctx.User,
             );
             const parent = parentRes.Results?.[0];
-            if (parent) await parent.Delete();
+            if (parent) await DeleteAsTaskGraph(parent);
         }
         CREATED_PARENT_IDS.length = 0;
 
@@ -995,7 +995,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-orchestration', 
                 { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${id}'`, ResultType: 'entity_object' }, ctx.User,
             );
             const row = res.Results?.[0];
-            if (row) await row.Delete();
+            if (row) await DeleteAsTaskGraph(row);
         }
         CREATED_TASK_IDS.length = 0;
 

@@ -1,9 +1,12 @@
 import {
     BaseEntity,
     BaseEntityResult,
+    EntityDeleteOptions,
     EntitySaveOptions,
+    IRunViewProvider,
     RunView,
     TransactionVariable,
+    UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
@@ -135,11 +138,83 @@ export function TaskSaveRefusal(facts: TaskSaveFacts, changedFields: readonly st
     return { Field: refused[0], Message: `${refused.join(', ')} of ${what} can only be changed through the task graph.` };
 }
 
+/** Whether two IDs (or nulls) are the same value; IDs compare case-insensitively. */
+export function SameTaskValue(a: unknown, b: unknown): boolean {
+    if (a == null || b == null) return a == null && b == null;
+    return typeof a === 'string' && typeof b === 'string' ? UUIDsEqual(a, b) : a === b;
+}
+
+/** The workflow task type's ID (oldest first, as the dispatcher reads it), null when there is none, undefined when the read failed. */
+export async function ReadWorkflowTypeID(provider: IRunViewProvider, user: UserInfo | undefined): Promise<string | null | undefined> {
+    const read = await new RunView(provider).RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Task Types',
+            ExtraFilter: `Name='${EscapeSQLString(TASK_GRAPH_WORKFLOW_TYPE_NAME)}'`,
+            Fields: ['ID'],
+            OrderBy: '__mj_CreatedAt ASC, ID ASC',
+            ResultType: 'simple',
+            MaxRows: 1,
+            BypassCache: true,
+        },
+        UserCache.Instance.GetSystemUser() ?? user,
+    );
+    if (!read.Success) return undefined;
+    return read.Results?.[0]?.ID ?? null;
+}
+
+/** Task `taskID` as stored, as `user` reads it; null when it cannot be read. */
+async function readStoredTask(provider: IRunViewProvider, user: UserInfo | undefined, taskID: string): Promise<StoredTaskRow | null> {
+    const read = await new RunView(provider).RunView<StoredTaskRow>(
+        {
+            EntityName: 'MJ: Tasks',
+            ExtraFilter: `ID='${EscapeSQLString(taskID)}'`,
+            Fields: ['ParentID', 'TypeID', 'StepType', 'Status', 'UserID', 'AgentID', 'AgentRunID'],
+            ResultType: 'simple',
+            MaxRows: 1,
+            BypassCache: true,
+        },
+        user,
+    );
+    return (read.Success ? read.Results?.[0] : undefined) ?? null;
+}
+
+/** What task `taskID` is, as stored; null when it or the workflow type cannot be read. */
+export async function ReadStoredTaskKind(provider: IRunViewProvider, user: UserInfo | undefined, taskID: string): Promise<TaskRowKind | null> {
+    if (!IsValidUUID(taskID)) return null;
+    const workflowTypeID = await ReadWorkflowTypeID(provider, user);
+    if (workflowTypeID === undefined) return null;
+    const row = await readStoredTask(provider, user, taskID);
+    if (!row) return null;
+    const parent = typeof row.ParentID === 'string' ? await readStoredTask(provider, user, row.ParentID) : null;
+    if (typeof row.ParentID === 'string' && !parent) return null;
+    const parentIsWorkflow = !!parent && workflowTypeID != null && parent.ParentID == null && UUIDsEqual(parent.TypeID, workflowTypeID);
+    return ClassifyTaskRow(row, workflowTypeID, parentIsWorkflow);
+}
+
+/**
+ * The `Define` a transaction variable sets `fieldName` of `row` from, when there is exactly one `Use` of that field
+ * on the row and exactly one `Define` of its name, taken from the ID of another task in the group that was checked
+ * as a plain task. Null otherwise.
+ */
+export function ProvenPlainTaskDefine(row: BaseEntity, fieldName: string): TransactionVariable | null {
+    const key = (value: string) => value.trim().toLowerCase();
+    const variables = row.TransactionGroup?.Variables ?? [];
+    const uses = variables.filter((v) => v.EntityObject === row && v.Type === 'Use' && key(v.FieldName) === key(fieldName));
+    const name = uses.length === 1 ? key(uses[0].Name) : '';
+    if (!name) return null;
+    const defines = variables.filter((v) => v.Type === 'Define' && key(v.Name) === name);
+    if (defines.length !== 1) return null;
+    const define = defines[0];
+    const source: unknown = define.EntityObject;
+    const plainSource = source !== row && source instanceof MJTaskEntityServer && source.IsCheckedPlainTask;
+    return plainSource && key(define.FieldName) === 'id' ? define : null;
+}
+
 /**
  * Server-side `MJ: Tasks` entity. Workflows and their steps are written by the task graph
  * (`@memberjunction/task-graph`), which saves them inside `SaveAsTaskGraph`; any other save may not
  * create one, or change the fields the task graph owns ({@link WORKFLOW_STEP_FIELDS}, {@link WORKFLOW_FIELDS}).
- * Other tasks are unaffected.
+ * Deleting one goes through `DeleteAsTaskGraph` in the same way. Other tasks are unaffected.
  *
  * One exception: the person a Pending Human step is assigned to may complete or reject it (its status and
  * output only) when its workflow has no agent and no agent run, since the task graph raises no request for
@@ -196,6 +271,21 @@ export class MJTaskEntityServer extends MJTaskEntity {
         return result;
     }
 
+    /** Workflows and workflow steps are deleted only through the task graph (`DeleteAsTaskGraph`). */
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (IsTaskGraphWriteActive()) {
+            return super.Delete(options);
+        }
+        const kind = typeof this.ID === 'string' ? await ReadStoredTaskKind(this.RunViewProviderToUse, this.ContextCurrentUser, this.ID) : null;
+        if (kind === null) {
+            return this.refuse('Could not read the task to check this delete.', 'delete');
+        }
+        if (kind !== 'Other') {
+            return this.refuse('Workflows and workflow steps can only be deleted through the task graph.', 'delete');
+        }
+        return super.Delete(options);
+    }
+
     /** Whether this row was checked, on its latest save, as a plain task that stays one. */
     public get IsCheckedPlainTask(): boolean {
         const facts = this.checked?.Facts;
@@ -234,8 +324,7 @@ export class MJTaskEntityServer extends MJTaskEntity {
      * transaction variable must come from the same single plain-task `Define` that was checked.
      */
     private stillAsChecked(checked: CheckedTaskSave): boolean {
-        const sameValue = (a: unknown, b: unknown) =>
-            a == null || b == null ? a == null && b == null : typeof a === 'string' && typeof b === 'string' ? UUIDsEqual(a, b) : a === b;
+        const sameValue = SameTaskValue;
         if (!sameValue(this.TypeID, checked.TypeID) || this.StepType !== checked.StepType) {
             return false;
         }
@@ -326,23 +415,8 @@ export class MJTaskEntityServer extends MJTaskEntity {
         return this.isWorkflow(parent, workflowTypeID);
     }
 
-    /**
-     * The `Define` a transaction variable sets this row's ParentID from, when there is exactly one `Use` of
-     * ParentID on this row and exactly one `Define` of its name, taken from the ID of another task in the group
-     * that was checked as a plain task. Null otherwise.
-     */
     private provenParentDefine(): TransactionVariable | null {
-        const key = (value: string) => value.trim().toLowerCase();
-        const variables = this.TransactionGroup?.Variables ?? [];
-        const uses = variables.filter((v) => v.EntityObject === this && v.Type === 'Use' && key(v.FieldName) === 'parentid');
-        const name = uses.length === 1 ? key(uses[0].Name) : '';
-        if (!name) return null;
-        const defines = variables.filter((v) => v.Type === 'Define' && key(v.Name) === name);
-        if (defines.length !== 1) return null;
-        const define = defines[0];
-        const source: unknown = define.EntityObject;
-        const plainSource = source !== this && source instanceof MJTaskEntityServer && source.IsCheckedPlainTask;
-        return plainSource && key(define.FieldName) === 'id' ? define : null;
+        return ProvenPlainTaskDefine(this, 'ParentID');
     }
 
     /** Whether task `taskID` is a workflow. A row that cannot be read counts as one. */
@@ -354,48 +428,22 @@ export class MJTaskEntityServer extends MJTaskEntity {
         return row.ParentID == null && UUIDsEqual(row.TypeID, workflowTypeID);
     }
 
-    /** Task `taskID` as stored, as the saving user reads it; null when it cannot be read. */
-    private async readTask(taskID: string): Promise<StoredTaskRow | null> {
-        const read = await new RunView(this.RunViewProviderToUse).RunView<StoredTaskRow>(
-            {
-                EntityName: 'MJ: Tasks',
-                ExtraFilter: `ID='${EscapeSQLString(taskID)}'`,
-                Fields: ['ParentID', 'TypeID', 'StepType', 'Status', 'UserID', 'AgentID', 'AgentRunID'],
-                ResultType: 'simple',
-                MaxRows: 1,
-                BypassCache: true,
-            },
-            this.ContextCurrentUser,
-        );
-        return (read.Success ? read.Results?.[0] : undefined) ?? null;
+    private readTask(taskID: string): Promise<StoredTaskRow | null> {
+        return readStoredTask(this.RunViewProviderToUse, this.ContextCurrentUser, taskID);
     }
 
-    /** The workflow task type's ID (oldest first, as the dispatcher reads it), null when there is none, undefined when the read failed. */
-    private async readWorkflowTypeID(): Promise<string | null | undefined> {
-        const read = await new RunView(this.RunViewProviderToUse).RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Task Types',
-                ExtraFilter: `Name='${EscapeSQLString(TASK_GRAPH_WORKFLOW_TYPE_NAME)}'`,
-                Fields: ['ID'],
-                OrderBy: '__mj_CreatedAt ASC, ID ASC',
-                ResultType: 'simple',
-                MaxRows: 1,
-                BypassCache: true,
-            },
-            UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser,
-        );
-        if (!read.Success) return undefined;
-        return read.Results?.[0]?.ID ?? null;
+    private readWorkflowTypeID(): Promise<string | null | undefined> {
+        return ReadWorkflowTypeID(this.RunViewProviderToUse, this.ContextCurrentUser);
     }
 
     private stored(field: string): unknown {
         return this.IsSaved ? this.GetFieldByName(field)?.OldValue : null;
     }
 
-    private refuse(message: string): boolean {
+    private refuse(message: string, type: 'create' | 'update' | 'delete' = this.IsSaved ? 'update' : 'create'): boolean {
         const result = new BaseEntityResult();
         result.Success = false;
-        result.Type = this.IsSaved ? 'update' : 'create';
+        result.Type = type;
         result.Message = message;
         result.StartedAt = new Date();
         result.EndedAt = new Date();
