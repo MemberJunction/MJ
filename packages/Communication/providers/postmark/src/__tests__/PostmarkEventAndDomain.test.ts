@@ -196,7 +196,7 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
         expect(activity?.ProviderMessageID).toBe('pm-deliv-1');
     });
 
-    it('maps all Postmark RecordTypes and bounce classifications accurately', () => {
+    it('maps Postmark RecordTypes, official Bounce TypeCodes, SubscriptionChange SuppressionReason, and per-recipient Event IDs accurately', () => {
         const events = NormalizePostmarkWebhookEvents([
             {
                 RecordType: 'Bounce',
@@ -218,10 +218,47 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 BouncedAt: '2026-12-20T12:00:00Z',
             },
             {
+                // TypeCode 512 is SpamNotification (filter rejection), NOT a recipient SpamComplaint (100001)
+                RecordType: 'Bounce',
+                ID: 10025,
+                Type: 'SpamNotification',
+                TypeCode: 512,
+                Email: 'filter@example.com',
+                MessageID: 'm2b',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Bounce',
+                ID: 10026,
+                Type: 'Blocked',
+                TypeCode: 100004,
+                Email: 'blocked@example.com',
+                MessageID: 'm2c',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Bounce',
+                ID: 10027,
+                Type: 'DMARCPolicy',
+                TypeCode: 100009,
+                Email: 'dmarc@example.com',
+                MessageID: 'm2d',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Bounce',
+                ID: 10028,
+                Type: 'Unknown',
+                TypeCode: 2048,
+                Email: 'unknown@example.com',
+                MessageID: 'm2e',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
                 RecordType: 'SpamComplaint',
                 ID: 1003,
                 Type: 'SpamComplaint',
-                TypeCode: 512,
+                TypeCode: 100001,
                 Email: 'spam@example.com',
                 MessageID: 'm3',
                 BouncedAt: '2026-12-20T12:00:00Z',
@@ -245,6 +282,32 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 Recipient: 'unsub@example.com',
                 MessageID: 'm6',
                 SuppressSending: true,
+                SuppressionReason: 'ManualSuppression',
+                ChangedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'SubscriptionChange',
+                Recipient: 'hb-sub@example.com',
+                MessageID: 'm7',
+                SuppressSending: true,
+                SuppressionReason: 'HardBounce',
+                ChangedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'SubscriptionChange',
+                Recipient: 'sc-sub@example.com',
+                MessageID: 'm8',
+                SuppressSending: true,
+                SuppressionReason: 'SpamComplaint',
+                ChangedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                // Reactivation (SuppressSending: false) must not emit an opt-out
+                RecordType: 'SubscriptionChange',
+                Recipient: 'reactivated@example.com',
+                MessageID: 'm9',
+                SuppressSending: false,
+                SuppressionReason: 'ManualSuppression',
                 ChangedAt: '2026-12-20T12:00:00Z',
             },
         ]);
@@ -252,14 +315,37 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
         expect(events.map((e) => e.EventType)).toEqual([
             'Hard Bounce',
             'Soft Bounce',
+            'Soft Bounce',
+            'Dropped',
+            'Dropped',
+            'Soft Bounce',
             'Spam Complaint',
             'Opened',
             'Clicked',
             'Unsubscribed',
+            'Hard Bounce',
+            'Spam Complaint',
         ]);
         expect(events[0].BounceCode).toBe('1');
         expect(events[0].BounceReason).toBe('Unknown user');
-        expect(events[4].TargetURL).toBe('https://example.com/offer');
+        expect(events[8].TargetURL).toBe('https://example.com/offer');
+
+        // Two recipients of the same message in the same second get distinct ProviderEventIDs
+        const multiRecipient = NormalizePostmarkWebhookEvents([
+            {
+                RecordType: 'Delivery',
+                MessageID: 'shared-msg',
+                Recipient: 'alice@example.com',
+                DeliveredAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Delivery',
+                MessageID: 'shared-msg',
+                Recipient: 'bob@example.com',
+                DeliveredAt: '2026-12-20T12:00:00Z',
+            },
+        ]);
+        expect(multiRecipient[0].ProviderEventID).not.toBe(multiRecipient[1].ProviderEventID);
     });
 });
 

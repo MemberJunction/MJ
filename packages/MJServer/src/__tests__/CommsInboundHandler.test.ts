@@ -3,6 +3,7 @@ import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import type { BaseCommunicationProvider, ParseNotificationResult } from '@memberjunction/communication-types';
 import type { CommsInboundWorkPayload } from '@memberjunction/communication-engine';
+import { PostmarkProvider } from '@memberjunction/communication-postmark';
 import {
     ComputeClientStateHash,
     CreateCommsInboundHandler,
@@ -339,40 +340,41 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
         );
     });
 
-    it('enforces shared secret on Postmark Inbound Webhook and enqueues verified Email notifications', async () => {
+    it('exercises real PostmarkProvider with CommsInboundHandler: accepts subscription ClientStateHash when credential holds a different secret and disables env fallback', async () => {
         const enqueued: CommsInboundWorkPayload[] = [];
-        const secret = 'postmark-inbound-secret-99';
-        const secretHash = ComputeClientStateHash(secret);
+        const subSecret = 'subscription-only-secret-99';
+        const subSecretHash = ComputeClientStateHash(subSecret);
+        const credSecret = 'credential-different-secret-42';
+        const realPostmark = new PostmarkProvider();
+        const parseSpy = vi.spyOn(realPostmark, 'ParseNotification');
+
+        const inboundPayload = JSON.stringify({
+            From: 'customer@example.com',
+            To: 'support@example.com',
+            OriginalRecipient: 'support@example.com',
+            Subject: 'Postmark Real Provider Test',
+            MessageID: 'pm-real-1',
+            TextBody: 'Hello via real PostmarkProvider',
+            Headers: [
+                {
+                    Name: 'Authentication-Results',
+                    Value: 'mx.postmarkapp.com; dmarc=pass header.from=example.com',
+                },
+            ],
+        });
 
         await withApp(
             async (providerKey, credentialId) => ({
                 ProviderKey: providerKey,
                 CommunicationProviderID: PROVIDER_ID,
-                ProviderInstance: makeFakeProvider({
-                    Success: true,
-                    SignatureValid: undefined,
-                    Notifications: [
-                        {
-                            Kind: 'message',
-                            ChangeType: 'created',
-                            MessageIDs: ['pm-in-1'],
-                            Identifier: 'support@example.com',
-                            Message: {
-                                From: 'customer@example.com',
-                                To: 'support@example.com',
-                                Subject: 'Postmark Inbound',
-                                Body: 'Hello via Postmark',
-                            },
-                        },
-                    ],
-                }),
+                ProviderInstance: realPostmark,
                 CredentialID: credentialId,
-                Credentials: null,
+                Credentials: { webhookSecret: credSecret },
                 Subscriptions: [
                     {
                         ID: SUB_ID,
                         BaseMessageTypeID: EMAIL_TYPE_ID,
-                        ClientStateHash: secretHash,
+                        ClientStateHash: subSecretHash,
                         AddressOrMailbox: 'support@example.com',
                         Status: 'Active',
                     },
@@ -382,26 +384,39 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 enqueued.push(...items);
             },
             async (baseUrl) => {
+                // 1. Wrong secret -> 401
                 const unauth = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ From: 'customer@example.com', To: 'support@example.com' }),
-                });
-                expect(unauth.status).toBe(401);
-                expect(enqueued).toHaveLength(0);
-
-                const authed = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
                     method: 'POST',
                     headers: {
                         'content-type': 'application/json',
-                        'x-mj-webhook-secret': secret,
+                        authorization: `Basic ${Buffer.from('postmark:wrong-secret').toString('base64')}`,
                     },
-                    body: JSON.stringify({ From: 'customer@example.com', To: 'support@example.com' }),
+                    body: inboundPayload,
                 });
-                expect(authed.status).toBe(202);
+                expect(unauth.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+                // Verify CommsInboundHandler forced disableEnvironmentFallback: true
+                expect(parseSpy).toHaveBeenCalledWith(
+                    expect.anything(),
+                    expect.objectContaining({ disableEnvironmentFallback: true })
+                );
+
+                // 2. Subscription's ClientStateHash secret succeeds even though credential holds a different webhookSecret
+                const subAuthed = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        authorization: `Basic ${Buffer.from(`postmark:${subSecret}`).toString('base64')}`,
+                    },
+                    body: inboundPayload,
+                });
+                expect(subAuthed.status).toBe(202);
                 expect(enqueued).toHaveLength(1);
                 expect(enqueued[0].Channel).toBe('Email');
                 expect(enqueued[0].ProviderKey).toBe('postmark');
+                expect((enqueued[0].Notification.RawData as Record<string, unknown>)['Authentication-Results']).toBe(
+                    'mx.postmarkapp.com; dmarc=pass header.from=example.com'
+                );
             }
         );
     });

@@ -551,11 +551,15 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             RequestUrl: resolveRequestUrl(req),
         };
 
+        const parseCredentials: InboundCredentialSecrets = ctx.Credentials
+            ? { ...ctx.Credentials, disableEnvironmentFallback: true }
+            : { disableEnvironmentFallback: true };
+
         let parseResult: ParseNotificationResult;
         try {
             parseResult = await ctx.ProviderInstance.ParseNotification(
                 webhookInput,
-                ctx.Credentials ?? undefined
+                parseCredentials
             );
         } catch (err) {
             LogError(

@@ -142,7 +142,11 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('DeleteSubscription clears InboundHookUrl and drains body on 200 or 404', async () => {
+    it('DeleteSubscription validates SubscriptionID and clears both InboundHookUrl and InboundDomain', async () => {
+        const missingSub = await provider.DeleteSubscription({ SubscriptionID: '' });
+        expect(missingSub.Success).toBe(false);
+        expect(fetchMock).not.toHaveBeenCalled();
+
         fetchMock.mockResolvedValue(new Response('', { status: 200 }));
 
         const res = await provider.DeleteSubscription({ SubscriptionID: 'inbound.example.com' });
@@ -151,7 +155,10 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
         expect(url).toBe('https://api.postmarkapp.com/server');
         expect(init.method).toBe('PUT');
-        expect(JSON.parse(init.body as string)).toEqual({ InboundHookUrl: '' });
+        expect(JSON.parse(init.body as string)).toEqual({
+            InboundHookUrl: '',
+            InboundDomain: '',
+        });
     });
 
     it('ParseNotification parses an inline Postmark inbound email JSON payload', async () => {
@@ -165,6 +172,13 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
             MessageID: 'pm-inbound-99',
             TextBody: 'Plain text reply',
             HtmlBody: '<p>HTML reply</p>',
+            Headers: [
+                { Name: 'X-Custom', Value: '1' },
+                {
+                    Name: 'Authentication-Results',
+                    Value: 'mx.postmarkapp.com; dmarc=pass header.from=sender.com; dkim=pass header.d=sender.com',
+                },
+            ],
             Attachments: [{ Name: 'a.pdf', ContentType: 'application/pdf', Content: 'AAAA' }],
         };
 
@@ -189,9 +203,12 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(n.Message?.Body).toBe('Plain text reply');
         expect((n.RawData as Record<string, unknown>)['attachmentCount']).toBe(1);
         expect((n.RawData as Record<string, unknown>)['Attachments']).toBeUndefined();
+        expect((n.RawData as Record<string, unknown>)['Authentication-Results']).toBe(
+            'mx.postmarkapp.com; dmarc=pass header.from=sender.com; dkim=pass header.d=sender.com'
+        );
     });
 
-    it('ParseNotification verifies webhookSecret on inbound email when configured', async () => {
+    it('ParseNotification reports SignatureValid without 401 short-circuit on inbound email so CommsInboundHandler can check ClientStateHash', async () => {
         const payload = {
             From: 'alice@sender.com',
             To: 'support@example.com',
@@ -199,7 +216,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
             TextBody: 'Hi',
         };
 
-        const rejected = await provider.ParseNotification(
+        const mismatched = await provider.ParseNotification(
             {
                 RawBody: JSON.stringify(payload),
                 Headers: { 'content-type': 'application/json', 'x-mj-webhook-secret': 'wrong' },
@@ -207,9 +224,9 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
             },
             { webhookSecret: 'expected-secret' }
         );
-        expect(rejected.Success).toBe(false);
-        expect(rejected.SignatureValid).toBe(false);
-        expect(rejected.SuggestedResponseStatus).toBe(401);
+        expect(mismatched.Success).toBe(true);
+        expect(mismatched.SignatureValid).toBe(false);
+        expect(mismatched.Notifications).toHaveLength(1);
 
         const accepted = await provider.ParseNotification(
             {

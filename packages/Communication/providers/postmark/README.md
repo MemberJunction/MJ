@@ -1,21 +1,122 @@
 # @memberjunction/communication-postmark
 
-Postmark transactional email provider for the MemberJunction Communication Framework (`@memberjunction/communication-engine`), implemented as a full peer of `@memberjunction/communication-sendgrid`.
+Postmark transactional email provider for the MemberJunction Communication Framework (`@memberjunction/communication-engine`), implemented as a peer of `@memberjunction/communication-sendgrid`.
+
+## Installation
+
+```bash
+pnpm add @memberjunction/communication-postmark
+```
+
+The provider self-registers with `ClassFactory` under the key `'Postmark'` via `@RegisterClass(BaseCommunicationProvider, 'Postmark')` and is included in `@memberjunction/server-bootstrap`.
 
 ## Capabilities
 
 | Operation | Supported | Notes |
 |-----------|-----------|-------|
-| `SendSingleMessage` | Yes | `POST /email` with custom headers, first-party tracking disable, `mj_log_id` metadata correlation, `ProviderMessageID`, and `DryRun` |
+| `SendSingleMessage` | Yes | `POST /email` with custom headers, first-party tracking disable (`TrackOpens: false`, `TrackLinks: 'None'`), `mj_log_id` metadata correlation, `ProviderMessageID`, custom `MessageStream`, and `DryRun` |
 | `CreateSubscription` / `DeleteSubscription` | Yes | Configures / clears `InboundDomain` and `InboundHookUrl` via `PUT /server` |
-| `ParseNotification` | Yes | Parses both Postmark Event Webhooks (`Delivery`, `Bounce`, `SpamComplaint`, `Open`, `Click`, `SubscriptionChange`) and Inbound JSON webhooks |
-| `CreateDomainAuthentication` / `VerifyDomainAuthentication` / `DeleteDomainAuthentication` | Yes | Postmark Domains API (`/domains`, `verifyDKIM`, `verifyReturnPath`) + `_dmarc.<domain>` DNS check |
+| `ParseNotification` | Yes | Parses both Postmark Outbound Event Webhooks (`Delivery`, `Bounce`, `SpamComplaint`, `Open`, `Click`, `SubscriptionChange`) and Inbound JSON webhooks |
+| `CreateDomainAuthentication` / `VerifyDomainAuthentication` / `DeleteDomainAuthentication` | Yes | Postmark Domains API (`POST /domains`, `PUT /domains/:id/verifyDKIM`, `PUT /domains/:id/verifyReturnPath`, `DELETE /domains/:id`) + `_dmarc.<domain>` TXT DNS check |
 | `RemoveSuppression` | Yes | `POST /message-streams/:stream/suppressions/delete` |
 | `GetMessages` / `ForwardMessage` / `ReplyToMessage` / `CreateDraft` | No | Transactional email service (no mailbox access) |
 
-## Environment Variables
+## Configuration & Credentials
 
-- `COMMUNICATION_VENDOR_API_KEY__POSTMARK` (or `COMMUNICATION_VENDOR_SERVER_TOKEN__POSTMARK`) — Postmark Server API token (`X-Postmark-Server-Token`)
-- `COMMUNICATION_VENDOR_ACCOUNT_TOKEN__POSTMARK` — Postmark Account API token (`X-Postmark-Account-Token`), required for Sending Domain Authentication
-- `COMMUNICATION_VENDOR_MESSAGE_STREAM__POSTMARK` — Optional default message stream ID (defaults to `outbound`)
-- `COMMUNICATION_VENDOR_WEBHOOK_SECRET__POSTMARK` — Shared secret verified on Postmark Event and Inbound webhooks
+### Environment Variables
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `COMMUNICATION_VENDOR_API_KEY__POSTMARK` (or `COMMUNICATION_VENDOR_SERVER_TOKEN__POSTMARK`) | Yes (when no credential is passed) | Postmark Server API token (`X-Postmark-Server-Token`) for sending, inbound webhook management, and suppression removal |
+| `COMMUNICATION_VENDOR_ACCOUNT_TOKEN__POSTMARK` | For Domain Auth | Postmark Account API token (`X-Postmark-Account-Token`) for `/domains` operations |
+| `COMMUNICATION_VENDOR_MESSAGE_STREAM__POSTMARK` | No | Default Postmark Message Stream ID (defaults to `'outbound'`) |
+| `COMMUNICATION_VENDOR_WEBHOOK_SECRET__POSTMARK` | For global Event Webhooks | Shared secret verified on Postmark Event Webhooks when no per-credential secret is configured |
+
+### `MJ: Credentials` (Postmark Credential Type)
+
+Use the `Postmark` credential type (or `API Key` for send-only usage):
+
+```typescript
+import type { PostmarkCredentials } from '@memberjunction/communication-postmark';
+
+const credentials: PostmarkCredentials = {
+  serverToken: 'your-postmark-server-token', // or apiKey
+  accountToken: 'your-postmark-account-token', // required for Domain Authentication
+  messageStream: 'outbound', // optional, defaults to 'outbound'
+  webhookSecret: 'your-high-entropy-secret', // or webhookBasicAuthUsername + webhookBasicAuthPassword
+};
+```
+
+## Sending Email
+
+```typescript
+import { CommunicationEngine } from '@memberjunction/communication-engine';
+
+await CommunicationEngine.Instance.SendSingleMessage(
+  'Postmark',
+  'Standard Email',
+  message,
+  undefined,
+  false,
+  { serverToken: 'your-postmark-server-token' }
+);
+```
+
+- `message.Headers` are forwarded verbatim as Postmark `{ Name, Value }` header entries (never prefixed with `X-`, preserving `List-Unsubscribe` and `List-Unsubscribe-Post`).
+- When `message.DisableProviderTracking` is `true`, `TrackOpens: false` and `TrackLinks: 'None'` are set so MJ first-party tracking is not double-wrapped.
+- When `message.CorrelationLogID` is set, `Metadata: { mj_log_id }` is attached for webhook correlation (never PII).
+- When `message.DryRun` is `true`, credentials are validated and the payload is constructed, then the HTTP call is skipped.
+
+## Webhook Setup
+
+Postmark does not cryptographically sign webhooks. MemberJunction enforces fail-closed authentication on both outbound and inbound webhook routes using constant-time secret comparison (`crypto.timingSafeEqual`).
+
+### 1. Outbound Event Webhooks (`POST /comms/webhooks/postmark/:credentialId`)
+
+Configure a Postmark Webhook on your Message Stream pointing to:
+
+```text
+https://<your-mjapi-host>/comms/webhooks/postmark/<credentialId>
+```
+
+Enable the event triggers you want (`Delivery`, `Bounce`, `SpamComplaint`, `Open`, `Click`, `SubscriptionChange`) and authenticate using **either**:
+- **HTTP Basic Auth (`HttpAuth`)**: Set `Username` and `Password` in Postmark to match `webhookBasicAuthUsername` and `webhookBasicAuthPassword` on the `MJ: Credentials` record (or set `Password` to `webhookSecret`).
+- **Custom Header (`HttpHeaders`)**: Add `X-MJ-Webhook-Secret: <webhookSecret>` (or `Authorization: Bearer <webhookSecret>`) in Postmark's webhook custom headers.
+
+Event mapping notes:
+- `SubscriptionChange` inspects `SuppressionReason`: `HardBounce` -> `Hard Bounce`, `SpamComplaint` -> `Spam Complaint`, `ManualSuppression` -> `Unsubscribed` (only when `SuppressSending === true`; reactivations are ignored).
+- `Bounce` classifies conservatively against Postmark's `TypeCode` table: only permanent address failures (`HardBounce` / `BadEmailAddress`) map to `Hard Bounce`; `SpamComplaint` (`100001`) maps to `Spam Complaint`; `SpamNotification` (`512`) and unknown/transient types map to `Soft Bounce`; policy/API blocks (`Blocked`, `DMARCPolicy`, `SMTPApiError`, etc.) map to `Dropped`.
+
+### 2. Inbound Email Webhooks (`POST /comms/inbound/postmark/:credentialId`)
+
+Postmark's Inbound Webhook (`InboundHookUrl`) does **not** support custom HTTP headers; authenticate it with **HTTP Basic Auth embedded in the URL**:
+
+```text
+https://postmark:<secret>@<your-mjapi-host>/comms/inbound/postmark/<credentialId>
+```
+
+Where `<secret>` matches either the subscription's `ClientStateHash` or the credential's `webhookSecret` / `webhookBasicAuthPassword`. Requests with a `:credentialId` never fall back to global environment variables (`disableEnvironmentFallback: true`).
+
+Inbound `Authentication-Results` headers delivered in Postmark's `Headers` array are hoisted to `RawData['Authentication-Results']` so `EvaluateInboundEmailSenderAuth` verifies SPF/DKIM/DMARC alignment automatically.
+
+## Sending Domain Authentication
+
+Requires `accountToken` (`X-Postmark-Account-Token`):
+
+```typescript
+const created = await provider.CreateDomainAuthentication({ Domain: 'example.org' }, credentials);
+// Publish returned DKIM (TXT) and ReturnPath (CNAME -> pm.mtasv.net) DNS records, plus _dmarc.example.org TXT
+const verified = await provider.VerifyDomainAuthentication(
+  { ProviderDomainID: created.ProviderDomainID!, Domain: 'example.org' },
+  credentials
+);
+await provider.DeleteDomainAuthentication({ ProviderDomainID: created.ProviderDomainID! }, credentials);
+```
+
+## Suppression Removal
+
+```typescript
+await provider.RemoveSuppression('person@example.org', 'bounces', credentials);
+```
+
+Calls `POST /message-streams/:stream/suppressions/delete` using the configured `messageStream` (defaults to `'outbound'`). Note that Postmark does not allow API deletion of `SpamComplaint` suppressions and returns `Status: 'Failed'`, which surfaces as `{ Success: false, ErrorMessage }`.

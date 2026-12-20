@@ -4278,7 +4278,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1818;
+export const CLASS_REGISTRATIONS_COUNT = 1819;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4337,6 +4337,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-bridge-server',
     '@memberjunction/communication-expo-push',
     '@memberjunction/communication-ms-graph',
+    '@memberjunction/communication-postmark',
     '@memberjunction/communication-sendgrid',
     '@memberjunction/data-context-server',
     '@memberjunction/doc-utils',

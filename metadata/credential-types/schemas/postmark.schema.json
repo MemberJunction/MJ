@@ -26,21 +26,21 @@
     "webhookSecret": {
       "type": "string",
       "title": "Webhook Secret",
-      "description": "Shared secret verified on Postmark Event and Inbound webhooks via X-MJ-Webhook-Secret, X-Postmark-Webhook-Secret, Authorization: Bearer, or HTTP Basic Auth.",
+      "description": "Shared secret for Postmark webhooks. For Outbound Event Webhooks, configure via Postmark's HttpHeaders (X-MJ-Webhook-Secret or Authorization: Bearer) or HttpAuth; for Inbound Webhooks (which do not support custom headers), embed as HTTP Basic Auth in InboundHookUrl (https://postmark:<secret>@host/comms/inbound/postmark/<credentialId>).",
       "isSecret": true,
       "order": 3
     },
     "webhookBasicAuthUsername": {
       "type": "string",
       "title": "Webhook Basic Auth Username",
-      "description": "Optional HTTP Basic Auth username configured on the Postmark webhook URL.",
+      "description": "Optional HTTP Basic Auth username configured on Postmark Outbound (HttpAuth) or Inbound (URL-embedded) webhooks.",
       "isSecret": false,
       "order": 4
     },
     "webhookBasicAuthPassword": {
       "type": "string",
       "title": "Webhook Basic Auth Password",
-      "description": "Optional HTTP Basic Auth password configured on the Postmark webhook URL.",
+      "description": "Optional HTTP Basic Auth password configured on Postmark Outbound (HttpAuth) or Inbound (URL-embedded) webhooks.",
       "isSecret": true,
       "order": 5
     }

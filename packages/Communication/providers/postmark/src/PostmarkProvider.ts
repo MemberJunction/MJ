@@ -270,18 +270,25 @@ export class PostmarkProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Clears the Postmark server's Inbound Webhook URL via `PUT /server`. Idempotent on 404.
+     * Clears the Postmark server's Inbound Webhook URL and Inbound Domain via `PUT /server`.
+     * Idempotent on 404.
      */
     public override async DeleteSubscription(
         params: DeleteSubscriptionParams,
         credentials?: PostmarkCredentials
     ): Promise<BaseMessageResult> {
+        if (!params.SubscriptionID || params.SubscriptionID.trim().length === 0) {
+            return {
+                Success: false,
+                ErrorMessage: 'DeleteSubscription requires SubscriptionID',
+            };
+        }
         try {
             const serverToken = this.resolveServerToken(credentials);
             const resp = await fetch(`${POSTMARK_API_BASE}/server`, {
                 method: 'PUT',
                 headers: buildPostmarkHeaders('server', serverToken),
-                body: JSON.stringify({ InboundHookUrl: '' }),
+                body: JSON.stringify({ InboundHookUrl: '', InboundDomain: '' }),
             });
 
             if (resp.ok || resp.status === 404) {
@@ -704,10 +711,10 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         payload: PostmarkInboundWebhookPayload,
         credentials?: PostmarkCredentials
     ): ParseNotificationResult {
+        // Evaluate configured webhook auth without short-circuiting with 401 so
+        // CommsInboundHandler can still fall back to Subscription.ClientStateHash
+        // when a credential holds a different secret.
         const auth = VerifyPostmarkWebhookAuth(input?.Headers, credentials);
-        if (auth.Configured && !auth.Valid) {
-            return buildParseFailure(auth.Reason ?? 'Postmark inbound webhook authentication failed', 401, false);
-        }
 
         const from = payload.From || payload.FromFull?.Email || '';
         const to = payload.To || payload.OriginalRecipient || '';
@@ -720,6 +727,10 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         const rawData: Record<string, unknown> = { ...rest };
         if (attachmentCount > 0) {
             rawData['attachmentCount'] = attachmentCount;
+        }
+        const authResults = extractPostmarkInboundHeader(payload.Headers, 'authentication-results');
+        if (authResults) {
+            rawData['Authentication-Results'] = authResults;
         }
 
         const message: GetMessageMessage = {
@@ -743,7 +754,7 @@ export class PostmarkProvider extends BaseCommunicationProvider {
 
         return {
             Success: true,
-            SignatureValid: auth.Configured ? true : undefined,
+            SignatureValid: auth.Configured ? auth.Valid : undefined,
             Notifications: [notification],
             SuggestedResponseStatus: 200,
         };
@@ -877,8 +888,14 @@ interface PostmarkWebhookEventPayload {
     OriginalLink?: string;
     UserAgent?: string;
     SuppressSending?: boolean;
-    Reason?: string;
+    SuppressionReason?: string;
+    Origin?: string;
     Metadata?: Record<string, string>;
+}
+
+interface PostmarkInboundHeader {
+    Name?: string;
+    Value?: string;
 }
 
 interface PostmarkInboundWebhookPayload {
@@ -894,6 +911,7 @@ interface PostmarkInboundWebhookPayload {
     TextBody?: string;
     HtmlBody?: string;
     StrippedTextReply?: string;
+    Headers?: PostmarkInboundHeader[];
     Attachments?: unknown[];
 }
 
@@ -1058,7 +1076,7 @@ function mapPostmarkEventToActivity(raw: unknown): NormalizedActivityEvent | und
     if (typeof ev.MessageID === 'string' && ev.MessageID.length > 0) {
         activity.ProviderMessageID = ev.MessageID;
     }
-    activity.ProviderEventID = buildPostmarkProviderEventId(ev, rawTimestamp);
+    activity.ProviderEventID = buildPostmarkProviderEventId(ev, address, rawTimestamp);
     if (typeof ev.OriginalLink === 'string' && ev.OriginalLink.length > 0) {
         activity.TargetURL = ev.OriginalLink;
     }
@@ -1077,27 +1095,33 @@ function mapPostmarkEventToActivity(raw: unknown): NormalizedActivityEvent | und
 
 function buildPostmarkProviderEventId(
     ev: PostmarkWebhookEventPayload,
+    normalizedAddress: string,
     rawTimestamp: string | undefined
 ): string | undefined {
     if (ev.ID !== undefined && ev.ID !== null) {
         return String(ev.ID);
     }
     if (ev.RecordType && ev.MessageID) {
-        return `${ev.RecordType}:${ev.MessageID}:${rawTimestamp ?? ''}`;
+        return `${ev.RecordType}:${ev.MessageID}:${normalizedAddress}:${rawTimestamp ?? ''}`;
     }
     return undefined;
 }
 
-const SOFT_BOUNCE_TYPES = new Set([
-    'softbounce',
-    'transient',
-    'dnserror',
-    'autoresponder',
-    'soft',
-    'mailboxfull',
-    'challengeverification',
-    'openrelaytest',
+const HARD_BOUNCE_TYPES = new Set(['hardbounce', 'bademailaddress']);
+const HARD_BOUNCE_TYPE_CODES = new Set([1, 32768, 100000]);
+
+const DROPPED_BOUNCE_TYPES = new Set([
+    'smtpapierror',
+    'invalidemailrequest',
+    'blocked',
+    'dmarcpolicy',
+    'manuallydeactivated',
+    'unconfirmed',
+    'inbounderror',
+    'templaterenderingfailed',
+    'virusnotification',
 ]);
+const DROPPED_BOUNCE_TYPE_CODES = new Set([8192, 100002, 100003, 100004, 100007, 100008, 100009, 100010]);
 
 function mapPostmarkEventType(ev: PostmarkWebhookEventPayload): NormalizedActivityEventType | undefined {
     switch (ev.RecordType) {
@@ -1112,27 +1136,71 @@ function mapPostmarkEventType(ev: PostmarkWebhookEventPayload): NormalizedActivi
         case 'Click':
             return 'Clicked';
         case 'SubscriptionChange':
-            return ev.SuppressSending === true ? 'Unsubscribed' : undefined;
+            return mapPostmarkSubscriptionChange(ev);
         default:
             return undefined;
     }
 }
 
+/**
+ * Maps Postmark's `SubscriptionChange` webhook using `SuppressionReason` (never recording
+ * hard bounces or spam complaints as consent opt-outs).
+ */
+function mapPostmarkSubscriptionChange(
+    ev: PostmarkWebhookEventPayload
+): NormalizedActivityEventType | undefined {
+    if (ev.SuppressSending !== true) {
+        return undefined;
+    }
+    switch (ev.SuppressionReason?.trim().toLowerCase()) {
+        case 'hardbounce':
+            return 'Hard Bounce';
+        case 'spamcomplaint':
+            return 'Spam Complaint';
+        case 'manualsuppression':
+            return 'Unsubscribed';
+        default:
+            return undefined;
+    }
+}
+
+/**
+ * Classifies Postmark `Bounce` events conservatively against Postmark's official bounce TypeCode table:
+ * only explicit permanent address failures (`HardBounce` / `BadEmailAddress`) map to `'Hard Bounce'`;
+ * `SpamComplaint` (`100001`, NOT `512` which is `SpamNotification`) maps to `'Spam Complaint'`;
+ * policy/API/block rejections map to `'Dropped'`; transient, filter, and unknown types safely map to `'Soft Bounce'`.
+ */
 function mapPostmarkBounceType(ev: PostmarkWebhookEventPayload): NormalizedActivityEventType {
     const bounceType = ev.Type?.trim().toLowerCase() ?? '';
-    if (bounceType === 'spamcomplaint' || ev.TypeCode === 512) {
+    if (bounceType === 'spamcomplaint' || ev.TypeCode === 100001) {
         return 'Spam Complaint';
     }
-    if (bounceType === 'unsubscribe') {
+    if (bounceType === 'unsubscribe' || ev.TypeCode === 16) {
         return 'Unsubscribed';
     }
-    if (bounceType === 'smtpapierror' || bounceType === 'invalidemailrequest') {
+    if (HARD_BOUNCE_TYPES.has(bounceType) || (ev.TypeCode !== undefined && HARD_BOUNCE_TYPE_CODES.has(ev.TypeCode))) {
+        return 'Hard Bounce';
+    }
+    if (DROPPED_BOUNCE_TYPES.has(bounceType) || (ev.TypeCode !== undefined && DROPPED_BOUNCE_TYPE_CODES.has(ev.TypeCode))) {
         return 'Dropped';
     }
-    if (SOFT_BOUNCE_TYPES.has(bounceType) || ev.TypeCode === 4096 || ev.TypeCode === 2) {
-        return 'Soft Bounce';
+    return 'Soft Bounce';
+}
+
+function extractPostmarkInboundHeader(
+    headers: PostmarkInboundHeader[] | undefined,
+    targetName: string
+): string | undefined {
+    if (!Array.isArray(headers)) {
+        return undefined;
     }
-    return 'Hard Bounce';
+    const lowerTarget = targetName.toLowerCase();
+    for (const entry of headers) {
+        if (entry?.Name?.trim().toLowerCase() === lowerTarget && typeof entry.Value === 'string' && entry.Value.trim().length > 0) {
+            return entry.Value.trim();
+        }
+    }
+    return undefined;
 }
 
 function mergePostmarkDomainResponses(
