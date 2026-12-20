@@ -1,0 +1,40 @@
+{
+  "primaryKey": {
+    "ID": "FB09971A-FE99-46B4-B6C6-C7EF83B56523"
+  },
+  "fields": {
+    "Name": "Diagram Spec Reference - Workflow",
+    "Description": "Authoring reference guide for MJ workflow diagram specs (kind: 'workflow'). Resolved by GetArchitectureDiagramReferenceAction in @memberjunction/core-actions with fallback to @memberjunction/ai-diagrams.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "291F711B-598B-4005-BCBF-C6D603D5F426"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/diagram-spec-workflow.template.md",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "7F3AF87C-DE96-45BD-A370-312026BFF3A1"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "limitsLine",
+          "Type": "Scalar",
+          "Description": "Markdown line describing diagram spec node, edge, card, ID, and label limits."
+        }
+      }
+    ]
+  }
+}
