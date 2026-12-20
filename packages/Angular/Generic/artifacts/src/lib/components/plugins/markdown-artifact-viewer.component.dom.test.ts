@@ -2932,7 +2932,13 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
           deferred.resolve = resolve;
         }),
     );
-    comp.artifactVersion = { ID: 'ver-1', ArtifactID: 'art-1', VersionNumber: 1, Content: '' } as never;
+    const stubVersion = {
+      ID: 'ver-1',
+      ArtifactID: 'art-1',
+      VersionNumber: 1,
+      Content: '',
+    } satisfies Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber' | 'Content'>;
+    comp.artifactVersion = stubVersion as unknown as MJArtifactVersionEntity;
 
     comp.OnNewCommentComposerSubmitted({
       WireText: '@{"type":"agent","id":"agent-1","name":"Sage"} punch up this sentence',

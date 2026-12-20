@@ -308,12 +308,13 @@ describe('Library Multi-Artifact Synthesis UI & Service', () => {
       OpenArtifactStudio: openStudioSpy,
     });
 
-    const pending = workspace.OnArtifactCreated({
-      Artifact: { ID: 'imported-doc-1', Name: 'Imported Spec' } as never,
-      Version: { ID: 'ver-1', VersionNumber: 1 } as never,
-      ArtifactType: { ID: 'type-1', Name: 'Document' } as never,
+    const createdStub = {
+      Artifact: { ID: 'imported-doc-1', Name: 'Imported Spec' },
+      Version: { ID: 'ver-1', VersionNumber: 1 },
+      ArtifactType: { ID: 'type-1', Name: 'Document' },
       CollectionLink: null,
-    });
+    } as unknown as Parameters<LibraryWorkspaceComponent['OnArtifactCreated']>[0];
+    const pending = workspace.OnArtifactCreated(createdStub);
 
     expect(workspace.IsCreateDialogOpen).toBe(false);
     expect(openStudioSpy).toHaveBeenCalledWith('imported-doc-1', { fullCanvas: true });
