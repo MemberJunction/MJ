@@ -6141,28 +6141,31 @@ interface DocsInlineToken {
       .mj-docs-agent-working-pill {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         align-self: flex-start;
-        padding: 4px 11px;
+        padding: 5px 12px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 600;
         letter-spacing: 0.01em;
         color: var(--mj-brand-primary);
-        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-subtle));
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-subtle));
         background: linear-gradient(
           90deg,
-          color-mix(in srgb, var(--mj-brand-primary) 7%, var(--mj-bg-surface)) 0%,
-          color-mix(in srgb, var(--mj-brand-primary) 18%, var(--mj-bg-surface)) 50%,
-          color-mix(in srgb, var(--mj-brand-primary) 7%, var(--mj-bg-surface)) 100%
+          color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 0%,
+          color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-bg-surface)) 50%,
+          color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 100%
         );
         background-size: 200% 100%;
         animation: mjDocsShimmerMove 1.6s infinite linear;
       }
 
+      .mj-docs-agent-working-pill i,
       .mj-docs-agent-working-pill__sparkle {
         font-size: 11px;
         line-height: 1;
+        flex-shrink: 0;
+        margin-right: 1px;
       }
 
       @keyframes mjDocsShimmerMove {
@@ -18993,14 +18996,13 @@ export class MarkdownArtifactViewerComponent
     user: NonNullable<ReturnType<MarkdownArtifactViewerComponent['getSafeCurrentUser']>>,
   ): Promise<UUIDMap<string>> {
     const agentNameById = new UUIDMap<string>();
-    const missingIds: string[] = [];
+    const missingById = new UUIDMap<string>();
     for (const d of details) {
-      if (d.Role === 'AI' && !d.Agent?.trim() && d.AgentID && IsValidUUID(d.AgentID)) {
-        if (!agentNameById.Has(d.AgentID) && !missingIds.some((id) => UUIDsEqual(id, d.AgentID!))) {
-          missingIds.push(d.AgentID);
-        }
+      if (d.Role === 'AI' && !d.Agent?.trim() && d.AgentID && IsValidUUID(d.AgentID) && !agentNameById.Has(d.AgentID)) {
+        missingById.Set(d.AgentID, d.AgentID);
       }
     }
+    const missingIds = [...missingById.Values()];
     if (missingIds.length === 0) {
       return agentNameById;
     }

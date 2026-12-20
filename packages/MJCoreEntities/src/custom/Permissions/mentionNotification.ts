@@ -313,10 +313,13 @@ export async function DispatchConversationMentionNotifications(
         const linkedEntityInfo = isAnchored
             ? resolveLinkedEntityInfo(input.Provider, conversation.LinkedEntityID)
             : null;
+        const metaRecord = metadata as (typeof metadata & { label?: string | null }) | null;
+        const friendlyAnchorDisplayName =
+            (metadata?.anchorDisplayName ?? '').trim() || (metaRecord?.label ?? '').trim() || null;
         const preview = FormatMentionPlainTextPreview(input.Message);
         const title = buildMentionNotificationTitle(
             conversation,
-            metadata?.anchorDisplayName ?? null,
+            friendlyAnchorDisplayName,
             authorName,
             isAnchored
         );
@@ -340,7 +343,7 @@ export async function DispatchConversationMentionNotifications(
                 linkedEntityInfo,
                 granteeUserId: mention.ID,
                 authorName,
-                anchorDisplayName: metadata?.anchorDisplayName ?? null,
+                anchorDisplayName: friendlyAnchorDisplayName,
                 preview,
                 title,
                 isAnchored

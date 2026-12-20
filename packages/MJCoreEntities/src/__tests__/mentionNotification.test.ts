@@ -418,4 +418,63 @@ describe('mentionNotification payloads & handler hook', () => {
         expect(thrownFallbackOk).toBe(true);
         expect(saveSpy).toHaveBeenCalledTimes(2);
     });
+
+    it('prefers AnchorMetadata.anchorDisplayName (then label) over raw AnchorKey in notification title', async () => {
+        const captured: MentionNotificationInput[] = [];
+        RegisterMentionNotificationHandler(async (payload) => {
+            captured.push(payload);
+            return true;
+        });
+
+        const artifactEntity = makeLinkedEntity('ent-art', 'MJ: Artifacts');
+        const provider = makeProvider([artifactEntity]);
+        const author = makeUser('user-sarah', 'Sarah Chen');
+        const recipient = makeUser('user-amith', 'Amith Nagarajan');
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: 'art-1' }] }),
+        } as unknown as RunView);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: 'art-1',
+            CanRead: true,
+            CanEdit: false,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'ArtifactPermission',
+            Reason: 'View grant',
+        });
+
+        const cases = [
+            { meta: { anchorDisplayName: 'Slide 1 · Pillar 2' }, expected: 'Sarah Chen mentioned you on Slide 1 · Pillar 2' },
+            { meta: { label: 'Forecast · C2:C3' }, expected: 'Sarah Chen mentioned you on Forecast · C2:C3' },
+            { meta: {}, expected: 'Sarah Chen mentioned you on slide-1:region-pillar-2' },
+        ];
+
+        for (let i = 0; i < cases.length; i++) {
+            const conversation = {
+                ID: `conv-title-${i}`,
+                Name: 'Thread',
+                UserID: author.ID,
+                LinkedEntityID: artifactEntity.ID,
+                LinkedRecordID: 'art-1',
+                AnchorType: 'SlideRegion',
+                AnchorKey: 'slide-1:region-pillar-2',
+                AnchorMetadata: JSON.stringify(cases[i].meta),
+                AnchorMetadataObject: cases[i].meta,
+            } as unknown as MJConversationEntity;
+
+            await DispatchConversationMentionNotifications({
+                Provider: provider,
+                ContextUser: author,
+                ConversationID: conversation.ID,
+                ConversationDetailID: `detail-${i}`,
+                AuthorUserID: author.ID,
+                Message: 'Hey @{"type":"user","id":"user-amith","name":"Amith Nagarajan"}',
+                Conversation: conversation,
+                ResolveRecipientUserInfo: (id) => (id === recipient.ID ? recipient : null),
+            });
+        }
+
+        expect(captured.map((p) => p.Title)).toEqual(cases.map((c) => c.expected));
+    });
 });
