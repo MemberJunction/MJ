@@ -45,6 +45,23 @@ describe.each(DIALECTS)('ClientClauseScreen — Record Changes columns (%s)', (_
         expect(() => screen({ ExtraFilter: 'CHECKSUM(*) = 1' }, dialect, USER, RECORD_CHANGES)).toThrow(/'\*' cannot be used/);
     });
 
+    it.each([
+        `u&"\\0043hangesJSON" LIKE '%a%'`,
+        `U&"\\0043hangesJSON" LIKE '%a%'`,
+        `u&"!0043hangesJSON" UESCAPE '!' LIKE '%a%'`,
+        `EntityID = U&'\\0065'`,
+    ])('refuses the escaped form %s', (filter) => {
+        expect(() => screen({ ExtraFilter: filter }, dialect, USER, RECORD_CHANGES)).toThrow(/cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(() => screen({ OrderBy: `U&"\\0046ullRecordJSON"` }, dialect, USER, RECORD_CHANGES)).toThrow(/Invalid OrderBy:/);
+    });
+
+    it.each(['Changes\u00ADJSON', 'Changes\u200BJSON', 'Changes\u2060JSON', 'Changes\uFEFFJSON', 'Ch\u00E1ngesJSON', 'Cha\u0301ngesJSON'])(
+        'refuses a column name with ignorable or accented characters (%#)',
+        (name) => {
+            expect(() => screen({ ExtraFilter: `[${name}] LIKE '%a%'` }, dialect, USER, RECORD_CHANGES)).toThrow(/cannot be used in a filter or sort/);
+        },
+    );
+
     it('refuses when the caller is unknown', () => {
         expect(() => screen({ ExtraFilter: "ChangesJSON LIKE '%a%'" }, dialect, undefined, RECORD_CHANGES)).toThrow(/cannot be used/);
     });

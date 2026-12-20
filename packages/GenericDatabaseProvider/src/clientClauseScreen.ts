@@ -18,6 +18,7 @@ import {
     SignificantTokens,
     SQLParser,
     StrictFragmentValidator,
+    type SQLLexToken,
     type StrictValidationResult,
 } from '@memberjunction/sql-parser';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
@@ -423,15 +424,25 @@ export class ClientClauseScreen {
     ): void {
         if (!target || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(target) || IsSystemUser(user)) return;
         const names = [...RECORD_CHANGE_PAYLOAD_COLUMNS, target.BaseView].filter(Boolean);
-        const refused = SignificantTokens(LexSQL(clause, dialect)).find(
-            (t) =>
+        const tokens = LexSQL(clause, dialect);
+        const refused = tokens.find(
+            (t, i) =>
                 ((t.Kind === 'word' || t.Kind === 'identifier') && names.some((n) => ReferenceMayNameField(ClientClauseScreen.StripIdentifierQuotes(t.Text), n))) ||
                 (t.Kind === 'operator' && t.Text === '*') ||
-                (t.Kind === 'number' && label === 'OrderBy'),
+                (t.Kind === 'number' && label === 'OrderBy') ||
+                ClientClauseScreen.isUnicodeEscapePrefix(t, tokens[i + 1]),
         );
         if (refused) {
             throw new Error(`Invalid ${label}: '${refused.Text}' cannot be used in a filter or sort on entity '${target.Name}'`);
         }
+    }
+
+    /**
+     * True for `U&` written directly before a quoted name or string (`U&"..."`, `U&'...'`), a
+     * form whose text the lexer does not decode. A clause on `MJ: Record Changes` may not use it.
+     */
+    private static isUnicodeEscapePrefix(token: SQLLexToken, next: SQLLexToken | undefined): boolean {
+        return token.Kind === 'word' && token.Text.toLowerCase() === 'u' && next?.Kind === 'operator' && next.Text.startsWith('&') && next.Start === token.End;
     }
 
     /**
