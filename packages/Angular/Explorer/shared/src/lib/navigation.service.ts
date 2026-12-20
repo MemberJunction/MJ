@@ -1893,16 +1893,21 @@ export class NavigationService implements OnDestroy {
    *
    * With `owner`, the params arrive only while the tab shows that resource (see
    * {@link IsTabShowingResource}). A tab can be reused for another resource while the
-   * owner stays alive in the component cache, still bound to the tab's ID.
+   * owner stays alive in the component cache, still bound to the tab's ID. Consecutive
+   * identical param emissions for the same visible owner are deduplicated, while
+   * switching away to another resource (or temporarily removing the tab) and returning
+   * re-emits the current params even when they are unchanged.
    */
   public ObserveTabQueryParams(tabId: string, owner?: ResourceData): Observable<Record<string, string>> {
     return this.workspaceManager.Configuration.pipe(
       map(config => {
         const tab = config?.tabs?.find(t => t.id === tabId);
-        return { tab, params: (tab?.configuration?.['queryParams'] || {}) as Record<string, string> };
+        const shows = !owner || (!!tab && this.tabShowsResource(tab, owner));
+        const params = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
+        return { shows, params };
       }),
-      distinctUntilChanged((a, b) => this.shallowParamsEqual(a.params, b.params)),
-      filter(({ tab }) => !owner || (!!tab && this.tabShowsResource(tab, owner))),
+      distinctUntilChanged((a, b) => a.shows === b.shows && this.shallowParamsEqual(a.params, b.params)),
+      filter(({ shows }) => shows),
       map(({ params }) => params)
     );
   }
