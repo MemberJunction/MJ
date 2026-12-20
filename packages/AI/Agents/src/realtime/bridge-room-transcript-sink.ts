@@ -14,7 +14,7 @@
  * @author MemberJunction.com
  */
 
-import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus } from '@memberjunction/core';
+import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus, WellKnownUserSource } from '@memberjunction/core';
 import { EscapeSQLString, MJLruCache } from '@memberjunction/global';
 import { MJConversationEntity, MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
 
@@ -144,7 +144,11 @@ async function ensureRoomConversation(
     return task;
 }
 
-/** Finds an existing non-archived room conversation by `ExternalID` + `Type`, else creates one. */
+/**
+ * Finds an existing non-archived room conversation by `ExternalID` + `Type`, else creates one. The session was
+ * granted access to the room when it started, and the room's conversation belongs to whoever created it, so the
+ * lookup runs as the system user (the session's user when there is none) and every session finds the same one.
+ */
 async function resolveOrCreateConversation(
     roomKey: string,
     conversationType: string,
@@ -154,6 +158,7 @@ async function resolveOrCreateConversation(
     provider: IMetadataProvider,
 ): Promise<string | null> {
     const rv = new RunView();
+    const lookupUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
     const found = await rv.RunView<{ ID: string }>({
         EntityName: CONVERSATION_ENTITY,
         ExtraFilter: `ExternalID='${EscapeSQLString(roomKey)}' AND Type='${EscapeSQLString(conversationType)}' AND (IsArchived IS NULL OR IsArchived=0)`,
@@ -162,7 +167,7 @@ async function resolveOrCreateConversation(
         MaxRows: 1,
         SkipTotalRowCount: true,
         ResultType: 'simple',
-    }, contextUser);
+    }, lookupUser);
     if (found.Success && found.Results.length > 0) {
         return found.Results[0].ID;
     }

@@ -22,7 +22,8 @@ import { CreateBridgeRealtimeSession, FinalizeBridgeCoAgentRuns, GetRealtimeMode
 import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { RegisterMeetingRecordingFile, CorrelateRecordingStart } from './meetingRecordingRegistration.js';
+import { RegisterMeetingRecordingFile, CorrelateRecordingStart, FindRoomRecordingFileID } from './meetingRecordingRegistration.js';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { WriteAgentVisionConsentAudit } from './agentVisionConsentAudit.js';
 import { RoomAuthorizationService, type RoomAuthorizationResult } from '@memberjunction/livekit-room-server';
 
@@ -191,6 +192,20 @@ export class StartLiveKitAgentRoomSessionInput {
 }
 
 /** The live turn-taking state of a room (floor holder, human speaking, hand-off, loop cap, recent events, seated agents). */
+/** A room's registered meeting recording, if it has one. */
+@ObjectType()
+export class LiveKitRoomRecordingResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  /** The `MJ: Files` row of the room's recording; `null` when the room has none yet. */
+  @Field(() => String, { nullable: true })
+  RecordingFileID?: string;
+}
+
 @ObjectType()
 export class LiveKitRoomTurnStateResult {
   @Field(() => Boolean)
@@ -533,6 +548,35 @@ export class RealtimeBridgeResolver extends ResolverBase {
   }
 
   /**
+   * The room's registered meeting recording, for anyone with access to the room. Read-only.
+   *
+   * @param roomName The LiveKit room.
+   */
+  @Query(() => LiveKitRoomRecordingResult)
+  async GetLiveKitRoomRecording(
+    @Arg('roomName', () => String) roomName: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRoomRecordingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'Unable to determine current user.' };
+      }
+      const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
+      const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+      if (!auth.Authorized) {
+        return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.' };
+      }
+      const fileID = await FindRoomRecordingFileID(roomName, user, provider);
+      return { Success: true, RecordingFileID: fileID ?? undefined };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GetLiveKitRoomRecording failed: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /**
    * A room's live turn-taking state — who holds the floor, whether a person is speaking, any pending hand-off,
    * the agent-to-agent loop-cap progress, the most recent floor/backchannel/yield events, and who is seated. The
    * agent test bed polls it. Read-only. `StateJSON` is `null` when no agent is in the room.
@@ -704,7 +748,8 @@ export class RealtimeBridgeResolver extends ResolverBase {
               SkipTotalRowCount: true,
               ResultType: 'simple',
             },
-            user,
+            // The room it names is access-checked below, before anything is stopped or returned.
+            UserCache.Instance.GetSystemUser() ?? user,
           );
           if (convResult.Success && convResult.Results.length > 0 && convResult.Results[0].ExternalID) {
             roomName = convResult.Results[0].ExternalID;

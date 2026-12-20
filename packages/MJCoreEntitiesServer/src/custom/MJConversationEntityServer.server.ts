@@ -23,6 +23,7 @@ import {
     UserMayDeleteConversation
 } from '@memberjunction/core-entities';
 import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { UserMayWriteConversation } from '@memberjunction/core-entities';
 
 /**
  * Server-side `MJ: Conversations` entity.
@@ -42,6 +43,7 @@ import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './
  *      (`IsConversationHiddenByFieldSecurity`).
  *    - When `AnchorType === 'Field'` targets an FLS-governed field (`HasFieldPermissions === true`),
  *      automatically stamps that canonical field name into `AnchorMetadataObject.restrictedFields`.
+ * 5. Lets only those who may write a saved conversation change it: see {@link checkConversationWriteAccess}.
  *
  * Also decides who may delete a conversation for everyone: the owner, an Owner-level grantee, or a user
  * in the Developer or Integration role ({@link UserMayDeleteConversation}). Refusals return `false` and
@@ -76,7 +78,8 @@ export class MJConversationEntityServer extends MJConversationEntity {
                 additionalData.Value = canonical;
             }
         }
-        const refusal = await this.checkAnchoredConversationAccessAndStampMetadata();
+        const refusal =
+            (await this.checkAnchoredConversationAccessAndStampMetadata()) ?? (await checkConversationWriteAccess(this));
         if (refusal) {
             this.recordSaveDenied(refusal);
             return false;
@@ -284,4 +287,34 @@ function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo
         null,
         ValidationErrorType.Failure,
     );
+}
+
+/**
+ * Refuses a change to a saved conversation by anyone the shared write rule ({@link UserMayWriteConversation})
+ * does not allow to write it: its owner, an Edit or Owner grantee, or an Edit or Owner grantee of the folder it
+ * inherits access from. Applies to named users other than the system user (not anonymous visitors); anchored comment threads have
+ * their own check ({@link MJConversationEntityServer.checkAnchoredConversationAccessAndStampMetadata}). A change
+ * that takes its `ID` from a transaction variable is refused.
+ */
+async function checkConversationWriteAccess(entity: MJConversationEntity): Promise<string | null> {
+    const provider = entity.ProviderToUse as unknown as IMetadataProvider | undefined;
+    const user = entity.ContextCurrentUser;
+    if (!entity.IsSaved || provider?.ProviderType !== 'Database' || !user) {
+        return null;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user) || user.IsMagicLinkAnonymous) {
+        return null;
+    }
+    if (entity.AnchorType && entity.LinkedEntityID && entity.LinkedRecordID) {
+        return null;
+    }
+    if (IsSetByTransactionVariable(entity, ['ID'])) {
+        return 'This change to the conversation is not allowed.';
+    }
+    const owner = entity.GetFieldByName('UserID')?.OldValue as string | null | undefined;
+    if (owner && UUIDsEqual(owner, user.ID)) {
+        return null;
+    }
+    const decision = await UserMayWriteConversation(provider, user, entity.ID);
+    return decision.Allowed ? null : decision.Reason ?? 'You do not have permission to change this conversation.';
 }

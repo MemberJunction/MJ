@@ -43,6 +43,8 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 });
 
 import {
+  CorrelateRecordingStart,
+  FindRoomRecordingFileID,
   RegisterMeetingRecordingFile,
   ResolveMeetingConversation,
   type MeetingRecordingEgressResult,
@@ -244,5 +246,34 @@ describe('resolveMeetingConversation', () => {
     const id = await ResolveMeetingConversation(egress, user, provider);
     expect(id).toBe('conv-new');
     expect(created.conversation).toHaveLength(1);
+  });
+});
+
+describe('room conversation lookups and stamps', () => {
+  const systemUser = { ID: 'SYS', Name: 'System' } as unknown as UserInfo;
+
+  it('find and stamp the room conversation as the system user, and create a new one as the caller', async () => {
+    const { UserCache } = await import('@memberjunction/generic-database-provider');
+    vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser as never);
+    runViewMock.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-room' }] });
+    const { provider } = makeProvider();
+
+    expect(await CorrelateRecordingStart('room-1', 'eg-1', user, provider)).toBe(true);
+    expect(runViewMock.mock.calls[0][1]).toBe(systemUser);
+    expect(provider.GetEntityObject).toHaveBeenLastCalledWith('MJ: Conversations', systemUser);
+
+    runViewMock.mockResolvedValue({ Success: true, Results: [] });
+    await ResolveMeetingConversation(egress, user, provider);
+    expect(runViewMock.mock.calls.slice(-2).map((c) => c[1])).toEqual([systemUser, systemUser]);
+    expect(provider.GetEntityObject).toHaveBeenLastCalledWith('MJ: Conversations', user);
+  });
+
+  it('reads the room recording as the system user', async () => {
+    const { UserCache } = await import('@memberjunction/generic-database-provider');
+    vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser as never);
+    runViewMock.mockResolvedValueOnce({ Success: true, Results: [{ RecordingFileID: 'file-9' }] });
+
+    expect(await FindRoomRecordingFileID('room-1', user, makeProvider().provider)).toBe('file-9');
+    expect(runViewMock.mock.calls[0][1]).toBe(systemUser);
   });
 });
