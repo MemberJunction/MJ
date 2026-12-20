@@ -1,6 +1,6 @@
 import { EntityPermissionType, GetSystemUserLookup, IsPlatformSQL, IsRecordChangesEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
+import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser, type SQLLexToken } from '@memberjunction/sql-parser';
 import { IdentifierMatches, PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 
 /** A client-supplied SQL fragment: plain text, or a set of per-platform variants. */
@@ -374,11 +374,13 @@ export class ClientClauseScreen {
     ): void {
         if (!target || !IsRecordChangesEntity(target) || (user && ClientClauseScreen.IsSystemUser(user))) return;
         const names = [...RECORD_CHANGE_PAYLOAD_COLUMNS, target.BaseView].filter(Boolean);
-        const refused = SignificantTokens(LexSQL(clause, dialect)).find(
-            (t) =>
+        const tokens = LexSQL(clause, dialect);
+        const refused = tokens.find(
+            (t, i) =>
                 ((t.Kind === 'word' || t.Kind === 'identifier') && names.some((n) => ClientClauseScreen.namesColumn(t.Text, n))) ||
                 (t.Kind === 'operator' && t.Text === '*') ||
-                (t.Kind === 'number' && label === 'OrderBy'),
+                (t.Kind === 'number' && label === 'OrderBy') ||
+                ClientClauseScreen.isUnicodeEscapePrefix(t, tokens[i + 1]),
         );
         if (refused) {
             throw new Error(`Invalid ${label}: '${refused.Text}' cannot be used in a filter or sort on entity '${target.Name}'`);
@@ -387,11 +389,29 @@ export class ClientClauseScreen {
 
     /**
      * Whether an identifier token may name `column`: by {@link IdentifierMatches}, or when both are
-     * equal after Unicode compatibility folding and lower-casing.
+     * equal after {@link foldIdentifier}.
      */
     private static namesColumn(token: string, column: string): boolean {
         const name = ClientClauseScreen.StripIdentifierQuotes(token);
-        return IdentifierMatches(name, column) || name.normalize('NFKC').trim().toLowerCase() === column.toLowerCase();
+        return IdentifierMatches(name, column) || ClientClauseScreen.foldIdentifier(name) === ClientClauseScreen.foldIdentifier(column);
+    }
+
+    /**
+     * An identifier reduced to the form a database collation may compare it in: Unicode
+     * compatibility decomposition, combining marks and control, format and default-ignorable
+     * characters removed, case folded through upper case, and surrounding spaces trimmed. The same
+     * folding as `FoldIdentifier` in `@memberjunction/core` on later lines.
+     */
+    private static foldIdentifier(name: string): string {
+        return name.normalize('NFKD').replace(/[\p{M}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase().toUpperCase().toLowerCase().trim();
+    }
+
+    /**
+     * True for `U&` written directly before a quoted name or string (`U&"..."`, `U&'...'`), a
+     * form whose text the lexer does not decode. A clause on `MJ: Record Changes` may not use it.
+     */
+    private static isUnicodeEscapePrefix(token: SQLLexToken, next: SQLLexToken | undefined): boolean {
+        return token.Kind === 'word' && token.Text.toLowerCase() === 'u' && next?.Kind === 'operator' && next.Text.startsWith('&') && next.Start === token.End;
     }
 
     /**
