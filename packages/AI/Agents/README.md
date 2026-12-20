@@ -691,6 +691,16 @@ A success clears both counters. A blocked call returns a `CircuitBreakerActionRe
 
 ## Root-Tree Cumulative Budget Guards (`AgentTreeBudget`)
 
+### Long-running work with verified progress
+
+`MaxTimePerRun` on an agent is an explicit duration in **seconds**. A value of 32,400 sets a nine-hour budget even though the default per-run budget is two hours. The limits resolver treats an agent setting as metadata. A caller requesting nine hours via a run override can still be clamped to the two-hour fallback. The separate default liveness watchdog monitors 15 minutes of inactivity and has a 72-hour outer ceiling.
+
+Trusted hosts can register specific agents and Custom actions for work whose duration depends on the approved scope. In the API and every dispatcher worker, call `RegisterObjectiveProgressAgent(agentId, policy)` from `@memberjunction/ai-agents` and `RegisterObjectiveProgressAction(actionId, policy)` from `@memberjunction/actions`. Supply `{ InactivityTimeoutMs }` from trusted server policy. A registered agent replaces only fallback wall limits with an inactivity window that stays active while waiting for an action. Explicit action and agent durations, caller and workflow deadlines, policy ceilings, spending limits and cancellation remain binding.
+
+In the registered class action, call `this.ReportObjectiveProgress(params, stableReceiptKey)` **after** confirming a durable change, such as integration of an approved slice. Repeat reports, retries, streaming output, log messages and heartbeats must not advance that clock. The engine deduplicates receipt keys within the active invocation and its enclosing agent guard. On resume, the application must verify the transition against its durable journal before reporting a new receipt. A replay of stored results is not a new transition.
+
+For a per-run policy use `RunWithObjectiveProgressPolicy(policy, work)` from `@memberjunction/actions`. Async scopes do not cross processes. A worker can enter this scope once after verifying a pinned launch policy during action initialization, before reporting progress. Elapsed startup time still counts. The graph dispatcher matches the hydrated agent to the parent task's agent ID on each worker. Parked graphs use durable checkpoints and existing wait/approval rules, with active work timed by its executing action or agent. Hosts without registration retain standard limits.
+
 Per-agent entity guardrails (`MaxIterationsPerRun`, `MaxTokensPerRun`, `MaxCostPerRun`, `MaxTimePerRun`) bound each `AIAgentRun` in isolation, which cannot stop multiplicative fan-out when a parent agent delegates to sequential or parallel sub-agents (for example, a depth-3 tree where each agent stays under a 10-step limit can still execute hundreds of steps across the tree).
 
 `BaseAgent` enforces **root-tree cumulative budget guards** via a single shared `AgentTreeBudget` instance initialized at the root run and passed by object reference (`params.treeBudget`) to every child, related, parallel, and realtime-delegated sub-agent run:

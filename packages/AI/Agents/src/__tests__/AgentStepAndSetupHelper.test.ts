@@ -1,3 +1,6 @@
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { RegisterObjectiveProgressAgent } from '../helpers/limits/ObjectiveProgress';
+import { AgentLimitsHelper } from '../helpers/limits/AgentLimitsHelper';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as CoreModule from '@memberjunction/core';
 import { UserInfo } from '@memberjunction/core';
@@ -792,6 +795,37 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(waiter).toHaveBeenCalledWith(null);
         expect(endCtx.CooperativePauseState).toBeNull();
         expect(finalizeRun).toHaveBeenCalledWith('success');
+    });
+
+    it('enforces the host receipt window in setup despite a suspended action wait, retaining explicit deadlines', async () => {
+        const hour = 3_600_000;
+        const id = '24b69b7e-85d3-4e30-bd41-972d04e31ab8';
+        RegisterObjectiveProgressAgent(id, { InactivityTimeoutMs: hour });
+        vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(true);
+        vi.useFakeTimers();
+        try {
+            for (const seconds of [null, 30]) {
+                const params = makeParams({ agent: makeAgent({ ID: id, MaxTimePerRun: seconds }) });
+                const ctx = CreateMockAgentRunContext();
+                ctx.Hooks.ResolveFullRunLimits = () => new AgentLimitsHelper().ResolveFullRunLimits(ctx, params);
+                const snapshots: Array<[number | null | undefined, number | undefined, boolean | undefined]> = [];
+                ctx.Hooks.ExecuteAgentInternal = async current => {
+                    ctx.LivenessWatchdog?.SuspendForExternalWait('action', 'controlled action');
+                    await vi.advanceTimersByTimeAsync(seconds ? 29_000 : 45 * 60_000);
+                    snapshots.push([ctx.ActiveBudgets?.PerRun.MaxWallClockMs, ctx.LivenessWatchdog?.OuterMaxWallClockMs, current.cancellationToken?.aborted]);
+                    await vi.advanceTimersByTimeAsync(seconds ? 1000 : 15 * 60_000);
+                    snapshots.push([ctx.ActiveBudgets?.PerRun.MaxWallClockMs, ctx.LivenessWatchdog?.OuterMaxWallClockMs, current.cancellationToken?.aborted]);
+                    return { finalStep: { step: 'Success', terminate: true }, stepCount: 1 };
+                };
+                await new AgentRunSetupHelper().ExecuteRun(ctx, params);
+                const cap = seconds ? seconds * 1000 : null;
+                expect(snapshots).toEqual([[cap,cap ?? 0,false],[cap,cap ?? 0,true]]);
+                expect(params.cancellationToken).toBeUndefined();
+                expect(ctx.LivenessWatchdog).toBeNull();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('C-R1-3: resets all per-run state across sequential ExecuteRun() calls while preserving caller hierarchy inputs', async () => {

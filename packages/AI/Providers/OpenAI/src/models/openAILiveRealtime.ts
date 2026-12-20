@@ -23,6 +23,8 @@ import {
     RealtimeSessionError,
     RealtimeReasoningPlane,
     RealtimeRemoteReasoning,
+    RealtimeInstantConnectTicket,
+    RealtimeInstantConnectRefreshResult,
     ClientRealtimeSessionConfig,
     JSONObject,
     type RealtimeConfigRecord,
@@ -1521,5 +1523,129 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
 
         const data = (await res.json()) as { id: string; transport: { type: string; sdp: string } };
         return data;
+    }
+
+    /**
+     * Creates a pre-negotiated WebRTC Instant Connect connection ticket via `POST /v1/live/connections`.
+     *
+     * Unlike {@link ExchangeWebRtcSdp} (`POST /v1/live/sessions`), creating or refreshing a connection
+     * ticket does NOT start inference or incur the 15-second pre-bill until the browser applies the saved
+     * SDP answer and ICE checks activate the ticket. The ticket carries no `session.id`; read `session.id`
+     * from the `session.started` event on the data channel once connected.
+     */
+    public override async CreateInstantConnectTicket(
+        offerSdp: string,
+        sessionConfig?: Record<string, unknown>,
+        appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectTicket> {
+        const payload = this.buildInstantConnectPayload(offerSdp, sessionConfig, appMetadata);
+        const res = await this.postLiveConnections(payload);
+        return {
+            TicketId: res.id,
+            ExpiresAt: res.expires_at,
+            AnswerSdp: res.transport.sdp,
+        };
+    }
+
+    /**
+     * Refreshes an existing WebRTC Instant Connect connection ticket via `POST /v1/live/connections/{id}`.
+     *
+     * - HTTP `200 OK`: returns `Status: 'kept'`; keep the original peer connection, ticket ID, and answer SDP.
+     * - HTTP `201 Created`: returns `Status: 'replaced'` with the new `TicketId`, `ExpiresAt`, and `AnswerSdp`.
+     */
+    public override async RefreshInstantConnectTicket(
+        ticketId: string,
+        offerSdp: string,
+        sessionConfig?: Record<string, unknown>,
+        appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectRefreshResult> {
+        const payload = this.buildInstantConnectPayload(offerSdp, sessionConfig, appMetadata);
+        const { status, data } = await this.postLiveConnectionRefresh(ticketId, payload);
+        if (status === 201 && data.transport?.sdp) {
+            return {
+                Status: 'replaced',
+                TicketId: data.id,
+                ExpiresAt: data.expires_at,
+                AnswerSdp: data.transport.sdp,
+            };
+        }
+        return {
+            Status: 'kept',
+            TicketId: data.id ?? ticketId,
+            ExpiresAt: data.expires_at,
+        };
+    }
+
+    private buildInstantConnectPayload(
+        offerSdp: string,
+        sessionConfig?: Record<string, unknown>,
+        appMetadata?: Record<string, unknown>
+    ): Record<string, unknown> {
+        const scrubbedSessionConfig = sessionConfig ? ScrubRealtimeSharedConfigKeys(sessionConfig) : undefined;
+        return {
+            transport: {
+                type: 'webrtc',
+                sdp: offerSdp,
+            },
+            ...(scrubbedSessionConfig !== undefined ? { session: scrubbedSessionConfig } : {}),
+            ...(appMetadata !== undefined ? { app: appMetadata } : {}),
+        };
+    }
+
+    /**
+     * HTTP POST seam for `/v1/live/connections` (unit tests override this to mock the HTTP call).
+     */
+    protected async postLiveConnections(
+        payload: unknown
+    ): Promise<{ id: string; expires_at: number; transport: { type: string; sdp: string } }> {
+        const res = await fetch('https://api.openai.com/v1/live/connections', {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            throw new Error(`OpenAI Live Instant Connect ticket creation failed (${res.status}): ${text}`);
+        }
+
+        const data = (await res.json()) as {
+            id: string;
+            expires_at: number;
+            transport: { type: string; sdp: string };
+        };
+        return data;
+    }
+
+    /**
+     * HTTP POST seam for `/v1/live/connections/{id}` refresh (unit tests override this to mock the HTTP call).
+     */
+    protected async postLiveConnectionRefresh(
+        ticketId: string,
+        payload: unknown
+    ): Promise<{ status: number; data: { id: string; expires_at: number; transport?: { type: string; sdp?: string } } }> {
+        const res = await fetch(`https://api.openai.com/v1/live/connections/${encodeURIComponent(ticketId)}`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            throw new Error(`OpenAI Live Instant Connect ticket refresh failed (${res.status}): ${text}`);
+        }
+
+        const data = (await res.json()) as {
+            id: string;
+            expires_at: number;
+            transport?: { type: string; sdp?: string };
+        };
+        return { status: res.status, data };
     }
 }
