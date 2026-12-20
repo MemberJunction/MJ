@@ -25,7 +25,7 @@ export const WORKFLOW_STEP_FIELDS: readonly string[] = [
 
 /** Fields of a workflow (the parent row of a graph) that only the task graph writes. */
 export const WORKFLOW_FIELDS: readonly string[] = [
-    'InputPayload', 'OutputPayload', 'AgentRunID', 'UserID', 'ConversationDetailID', 'TypeID',
+    'InputPayload', 'OutputPayload', 'AgentRunID', 'AgentID', 'UserID', 'ConversationDetailID', 'TypeID',
     'EnvironmentID', 'StepType', 'ParentID', 'Configuration',
 ];
 

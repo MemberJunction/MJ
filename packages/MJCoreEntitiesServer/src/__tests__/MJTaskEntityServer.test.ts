@@ -145,7 +145,7 @@ const EXPECTED_STEP_FIELDS = [
     'StepType', 'ActionID', 'AgentID', 'PromptID', 'ParentID', 'TypeID', 'Configuration',
 ];
 const EXPECTED_WORKFLOW_FIELDS = [
-    'InputPayload', 'OutputPayload', 'AgentRunID', 'UserID', 'ConversationDetailID', 'TypeID',
+    'InputPayload', 'OutputPayload', 'AgentRunID', 'AgentID', 'UserID', 'ConversationDetailID', 'TypeID',
     'EnvironmentID', 'StepType', 'ParentID', 'Configuration',
 ];
 
@@ -419,6 +419,14 @@ describe('MJTaskEntityServer: the assignee settling a Human step', () => {
         const entity = settle(complete);
         (entity as unknown as Stub).Fields.set('AgentID', { Dirty: false, OldValue: '99999999-9999-4999-8999-999999999999', Value: '99999999-9999-4999-8999-999999999999' });
         expect(await entity.Save()).toBe(false);
+    });
+
+    it('refuses a plain save that sets or clears the agent of a workflow', async () => {
+        const agent = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+        const workflowRow = (stored: string | null, next: string | null) =>
+            task({ ParentID: null, TypeID: WORKFLOW_TYPE, Status: 'In Progress', AgentID: stored }, { AgentID: next });
+        expect(await workflowRow(null, agent).Save()).toBe(false);
+        expect(await workflowRow(agent, null).Save()).toBe(false);
     });
 
     it('refuses a step whose workflow cannot be read', async () => {
