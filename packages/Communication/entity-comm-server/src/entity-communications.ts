@@ -215,7 +215,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * Each related entity is read as `contextUser`.
      * @param message 
      * @param records 
-     * @param contextUser the acting user; required, the read never falls back to the engine's own user
+     * @param contextUser the acting user; required
      */
     protected async GetRelatedData(message: Message, recipients: any[], recipientPrimaryKeyFieldName: string, recipientPrimaryKeyNeedsQuotes: boolean, contextUser?: UserInfo, provider?: RequestProvider): Promise<{paramName: string, data: any[]}[]> {
         if (!contextUser)
