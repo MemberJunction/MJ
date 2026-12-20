@@ -121,17 +121,27 @@ export interface DesktopControlAuditSink {
     Emit(entry: ControlAuditLogEntry): Promise<boolean>;
 }
 
+/** Coordinate space for mouse actions. `'shared-display'` maps `(0, 0)` to the selected shared monitor's top-left corner. */
+export type DesktopCoordinateSpace = 'global' | 'shared-display';
+
 /** Discriminated union of OS desktop actions routed through {@link DesktopControlHostManager.ExecuteAction}. */
 export type DesktopControlActionRequest =
     | { readonly Kind: 'snapshot'; readonly ApprovedByUser?: boolean }
     | { readonly Kind: 'getActiveWindowInfo'; readonly ApprovedByUser?: boolean }
     | { readonly Kind: 'getAccessibilityTree'; readonly MaxDepth?: number; readonly ApprovedByUser?: boolean }
-    | { readonly Kind: 'moveMouse'; readonly X: number; readonly Y: number; readonly ApprovedByUser?: boolean }
+    | {
+          readonly Kind: 'moveMouse';
+          readonly X: number;
+          readonly Y: number;
+          readonly CoordinateSpace?: DesktopCoordinateSpace;
+          readonly ApprovedByUser?: boolean;
+      }
     | {
           readonly Kind: 'click';
           readonly X: number;
           readonly Y: number;
           readonly Button?: DesktopMouseButton;
+          readonly CoordinateSpace?: DesktopCoordinateSpace;
           readonly ApprovedByUser?: boolean;
       }
     | {
@@ -139,6 +149,7 @@ export type DesktopControlActionRequest =
           readonly X: number;
           readonly Y: number;
           readonly Button?: DesktopMouseButton;
+          readonly CoordinateSpace?: DesktopCoordinateSpace;
           readonly ApprovedByUser?: boolean;
       }
     | {
@@ -148,6 +159,7 @@ export type DesktopControlActionRequest =
           readonly ToX: number;
           readonly ToY: number;
           readonly Button?: DesktopMouseButton;
+          readonly CoordinateSpace?: DesktopCoordinateSpace;
           readonly ApprovedByUser?: boolean;
       }
     | {
@@ -156,6 +168,7 @@ export type DesktopControlActionRequest =
           readonly DeltaY: number;
           readonly X?: number;
           readonly Y?: number;
+          readonly CoordinateSpace?: DesktopCoordinateSpace;
           readonly ApprovedByUser?: boolean;
       }
     | { readonly Kind: 'typeText'; readonly Text: string; readonly ApprovedByUser?: boolean }
@@ -176,6 +189,7 @@ export interface DesktopControlActionResult {
     readonly ScreenshotBase64?: string;
     readonly ActiveWindow?: DesktopActiveWindowInfo;
     readonly AccessibilityTree?: DesktopAccessibilityNode | null;
+    readonly SharedDisplayBounds?: DisplayBounds | null;
 }
 
 /** Serializable snapshot of current desktop control state pushed to renderer, border overlay, and HUD. */
@@ -185,6 +199,7 @@ export interface DesktopControlStateSnapshot {
     readonly AccessibilityGranted: boolean;
     readonly KillSwitchAccelerator: string;
     readonly ScreenShareActive: boolean;
+    readonly SharedDisplayBounds?: DisplayBounds | null;
     readonly MdmDesktopControlPermitted: boolean;
     readonly MdmPermissionCeiling: SupportPermissionLevel | null;
     readonly MdmMaxLeaseDurationMs: number | null;
