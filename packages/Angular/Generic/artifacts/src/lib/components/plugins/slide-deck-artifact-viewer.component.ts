@@ -85,6 +85,7 @@ import { CaptureThumbnailForDriverIfAllowed } from '../../utils/artifact-dom-cap
 import { SlidesVersionDiffComponent } from '../version-diff/slides-version-diff.component';
 import { ARTIFACT_AI_ASSISTANT_ENABLED, RequestArtifactAiAssistant } from '../../services/artifact-ai-assistant-bridge';
 import {
+  CommentComposerComponent,
   ExtractCommentMentionsByType,
   type CommentComposerSubmitEvent,
   type CommentMentionItem,
@@ -2101,7 +2102,9 @@ export interface ResolvedSlidesToolbarItem {
                       </span>
                     </div>
                     <mj-comment-composer
+                      #slideNewCommentComposer
                       [Provider]="ProviderToUse"
+                      [InputId]="'slide-new-comment-input'"
                       [ShowAgentMode]="true"
                       [DefaultAgentMode]="'suggest'"
                       [DraftText]="NewCommentDraft"
@@ -4600,6 +4603,7 @@ export class SlideDeckArtifactViewerComponent
 
   @ViewChild('moreToolsAnchor') private moreToolsAnchorRef?: ElementRef<HTMLElement>;
   @ViewChild('moreToolsPanel') private moreToolsPanelRef?: ElementRef<HTMLElement>;
+  @ViewChild('slideNewCommentComposer') private slideNewCommentComposer?: CommentComposerComponent;
 
   public readonly MaxPinnedToolbarActions = 4;
   public ShowMoreToolsMenu = false;
@@ -9359,6 +9363,16 @@ export class SlideDeckArtifactViewerComponent
     this.PendingAnchorLabel = `Slide ${this.ActiveSlide.SlideNumber} · ${label}`;
     this.RightDrawerTab = 'comments';
     this.cdr.markForCheck();
+    setTimeout(() => {
+      if (typeof this.slideNewCommentComposer?.Focus === 'function') {
+        this.slideNewCommentComposer.Focus();
+        return;
+      }
+      if (typeof document !== 'undefined') {
+        const input = document.getElementById('slide-new-comment-input') as HTMLTextAreaElement | null;
+        input?.focus();
+      }
+    }, 0);
   }
 
   /**

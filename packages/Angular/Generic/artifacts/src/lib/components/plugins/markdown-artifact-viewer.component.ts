@@ -59,6 +59,7 @@ import {
   type ArtifactSuggestionCardSummary,
 } from '../../utils/artifact-comment-sync.util';
 import {
+  CommentComposerComponent,
   ExtractCommentMentionsByType,
   FormatCommentMentionsPlainText,
   type CommentAgentMode,
@@ -2491,7 +2492,9 @@ interface DocsInlineToken {
                 <blockquote class="mj-docs-comment-composer__quote">"{{ SelectedAnchorQuote }}"</blockquote>
               }
               <mj-comment-composer
+                #docsNewCommentComposer
                 [Provider]="ProviderToUse"
+                [InputId]="'docs-new-comment-input'"
                 [ShowAgentMode]="true"
                 [Compact]="true"
                 [Rows]="1"
@@ -2499,7 +2502,7 @@ interface DocsInlineToken {
                 [DefaultAgentMode]="NewCommentAgentMode"
                 [DraftText]="NewCommentText"
                 Placeholder="Add a comment… @ for Agent or Person"
-                SubmitLabel="Post"
+                [SubmitLabel]="IsPostingComment ? 'Posting…' : 'Post'"
                 (DraftChange)="NewCommentText = $event"
                 (Submitted)="OnNewCommentComposerSubmitted($event)"
               ></mj-comment-composer>
@@ -7079,6 +7082,7 @@ export class MarkdownArtifactViewerComponent
   @ViewChild('moreMenuWrap') public MoreMenuWrap?: ElementRef<HTMLElement>;
   @ViewChild('moreMenuPanel') public MoreMenuPanel?: ElementRef<HTMLElement>;
   @ViewChild('exportDialog') public ExportDialogRef?: ElementRef<HTMLDialogElement>;
+  @ViewChild('docsNewCommentComposer') private docsNewCommentComposer?: CommentComposerComponent;
 
   /**
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
@@ -17012,10 +17016,27 @@ export class MarkdownArtifactViewerComponent
           : '';
     this.ShowCommentsDrawer = true;
     this.commentsDrawerUserExplicitlyClosed = false;
+    this.OnTopComposerFocusIn();
     if (this.session) {
       this.session.SetActiveBlock(seg.SegmentID);
     }
     this.cdr.markForCheck();
+    setTimeout(() => {
+      if (!this.isComponentDestroyed) {
+        this.focusNewCommentComposer();
+      }
+    }, 0);
+  }
+
+  private focusNewCommentComposer(): void {
+    if (typeof this.docsNewCommentComposer?.Focus === 'function') {
+      this.docsNewCommentComposer.Focus();
+      return;
+    }
+    if (typeof document !== 'undefined') {
+      const input = document.getElementById('docs-new-comment-input') as HTMLTextAreaElement | null;
+      input?.focus();
+    }
   }
 
   /**
@@ -17023,7 +17044,7 @@ export class MarkdownArtifactViewerComponent
    */
   public OnNewCommentComposerSubmitted(event: CommentComposerSubmitEvent): void {
     this.NewCommentAgentMode = event.AgentMode;
-    this.NewCommentText = event.WireText;
+    this.NewCommentText = event.PlainText;
     void this.PostAnchoredComment(event);
   }
 
@@ -17128,6 +17149,8 @@ export class MarkdownArtifactViewerComponent
     }
     const rawDraft =
       composerEvent?.WireText ?? (explicitText !== undefined ? explicitText : this.GetThreadReplyDraft(convId));
+    const plainDraft =
+      composerEvent?.PlainText ?? FormatCommentMentionsPlainText(rawDraft);
     const message = rawDraft.trim();
     if (!message) {
       return;
@@ -17155,7 +17178,7 @@ export class MarkdownArtifactViewerComponent
         detail.Message = message;
         const ok = await detail.Save();
         if (!ok) {
-          this.threadReplyDrafts.set(convId, rawDraft);
+          this.threadReplyDrafts.set(convId, plainDraft);
           const msg = detail.LatestResult?.Message || 'Failed to save thread reply.';
           LogError(msg);
           this.notifyError(msg);
@@ -17188,7 +17211,7 @@ export class MarkdownArtifactViewerComponent
         );
       }
     } catch (err) {
-      this.threadReplyDrafts.set(convId, rawDraft);
+      this.threadReplyDrafts.set(convId, plainDraft);
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to post thread reply.');
     } finally {

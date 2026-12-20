@@ -131,6 +131,7 @@ import {
   type VerifiedArtifactPermissions,
 } from '../../services/document-collaboration.service';
 import {
+  CommentComposerComponent,
   ExtractCommentMentionsByType,
   type CommentAgentMode,
   type CommentComposerSubmitEvent,
@@ -1730,6 +1731,7 @@ export interface ResolvedSheetsToolbarItem {
                   (focusout)="OnNewCommentComposerFocusOut($event)"
                 >
                   <mj-comment-composer
+                    #sheetNewCommentComposer
                     [Provider]="ProviderToUse"
                     [InputId]="'sheet-comment-input'"
                     [Placeholder]="'Comment on ' + ActiveSheet.Name + '!' + SelectedRange + '… (@ for Agent or Person)'"
@@ -5676,6 +5678,7 @@ export class SpreadsheetArtifactViewerComponent
   @ViewChild('sheetsGridContainer') private sheetsGridContainerRef?: ElementRef<HTMLElement>;
   @ViewChild('formulaBarInput') private formulaBarInputRef?: ElementRef<HTMLInputElement>;
   @ViewChild('inlineCellInput') private inlineCellInputRef?: ElementRef<HTMLInputElement>;
+  @ViewChild('sheetNewCommentComposer') private sheetNewCommentComposer?: CommentComposerComponent;
 
   public readonly MaxPinnedToolbarActions = 4;
   public ShowCommandPalette = false;
@@ -15886,13 +15889,22 @@ export class SpreadsheetArtifactViewerComponent
   private openCommentsForRange(rangeA1: string, focusComposer = false): void {
     this.selectRangeString(rangeA1);
     this.ShowCommentsDrawer = true;
+    if (focusComposer) {
+      this.IsNewCommentComposerFocused = true;
+    }
     this.cdr.markForCheck();
-    if (focusComposer && typeof document !== 'undefined') {
+    if (focusComposer) {
       this.scheduleManagedTimeout(() => {
-        const input = this.queryHostElement<HTMLTextAreaElement>(
-          '#sheet-comment-input, [data-testid="sheet-comment-input"]',
-        );
-        input?.focus();
+        if (typeof this.sheetNewCommentComposer?.Focus === 'function') {
+          this.sheetNewCommentComposer.Focus();
+          return;
+        }
+        if (typeof document !== 'undefined') {
+          const input = this.queryHostElement<HTMLTextAreaElement>(
+            '#sheet-comment-input, [data-testid="sheet-comment-input"]',
+          );
+          input?.focus();
+        }
       }, 0);
     }
   }
