@@ -411,7 +411,7 @@ describe('RunDesktopControlGoal', () => {
       CoordinateSpace: 'shared-display',
     });
 
-    executeGql.mockResolvedValueOnce({
+    executeGql.mockResolvedValue({
       RunAIPrompt: {
         success: true,
         modelName: 'Gemini Helium',
@@ -423,14 +423,15 @@ describe('RunDesktopControlGoal', () => {
         }),
       },
     });
-    const doneInferred = await RunDesktopControlGoal({
+    // Phase 0A (G3): completion prose on an action MUST NOT bypass execution or report early success
+    const notEarlyDone = await RunDesktopControlGoal({
       Goal: 'Select Larger Text',
       Bridge: bridge,
       Provider: provider,
-      MaxSteps: 4,
+      MaxSteps: 1,
     });
-    expect(doneInferred.Success).toBe(true);
-    expect(doneInferred.Status).toBe('done');
+    expect(notEarlyDone.Success).toBe(false);
+    expect(notEarlyDone.Status).not.toBe('done');
   });
 
   it('aborts cleanly before executing when Signal is aborted', async () => {
