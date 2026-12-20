@@ -104,7 +104,19 @@ describe('TaskGraphDispatcher settles an answered Human step through the task gr
     });
 });
 
-describe('TaskGraphService writes its edges through the task graph scope', () => {
+/** A request row whose `Save()` records whether it ran inside the scope. */
+function requestRow(id: string) {
+    return taskRow({ ID: id, Status: 'Requested', Comments: null });
+}
+
+/** A RunView that answers every read with `rows`. */
+function runViewReturning(rows: unknown[]): void {
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+        RunView: vi.fn(async () => ({ Success: true, Results: rows })),
+    } as unknown as RunView);
+}
+
+describe('TaskGraphService writes its edges and withdraws its requests through the task graph scope', () => {
     const context = (row: unknown): TaskGraphSubmitContext => ({
         EnvironmentID: '',
         ContextUser: { ID: 'user-1', Type: 'Owner' } as unknown as UserInfo,
@@ -119,5 +131,57 @@ describe('TaskGraphService writes its edges through the task graph scope', () =>
         const spec = { tasks: [{ tempId: 'a' }, { tempId: 'b', dependsOn: ['a'] }] };
         await service.persistDependencies(spec, new Map([['a', 'task-a'], ['b', 'task-b']]), context(edge));
         expect(edge.savedInScope).toEqual([true]);
+    });
+
+    it('cancels open requests inside the scope', async () => {
+        const request = requestRow('request-1');
+        runViewReturning([request]);
+        const service = new TaskGraphService() as unknown as {
+            cancelOpenRequests(ids: string[], context: TaskGraphSubmitContext): Promise<void>;
+        };
+        await service.cancelOpenRequests(['task-1'], context(null));
+        expect(request.savedInScope).toEqual([true]);
+    });
+});
+
+describe('TaskGraphDispatcher saves its requests through the task graph scope', () => {
+    const dispatcher = () => new TaskGraphDispatcher(
+        { CreateProvider: vi.fn() }, { RunAgentForTask: vi.fn() }, { ID: 'dispatcher', Type: 'Owner' } as unknown as UserInfo, { InstanceID: 'scope-test' },
+    ) as unknown as {
+        expireOverdueRequests(p: IMetadataProvider, graphID: string, pending?: readonly unknown[]): Promise<void>;
+        withdrawOpenRequests(p: IMetadataProvider, ids: readonly string[], reason: string): Promise<void>;
+        withdrawDuplicateRequests(p: IMetadataProvider, taskID: string, open: readonly unknown[], keep: string): Promise<void>;
+    };
+
+    it('raises a Human step\'s request inside the scope', async () => {
+        const request = { ...requestRow('request-1'), NewRecord: () => undefined };
+        runViewReturning([]);
+        const d = dispatcher() as unknown as {
+            raiseHumanRequest(task: unknown, p: IMetadataProvider, parent?: unknown): Promise<string>;
+        };
+        const human = { ID: 'human-1', ParentID: 'graph-1', AgentID: 'agent-1', UserID: 'user-1', Name: 'Approve', Description: null, Configuration: null };
+        const provider = { GetEntityObject: async () => request } as unknown as IMetadataProvider;
+        await d.raiseHumanRequest(human, provider, { AgentRunID: 'run-1', AgentID: 'agent-1' });
+        expect(request.savedInScope).toEqual([true]);
+    });
+
+    it('expires overdue requests inside the scope', async () => {
+        const request = requestRow('request-1');
+        runViewReturning([request]);
+        await dispatcher().expireOverdueRequests({} as IMetadataProvider, 'graph-1', [{ ID: 'human-1', Status: 'Pending' }]);
+        expect(request.savedInScope).toEqual([true]);
+    });
+
+    it('withdraws open and duplicate requests inside the scope', async () => {
+        const open = requestRow('request-1');
+        runViewReturning([open]);
+        await dispatcher().withdrawOpenRequests({} as IMetadataProvider, ['human-1'], 'skipped');
+        expect(open.savedInScope).toEqual([true]);
+
+        const kept = requestRow('request-2');
+        const duplicate = requestRow('request-3');
+        await dispatcher().withdrawDuplicateRequests({} as IMetadataProvider, 'human-1', [kept, duplicate], kept.ID as string);
+        expect(kept.savedInScope).toEqual([]);
+        expect(duplicate.savedInScope).toEqual([true]);
     });
 });

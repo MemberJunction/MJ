@@ -18,12 +18,18 @@
  * that was already theirs (the PRE-save `RequestForUserID`). Owner-type users, the scheduler's
  * system user among them, are exempt, which is what cross-user paths such as Send Inter-Agent
  * Request run under.
+ *
+ * Workflow requests: a request naming a task-graph step (`OriginatingTaskID`) is raised only by the task graph
+ * (inside `SaveAsTaskGraph`, `@memberjunction/task-graph`), and no request's `OriginatingTaskID` changes after it
+ * is created. Outside the task graph, a workflow request's question (`Request`, `ResponseSchema`) cannot change,
+ * its answer (`Response`, `ResponseData`) is written only by the save that answers it, and once answered its
+ * answer cannot change. Who may answer it is the ownership rule above.
  */
 
 import { BaseEntity, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentRequestEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
-import { AgentResponseForm, ConversationUtility, MJAIAgentEntityExtended, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
+import { AgentResponseForm, ConversationUtility, MJAIAgentEntityExtended, ExecuteAgentParams, TASK_GRAPH_WRITE_SCOPE_STORE_KEY } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
@@ -31,6 +37,18 @@ import { ValidateBoundApprovalIntegrity } from './BoundApprovalRequestGuard';
 
 /** Statuses that indicate a human has responded */
 const RESPONDED_STATUSES = ['Approved', 'Rejected', 'Responded'];
+/** A workflow request's question: written only by the task graph. */
+const WORKFLOW_QUESTION_FIELDS = ['Request', 'ResponseSchema'];
+/** A request's answer: fixed for a workflow request once it is given. */
+const ANSWER_FIELDS = ['Status', 'Response', 'ResponseData'];
+/** What an answer says: written to an open workflow request only by the save that answers it. */
+const ANSWER_DATA_FIELDS = ['Response', 'ResponseData'];
+
+/** True while the task graph is saving one of its own rows (`SaveAsTaskGraph` in `@memberjunction/task-graph`). */
+function isTaskGraphWriteActive(): boolean {
+    const scope = MJGlobal.Instance.GetGlobalObjectStore()[TASK_GRAPH_WRITE_SCOPE_STORE_KEY] as { getStore(): unknown } | undefined;
+    return scope?.getStore() === true;
+}
 
 @RegisterClass(BaseEntity, 'MJ: AI Agent Requests')
 export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
@@ -41,6 +59,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateOwnership(result);
+        this.validateWorkflowRequest(result);
         ValidateBoundApprovalIntegrity(this, this.storedStatus(), result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
@@ -59,6 +78,54 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             return field.OldValue as MJAIAgentRequestEntity['Status'];
         }
         return this.Status ?? null;
+    }
+
+    /** Whether this save answers the request: moves it into a responded status, a create included. */
+    private answersRequest(): boolean {
+        if (!RESPONDED_STATUSES.includes(this.Status)) {
+            return false;
+        }
+        return !this.IsSaved || this.GetFieldByName('Status')?.OldValue !== this.Status;
+    }
+
+    /**
+     * The workflow-request rules (see the file header): `OriginatingTaskID` never changes; outside the task graph,
+     * a workflow request cannot be created, its question cannot change, and once answered its answer cannot change.
+     */
+    private validateWorkflowRequest(result: ValidationResult): void {
+        const refuse = (field: string, message: string): void => {
+            result.Errors.push(new ValidationErrorInfo(field, message, this.GetFieldByName(field)?.Value, ValidationErrorType.Failure));
+        };
+        if (this.IsSaved && this.GetFieldByName('OriginatingTaskID')?.Dirty) {
+            refuse('OriginatingTaskID', 'OriginatingTaskID cannot change after a request is created.');
+            return;
+        }
+        if (this.OriginatingTaskID == null || isTaskGraphWriteActive()) {
+            return;
+        }
+        if (!this.IsSaved) {
+            refuse('OriginatingTaskID', 'A request for a workflow step can only be created through the task graph.');
+            return;
+        }
+        for (const field of WORKFLOW_QUESTION_FIELDS) {
+            if (this.GetFieldByName(field)?.Dirty) {
+                refuse(field, `${field} of a workflow step's request can only be changed through the task graph.`);
+            }
+        }
+        const storedStatus = this.storedStatus();
+        if (storedStatus && RESPONDED_STATUSES.includes(storedStatus)) {
+            for (const field of ANSWER_FIELDS) {
+                if (this.GetFieldByName(field)?.Dirty) {
+                    refuse(field, `A workflow step's request cannot change ${field} once it has been answered.`);
+                }
+            }
+        } else if (!this.answersRequest()) {
+            for (const field of ANSWER_DATA_FIELDS) {
+                if (this.GetFieldByName(field)?.Dirty) {
+                    refuse(field, `A workflow step's request takes ${field} only from the save that answers it.`);
+                }
+            }
+        }
     }
 
     /**

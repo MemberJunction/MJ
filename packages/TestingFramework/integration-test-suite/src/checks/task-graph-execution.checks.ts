@@ -1666,7 +1666,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 duplicate.Status = 'Requested';
                 duplicate.RequestedAt = new Date();
                 duplicate.Request = 'a second ask for the same step';
-                Assert(await duplicate.Save(), 'could not stage the duplicate request');
+                Assert(await SaveAsTaskGraph(duplicate), 'could not stage the duplicate request');
                 AssertEqual(await openRequestCount(ctx, task.ID), 2, 'the fixture did not stage a duplicate');
 
                 await waitFor(() => openRequestCount(ctx, task.ID), n => n === 1,
