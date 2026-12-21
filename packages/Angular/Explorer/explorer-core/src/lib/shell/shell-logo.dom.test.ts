@@ -120,8 +120,8 @@ describe('ShellComponent — clickable accessible header logo', () => {
     expect(beforeEvents[0].Target.Kind).toBe('logo');
     expect(beforeEvents[0].Target.AppId).toBe('app-1');
     expect(beforeEvents[0].Target.NavItemName).toBe('Dashboard');
-    expect(manager.GetConfiguration().tabs).toHaveLength(1);
-    expect(manager.GetConfiguration().tabs[0].title).toBe('Dashboard');
+    expect(manager.GetConfiguration()?.tabs).toHaveLength(1);
+    expect(manager.GetConfiguration()?.tabs[0].title).toBe('Dashboard');
   });
 
   it('cancels default navigation when LogoClicked sets Cancel = true', async () => {
@@ -135,7 +135,7 @@ describe('ShellComponent — clickable accessible header logo', () => {
     await shell.OnLogoClick(new MouseEvent('click'));
 
     expect(beforeSpy).not.toHaveBeenCalled();
-    expect(manager.GetConfiguration().tabs).toHaveLength(0);
+    expect(manager.GetConfiguration()?.tabs).toHaveLength(0);
   });
 
   it('blocks default navigation when BeforeNavigate$ cancels Kind logo and emits exactly once', async () => {
@@ -153,7 +153,7 @@ describe('ShellComponent — clickable accessible header logo', () => {
     expect(events).toHaveLength(1);
     expect(events[0].Target.Kind).toBe('logo');
     expect(events[0].Target.NavItemName).toBe('Dashboard');
-    expect(manager.GetConfiguration().tabs).toHaveLength(0);
+    expect(manager.GetConfiguration()?.tabs).toHaveLength(0);
   });
 
   it('emits LogoClicked and no-ops safely when there is no active app or no nav items', async () => {
@@ -162,7 +162,7 @@ describe('ShellComponent — clickable accessible header logo', () => {
     noNav.shell.LogoClicked.subscribe((e) => noNavEvents.push(e));
     await noNav.shell.OnLogoClick(new MouseEvent('click'));
     expect(noNavEvents).toHaveLength(1);
-    expect(noNav.manager.GetConfiguration().tabs).toHaveLength(0);
+    expect(noNav.manager.GetConfiguration()?.tabs).toHaveLength(0);
 
     const noApp = createShell();
     noApp.shell.ActiveApp = null;
@@ -171,6 +171,6 @@ describe('ShellComponent — clickable accessible header logo', () => {
     await noApp.shell.OnLogoClick(new MouseEvent('click'));
     expect(noAppEvents).toHaveLength(1);
     expect(noAppEvents[0].AppId).toBeNull();
-    expect(noApp.manager.GetConfiguration().tabs).toHaveLength(0);
+    expect(noApp.manager.GetConfiguration()?.tabs).toHaveLength(0);
   });
 });

@@ -143,7 +143,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(events).toHaveLength(1);
     expect(events[0].Target.Kind).toBe('nav-item');
     expect(events[0].Target.NavItemName).toBe('Overview');
-    expect(manager.GetConfiguration().tabs).toHaveLength(0);
+    expect(manager.GetConfiguration()?.tabs).toHaveLength(0);
   });
 
   it('blocks user menu click actions when BeforeNavigate$ cancels user-menu', async () => {
@@ -213,7 +213,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(events).toHaveLength(1);
     expect(setActiveAppSpy).not.toHaveBeenCalled();
     expect(shell.IsViewingSystemTab).toBe(true);
-    expect(manager.GetConfiguration().tabs).toHaveLength(0);
+    expect(manager.GetConfiguration()?.tabs).toHaveLength(0);
 
     // 2. Default tab creation (appTabs.length === 0)
     sub.unsubscribe();
@@ -278,7 +278,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     ctx.NavigateToNavItem(SECOND_NAV_ITEM, true);
 
     expect(openTabForcedSpy).toHaveBeenCalledTimes(1);
-    expect(manager.GetConfiguration().tabs).toHaveLength(2);
+    expect(manager.GetConfiguration()?.tabs).toHaveLength(2);
 
     // Real DOM shift-click event still respects shiftClickOpensNewTab === false
     openTabForcedSpy.mockClear();
