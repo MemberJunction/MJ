@@ -4335,6 +4335,19 @@ export class EntityInfo extends BaseInfo {
      */
     HasContainmentClosure: boolean = false;
 
+    /**
+     * Optional display-name template for records of this entity, composed of literal text and
+     * `{FieldPath}` placeholders (for example `{PersonID.FirstLast} · {RoleID}`; `{{` and `}}`
+     * escape literal braces). `{FkField}` resolves the related record's name and `{FkField.Column}`
+     * resolves a specific column on the related entity.
+     *
+     * CodeGen compiles non-null templates into a virtual `RecordName` column pinned as the
+     * entity's name field, and the record-name API (`GetEntityRecordName` / `GetEntityRecordNames`)
+     * evaluates the same template at query time under the acting user's permissions. `null` means
+     * the entity has no record-name template.
+     */
+    public RecordNameTemplate: string | null = null;
+
 
 
     // virtual fields - returned by the database VIEW

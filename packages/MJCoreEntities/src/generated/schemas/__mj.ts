@@ -25806,6 +25806,11 @@ export const MJEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, this entity maintains InheritanceScope=Containment edges in __mj.RecordHierarchyClosure for query-time ancestor inheritance.`),
+    RecordNameTemplate: z.string().nullable().describe(`
+        * * Field Name: RecordNameTemplate
+        * * Display Name: Record Name Template
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Optional display-name template for records of the entity, made of literal text and {FieldPath} placeholders (e.g. {PersonID.FirstLast} · {RoleID}). {FkField} reads the related record's name and {FkField.Column} reads one of its columns; CodeGen compiles the template into a virtual RecordName column pinned as the entity's name field. NULL means the entity has no template.`),
     ParentEntity: z.string().nullable().describe(`
         * * Field Name: ParentEntity
         * * Display Name: Parent Entity

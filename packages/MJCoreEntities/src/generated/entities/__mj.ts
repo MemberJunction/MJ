@@ -77105,6 +77105,19 @@ export class MJEntityEntity extends BaseEntity<MJEntityEntityType> {
     }
 
     /**
+    * * Field Name: RecordNameTemplate
+    * * Display Name: Record Name Template
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Optional display-name template for records of the entity, made of literal text and {FieldPath} placeholders (e.g. {PersonID.FirstLast} · {RoleID}). {FkField} reads the related record's name and {FkField.Column} reads one of its columns; CodeGen compiles the template into a virtual RecordName column pinned as the entity's name field. NULL means the entity has no template.
+    */
+    get RecordNameTemplate(): string | null {
+        return this.Get('RecordNameTemplate');
+    }
+    set RecordNameTemplate(value: string | null) {
+        this.Set('RecordNameTemplate', value);
+    }
+
+    /**
     * * Field Name: ParentEntity
     * * Display Name: Parent Entity
     * * SQL Data Type: nvarchar(255)

@@ -48343,6 +48343,10 @@ export class MJEntity_ {
     @Field(() => Boolean, {nullable: true, description: "When 1, this entity maintains InheritanceScope=Containment edges in __mj.RecordHierarchyClosure for query-time ancestor inheritance."}) 
     HasContainmentClosure?: boolean;
         
+    @Field({nullable: true, description: "Optional display-name template for records of the entity, made of literal text and {FieldPath} placeholders (e.g. {PersonID.FirstLast} · {RoleID}). {FkField} reads the related record's name and {FkField.Column} reads one of its columns; CodeGen compiles the template into a virtual RecordName column pinned as the entity's name field. NULL means the entity has no template."}) 
+    @MaxLength(1000)
+    RecordNameTemplate?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     ParentEntity?: string;
@@ -48591,6 +48595,9 @@ export class CreateMJEntityInput {
     @Field(() => Boolean, { nullable: true })
     HasContainmentClosure?: boolean;
 
+    @Field({ nullable: true })
+    RecordNameTemplate: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -48822,6 +48829,9 @@ export class UpdateMJEntityInput {
 
     @Field(() => Boolean, { nullable: true })
     HasContainmentClosure?: boolean;
+
+    @Field({ nullable: true })
+    RecordNameTemplate?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
