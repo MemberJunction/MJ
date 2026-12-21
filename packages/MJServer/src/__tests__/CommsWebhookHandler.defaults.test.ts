@@ -155,7 +155,8 @@ import { ComputeOpenPixelSignature } from '@memberjunction/communication-engine'
 type LogRow = Pick<
   MJCommunicationLogEntity,
   'ID' | 'UnsubscribeToken' | 'TrackingToken' | 'EntityID' | 'RecordID' | 'CommunicationEndpointID' | 'CommunicationSenderID'
->;
+> &
+  Partial<Pick<MJCommunicationLogEntity, 'CorrelationData'>>;
 type SenderRow = Pick<MJCommunicationSenderEntity, 'ID' | 'Name' | 'PreferenceCenterURL' | 'TemplateContext'>;
 type EndpointPrincipalRow = Pick<MJCommunicationEndpointPrincipalEntity, 'ID' | 'CommunicationEndpointID' | 'EntityID' | 'RecordID'>;
 type PreferenceRow = Pick<
@@ -1245,6 +1246,18 @@ describe('GET /preferences/:token with the default resolver', () => {
     });
   });
 
+  it('does not show a real message as a test-send preview because its correlation data carries a TestSend key', async () => {
+    // CorrelationData is caller data: a hook or a copied payload can put any key in it.
+    seedSentMessage({ CorrelationData: JSON.stringify({ TestSend: true, Campaign: 'spring' }) });
+
+    await withDefaults(async (baseUrl) => {
+      const { status, data } = await read(baseUrl);
+
+      expect(status).toBe(200);
+      expect(data.PreviewMode).toBeUndefined();
+    });
+  });
+
   it("exposes only the whitelisted string keys of the sender's TemplateContext", async () => {
     seedSentMessage();
     db.Senders[0].TemplateContext = JSON.stringify({
@@ -1472,6 +1485,36 @@ describe('POST /preferences/:token with the default save', () => {
       });
       // Public route: every entity is created as the system user.
       expect(provider.Requests.every((r) => r.User === SYSTEM_USER)).toBe(true);
+    });
+  });
+
+  describe('for a real message whose correlation data carries a TestSend key', () => {
+    // CorrelationData is caller data: a hook or a copied payload can put any key in it, so it
+    // cannot decide that a recipient's choice is only simulated.
+    beforeEach(() => {
+      db.Logs[0].CorrelationData = JSON.stringify({ TestSend: true, Campaign: 'spring' });
+    });
+
+    it("records the recipient's opt-out", async () => {
+      await withDefaults(async (baseUrl) => {
+        const { status, result } = await save(baseUrl, { Preferences: [choice('pref-news', 'Opted Out')] });
+
+        expect(status).toBe(200);
+        expect(result.PreviewMode).toBeUndefined();
+        expect(db.PrincipalPreferences.map((p) => [p.CommunicationPreferenceID, p.State])).toEqual([['pref-news', 'Opted Out']]);
+        expect(db.AuditLogs).toHaveLength(1);
+      });
+    });
+
+    it('records Unsubscribe All as a suppression', async () => {
+      await withDefaults(async (baseUrl) => {
+        const { status, result } = await save(baseUrl, { UnsubscribeAll: true });
+
+        expect(status).toBe(200);
+        expect(result.PreviewMode).toBeUndefined();
+        expect(db.Suppressions).toHaveLength(1);
+        expect(db.Suppressions[0]).toMatchObject({ Reason: 'User Unsubscribe', Status: 'Active', CommunicationLogID: 'log-1' });
+      });
     });
   });
 

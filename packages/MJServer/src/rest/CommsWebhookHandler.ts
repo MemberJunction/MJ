@@ -1274,16 +1274,6 @@ async function defaultResolveUnsubscribeRedirect(token: string, provider?: IMeta
     return found?.sender?.PreferenceCenterURL ?? undefined;
 }
 
-function isTestSendCorrelationData(raw: string | null | undefined): boolean {
-    if (!raw) return false;
-    try {
-        const parsed = JSON.parse(raw) as unknown;
-        return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as Record<string, unknown>).TestSend === true);
-    } catch {
-        return false;
-    }
-}
-
 async function defaultResolvePreviewPreferenceCenterData(
     senderId: string | null,
     provider?: IMetadataProvider,
@@ -1457,10 +1447,8 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         };
     });
 
-    const isPreviewLog = isTestSendCorrelationData(log.CorrelationData);
-    const customUrl = isPreviewLog && sender?.PreferenceCenterURL && isSafeHttpUrl(sender.PreferenceCenterURL)
-        ? sender.PreferenceCenterURL
-        : undefined;
+    // A token on a log is always a real recipient's: test sends link to the /preview routes and
+    // carry no token. Nothing in the log's CorrelationData (caller data) can make this a preview.
     return {
         Token: token,
         Sender: {
@@ -1470,8 +1458,6 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         },
         Preferences: items,
         CanUnsubscribeAll: true,
-        ...(isPreviewLog ? { PreviewMode: true } : {}),
-        ...(customUrl ? { CustomPreferenceCenterURL: customUrl } : {}),
     };
 }
 
@@ -1572,17 +1558,6 @@ async function defaultSavePreferenceCenterChoices(
     const found = await loadLogAndSenderByToken(input.Token, systemUser, md);
     if (!found) {
         return { Found: false, Success: false, UnsubscribedAll: false, Preferences: [] };
-    }
-
-    // Defense in depth: a log written by a test send never mutates real consent or suppressions.
-    if (isTestSendCorrelationData(found.log.CorrelationData)) {
-        return {
-            Found: true,
-            Success: true,
-            PreviewMode: true,
-            UnsubscribedAll: input.UnsubscribeAll,
-            Preferences: applySimulatedPreferenceChoices(data.Preferences, input.UnsubscribeAll, input.Preferences),
-        };
     }
 
     const principal = await resolvePrincipalFromLog(found.log, systemUser, md);
