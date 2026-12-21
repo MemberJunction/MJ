@@ -297,6 +297,12 @@ describe('SubstrateCodeExecutionBackend', () => {
                 }
                 return new Response(JSON.stringify({}), { status: 200 });
             }
+            if (op === 'CreateActor') {
+                return new Response(JSON.stringify({ actor: { metadata: { uid: 'eph-reconcile-uid', version: 1 } } }), { status: 200 });
+            }
+            if (op === 'ResumeActor') {
+                return new Response(JSON.stringify({ actor: { metadata: { uid: 'eph-reconcile-uid', version: 2 } } }), { status: 200 });
+            }
             if (op === 'execute') {
                 return new Response(JSON.stringify({ success: true, output: 99, logs: [] }), { status: 200 });
             }
@@ -387,6 +393,9 @@ describe('SubstrateCodeExecutionBackend', () => {
             methods.push(op);
             if (op === 'GetActor') {
                 return new Response('not found', { status: 404 });
+            }
+            if (op === 'CreateActor') {
+                return new Response(JSON.stringify({ actor: { metadata: { uid: 'cold-fail-uid', version: 1 } } }), { status: 200 });
             }
             if (op === 'ResumeActor') {
                 return new Response('worker unavailable', { status: 503 });
@@ -965,4 +974,127 @@ describe('Round 5 regressions (#7315 — Astra R4)', () => {
             expect(deletes).toBe(mode === 'same' ? 1 : mode === 'stalled' ? 2 : 0);
         });
     }
+
+    it('P0-04 (R7): refuses ephemeral DeleteActor when both CreateActor and ResumeActor omit metadata.uid', async () => {
+        let deletes = 0;
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            cleanupTimeoutMs: 20,
+            fetchImpl: async (url) => {
+                const op = String(url).split('/').pop();
+                if (op === 'GetActor') return new Response(null, { status: 404 });
+                if (op === 'CreateActor') return Response.json({ metadata: { version: 1 } });
+                if (op === 'ResumeActor') return Response.json({ metadata: { version: 2 } });
+                if (op === 'DeleteActor') {
+                    deletes += 1;
+                    return Response.json({});
+                }
+                return Response.json({ success: true, output: 1, logs: [] });
+            },
+        });
+
+        const res = await backend.Execute({ language: 'python', code: 'output = 1', timeoutSeconds: 1 });
+        expect(res.success).toBe(true);
+        await backend.ReconcilePendingCleanups();
+        expect(deletes).toBe(0);
+    });
+
+    it('P0-04 (R7): refuses compensating DeleteActor when CreateActor omits metadata.uid and ResumeActor returns 503', async () => {
+        let deletes = 0;
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            cleanupTimeoutMs: 20,
+            fetchImpl: async (url) => {
+                const op = String(url).split('/').pop();
+                if (op === 'GetActor') return new Response(null, { status: 404 });
+                if (op === 'CreateActor') return Response.json({ metadata: { version: 1 } });
+                if (op === 'ResumeActor') return new Response('unavailable', { status: 503 });
+                if (op === 'DeleteActor') {
+                    deletes += 1;
+                    return Response.json({});
+                }
+                return Response.json({});
+            },
+        });
+
+        const res = await backend.Execute({
+            language: 'python',
+            code: 'output = 1',
+            statefulSessionId: 'unidentified-503',
+            timeoutSeconds: 1,
+        });
+        expect(res.success).toBe(false);
+        await backend.ReconcilePendingCleanups();
+        expect(deletes).toBe(0);
+    });
+
+    it('P1-08 (R7): bounds hung reconciliation GetActor by cleanupTimeoutMs so subsequent durable execution succeeds', async () => {
+        let getCalls = 0;
+        let resumeCalls = 0;
+        let deleteCalls = 0;
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            cleanupTimeoutMs: 20,
+            fetchImpl: async (url) => {
+                const op = String(url).split('/').pop();
+                if (op === 'GetActor') {
+                    getCalls += 1;
+                    if (getCalls === 1) {
+                        return new Response(null, { status: 404 });
+                    }
+                    if (getCalls === 2) {
+                        // Hung GetActor during ReconcilePendingCleanups — ignores abort signal.
+                        return new Promise<Response>(() => {});
+                    }
+                    return Response.json({ actor: { metadata: { uid: 'uid-hang', version: 2 } } });
+                }
+                if (op === 'CreateActor') {
+                    return Response.json({ actor: { metadata: { uid: 'uid-hang', version: 1 } } });
+                }
+                if (op === 'ResumeActor') {
+                    resumeCalls += 1;
+                    if (resumeCalls === 1) {
+                        return new Response('unavailable', { status: 503 });
+                    }
+                    return Response.json({ actor: { metadata: { uid: 'uid-hang', version: 2 } } });
+                }
+                if (op === 'DeleteActor') {
+                    deleteCalls += 1;
+                    return new Response('transient delete failure', { status: 503 });
+                }
+                return Response.json({ success: true, output: 'ok', logs: [] });
+            },
+        });
+
+        // 1. Initial durable cold provision fails on ResumeActor; compensating DeleteActor fails 503.
+        const first = await backend.Execute({
+            language: 'python',
+            code: 'output = 1',
+            statefulSessionId: 'hang-reconcile',
+            timeoutSeconds: 1,
+        });
+        expect(first.success).toBe(false);
+        expect(deleteCalls).toBe(1);
+        expect(backend.GetPendingCleanups()).toHaveLength(1);
+
+        // 2. ReconcilePendingCleanups hits hung GetActor — MUST settle promptly at cleanupTimeoutMs (20ms).
+        const t0 = Date.now();
+        const rec = await backend.ReconcilePendingCleanups();
+        expect(Date.now() - t0).toBeLessThan(1000);
+        expect(rec.Reconciled).toHaveLength(0);
+        expect(rec.Remaining).toHaveLength(1);
+
+        // 3. Subsequent durable execution must NOT hang on orphaned inFlightCleanups and must succeed!
+        const second = await backend.Execute({
+            language: 'python',
+            code: 'output = "ok"',
+            statefulSessionId: 'hang-reconcile',
+            timeoutSeconds: 1,
+        });
+        expect(second.success).toBe(true);
+        expect(second.output).toBe('ok');
+    });
 });
