@@ -18,6 +18,7 @@ import {
 } from './DocumentLiveBlockEngine.js';
 import {
     ExportDeckToPptxBytesInternal,
+    HasValidPngDataUriInternal,
     ImportDeckFromPptxBytesInternal,
     SlideDeckPptxExportOptions
 } from './SlideDeckPptxEngine.js';
@@ -1107,7 +1108,7 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
 
         const radiusPx = resolveBrandCardRadiusPx(webTokens);
         const brandName = resolved.Brand?.Name?.trim() || resolved.BrandKit?.Name?.trim() || undefined;
-        const selectedLogoAsset = selectBrandKitLogoAsset(assets, options, isDarkStage);
+        const selectedLogoAsset = selectBrandKitLogoAsset(this, assets, options, isDarkStage);
         const sanitizedLogoDataUri = sanitizeRasterDataUri(this.SanitizeImageUrl(options?.LogoDataUri));
         const logoAssetId = options?.LogoAssetID?.trim() || selectedLogoAsset?.AssetID || undefined;
 
@@ -1171,7 +1172,7 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
 
         const assets = Array.isArray(resolved.AssetSnapshot) ? resolved.AssetSnapshot : [];
         const isDarkStage = isDarkColorValue(theme.BackgroundColor);
-        const selectedLogoAsset = selectBrandKitLogoAsset(assets, options, isDarkStage);
+        const selectedLogoAsset = selectBrandKitLogoAsset(this, assets, options, isDarkStage);
         const resolvedLogoUrl =
             theme.LogoDataUri ??
             this.SanitizeImageUrl(options?.LogoUrlOverride) ??
@@ -1303,12 +1304,9 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
         };
 
         let embeddedImageCount = 0;
-        const resolvedLogoSrc = resolveOfflineHtmlImageSrc(
-            this,
-            deck.Theme?.LogoDataUri || deck.Master?.LogoUrl,
-            options?.EmbedAssetsAsDataUri,
-            strictOffline
-        );
+        const resolvedLogoSrc =
+            resolveOfflineLogoDataUri(this, deck.Theme?.LogoDataUri, options?.EmbedAssetsAsDataUri, strictOffline) ??
+            resolveOfflineHtmlImageSrc(this, deck.Master?.LogoUrl, options?.EmbedAssetsAsDataUri, strictOffline);
         if (resolvedLogoSrc && resolvedLogoSrc.startsWith('data:image/')) {
             embeddedImageCount++;
         }
@@ -3019,10 +3017,12 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
 
     /**
      * Headlessly imports `.pptx` archive bytes into a normalized {@link SlideDeckSpec} (`NW-4`).
+     * Embedded `ppt/media/brand-logo.png` logos up to `MAX_STANDALONE_HTML_DATA_URI_CHARS` (~5 MiB PNG)
+     * are preserved on the returned deck spec; persisted JSON parsing (`ParseDeckSpec`) retains its 1 MiB cap.
      */
     public ImportDeckFromPptxBytes(pptxBytes: Uint8Array, fallbackTitle = 'Imported Presentation'): SlideDeckSpec {
         const parsed = ImportDeckFromPptxBytesInternal(pptxBytes, fallbackTitle);
-        return this.normalizeDeckSpec(parsed, parsed.Title, parsed.DeckID);
+        return this.normalizeDeckSpec(parsed, parsed.Title, parsed.DeckID, MAX_STANDALONE_HTML_DATA_URI_CHARS);
     }
 
     /**
@@ -3239,7 +3239,8 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
     private normalizeDeckSpec(
         raw: Partial<SlideDeckSpec>,
         fallbackTitle?: string,
-        fallbackDeckId?: string
+        fallbackDeckId?: string,
+        maxLogoDataUriChars: number = MAX_PERSISTED_IMAGE_URL_CHARS
     ): SlideDeckSpec {
         const defaultTheme = SLIDE_DECK_THEME_PRESETS[0];
         const rawSlides = Array.isArray(raw.Slides) ? raw.Slides : [];
@@ -3322,7 +3323,7 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                       BrandKitVersionID: sanitizeOptionalString(raw.Theme.BrandKitVersionID),
                       BrandName: sanitizeOptionalString(raw.Theme.BrandName),
                       LogoAssetID: sanitizeOptionalString(raw.Theme.LogoAssetID),
-                      LogoDataUri: sanitizeRasterDataUri(this.SanitizeImageUrl(raw.Theme.LogoDataUri))
+                      LogoDataUri: sanitizeRasterDataUri(this.SanitizeImageUrl(raw.Theme.LogoDataUri, maxLogoDataUriChars))
                   }
                 : { ...defaultTheme },
             Master: {
@@ -3467,6 +3468,14 @@ export function HasPngSignature(bytes: Uint8Array): boolean {
 }
 
 /**
+ * Checks whether `raw` is a syntactically valid `data:image/png;base64,...` URI whose decoded
+ * bytes begin with the PNG magic signature.
+ */
+export function HasValidPngDataUri(raw: string | undefined | null): boolean {
+    return HasValidPngDataUriInternal(raw);
+}
+
+/**
  * Validates an image or logo URL for slides (`ImageUrl` / `Master.LogoUrl`).
  * Allows `https://`, `http://`, same-origin relative `/...` paths (not `//`), and
  * raster `data:image/(png|jpeg|jpg|webp|gif);base64,...` data URLs.
@@ -3571,8 +3580,12 @@ function sanitizeBrandColorToken(
     if (/^(?:rgba?|hsla?)\(\s*[0-9.%\s,/+-]+\s*\)$/i.test(cssSafe)) {
         return cssSafe;
     }
-    if (allowCssVars && /^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(cssSafe)) {
-        return cssSafe;
+    if (/^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(cssSafe)) {
+        if (allowCssVars) {
+            return cssSafe;
+        }
+        const fallbackMatch = /,\s*(#[0-9a-f]{3,8})\s*\)$/i.exec(cssSafe);
+        return fallbackMatch ? fallbackMatch[1] : undefined;
     }
     if (/^[a-z]{3,24}$/i.test(cssSafe)) {
         return cssSafe;
@@ -3750,32 +3763,89 @@ function resolveBrandCardRadiusPx(
     return DEFAULT_BRAND_KIT_CARD_RADIUS_PX;
 }
 
+const DARK_INK_COLOR_DESCRIPTORS: ReadonlySet<string> = new Set([
+    'blue',
+    'green',
+    'gray',
+    'grey',
+    'red',
+    'navy',
+    'teal',
+    'purple',
+    'slate',
+    'charcoal',
+    'ink',
+    'text'
+]);
+
+function splitAlphaNumericTokens(input: string): string[] {
+    const tokens: string[] = [];
+    let current = '';
+    for (let i = 0; i < input.length; i++) {
+        const ch = input.charCodeAt(i);
+        const isAlnum = (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 122);
+        if (isAlnum) {
+            current += input[i];
+        } else if (current.length > 0) {
+            tokens.push(current);
+            current = '';
+        }
+    }
+    if (current.length > 0) {
+        tokens.push(current);
+    }
+    return tokens;
+}
+
+function hasStandaloneDarkSurfaceToken(tokens: ReadonlyArray<string>): boolean {
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i] === 'dark') {
+            const next = i + 1 < tokens.length ? tokens[i + 1] : '';
+            if (!DARK_INK_COLOR_DESCRIPTORS.has(next)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 function logoMatchesSurface(nameLower: string, preferDarkSurface: boolean): boolean {
     const isForLightBg =
         nameLower.includes('dark-on-light') ||
         nameLower.includes('on-light') ||
         nameLower.includes('for-light') ||
         nameLower.includes('light-bg') ||
-        nameLower.includes('light-mode');
+        nameLower.includes('light-background') ||
+        nameLower.includes('light-mode') ||
+        nameLower.includes('light-surface') ||
+        nameLower.includes('on-white') ||
+        nameLower.includes('for-white') ||
+        nameLower.includes('white-bg');
+    const tokens = splitAlphaNumericTokens(nameLower);
     const isForDarkBg =
         nameLower.includes('light-on-dark') ||
         nameLower.includes('on-dark') ||
         nameLower.includes('for-dark') ||
         nameLower.includes('dark-bg') ||
+        nameLower.includes('dark-background') ||
         nameLower.includes('dark-mode') ||
+        nameLower.includes('dark-surface') ||
         nameLower.includes('inverse') ||
-        (!isForLightBg && nameLower.includes('dark'));
+        nameLower.includes('reversed') ||
+        nameLower.includes('knockout') ||
+        (!isForLightBg && (tokens.includes('white') || hasStandaloneDarkSurfaceToken(tokens)));
     if (preferDarkSurface) {
         return isForDarkBg;
     }
-    return !isForDarkBg && (isForLightBg || nameLower.includes('light'));
+    return !isForDarkBg && (isForLightBg || tokens.includes('light'));
 }
 
-function hasUsableLogoPublicUrl(asset: IBrandKitAssetSnapshotItem): boolean {
-    return typeof asset.PublicURL === 'string' && asset.PublicURL.trim().length > 0;
+function hasUsableLogoPublicUrl(engine: SlideDeckEngine, asset: IBrandKitAssetSnapshotItem): boolean {
+    return Boolean(engine.SanitizeImageUrl(asset.PublicURL));
 }
 
 function selectBrandKitLogoAsset(
+    engine: SlideDeckEngine,
     assets: ReadonlyArray<IBrandKitAssetSnapshotItem>,
     options: SlideDeckBrandKitBindingOptions | undefined,
     preferDarkSurface: boolean
@@ -3797,21 +3867,25 @@ function selectBrandKitLogoAsset(
     if (logoCandidates.length === 0) {
         return undefined;
     }
+    const hasExplicitColorMode = options?.ColorMode === 'light' || options?.ColorMode === 'dark';
     const sorted = [...logoCandidates].sort((a, b) => {
-        // Prefer logo assets that actually carry a PublicURL so private file-only primary entries
-        // don't hide a secondary public logo URL.
-        const aHasUrl = hasUsableLogoPublicUrl(a);
-        const bHasUrl = hasUsableLogoPublicUrl(b);
+        // Prefer logo assets with a sanitized PublicURL so private or invalid entries
+        // don't hide a secondary usable public logo URL.
+        const aHasUrl = hasUsableLogoPublicUrl(engine, a);
+        const bHasUrl = hasUsableLogoPublicUrl(engine, b);
         if (aHasUrl !== bHasUrl) {
             return aHasUrl ? -1 : 1;
-        }
-        if (Boolean(a.IsPrimary) !== Boolean(b.IsPrimary)) {
-            return a.IsPrimary ? -1 : 1;
         }
         const aName = (a.Name ?? '').toLowerCase();
         const bName = (b.Name ?? '').toLowerCase();
         const aMatchesSurface = logoMatchesSurface(aName, preferDarkSurface);
         const bMatchesSurface = logoMatchesSurface(bName, preferDarkSurface);
+        if (hasExplicitColorMode && aMatchesSurface !== bMatchesSurface) {
+            return aMatchesSurface ? -1 : 1;
+        }
+        if (Boolean(a.IsPrimary) !== Boolean(b.IsPrimary)) {
+            return a.IsPrimary ? -1 : 1;
+        }
         if (aMatchesSurface !== bMatchesSurface) {
             return aMatchesSurface ? -1 : 1;
         }
@@ -4083,6 +4157,22 @@ function lookupStringMapEntry(
     }
     const record = mapOrRecord as Record<string, string>;
     return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function resolveOfflineLogoDataUri(
+    engine: SlideDeckEngine,
+    rawLogoDataUri: string | undefined | null,
+    embedMap: ReadonlyMap<string, string> | Record<string, string> | undefined,
+    strictOffline: boolean
+): string | undefined {
+    const candidate = resolveOfflineHtmlImageSrc(engine, rawLogoDataUri, embedMap, strictOffline);
+    if (!candidate) {
+        return undefined;
+    }
+    if (candidate.toLowerCase().startsWith('data:image/png;base64,') && !HasValidPngDataUriInternal(candidate)) {
+        return undefined;
+    }
+    return candidate;
 }
 
 function resolveOfflineHtmlImageSrc(
@@ -4426,7 +4516,7 @@ function buildStandaloneHtmlStyles(tokens: StandaloneHtmlThemeTokens, aspectRati
         'body[data-card-elevation="flat"] .deck-region { box-shadow: none; }',
         /* All 16 canonical slide layouts */
         '.layout-title { justify-content: center; } .layout-title .deck-slide-heading { text-align: center; margin-top: auto; } .layout-title .deck-slide-title { font-size: clamp(30px, 4.2vw, 54px); } .layout-title .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-title .deck-region { background: transparent; border: none; box-shadow: none; text-align: center; max-width: 78%; }',
-        '.layout-sectionheader { justify-content: center; background: linear-gradient(135deg, var(--deck-primary) 0%, var(--deck-accent) 100%) !important; color: var(--deck-on-section); } .layout-sectionheader .deck-slide-title, .layout-sectionheader .deck-slide-subtitle, .layout-sectionheader .deck-slide-header, .layout-sectionheader .deck-slide-footer { color: var(--deck-on-section); } .layout-sectionheader .deck-slide-heading { text-align: center; margin-top: auto; } .layout-sectionheader .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-sectionheader .deck-region { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.25); color: var(--deck-on-section); text-align: center; max-width: 76%; }',
+        '.layout-sectionheader { justify-content: center; background: linear-gradient(135deg, var(--deck-primary) 0%, var(--deck-accent) 100%) !important; color: var(--deck-on-section); } .layout-sectionheader .deck-slide-title, .layout-sectionheader .deck-slide-subtitle, .layout-sectionheader .deck-slide-header, .layout-sectionheader .deck-slide-footer, .layout-sectionheader .deck-markdown h2, .layout-sectionheader .deck-markdown h3, .layout-sectionheader .deck-markdown h4, .layout-sectionheader .deck-big-number-value, .layout-sectionheader .deck-big-number-label, .layout-sectionheader .deck-quote-attribution, .layout-sectionheader .deck-block-title { color: var(--deck-on-section); } .layout-sectionheader .deck-slide-heading { text-align: center; margin-top: auto; } .layout-sectionheader .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-sectionheader .deck-region { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.25); color: var(--deck-on-section); text-align: center; max-width: 76%; }',
         '.layout-titleandbody .deck-slide-regions { grid-template-columns: 1fr; }',
         '.layout-twocolumn .deck-slide-regions { grid-template-columns: 1fr 1fr; }',
         '.layout-comparison .deck-slide-regions { grid-template-columns: 1fr 1fr; }',

@@ -223,6 +223,14 @@ function hasPngSignature(bytes: Uint8Array): boolean {
     );
 }
 
+/**
+ * Checks whether `raw` is a syntactically valid `data:image/png;base64,...` URI whose decoded
+ * bytes begin with the PNG magic signature.
+ */
+export function HasValidPngDataUriInternal(raw: string | undefined | null): boolean {
+    return tryDecodePngDataUri(raw) !== null;
+}
+
 function tryDecodePngDataUri(raw: string | undefined | null): DecodedPngMedia | null {
     if (typeof raw !== 'string') {
         return null;
@@ -795,11 +803,11 @@ export function ExportDeckToPptxBytesInternal(
     };
 
     // Resolve optional embedded Brand Kit PNG logo (`ppt/media/brand-logo.png`)
-    const rawLogoCandidate = deck.Theme?.LogoDataUri || deck.Master?.LogoUrl;
-    const sanitizedLogoCandidate = options?.SanitizeImageUrl
-        ? options.SanitizeImageUrl(rawLogoCandidate)
-        : rawLogoCandidate;
-    const embeddedLogoPng = tryDecodePngDataUri(sanitizedLogoCandidate);
+    const sanitizeLogo = (raw: string | undefined | null): string | undefined =>
+        options?.SanitizeImageUrl ? options.SanitizeImageUrl(raw) : (raw ?? undefined);
+    const embeddedLogoPng =
+        tryDecodePngDataUri(sanitizeLogo(deck.Theme?.LogoDataUri)) ??
+        tryDecodePngDataUri(sanitizeLogo(deck.Master?.LogoUrl));
     if (embeddedLogoPng) {
         entries.push({ Name: 'ppt/media/brand-logo.png', Data: embeddedLogoPng.Bytes });
     }
@@ -879,6 +887,7 @@ export function ExportDeckToPptxBytesInternal(
 
         // Embed top-right Brand Kit PNG logo when provided
         let titleWidth = contentW;
+        let titleY = 365760;
         const isCenteredTitle = slide.Layout === 'Title' || slide.Layout === 'SectionHeader';
         if (embeddedLogoPng) {
             const logoRelId = `rId${nextRelIdx++}`;
@@ -887,18 +896,22 @@ export function ExportDeckToPptxBytesInternal(
                 Type: REL_TYPE_IMAGE,
                 Target: '../media/brand-logo.png'
             });
+            const logoY = 228600;
             shapeXmlParts.push(
                 buildPictureShapeXml({
                     shapeId: nextShapeId++,
                     name: 'BrandLogo',
                     relId: logoRelId,
                     x: slideW - marginX - embeddedLogoPng.WidthEmu,
-                    y: 228600,
+                    y: logoY,
                     cx: embeddedLogoPng.WidthEmu,
                     cy: embeddedLogoPng.HeightEmu
                 })
             );
-            if (!isCenteredTitle) {
+            if (isCenteredTitle) {
+                // Keep centered titles truly centered while clearing the bottom edge of the top-right logo.
+                titleY = logoY + embeddedLogoPng.HeightEmu + 137160;
+            } else {
                 titleWidth = Math.max(2743200, contentW - embeddedLogoPng.WidthEmu - 182880);
             }
         }
@@ -909,7 +922,7 @@ export function ExportDeckToPptxBytesInternal(
                 shapeId: nextShapeId++,
                 name: 'Title',
                 x: marginX,
-                y: 365760,
+                y: titleY,
                 cx: titleWidth,
                 cy: 640080,
                 text: slide.Title || `Slide ${slideOrd}`,
@@ -922,7 +935,7 @@ export function ExportDeckToPptxBytesInternal(
             })
         );
 
-        let cursorY = 1097280;
+        let cursorY = titleY + 640080 + 91440;
         if (slide.Subtitle) {
             shapeXmlParts.push(
                 buildTextShapeXml({
@@ -1384,11 +1397,21 @@ export function ExportDeckToPptxBytesInternal(
         ].join('')
     );
 
-    // Metadata properties (core, app, custom)
+    // Metadata properties (core, app, custom); avoid duplicating an inline PNG logo already stored in ppt/media/brand-logo.png.
+    const masterLogoUrlTrimmed = deck.Master?.LogoUrl?.trim() ?? '';
+    const themeLogoTrimmed = deck.Theme?.LogoDataUri?.trim() ?? '';
+    const omitRedundantMasterLogo =
+        Boolean(embeddedLogoPng) &&
+        masterLogoUrlTrimmed.toLowerCase().startsWith('data:image/png;base64,') &&
+        (!themeLogoTrimmed || masterLogoUrlTrimmed === themeLogoTrimmed);
+    const customMetaMaster =
+        omitRedundantMasterLogo && deck.Master
+            ? { ...deck.Master, LogoUrl: undefined }
+            : deck.Master;
     const customMeta: CustomPptxMeta = {
         DeckID: deck.DeckID,
         Subtitle: deck.Subtitle,
-        Master: deck.Master,
+        Master: customMetaMaster,
         Theme: {
             ThemeID: deck.Theme?.ThemeID,
             Name: deck.Theme?.Name,

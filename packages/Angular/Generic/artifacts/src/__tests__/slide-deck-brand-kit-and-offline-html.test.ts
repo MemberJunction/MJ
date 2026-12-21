@@ -80,6 +80,7 @@ function buildEntityInfo(
 }
 
 function buildMockResolvedBrandKit(overrides?: {
+  KitID?: string;
   BrandName?: string;
   KitName?: string;
   PrimaryColor?: string;
@@ -125,7 +126,7 @@ function buildMockResolvedBrandKit(overrides?: {
 
   const kit = new MJBrandKitEntity(kitInfo);
   kit.Hydrate({
-    ID: TEST_KIT_ID,
+    ID: overrides?.KitID ?? TEST_KIT_ID,
     Name: overrides?.KitName ?? 'Northstar Executive Kit',
     BrandID: TEST_BRAND_ID,
     CurrentPublishedVersionID: TEST_VERSION_ID,
@@ -1140,7 +1141,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       return new Response(makePngBytes(60), { status: 200, headers: { 'content-type': 'image/png' } });
     });
 
-    // Total budget 110 bytes: 40 (pre-supplied) + 60 (logo) = 100 <= 110; slide photo (60) would push to 160 -> skipped
+    // Total budget 110 bytes: 40 (pre-supplied) + 60 (logo) = 100 <= 110; slide photo is fetched with a 10-byte cap and rejected at 60 bytes
     const result = await localExport.ResolveOfflineAssetsAsDataUris(deck, {
       FetchImpl: mockFetch,
       ExistingEmbedMap: { [preUrl]: preDataUri },
@@ -1149,9 +1150,85 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       MaxConcurrency: 2,
     });
 
-    expect(callOrder[0]).toBe(logoUrl);
+    expect(callOrder).toEqual([logoUrl, slideUrl]);
     expect(result.has(preUrl)).toBe(true);
     expect(result.has(logoUrl)).toBe(true);
     expect(result.has(slideUrl)).toBe(false);
+  });
+
+  it('guards OnApplyBrandKit against out-of-order resolves and falls back to Master.LogoUrl when Theme.LogoDataUri is corrupt PNG', async () => {
+    const kitA = buildMockResolvedBrandKit({
+      KitID: '11111111-1111-4111-8111-111111111111',
+      PrimaryColor: '#111111',
+    });
+    const kitB = buildMockResolvedBrandKit({
+      KitID: '22222222-2222-4222-8222-222222222222',
+      PrimaryColor: '#222222',
+    });
+
+    let resolveKitA!: (value: typeof kitA) => void;
+    let resolveKitB!: (value: typeof kitB) => void;
+    vi.spyOn(BrandKitEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+    vi.spyOn(BrandKitEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockImplementation((opts) => {
+      if (opts?.brandKitId === kitA.BrandKit.ID) {
+        return new Promise((resolve) => {
+          resolveKitA = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveKitB = resolve;
+      });
+    });
+
+    const comp = createComponent();
+    const pA = comp.OnApplyBrandKit(kitA.BrandKit.ID);
+    const pB = comp.OnApplyBrandKit(kitB.BrandKit.ID);
+    await vi.waitFor(() => {
+      expect(typeof resolveKitA).toBe('function');
+      expect(typeof resolveKitB).toBe('function');
+    });
+
+    // Kit B resolves first, then stale Kit A finishes later -> Kit B must stay applied
+    resolveKitB(kitB);
+    await pB;
+    resolveKitA(kitA);
+    await pA;
+
+    expect(comp.Deck.Theme.BrandKitID).toBe(kitB.BrandKit.ID);
+    expect(comp.SelectedBrandKitID).toBe(kitB.BrandKit.ID);
+
+    // Corrupt PNG Theme.LogoDataUri must still trigger async remote logo fetch for PPTX and offline HTML
+    const corruptPngDataUri = 'data:image/png;base64,bm90YXBuZw==';
+    const remoteLogoUrl = 'https://cdn.northstar.example/recovered-logo.png';
+    const corruptDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Corrupt Logo Deck', 'deck-corrupt-logo-viewer');
+    corruptDeck.Theme.LogoDataUri = corruptPngDataUri;
+    corruptDeck.Master.LogoUrl = remoteLogoUrl;
+    comp.Deck = corruptDeck;
+
+    const asyncPptxSpy = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue({
+      Bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      FrozenDeck: corruptDeck,
+      SlideCount: 3,
+      FrozenBlockCount: 0,
+    });
+    const syncPptxSpy = vi.spyOn(comp, 'OnExportPptx');
+    await comp.RunExport('pptx');
+    expect(asyncPptxSpy).toHaveBeenCalledTimes(1);
+    expect(syncPptxSpy).not.toHaveBeenCalled();
+
+    const localExport = new SlideDeckExportService();
+    const recoveredPptx = await localExport.ExportToPptxPackageAsync(corruptDeck, new Map(), null, {
+      AssetFetchImpl: vi.fn(async () => new Response(SAMPLE_PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } })),
+    });
+    const recoveredZip = localExport.InspectPptxArchiveBinaryEntries(recoveredPptx.Bytes);
+    expect(recoveredZip.get('ppt/media/brand-logo.png')).toBeDefined();
+
+    const recoveredAssets = await localExport.ResolveOfflineAssetsAsDataUris(corruptDeck, {
+      FetchImpl: vi.fn(async () => new Response(SAMPLE_PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } })),
+    });
+    expect(recoveredAssets.get(remoteLogoUrl)).toMatch(/^data:image\/png;base64,/);
+
+    comp.ngOnDestroy();
   });
 });

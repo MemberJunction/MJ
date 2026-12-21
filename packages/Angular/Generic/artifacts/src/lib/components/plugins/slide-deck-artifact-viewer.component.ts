@@ -33,6 +33,7 @@ import {
   DocumentLiveBlockEngine,
   ArtifactPermissionEngine,
   FilterReadableAnchoredConversations,
+  HasValidPngDataUri,
   SlideDeckEngine,
   SpreadsheetEngine,
   SLIDE_LAYOUT_CATALOG,
@@ -4986,6 +4987,7 @@ export class SlideDeckArtifactViewerComponent
   public SelectedBrandKitID = '';
   public BrandKitApplyError = '';
   private hasLoadedBrandKits = false;
+  private brandKitApplySequence = 0;
 
   // Live MJ Block & Inline OLE Whiteboard State
   private readonly blockResultsByBlockId = new Map<string, DocumentBlockExecutionResult>();
@@ -9254,6 +9256,7 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable) {
       return;
     }
+    this.brandKitApplySequence++;
     this.Deck = SlideDeckEngine.Instance.ApplyTheme(this.Deck, themeId);
     this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? '';
     this.BrandKitApplyError = '';
@@ -9319,6 +9322,7 @@ export class SlideDeckArtifactViewerComponent
     if (!trimmedId) {
       return;
     }
+    const requestSeq = ++this.brandKitApplySequence;
     this.BrandKitApplyError = '';
     this.SelectedBrandKitID = trimmedId;
     this.cdr.markForCheck();
@@ -9332,8 +9336,11 @@ export class SlideDeckArtifactViewerComponent
           // Offline or mock provider without Brand Kit metadata — fall through to ResolveBrandKit
         }
       }
+      if (this.isComponentDestroyed || requestSeq !== this.brandKitApplySequence) {
+        return;
+      }
       const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: trimmedId });
-      if (this.isComponentDestroyed) {
+      if (this.isComponentDestroyed || requestSeq !== this.brandKitApplySequence) {
         return;
       }
       if (!resolved) {
@@ -9347,7 +9354,7 @@ export class SlideDeckArtifactViewerComponent
       this.syncRawDeckJson();
       this.cdr.markForCheck();
     } catch (err) {
-      if (this.isComponentDestroyed) {
+      if (this.isComponentDestroyed || requestSeq !== this.brandKitApplySequence) {
         return;
       }
       this.BrandKitApplyError = err instanceof Error ? err.message : 'Failed to apply Brand Kit.';
@@ -9363,6 +9370,7 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable) {
       return;
     }
+    this.brandKitApplySequence++;
     this.Deck = SlideDeckEngine.Instance.ApplyTheme(this.Deck, {
       OrganizationName: this.BrandSeedOrgName,
       PrimaryColor: this.BrandSeedPrimaryColor,
@@ -9520,8 +9528,7 @@ export class SlideDeckArtifactViewerComponent
     if (!deck) {
       return false;
     }
-    const existingThemeLogo = (deck.Theme?.LogoDataUri ?? '').trim();
-    if (existingThemeLogo.toLowerCase().startsWith('data:image/png;base64,')) {
+    if (HasValidPngDataUri(deck.Theme?.LogoDataUri)) {
       return false;
     }
     const sanitizedLogoUrl = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Master?.LogoUrl);
@@ -11620,6 +11627,7 @@ export class SlideDeckArtifactViewerComponent
     const artifactId = this.artifactVersion?.ArtifactID || 'slide-deck-default';
     this.CurrentVersionNumber = this.artifactVersion?.VersionNumber || 1;
 
+    this.brandKitApplySequence++;
     this.Deck = SlideDeckEngine.Instance.ParseDeckSpec(rawContent, fallbackTitle, artifactId);
     this.SelectedBrandKitID = this.Deck.Theme?.BrandKitID ?? this.Deck.Master?.BrandKitID ?? '';
     this.BrandKitApplyError = '';

@@ -3,6 +3,7 @@ import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
   DocumentLiveBlockEngine,
   HasPngSignature,
+  HasValidPngDataUri,
   MAX_STANDALONE_HTML_DATA_URI_CHARS,
   SlideDeckEngine,
   SpreadsheetEngine,
@@ -317,8 +318,7 @@ export class SlideDeckExportService {
     deck: SlideDeckSpec,
     options?: PptxExportOptions,
   ): Promise<SlideDeckSpec> {
-    const existingThemeLogo = (deck.Theme?.LogoDataUri ?? '').trim();
-    if (existingThemeLogo.toLowerCase().startsWith('data:image/png;base64,')) {
+    if (HasValidPngDataUri(deck.Theme?.LogoDataUri)) {
       return deck;
     }
     const rawLogoUrl = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Master?.LogoUrl);
@@ -599,11 +599,16 @@ export class SlideDeckExportService {
       return sanitized;
     };
 
-    const existingThemeLogo = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Theme?.LogoDataUri);
-    const logoUrl =
-      !existingThemeLogo || !existingThemeLogo.toLowerCase().startsWith('data:')
-        ? sanitizeExternal(deck.Master?.LogoUrl)
-        : null;
+    const existingThemeLogo = SlideDeckEngine.Instance.SanitizeImageUrl(
+      deck.Theme?.LogoDataUri,
+      MAX_STANDALONE_HTML_DATA_URI_CHARS,
+    );
+    const hasUsableThemeLogoDataUri = Boolean(
+      existingThemeLogo &&
+        existingThemeLogo.toLowerCase().startsWith('data:image/') &&
+        (!existingThemeLogo.toLowerCase().startsWith('data:image/png;base64,') || HasValidPngDataUri(existingThemeLogo)),
+    );
+    const logoUrl = !hasUsableThemeLogoDataUri ? sanitizeExternal(deck.Master?.LogoUrl) : null;
 
     const uniqueSlideUrls = new Set<string>();
     const slides = includeHidden ? deck.Slides : deck.Slides.filter((s) => !s.Hidden);

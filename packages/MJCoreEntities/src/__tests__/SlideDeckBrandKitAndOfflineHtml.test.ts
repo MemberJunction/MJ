@@ -926,27 +926,49 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(reimported.Theme.LogoDataUri).toBeUndefined();
     });
 
-    it('rejects var(--...) color tokens in standalone offline HTML and picks surface-matched logos with usable PublicURL', () => {
-        // 1. Standalone offline HTML must not emit unresolved var(--mj-...) color tokens
+    it('extracts var(--..., #hex) fallbacks, fixes SectionHeader heading contrast, validates logo URLs/surface matching, falls back on corrupt LogoDataUri, and aligns/dedupes/round-trips PPTX logos', () => {
+        // 1. Standalone offline HTML drops bare var(--...) to default, extracts explicit #hex fallbacks, and styles SectionHeader headings with --deck-on-section
         const deck = engine.CreateDefaultDeck('CSS Var Deck', 'deck-css-var');
         deck.Theme.PrimaryColor = 'var(--mj-brand-primary)';
-        deck.Theme.AccentColor = 'var(--mj-brand-accent, #0ea5e9)';
+        deck.Theme.AccentColor = 'var(--mj-brand-accent, #22c55e)';
         const htmlRes = engine.BuildStandaloneHtmlDeck(deck);
         expect(htmlRes.Html).not.toContain('var(--mj-brand-primary)');
         expect(htmlRes.Html).not.toContain('var(--mj-brand-accent');
         expect(htmlRes.Html).toContain('--deck-primary: #4f46e5;');
-        expect(htmlRes.Html).toContain('--deck-accent: #0ea5e9;');
+        expect(htmlRes.Html).toContain('--deck-accent: #22c55e;');
+        expect(htmlRes.Html).toContain('.layout-sectionheader .deck-markdown h2');
+        expect(htmlRes.Html).toContain('color: var(--deck-on-section);');
 
-        // 2. Light stage must NOT pick "light-on-dark" over "dark-on-light", and must prefer assets with PublicURL
+        // 2. Corrupt PNG Theme.LogoDataUri falls back to Master.LogoUrl in both HTML and PPTX
+        const corruptLogoDataUri = 'data:image/png;base64,bm90YXBuZw=='; // "notapng"
+        const fallbackLogoUrl = 'https://cdn.acme.example/fallback-logo.png';
+        const fallbackDeck = engine.CreateDefaultDeck('Fallback Logo', 'deck-fallback-logo');
+        fallbackDeck.Theme.LogoDataUri = corruptLogoDataUri;
+        fallbackDeck.Master.LogoUrl = fallbackLogoUrl;
+        const fallbackHtml = engine.BuildStandaloneHtmlDeck(fallbackDeck, {
+            EmbedAssetsAsDataUri: { [fallbackLogoUrl]: VALID_PNG_DATA_URI }
+        });
+        expect(fallbackHtml.EmbeddedImageCount).toBe(1);
+        expect(fallbackHtml.Html).toContain(VALID_PNG_DATA_URI);
+        expect(fallbackHtml.Html).not.toContain(corruptLogoDataUri);
+
+        const fallbackPptxDeck = engine.CreateDefaultDeck('Fallback PPTX Logo', 'deck-fallback-pptx');
+        fallbackPptxDeck.Theme.LogoDataUri = corruptLogoDataUri;
+        fallbackPptxDeck.Master.LogoUrl = VALID_PNG_DATA_URI;
+        const fallbackPptxEntries = SpreadsheetEngine.Instance.ExtractZipArchive(engine.ExportDeckToPptxBytes(fallbackPptxDeck));
+        expect(fallbackPptxEntries.has('ppt/media/brand-logo.png')).toBe(true);
+
+        // 3. Light stage must NOT pick "light-on-dark", invalid PublicURL must NOT beat valid https URL,
+        //    "Dark Blue" ink must NOT be treated as dark-bg, "white"/"reversed" match dark-bg, and explicit ColorMode beats IsPrimary
         const kit = buildMockResolvedBrandKit();
         kit.AssetSnapshot = [
             {
                 AssetID: 'a0000000-0000-4000-8000-000000000001',
                 FileID: 'f0000000-0000-4000-8000-000000000001',
-                Name: 'Primary Private Logo',
+                Name: 'Primary Invalid URL Logo',
                 AssetType: 'Logo',
                 IsPrimary: true,
-                PublicURL: undefined
+                PublicURL: 'javascript:alert(1)'
             },
             {
                 AssetID: 'a0000000-0000-4000-8000-000000000002',
@@ -959,21 +981,70 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
             {
                 AssetID: 'a0000000-0000-4000-8000-000000000003',
                 FileID: 'f0000000-0000-4000-8000-000000000003',
-                Name: 'Acme Logo dark-on-light',
+                Name: 'Acme Dark Blue Logo',
                 AssetType: 'Logo',
-                IsPrimary: false,
-                PublicURL: 'https://cdn.acme.example/logo-dark-on-light.png'
+                IsPrimary: true,
+                PublicURL: 'https://cdn.acme.example/logo-dark-blue.png'
             }
         ];
 
         const lightDeck = engine.ApplyBrandKitToDeck(engine.CreateDefaultDeck('Light Stage', 'deck-light'), kit, {
             ColorMode: 'light'
         });
-        expect(lightDeck.Master.LogoUrl).toBe('https://cdn.acme.example/logo-dark-on-light.png');
+        expect(lightDeck.Master.LogoUrl).toBe('https://cdn.acme.example/logo-dark-blue.png');
 
         const darkDeck = engine.ApplyBrandKitToDeck(engine.CreateDefaultDeck('Dark Stage', 'deck-dark'), kit, {
             ColorMode: 'dark'
         });
         expect(darkDeck.Master.LogoUrl).toBe('https://cdn.acme.example/logo-light-on-dark.png');
+
+        kit.AssetSnapshot = [
+            {
+                AssetID: 'a0000000-0000-4000-8000-000000000004',
+                FileID: 'f0000000-0000-4000-8000-000000000004',
+                Name: 'Acme Dark Blue Logo',
+                AssetType: 'Logo',
+                IsPrimary: true,
+                PublicURL: 'https://cdn.acme.example/logo-dark-blue.png'
+            },
+            {
+                AssetID: 'a0000000-0000-4000-8000-000000000005',
+                FileID: 'f0000000-0000-4000-8000-000000000005',
+                Name: 'Acme Reversed White Wordmark',
+                AssetType: 'Logo',
+                IsPrimary: false,
+                PublicURL: 'https://cdn.acme.example/logo-white.png'
+            }
+        ];
+        const darkReversedDeck = engine.ApplyBrandKitToDeck(engine.CreateDefaultDeck('Dark White', 'deck-dark-white'), kit, {
+            ColorMode: 'dark'
+        });
+        expect(darkReversedDeck.Master.LogoUrl).toBe('https://cdn.acme.example/logo-white.png');
+
+        // 4. PPTX centered Title slide shifts Title y below top-right BrandLogo, and custom.xml omits duplicate base64 Master.LogoUrl
+        const centeredDeck = engine.CreateDefaultDeck('Centered Logo Deck', 'deck-centered-logo');
+        centeredDeck.Slides[0].Layout = 'Title';
+        centeredDeck.Theme.LogoDataUri = VALID_PNG_DATA_URI;
+        centeredDeck.Master.LogoUrl = VALID_PNG_DATA_URI;
+        const centeredZip = SpreadsheetEngine.Instance.ExtractZipArchive(engine.ExportDeckToPptxBytes(centeredDeck));
+        const decoder = new TextDecoder();
+        const slide1Xml = decoder.decode(centeredZip.get('ppt/slides/slide1.xml')!);
+        const logoYMatch = /name="BrandLogo"[\s\S]*?<a:off x="\d+" y="(\d+)"\/><a:ext cx="\d+" cy="(\d+)"/.exec(slide1Xml);
+        const titleYMatch = /name="Title"[\s\S]*?<a:off x="\d+" y="(\d+)"/.exec(slide1Xml);
+        expect(logoYMatch).not.toBeNull();
+        expect(titleYMatch).not.toBeNull();
+        expect(Number(titleYMatch![1])).toBeGreaterThan(Number(logoYMatch![1]) + Number(logoYMatch![2]));
+        const customXml = decoder.decode(centeredZip.get('docProps/custom.xml')!);
+        expect(customXml).not.toContain('data:image/png;base64,');
+
+        // 5. >1 MiB PNG logo round-trips cleanly through ExportDeckToPptxBytes -> ImportDeckFromPptxBytes
+        const largePngDataUri = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(1_200_000)}`;
+        const largeLogoDeck = engine.CreateDefaultDeck('Large PPTX Logo', 'deck-large-pptx-logo');
+        largeLogoDeck.Theme.LogoDataUri = largePngDataUri;
+        const largePptx = engine.ExportDeckToPptxBytes(largeLogoDeck);
+        const reimportedLarge = engine.ImportDeckFromPptxBytes(largePptx);
+        expect(reimportedLarge.Theme.LogoDataUri).toBeDefined();
+        expect(reimportedLarge.Theme.LogoDataUri!.length).toBeGreaterThan(1_048_576);
+        expect(engine.SanitizeImageUrl(reimportedLarge.Theme.LogoDataUri)).toBeUndefined();
     });
 });
