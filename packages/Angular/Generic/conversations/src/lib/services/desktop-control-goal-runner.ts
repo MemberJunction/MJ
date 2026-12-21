@@ -37,14 +37,16 @@ const RUN_AI_PROMPT_MUTATION = `
     $messages: String,
     $overrideModelId: String,
     $responseFormat: String,
-    $effortLevel: String
+    $effortLevel: String,
+    $omitResultAndMessagesInRunLog: Boolean
   ) {
     RunAIPrompt(
       promptId: $promptId,
       messages: $messages,
       overrideModelId: $overrideModelId,
       responseFormat: $responseFormat,
-      effortLevel: $effortLevel
+      effortLevel: $effortLevel,
+      omitResultAndMessagesInRunLog: $omitResultAndMessagesInRunLog
     ) {
       success
       output
@@ -127,6 +129,11 @@ export interface RunDesktopControlGoalOptions {
   readonly EffortLevel?: string;
   readonly MaxSteps?: number;
   readonly Signal?: AbortSignal;
+  /** Optional egress and retention policy gating visual planner calls (G18). */
+  readonly EgressPolicy?: {
+    readonly AllowVisualEgress: boolean;
+    readonly RequireOmitRunLog?: boolean;
+  };
 }
 
 /** Final summary returned to the realtime voice model after `run_goal` finishes. */
@@ -158,6 +165,16 @@ interface RunAIPromptGqlResponse {
 export async function RunDesktopControlGoal(
   options: RunDesktopControlGoalOptions
 ): Promise<DesktopControlGoalResult> {
+  if (options.EgressPolicy && !options.EgressPolicy.AllowVisualEgress) {
+    return {
+      Success: false,
+      Status: 'stopped',
+      StepsExecuted: 0,
+      ModelName: null,
+      Summary: 'Visual desktop planning is disabled by egress policy.',
+      Steps: [],
+    };
+  }
   const goal = options.Goal.trim();
   if (!goal) {
     return { Success: false, Status: 'error', StepsExecuted: 0, ModelName: null, Summary: 'goal is required.', Steps: [] };
@@ -276,32 +293,32 @@ export async function RunDesktopControlGoal(
 
     const action = planned.Action;
     if (action.action === 'done') {
-      history.push(`Step ${step}: DONE — ${action.summary}`);
+      history.push(`Step ${step}: done`);
       return {
         Success: true,
         Status: 'done',
         StepsExecuted: step - 1,
         ModelName: lastModelName,
-        Summary: action.summary,
+        Summary: 'Desktop control goal completed.',
         ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
         Steps: history,
       };
     }
     if (action.action === 'needs_user') {
-      history.push(`Step ${step}: NEEDS_USER — ${action.summary}`);
+      history.push(`Step ${step}: needs_user`);
       return {
         Success: false,
         Status: 'needs_user',
         StepsExecuted: step - 1,
         ModelName: lastModelName,
-        Summary: action.summary,
+        Summary: 'User confirmation or manual intervention is required to continue.',
         ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
         Steps: history,
       };
     }
 
     if (action.action === 'wait') {
-      history.push(`Step ${step}: wait — ${action.summary}`);
+      history.push(`Step ${step}: wait`);
       await delay(STEP_SETTLE_DELAY_MS);
       continue;
     }
@@ -315,7 +332,7 @@ export async function RunDesktopControlGoal(
 
     const payload = buildBridgePayload(action, logicalWidth, logicalHeight);
     if (!payload) {
-      history.push(`Step ${step}: skipped invalid ${action.action} — ${action.summary}`);
+      history.push(`Step ${step}: skipped invalid ${action.action}`);
       continue;
     }
     const spec = formatActionSpec(action, payload);
@@ -325,26 +342,15 @@ export async function RunDesktopControlGoal(
     const totalRepeats = (actionCounts.get(repeatKey) ?? 0) + 1;
     actionCounts.set(repeatKey, totalRepeats);
 
-    if (summaryIndicatesCompletion(action.summary)) {
-      history.push(`Step ${step}: DONE (inferred from summary) — ${action.summary}`);
-      return {
-        Success: true,
-        Status: 'done',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: action.summary,
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
+    // G3: summary-based early completion removed; actions must execute and be verified.
     if (consecutiveSameAction > MAX_CONSECUTIVE_IDENTICAL_ACTIONS || totalRepeats > MAX_TOTAL_IDENTICAL_ACTIONS) {
-      history.push(`Step ${step}: stopped repeating ${spec} — ${action.summary}`);
+      history.push(`Step ${step}: stopped repeating ${spec}`);
       return {
         Success: false,
         Status: 'needs_user',
         StepsExecuted: step - 1,
         ModelName: lastModelName,
-        Summary: `Stopped after repeating ${repeatKey} without visible progress: ${action.summary}`,
+        Summary: `Stopped after repeating ${repeatKey} without visible progress.`,
         ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
         Steps: history,
       };
@@ -353,8 +359,8 @@ export async function RunDesktopControlGoal(
     const outcome = await options.Bridge.ExecuteAction(payload);
     const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
     const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
-    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${spec} (${detail}): ${action.summary}`);
-    history.push(`Step ${step}: ${spec} (${detail}) — ${action.summary}`);
+    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${spec} (${detail})`);
+    history.push(`Step ${step}: ${spec} (${detail})`);
     if (!ok && (outcome['ErrorCode'] === 'lease_paused' || outcome['ErrorCode'] === 'mouse_takeover_paused')) {
       return {
         Success: false,
@@ -380,11 +386,7 @@ export async function RunDesktopControlGoal(
   };
 }
 
-const COMPLETION_SUMMARY_PATTERN = /\b(task is complete|goal is (?:complete|achieved)|nothing left to do)\b/i;
 
-function summaryIndicatesCompletion(summary: string): boolean {
-  return COMPLETION_SUMMARY_PATTERN.test(summary);
-}
 
 const NORMALIZED_COORD_SCALE = 1000; // Vision planner coordinate space (0..1000 independent of screenshot resize or monitor DPI)
 
@@ -433,7 +435,7 @@ function formatActionSpec(action: DesktopPlannerAction, payload: Record<string, 
       return `key_press(${prefix}${action.key ?? ''})`;
     }
     case 'type_text':
-      return `type_text(${JSON.stringify((action.text ?? '').slice(0, 40))})`;
+      return `type_text([REDACTED, ${(action.text ?? '').length} chars])`;
     case 'scroll':
       return `scroll(deltaY=${action.deltaY ?? 0})`;
     default:
@@ -563,7 +565,7 @@ function resolveOverrideModelId(preferredModels?: readonly string[]): string | u
 function isUnsupportedPromptSchemaExtension(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
-    (message.includes('Unknown argument') && message.includes('"effortLevel"')) ||
+    (message.includes('Unknown argument') && (message.includes('"effortLevel"') || message.includes('"omitResultAndMessagesInRunLog"'))) ||
     (message.includes('Cannot query field') && message.includes('"modelName"'))
   );
 }
@@ -594,6 +596,7 @@ async function executeVisionPlannerPrompt(
     overrideModelId?: string;
     responseFormat: string;
     effortLevel: string;
+    omitResultAndMessagesInRunLog?: boolean;
   }
 ): Promise<RunAIPromptGqlResponse> {
   try {
@@ -602,7 +605,7 @@ async function executeVisionPlannerPrompt(
     if (!isUnsupportedPromptSchemaExtension(error)) {
       throw error;
     }
-    const { effortLevel: _omitted, ...legacyVariables } = variables;
+    const { effortLevel: _omitted, omitResultAndMessagesInRunLog: _omittedLog, ...legacyVariables } = variables;
     return provider.ExecuteGQL<RunAIPromptGqlResponse>(RUN_AI_PROMPT_LEGACY_MUTATION, legacyVariables);
   }
 }
@@ -647,6 +650,7 @@ async function requestNextAction(params: {
     ...(params.overrideModelId ? { overrideModelId: params.overrideModelId } : {}),
     responseFormat: 'JSON',
     effortLevel: params.effortLevel,
+    omitResultAndMessagesInRunLog: true,
   });
   const payload = response?.RunAIPrompt;
   const modelName = extractModelNameFromPayload(payload);
@@ -656,7 +660,7 @@ async function requestNextAction(params: {
   const raw = payload.parsedResult ?? payload.output ?? payload.rawResult ?? '';
   const parsed = parsePlannerAction(raw);
   if (!parsed) {
-    return { Action: null, ModelName: modelName, Error: `Unparseable planner output: ${raw.slice(0, 180)}` };
+    return { Action: null, ModelName: modelName, Error: 'Unparseable planner output.' };
   }
   return { Action: parsed, ModelName: modelName };
 }

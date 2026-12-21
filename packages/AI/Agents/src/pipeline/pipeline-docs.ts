@@ -5,6 +5,11 @@
  *
  * @module @memberjunction/ai-agents
  */
+import type { UserInfo } from '@memberjunction/core';
+import {
+    PIPELINE_TOOL_DOCS_TEMPLATE_NAME,
+    RenderAgentDocTemplate,
+} from '../helpers/agent-doc-templates';
 import { GetAllOperators } from './operators';
 
 const MAX_SOURCES_LISTED = 50;
@@ -21,15 +26,8 @@ export function BuildPipelineToolDocs(
         return '';
     }
     const nativeTools = options?.nativeTools === true;
-    const operators = GetAllOperators()
-        .map((o) => `- **${o.name}** — ${o.description} _(args: ${o.argsHint})_`)
-        .join('\n');
-    const wrapExample = (steps: Array<Record<string, unknown>>): string =>
-        JSON.stringify(
-            nativeTools ? { steps } : { nextStep: { type: 'Pipeline', pipeline: { steps } } },
-            null,
-            2
-        );
+    const { operators, sourcesList, example1Json, example2Json, example3Json, example4Json } =
+        buildPipelineTemplateData(sourceToolNames, nativeTools);
 
     return [
         '## Agent Pipelines',
@@ -78,46 +76,93 @@ export function BuildPipelineToolDocs(
             '"expects an array but received an object", read the listed keys and add exactly that `jsonpath` stage.',
         '',
         '### Sources available now',
-        sourceToolNames.slice(0, MAX_SOURCES_LISTED).map((n) => `\`${n}\``).join(', ') +
-            (sourceToolNames.length > MAX_SOURCES_LISTED ? ', …' : '') +
-            ' (artifact tools take an `artifactId` param).',
+        `${sourcesList} (artifact tools take an \`artifactId\` param).`,
         '',
         '### Examples',
         '```json',
-        wrapExample([
+        example1Json,
+        '```',
+        'Batch action chain (intermediates never in context):',
+        '```json',
+        example2Json,
+        '```',
+        'Tabular artifact tool — `get_rows` yields the row objects directly; filter and shape them with no unwrapping:',
+        '```json',
+        example3Json,
+        '```',
+        'Analytical question over a LARGE file — aggregate server-side, return a tiny summary (the raw ' +
+            'rows never enter your context, so this works even when the file is too big to read whole):',
+        '```json',
+        example4Json,
+        '```',
+    ].join('\n');
+}
+
+/**
+ * Builds the pipeline documentation from the seeded `Agent Tool Docs - Pipelines` metadata
+ * template when loaded in `TemplateEngineServer`, falling back to {@link BuildPipelineToolDocs}.
+ */
+export async function BuildPipelineToolDocsAsync(
+    sourceToolNames: string[],
+    options?: { nativeTools?: boolean },
+    contextUser?: UserInfo
+): Promise<string> {
+    if (sourceToolNames.length === 0) {
+        return '';
+    }
+    const nativeTools = options?.nativeTools === true;
+    const data = buildPipelineTemplateData(sourceToolNames, nativeTools);
+    const rendered = await RenderAgentDocTemplate(
+        PIPELINE_TOOL_DOCS_TEMPLATE_NAME,
+        data,
+        { contextUser, autoescape: false }
+    );
+    return rendered ?? BuildPipelineToolDocs(sourceToolNames, options);
+}
+
+function buildPipelineTemplateData(
+    sourceToolNames: string[],
+    nativeTools: boolean
+): Record<string, unknown> {
+    const operators = GetAllOperators()
+        .map((o) => `- **${o.name}** — ${o.description} _(args: ${o.argsHint})_`)
+        .join('\n');
+    const sourcesList =
+        sourceToolNames.slice(0, MAX_SOURCES_LISTED).map((n) => `\`${n}\``).join(', ') +
+        (sourceToolNames.length > MAX_SOURCES_LISTED ? ', …' : '');
+    const wrapExample = (steps: Array<Record<string, unknown>>): string =>
+        JSON.stringify(
+            nativeTools ? { steps } : { nextStep: { type: 'Pipeline', pipeline: { steps } } },
+            null,
+            2
+        );
+    return {
+        nativeTools,
+        operators,
+        sourcesList,
+        example1Json: wrapExample([
             { tool: sourceToolNames[0], with: {} },
             { where: "Status == 'Rejected'" },
             { select: ['ID', 'Email'] },
             { first: 10 },
         ]),
-        '```',
-        'Batch action chain (intermediates never in context):',
-        '```json',
-        wrapExample([
+        example2Json: wrapExample([
             { tool: sourceToolNames[0], with: {} },
             { where: 'Balance > 0' },
             { map: { as: 'row', do: [{ tool: sourceToolNames[0], with: { Note: '{{row.ID}}' } }] } },
             { count: true },
         ]),
-        '```',
-        'Tabular artifact tool — `get_rows` yields the row objects directly; filter and shape them with no unwrapping:',
-        '```json',
-        wrapExample([
+        example3Json: wrapExample([
             { tool: 'get_rows', with: { artifactId: 'A', start: 0, count: 500 } },
             { where: "Department == 'Engineering' and Status == 'Active'" },
             { select: ['EmployeeID', 'Name', 'Region'] },
             { distinct: 'Region' },
         ]),
-        '```',
-        'Analytical question over a LARGE file — aggregate server-side, return a tiny summary (the raw ' +
-            'rows never enter your context, so this works even when the file is too big to read whole):',
-        '```json',
-        wrapExample([
+        example4Json: wrapExample([
             { tool: 'get_full', with: { artifactId: 'A' } },
             { groupBy: { by: 'Category', sum: 'Amount', avg: 'Amount' } },
             { sort: '-sum_Amount' },
             { first: 10 },
         ]),
-        '```',
-    ].join('\n');
+    };
 }

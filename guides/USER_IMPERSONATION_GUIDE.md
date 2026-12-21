@@ -126,6 +126,10 @@ module.exports = {
     defaultTtlMinutes: 15,      // 5..60
     maxTtlMinutes: 60,          // 5..60
     protectedTargetRoles: ['Administrator', 'Agent Administrator', 'Developer', 'Integration'],
+    // Opt-in multi-tenant options (all defaults preserve single-tenant behavior unchanged):
+    scopeMode: 'target',                 // 'target' | 'targetWithinActor' (env: MJ_USER_IMPERSONATION_SCOPE_MODE)
+    additionalBlockedEntities: [],       // additive to built-in sensitive-entity deny list
+    blockUnanchoredConversations: false, // env: MJ_USER_IMPERSONATION_BLOCK_UNANCHORED_CONVERSATIONS
   },
 };
 ```
@@ -266,6 +270,75 @@ export class WorkspaceImpersonationExtension {
 ```
 
 Non-DI application drivers can also look up the active service instance via `GetActiveUserImpersonationService()` from `@memberjunction/ng-explorer-core`.
+
+---
+
+## Multi-Tenant Options (Opt-In)
+
+Multi-tenant deployments that delegate `User Impersonation` to customer or tenant admins (not just platform staff) can enable three opt-in controls inside the existing architecture. When none are configured, **all defaults remain unchanged**.
+
+### 1. Server-Side Actor → Target Eligibility Policy (`BaseImpersonationTargetPolicy`)
+
+Layer 3 eligibility is global by default. To restrict which targets each operator may list and impersonate (instead of relying on the browser-only `hidden` flag in `MJImpersonationAppAdapter`), register a subclass of `BaseImpersonationTargetPolicy` via `@RegisterClass(BaseImpersonationTargetPolicy)` from `@memberjunction/server`:
+
+```typescript
+import { RegisterClass } from '@memberjunction/global';
+import {
+  BaseImpersonationTargetPolicy,
+  type ImpersonationPolicyActor,
+  type ImpersonationPolicyContext,
+  type ImpersonationPolicyTarget,
+} from '@memberjunction/server';
+import type { ImpersonationScopeMode } from '@memberjunction/core';
+
+@RegisterClass(BaseImpersonationTargetPolicy)
+export class TenantImpersonationTargetPolicy extends BaseImpersonationTargetPolicy {
+  public override async CanImpersonate(
+    actor: ImpersonationPolicyActor,
+    target: ImpersonationPolicyTarget,
+    context: ImpersonationPolicyContext
+  ): Promise<boolean> {
+    if (actor.RoleNames.includes('Platform Support')) {
+      return true;
+    }
+    return this.sharesAdministeredTenant(actor.ID, target.ID, context);
+  }
+
+  public override async ResolveScopeMode(
+    actor: ImpersonationPolicyActor,
+    _target: ImpersonationPolicyTarget,
+    configuredScopeMode: ImpersonationScopeMode
+  ): Promise<ImpersonationScopeMode> {
+    // Tighten delegated tenant admins to target ∩ actor; platform staff keep configured default.
+    return actor.RoleNames.includes('Platform Support')
+      ? configuredScopeMode
+      : 'targetWithinActor';
+  }
+}
+```
+
+Security invariants:
+- Consulted by `MJListImpersonatableUsers`, `MJStartUserImpersonation`, and every incoming impersonated request in `context.ts` **strictly after** MJ's built-in Layer 3 checks. It can **only narrow**, never widen.
+- Returning `false` or throwing fails **closed** (and writes a `User Impersonation Denied` audit row on start attempts).
+- `FilterCandidates` output is strictly intersected with the Layer-3-eligible candidate list by normalized UUID so an override cannot inject ineligible users.
+- Override `FilterCandidates` to batch membership lookups and avoid N+1 queries when listing users.
+
+### 2. Operator Ceiling Intersection (`scopeMode: 'targetWithinActor'`)
+
+Set `userImpersonation.scopeMode: 'targetWithinActor'` (or `MJ_USER_IMPERSONATION_SCOPE_MODE=targetWithinActor`) — or return `'targetWithinActor'` per operator from `BaseImpersonationTargetPolicy.ResolveScopeMode`.
+
+- Default is `'target'` (unchanged: every RLS filter resolves as the target user).
+- With `'targetWithinActor'`, `EntityInfo.GetEffectiveRowFilterWhereClause` composes `(<target clause>) AND (<actor clause>)` across `RunView`, `RunViews`, single-record `Load`, FK/related-record loads, `RunQuery` entity-hop predicates, and `ResolverBase`. Saved queries also screen rendered SQL against the actor ceiling (even when `Status = 'Approved'` or role-listed), bypass `exemptFromDraftScreen` and TTL cache hits, reject external data sources and `{{ Context.* }}` templates, and isolate `ComputeRunQueryRLSScopeKey` by `(ActorUserID, ScopeMode)`.
+- Operators who hold a valid permission and are genuinely RLS-exempt on an entity contribute no extra clause; operators lacking permission or holding a `Deny` row fail closed to `(1=0)`.
+- Native database RLS app-layer skips (`SkipRoleClause`) are disabled under `targetWithinActor` because DB session context stamps only the target user, never the actor ceiling.
+- Missing or nested actor context fails closed (`AuthenticationError` / `(1=0)`), and legacy impersonation keys without an `actorUserId` are refused.
+- RunView and RunQuery cache fingerprints include `ImpersonationContext` (`imp:<actorUuid>:<scopeMode>`) so results never collide across `(actor, target)` pairs or modes.
+- Configured `'targetWithinActor'` cannot be weakened back to `'target'` by a policy; invalid values in `MJ_USER_IMPERSONATION_SCOPE_MODE` or `ResolveScopeMode` fail closed to `'targetWithinActor'`.
+
+### 3. Additive Blocked Entities & Private Unanchored Conversation Blocking
+
+- `userImpersonation.additionalBlockedEntities: string[]` — unioned additively (case-insensitive, deduplicated) with `IMPERSONATION_FORBIDDEN_ENTITY_NAMES` across Layer 4 data hooks, `ResolverBase`, REST routes, `DatasetResolver`, `SearchEntitiesResolver`, `EntityRecordNameResolver`, `IsSavedQueryForbiddenDuringImpersonation` (including explicit `'MJ: Users'`), and chunked `<= 700`-char `Priority = 1000, IsDeny = true` `MJ: API Key Scopes` rows (`nvarchar(750)` safe). Never subtractive.
+- `userImpersonation.blockUnanchoredConversations: boolean` (env: `MJ_USER_IMPERSONATION_BLOCK_UNANCHORED_CONVERSATIONS`, default `false`) — when `true`, blocks **all** unanchored private 1:1 `MJ: Conversations` (`AnchorType IS NULL` or whitespace-only) plus **all** direct (`Conversation Details`, `Conversation Artifacts`, `Conversation Branches`, `Conversation Skills`) and detail (`Conversation Detail Attachments`, `Conversation Detail Artifacts`, `Conversation Detail Ratings`) child entities — including SQL subquery `ExtraFilter` pushdown on `count_only`, `PostRunView`, `ResolverBase`, async `PreSave`/`PreDelete` (incl. re-anchor blocking), and `HomeConversationResolver`. Additionally, every v1 impersonated request re-verifies the operator's `User Impersonation` (and `ActAs` write) authorization via `UserCache`.
 
 ---
 
