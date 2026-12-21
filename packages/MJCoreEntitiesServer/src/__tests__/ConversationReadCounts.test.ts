@@ -38,45 +38,55 @@ function toExpression(sql: string, alias: string, sets: Set<string>[]): string {
         .replace(/\bOR\b/g, '||');
 }
 
-function compileFilter(filter: string | undefined): (row: Row, conversations: Row[]) => boolean {
+/**
+ * Compiles `filter` over the store. The subquery is run once, over the conversations, into a set of IDs, so a
+ * filter costs one pass over each table.
+ */
+function compileFilter(filter: string | undefined, conversations: Row[]): (row: Row) => boolean {
     if (!filter) {
         return () => true;
     }
     const sets: Set<string>[] = [];
     let sql = filter;
-    const subqueries: string[] = [];
-    for (let match = SUBQUERY.exec(sql); match; match = SUBQUERY.exec(sql)) {
+    for (let i = 0, match = SUBQUERY.exec(sql); match; i++, match = SUBQUERY.exec(sql)) {
+        expect(i).toBeLessThan(10);
         let open = 1;
         let end = match.index + match[0].length;
         for (; end < sql.length && open > 0; end++) {
             open += sql[end] === '(' ? 1 : sql[end] === ')' ? -1 : 0;
         }
-        const inner = sql.slice(match.index + match[0].length, end - 1);
-        subqueries.push(`convs.some((c) => c.ID === row.ConversationID && (${toExpression(inner, 'c', sets)}))`);
-        sql = `${sql.slice(0, match.index)}__SUB${subqueries.length - 1}__${sql.slice(end)}`;
+        const inner = compileFilter(sql.slice(match.index + match[0].length, end - 1), conversations);
+        sets.push(new Set(conversations.filter(inner).map((c) => String(c.ID).toUpperCase())));
+        sql = `${sql.slice(0, match.index)}__SUB${sets.length - 1}__${sql.slice(end)}`;
     }
-    const body = toExpression(sql, 'row', sets).replace(/__SUB(\d+)__/g, (_m, i: string) => subqueries[Number(i)]);
-    const compiled = new Function('row', 'convs', 'sets', `return ${body};`) as (row: Row, convs: Row[], sets: Set<string>[]) => boolean;
-    return (row, convs) => compiled(row, convs, sets);
+    const body = toExpression(sql, 'row', sets).replace(/__SUB(\d+)__/g, (_m, i: string) => `sets[${i}].has(String(row.ConversationID).toUpperCase())`);
+    const compiled = new Function('row', 'sets', `return ${body};`) as (row: Row, sets: Set<string>[]) => boolean;
+    return (row) => compiled(row, sets);
 }
 
 interface Store {
     Conversations: Row[];
     Details: Row[];
     Shared: Set<string>;
+    /** Every query the store ran, in order. */
+    Queries: RunViewParams[];
 }
 
 /** One query against the store: filter, order by ID (either way), page, count. */
 function runQuery(store: Store, params: RunViewParams): RunViewResult {
     const table = params.EntityName === 'MJ: Conversations' ? store.Conversations : store.Details;
-    const matches = compileFilter(params.ExtraFilter as string | undefined);
+    store.Queries.push(params);
+    const matches = compileFilter(params.ExtraFilter as string | undefined, store.Conversations);
     const descending = /\bDESC\b/i.test(String(params.OrderBy ?? ''));
-    const matched = table.filter((row) => matches(row, store.Conversations)).sort((a, b) => (descending ? -1 : 1) * String(a.ID).localeCompare(String(b.ID)));
+    const matched = table.filter(matches).sort((a, b) => (descending ? -1 : 1) * String(a.ID).localeCompare(String(b.ID)));
     if (params.ResultType === 'count_only') {
         return { Success: true, Results: [], RowCount: matched.length, TotalRowCount: matched.length } as RunViewResult;
     }
     const start = params.StartRow ?? 0;
-    const page = matched.slice(start, params.MaxRows ? start + params.MaxRows : undefined);
+    const fields = params.Fields;
+    const page = matched
+        .slice(start, params.MaxRows ? start + params.MaxRows : undefined)
+        .map((row) => (fields?.length ? Object.fromEntries(fields.map((f) => [f, row[f]])) : row));
     return { Success: true, Results: page, RowCount: page.length, TotalRowCount: matched.length } as RunViewResult;
 }
 
@@ -114,8 +124,9 @@ function installStore(store: Store): void {
             typeId === CONVERSATIONS_RESOURCE_TYPE_ID ? [...store.Shared].map((ResourceRecordID) => ({ ResourceRecordID })) : []
     };
     vi.spyOn(ResourcePermissionEngine, 'GetProviderInstance').mockReturnValue(engine as unknown as ResourcePermissionEngine);
+    // The hook's own reads run as the caller here (no system user) and, like a provider, copy their params.
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-        RunView: async (params: RunViewParams) => runQuery(store, params)
+        RunView: (params: RunViewParams, user: UserInfo) => runThroughHooks(store, { ...params }, user)
     } as unknown as RunView);
 }
 
@@ -130,7 +141,7 @@ interface Fixture {
  * more chat (and, through 250 more grants, enough IDs to need several `IN` lists) with the caller.
  */
 function fixture(others: number): Fixture {
-    const store: Store = { Conversations: [], Details: [], Shared: new Set() };
+    const store: Store = { Conversations: [], Details: [], Shared: new Set(), Queries: [] };
     const readable: string[] = [];
     const readableDetails: string[] = [];
     const add = (id: string, userId: string, messages: number, canRead: boolean): void => {
@@ -234,6 +245,43 @@ describe('Conversation read scope — page through every readable conversation',
         const system = makeUser(U1);
         SetSystemUserLookup(() => system);
         expect(await ConversationReadScopePreRunViewHook(params, makeUser(U1))).toBe(params);
+    });
+
+    it('passes its own reads through, after the copy a provider makes of their params', async () => {
+        const { Store: store } = fixture(5);
+        installStore(store);
+        // A narrow Fields list makes the read check look up each conversation's owner itself.
+        const result = await runThroughHooks(store, { EntityName: 'MJ: Conversations', Fields: ['ID'], StartRow: 0, MaxRows: 100 }, makeUser(U1));
+        expect(result.Results).toHaveLength(21);
+        const own = store.Queries.filter((q) => String(q.ExtraFilter).includes("ID IN ('") && q.Fields?.includes('UserID'));
+        expect(own.length).toBeGreaterThan(0);
+        for (const query of own) {
+            expect(String(query.ExtraFilter)).not.toContain(`[UserID] = '${U1}'`);
+        }
+    });
+
+    it('reports no count for a run it did not scope, and totals only the readable rows of one it did not scope', async () => {
+        const { Store: store, ReadableConversations } = fixture(5);
+        installStore(store);
+        const caller = makeUser(U1);
+        const count: RunViewParams = { EntityName: 'MJ: Conversation Details', ResultType: 'count_only' };
+        const counted = await ConversationReadPostRunViewHook(count, runQuery(store, count), caller);
+        expect(counted.RowCount).toBe(0);
+        expect(counted.TotalRowCount).toBe(0);
+
+        // As a single-record read runs the hooks: the rows as loaded, with params no PreRunView hook saw.
+        const page: RunViewParams = { EntityName: 'MJ: Conversations', ResultType: 'simple' };
+        const rows = runQuery(store, { EntityName: 'MJ: Conversations' });
+        const checked = await ConversationReadPostRunViewHook(page, { ...rows, TotalRowCount: 10_000 }, caller);
+        expect((checked.Results as Row[]).map((r) => String(r.ID)).sort()).toEqual(ReadableConversations);
+        expect(checked.TotalRowCount).toBe(ReadableConversations.length);
+    });
+
+    it('refuses an ExtraFilter that is not text', async () => {
+        installStore(fixture(1).Store);
+        await expect(
+            ConversationReadScopePreRunViewHook({ EntityName: 'MJ: Conversations', ExtraFilter: 42 as unknown as string }, makeUser(U1))
+        ).rejects.toThrow(/ExtraFilter/);
     });
 
     it('keeps the audit entry of a stored-view run it adds a filter to', async () => {
