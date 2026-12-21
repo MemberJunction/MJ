@@ -1,6 +1,8 @@
 ---
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/server": patch
+"@memberjunction/ai-mcp-server": patch
+"@memberjunction/a2aserver": patch
 "@memberjunction/core-entities-server": patch
 ---
 
