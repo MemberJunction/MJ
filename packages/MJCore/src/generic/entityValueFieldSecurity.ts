@@ -1,3 +1,4 @@
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { CurrentFieldSecurityGeneration, EntityInfo, EntityFieldInfo, FieldSecurityError, ReadableFieldsTransportKey } from './entityInfo';
 import { UserInfo } from './securityInfo';
 import { RecordChangeFieldSecurityProjector, RecordChangeMetadataSource } from './recordChangeFieldSecurity';
@@ -113,6 +114,63 @@ function narrowRow<T extends object>(row: T, denied: ReadonlySet<string>, readab
 }
 
 /**
+ * Lowercased map of encrypted fields on `entityInfo` (and its IS-A chain) where
+ * `AllowDecryptInAPI` is false, mapping both `Name` and `CodeName` to `SendEncryptedValue`.
+ * Returns null when the entity has no such fields.
+ */
+function restrictedEncryptedFieldsFor(entityInfo: EntityInfo): Map<string, boolean> | null {
+    let restricted: Map<string, boolean> | null = null;
+    const entities = [entityInfo, ...(entityInfo.ParentChain ?? [])];
+    for (const entity of entities) {
+        const encrypted = entity.EncryptedFields ?? entity.Fields?.filter((f) => f.Encrypt) ?? [];
+        for (const field of encrypted) {
+            if (!field.Encrypt || field.AllowDecryptInAPI) {
+                continue;
+            }
+            restricted ??= new Map<string, boolean>();
+            const sendEncryptedValue = Boolean(field.SendEncryptedValue);
+            restricted.set(field.Name.trim().toLowerCase(), sendEncryptedValue);
+            if (field.CodeName) {
+                restricted.set(field.CodeName.trim().toLowerCase(), sendEncryptedValue);
+            }
+        }
+    }
+    return restricted;
+}
+
+/**
+ * Masks restricted encrypted field values on a single row to {@link ENCRYPTED_SENTINEL}, keeping
+ * already-encrypted ciphertext intact when `SendEncryptedValue` is enabled. Returns the original
+ * object by reference when nothing changed.
+ */
+function maskRestrictedEncryptedFields<T extends object>(
+    row: T,
+    restricted: ReadonlyMap<string, boolean>
+): T {
+    if (!row || typeof row !== 'object') {
+        return row;
+    }
+    const source = row as Record<string, unknown>;
+    let copy: Record<string, unknown> | null = null;
+    for (const key of Object.keys(source)) {
+        const sendEncryptedValue = restricted.get(key.trim().toLowerCase());
+        if (sendEncryptedValue === undefined) {
+            continue;
+        }
+        const val = source[key];
+        if (val === null || val === undefined || val === '' || val === ENCRYPTED_SENTINEL) {
+            continue;
+        }
+        if (sendEncryptedValue && typeof val === 'string' && val.startsWith(ENCRYPTION_MARKER)) {
+            continue;
+        }
+        copy ??= { ...source };
+        copy[key] = ENCRYPTED_SENTINEL;
+    }
+    return (copy ?? row) as T;
+}
+
+/**
  * Projects a plain object of entity field values down to what `user` may READ.
  *
  * **The one output projection every transport uses**, so that no transport can apply only half
@@ -180,15 +238,19 @@ export function ProjectEntityValueRowsForUser<T extends object>(
         return rows;
     }
     const denied = deniedReadFieldsFor(entityInfo, user);
+    const restrictedEncrypted = restrictedEncryptedFieldsFor(entityInfo);
     const isRecordChanges = RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
-    if (!denied && !isRecordChanges) {
+    if (!denied && !restrictedEncrypted && !isRecordChanges) {
         return rows;
     }
 
     let projected: T[] = rows;
     if (denied) {
         const readable = options?.includeReadableFields ? readableFieldNames(entityInfo, denied) : null;
-        projected = rows.map((row) => narrowRow(row, denied, readable));
+        projected = projected.map((row) => narrowRow(row, denied, readable));
+    }
+    if (restrictedEncrypted) {
+        projected = projected.map((row) => maskRestrictedEncryptedFields(row, restrictedEncrypted));
     }
     if (isRecordChanges) {
         projected = new RecordChangeFieldSecurityProjector(provider, user).ProjectRows(projected);

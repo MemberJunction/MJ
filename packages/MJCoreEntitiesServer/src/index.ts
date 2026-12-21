@@ -28,6 +28,7 @@ export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
+export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJSearchScopeEntityServer.server';
 export * from './custom/MJTagScopeEntityServer.server';
 export * from './custom/MJRecordProcessEntityServer.server';

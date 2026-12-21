@@ -1,5 +1,116 @@
 # @memberjunction/server-bootstrap-lite
 
+## 6.2.7
+
+### Patch Changes
+
+- 1ee63b4: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. Cloning an Application or an Action now requires an Owner. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- Updated dependencies [b8b6499]
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [3a91547]
+  - @memberjunction/react-linter@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/core-actions@6.2.7
+  - @memberjunction/task-graph@6.2.7
+  - @memberjunction/doc-utils@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/record-cloning@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/work-queue-engine@6.2.7
+  - @memberjunction/ai-agent-harness@6.2.7
+  - @memberjunction/ai-agent-manager@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ai-form-builder@6.2.7
+  - @memberjunction/feature-pipelines@6.2.7
+  - @memberjunction/feature-pipelines-engine@6.2.7
+  - @memberjunction/tag-engine-base@6.2.7
+  - @memberjunction/predictive-studio@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-recommendations-rex@6.2.7
+  - @memberjunction/ai-reranker@6.2.7
+  - @memberjunction/ai-vector-dupe@6.2.7
+  - @memberjunction/video-studio@6.2.7
+  - @memberjunction/actions-apollo@6.2.7
+  - @memberjunction/actions-bizapps-accounting@6.2.7
+  - @memberjunction/actions-bizapps-crm@6.2.7
+  - @memberjunction/actions-bizapps-formbuilders@6.2.7
+  - @memberjunction/actions-bizapps-lms@6.2.7
+  - @memberjunction/actions-bizapps-social@6.2.7
+  - @memberjunction/actions-peopledatalabs@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/content-autotagging@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/queue@6.2.7
+  - @memberjunction/record-comparison@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/rubrics@6.2.7
+  - @memberjunction/scheduling-actions@6.2.7
+  - @memberjunction/scheduling-engine-base@6.2.7
+  - @memberjunction/scheduling-engine@6.2.7
+  - @memberjunction/search-engine@6.2.7
+  - @memberjunction/templates@6.2.7
+  - @memberjunction/testing-engine@6.2.7
+  - @memberjunction/geo-core@6.2.7
+  - @memberjunction/ai-vectors-memory@6.2.7
+  - @memberjunction/ai-vectors-pinecone@6.2.7
+  - @memberjunction/ai-vectors-qdrant@6.2.7
+  - @memberjunction/ai-vectors-sqlserver@6.2.7
+  - @memberjunction/ai-vectors-pgvector@6.2.7
+  - @memberjunction/data-context-server@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/work-queue-samples@6.2.7
+  - @memberjunction/ai-provider-bundle@6.2.7
+  - @memberjunction/ai-anthropic@6.2.7
+  - @memberjunction/ai-azure@6.2.7
+  - @memberjunction/ai-cerebras@6.2.7
+  - @memberjunction/ai-deepinfra@6.2.7
+  - @memberjunction/ai-gemini@6.2.7
+  - @memberjunction/ai-groq@6.2.7
+  - @memberjunction/ai-minimax@6.2.7
+  - @memberjunction/ai-mistral@6.2.7
+  - @memberjunction/ai-ollama@6.2.7
+  - @memberjunction/ai-openai@6.2.7
+  - @memberjunction/ai-openrouter@6.2.7
+  - @memberjunction/ai-siliconflow@6.2.7
+  - @memberjunction/ai-zhipu@6.2.7
+  - @memberjunction/ai-assemblyai@6.2.7
+  - @memberjunction/ai-bedrock@6.2.7
+  - @memberjunction/ai-betty@6.2.7
+  - @memberjunction/ai-betty-bot@6.2.7
+  - @memberjunction/ai-blackforestlabs@6.2.7
+  - @memberjunction/ai-cloudflare@6.2.7
+  - @memberjunction/ai-cohere@6.2.7
+  - @memberjunction/ai-elevenlabs@6.2.7
+  - @memberjunction/ai-fireworks@6.2.7
+  - @memberjunction/ai-heygen@6.2.7
+  - @memberjunction/ai-inception@6.2.7
+  - @memberjunction/ai-inworld@6.2.7
+  - @memberjunction/ai-lmstudio@6.2.7
+  - @memberjunction/ai-llamacpp@6.2.7
+  - @memberjunction/ai-local-embeddings@6.2.7
+  - @memberjunction/ai-systemone@6.2.7
+  - @memberjunction/ai-vertex@6.2.7
+  - @memberjunction/ai-xai@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

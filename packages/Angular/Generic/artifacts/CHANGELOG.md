@@ -1,5 +1,41 @@
 # @memberjunction/ng-artifacts
 
+## 6.2.7
+
+### Patch Changes
+
+- 88f1575: Security fix in artifact and whiteboard printing.
+- c654894: Security fix in view and query reads.
+- 0da53d6: Explorer shows user-supplied values as data. The entity data grid uses only plain CSS colours from a saved view's column styles and escapes every value it writes into an HTML attribute; a URL cell links with `http:` or `https:` only. `HighlightUtil.EscapeHtml` escapes `&`, `<`, `>`, `"` and `'` in every environment, and entity cards use it for their text. The composition token tooltip in the code editor shows the query category as text. `CoerceImageSrc` reads a value's scheme the way a browser does and returns the cleaned value. The Component artifact viewer asks before it runs a component from a version that a different user wrote, and names that user; `IsArtifactVersionWrittenByUser` and `ArtifactVersionAuthorName` are exported from `@memberjunction/ng-artifacts`. The realtime interactive component channel loads only Component artifact versions that the signed-in user wrote.
+- Updated dependencies [6c7256b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-forms@6.2.7
+  - @memberjunction/ng-query-viewer@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-react@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/ng-trees@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/ng-export-service@6.2.7
+  - @memberjunction/ng-media-player@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/ai-diagrams@6.2.7
+  - @memberjunction/video-studio-core@6.2.7
+  - @memberjunction/ng-pagination@6.2.7
+  - @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

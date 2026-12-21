@@ -1,5 +1,19 @@
 # @memberjunction/ng-explorer-modules
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [3880a34]
+- Updated dependencies [f9c676f]
+  - @memberjunction/ng-explorer-core@6.2.7
+  - @memberjunction/ng-core-entity-forms@6.2.7
+  - @memberjunction/ng-explorer-settings@6.2.7
+  - @memberjunction/ng-shared@6.2.7
+  - @memberjunction/ng-workspace-initializer@6.2.7
+  - @memberjunction/ng-link-directives@6.2.7
+  - @memberjunction/ng-container-directives@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes
