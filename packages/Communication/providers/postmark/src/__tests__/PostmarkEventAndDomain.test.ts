@@ -264,12 +264,22 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 BouncedAt: '2026-12-20T12:00:00Z',
             },
             {
+                // Informational NDRs (AutoResponder, Subscribe, AddressChange, ChallengeVerification, Unknown) must be ignored
                 RecordType: 'Bounce',
                 ID: 10028,
                 Type: 'Unknown',
                 TypeCode: 2048,
                 Email: 'unknown@example.com',
                 MessageID: 'm2e',
+                BouncedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                RecordType: 'Bounce',
+                ID: 10029,
+                Type: 'AutoResponder',
+                TypeCode: 64,
+                Email: 'ooo@example.com',
+                MessageID: 'm2f',
                 BouncedAt: '2026-12-20T12:00:00Z',
             },
             {
@@ -296,19 +306,33 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 ReceivedAt: '2026-12-20T12:00:00Z',
             },
             {
+                // Recipient-initiated ManualSuppression -> Unsubscribed
                 RecordType: 'SubscriptionChange',
                 Recipient: 'unsub@example.com',
                 MessageID: 'm6',
                 SuppressSending: true,
                 SuppressionReason: 'ManualSuppression',
+                Origin: 'Recipient',
                 ChangedAt: '2026-12-20T12:00:00Z',
             },
             {
+                // Admin/Customer ManualSuppression -> NOT a recipient opt-out (ignored)
+                RecordType: 'SubscriptionChange',
+                Recipient: 'admin-suppressed@example.com',
+                MessageID: 'm6b',
+                SuppressSending: true,
+                SuppressionReason: 'ManualSuppression',
+                Origin: 'Customer',
+                ChangedAt: '2026-12-20T12:00:00Z',
+            },
+            {
+                // HardBounce / SpamComplaint on SubscriptionChange are ignored (dedicated webhooks handle them)
                 RecordType: 'SubscriptionChange',
                 Recipient: 'hb-sub@example.com',
                 MessageID: 'm7',
                 SuppressSending: true,
                 SuppressionReason: 'HardBounce',
+                Origin: 'Recipient',
                 ChangedAt: '2026-12-20T12:00:00Z',
             },
             {
@@ -317,6 +341,7 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 MessageID: 'm8',
                 SuppressSending: true,
                 SuppressionReason: 'SpamComplaint',
+                Origin: 'Recipient',
                 ChangedAt: '2026-12-20T12:00:00Z',
             },
             {
@@ -326,6 +351,7 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 MessageID: 'm9',
                 SuppressSending: false,
                 SuppressionReason: 'ManualSuppression',
+                Origin: 'Customer',
                 ChangedAt: '2026-12-20T12:00:00Z',
             },
         ]);
@@ -336,17 +362,14 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
             'Soft Bounce',
             'Dropped',
             'Dropped',
-            'Soft Bounce',
             'Spam Complaint',
             'Opened',
             'Clicked',
             'Unsubscribed',
-            'Hard Bounce',
-            'Spam Complaint',
         ]);
         expect(events[0].BounceCode).toBe('1');
         expect(events[0].BounceReason).toBe('Unknown user');
-        expect(events[8].TargetURL).toBe('https://example.com/offer');
+        expect(events[7].TargetURL).toBe('https://example.com/offer');
 
         // Two recipients of the same message in the same second get distinct ProviderEventIDs
         const multiRecipient = NormalizePostmarkWebhookEvents([

@@ -677,7 +677,13 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             }
         }
 
-        res.status(202).json({ accepted: workItems.length });
+        const successStatus =
+            typeof parseResult.SuggestedResponseStatus === 'number' &&
+            parseResult.SuggestedResponseStatus >= 200 &&
+            parseResult.SuggestedResponseStatus < 300
+                ? parseResult.SuggestedResponseStatus
+                : 202;
+        res.status(successStatus).json({ accepted: workItems.length });
     };
 
     router.post(

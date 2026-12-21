@@ -22,7 +22,7 @@
           "fields": {
             "CommunicationProviderID": "@parent:ID",
             "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Email",
-            "Name": "Standard Email",
+            "Name": "Email",
             "Status": "Active"
           },
           "primaryKey": {

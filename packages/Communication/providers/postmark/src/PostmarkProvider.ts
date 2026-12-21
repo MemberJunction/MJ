@@ -223,6 +223,9 @@ export class PostmarkProvider extends BaseCommunicationProvider {
 
     /**
      * Configures the Postmark server's Inbound Domain and Inbound Webhook URL via `PUT /server`.
+     * Embeds Basic Auth userinfo into `InboundHookUrl` (from existing URL userinfo, credential
+     * Basic Auth / webhookSecret, or `params.ClientState`) because Postmark inbound webhooks can
+     * only authenticate via URL userinfo. Fails fast if no authentication can be embedded.
      */
     public override async CreateSubscription(
         params: CreateSubscriptionParams,
@@ -238,6 +241,18 @@ export class PostmarkProvider extends BaseCommunicationProvider {
             return { Success: false, ErrorMessage: 'NotificationUrl must be an https:// URL' };
         }
 
+        const authUrlResult = buildAuthenticatedInboundUrl(
+            params.NotificationUrl,
+            params.ClientState,
+            credentials
+        );
+        if (!authUrlResult.Url) {
+            return {
+                Success: false,
+                ErrorMessage: authUrlResult.ErrorMessage ?? 'Unable to construct authenticated Postmark InboundHookUrl',
+            };
+        }
+
         try {
             const serverToken = this.resolveServerToken(credentials);
             const resp = await fetch(`${POSTMARK_API_BASE}/server`, {
@@ -245,7 +260,7 @@ export class PostmarkProvider extends BaseCommunicationProvider {
                 headers: buildPostmarkHeaders('server', serverToken),
                 body: JSON.stringify({
                     InboundDomain: params.Identifier,
-                    InboundHookUrl: params.NotificationUrl,
+                    InboundHookUrl: authUrlResult.Url,
                 }),
             });
 
@@ -276,8 +291,10 @@ export class PostmarkProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Clears the Postmark server's Inbound Webhook URL and Inbound Domain via `PUT /server`.
-     * Idempotent on 404.
+     * Clears the Postmark server's Inbound Webhook URL and Inbound Domain via `PUT /server`,
+     * ONLY if the server's current `InboundDomain` matches `params.SubscriptionID` (preventing
+     * deletion of one subscription from disabling inbound mail for another active domain).
+     * Idempotent on 404 or when a different domain is currently active.
      */
     public override async DeleteSubscription(
         params: DeleteSubscriptionParams,
@@ -291,9 +308,33 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         }
         try {
             const serverToken = this.resolveServerToken(credentials);
+            const headers = buildPostmarkHeaders('server', serverToken);
+
+            const getResp = await fetch(`${POSTMARK_API_BASE}/server`, { method: 'GET', headers });
+            if (getResp.status === 404) {
+                await DrainResponseBody(getResp);
+                return { Success: true };
+            }
+            const getText = await getResp.text();
+            if (!getResp.ok) {
+                LogError(
+                    `Postmark server read failed before deleting '${params.SubscriptionID}' — status ${getResp.status}. Response: ${getText}`
+                );
+                return {
+                    Success: false,
+                    ErrorMessage: `Postmark server read failed: ${getResp.status} ${getText}`,
+                };
+            }
+            const currentServer = safeParseJsonObject(getText) as { InboundDomain?: string } | undefined;
+            const currentDomain = currentServer?.InboundDomain?.trim().toLowerCase() ?? '';
+            const targetDomain = params.SubscriptionID.trim().toLowerCase();
+            if (currentDomain !== targetDomain) {
+                return { Success: true };
+            }
+
             const resp = await fetch(`${POSTMARK_API_BASE}/server`, {
                 method: 'PUT',
-                headers: buildPostmarkHeaders('server', serverToken),
+                headers,
                 body: JSON.stringify({ InboundHookUrl: '', InboundDomain: '' }),
             });
 
@@ -729,8 +770,14 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         const body = payload.TextBody || payload.HtmlBody || '';
 
         const attachmentCount = Array.isArray(payload.Attachments) ? payload.Attachments.length : 0;
-        const { Attachments: _attachments, ...rest } = payload;
-        const rawData: Record<string, unknown> = { ...rest };
+        // Keep RawData minimal so large HTML emails do not exceed WorkQueue's 256 KB envelope limit
+        // (Message.Body already carries the email content).
+        const rawData: Record<string, unknown> = {};
+        if (payload.MessageID) rawData['MessageID'] = payload.MessageID;
+        if (payload.OriginalRecipient) rawData['OriginalRecipient'] = payload.OriginalRecipient;
+        if (payload.MailboxHash) rawData['MailboxHash'] = payload.MailboxHash;
+        if (payload.Tag) rawData['Tag'] = payload.Tag;
+        if (payload.Date) rawData['Date'] = payload.Date;
         if (attachmentCount > 0) {
             rawData['attachmentCount'] = attachmentCount;
         }
@@ -919,6 +966,9 @@ interface PostmarkInboundWebhookPayload {
     OriginalRecipient?: string;
     Subject?: string;
     MessageID?: string;
+    MailboxHash?: string;
+    Tag?: string;
+    Date?: string;
     TextBody?: string;
     HtmlBody?: string;
     StrippedTextReply?: string;
@@ -1134,6 +1184,15 @@ const DROPPED_BOUNCE_TYPES = new Set([
 ]);
 const DROPPED_BOUNCE_TYPE_CODES = new Set([8192, 100002, 100003, 100004, 100007, 100008, 100009, 100010]);
 
+const SOFT_BOUNCE_TYPES = new Set([
+    'softbounce',
+    'transient',
+    'dnserror',
+    'spamnotification',
+    'mailboxfull',
+]);
+const SOFT_BOUNCE_TYPE_CODES = new Set([2, 256, 512, 4096]);
+
 function mapPostmarkEventType(ev: PostmarkWebhookEventPayload): NormalizedActivityEventType | undefined {
     switch (ev.RecordType) {
         case 'Delivery':
@@ -1154,8 +1213,11 @@ function mapPostmarkEventType(ev: PostmarkWebhookEventPayload): NormalizedActivi
 }
 
 /**
- * Maps Postmark's `SubscriptionChange` webhook using `SuppressionReason` (never recording
- * hard bounces or spam complaints as consent opt-outs).
+ * Maps Postmark's `SubscriptionChange` webhook.
+ * - Ignores `HardBounce` and `SpamComplaint` because Postmark already sends dedicated `Bounce` /
+ *   `SpamComplaint` webhooks for those events (emitting both would create duplicate suppressions).
+ * - Emits `'Unsubscribed'` ONLY for recipient-initiated `ManualSuppression` (`Origin === 'Recipient'`),
+ *   preventing admin/customer UI suppressions from being recorded as consent opt-outs.
  */
 function mapPostmarkSubscriptionChange(
     ev: PostmarkWebhookEventPayload
@@ -1163,25 +1225,24 @@ function mapPostmarkSubscriptionChange(
     if (ev.SuppressSending !== true) {
         return undefined;
     }
-    switch (ev.SuppressionReason?.trim().toLowerCase()) {
-        case 'hardbounce':
-            return 'Hard Bounce';
-        case 'spamcomplaint':
-            return 'Spam Complaint';
-        case 'manualsuppression':
-            return 'Unsubscribed';
-        default:
-            return undefined;
+    const reason = ev.SuppressionReason?.trim().toLowerCase();
+    const origin = ev.Origin?.trim().toLowerCase();
+    if (reason === 'manualsuppression' && origin === 'recipient') {
+        return 'Unsubscribed';
     }
+    return undefined;
 }
 
 /**
- * Classifies Postmark `Bounce` events conservatively against Postmark's official bounce TypeCode table:
- * only explicit permanent address failures (`HardBounce` / `BadEmailAddress`) map to `'Hard Bounce'`;
- * `SpamComplaint` (`100001`, NOT `512` which is `SpamNotification`) maps to `'Spam Complaint'`;
- * policy/API/block rejections map to `'Dropped'`; transient, filter, and unknown types safely map to `'Soft Bounce'`.
+ * Classifies Postmark `Bounce` events strictly against Postmark's official bounce TypeCode table:
+ * - Permanent address failures (`HardBounce` / `BadEmailAddress`) -> `'Hard Bounce'`
+ * - Recipient complaints (`SpamComplaint` `100001`, NOT `512` `SpamNotification`) -> `'Spam Complaint'`
+ * - Policy/API/block rejections (`Blocked`, `DMARCPolicy`, `SMTPApiError`, etc.) -> `'Dropped'`
+ * - Explicit temporary/filter bounces (`SoftBounce`, `Transient`, `DnsError`, `SpamNotification`, `MailboxFull`) -> `'Soft Bounce'`
+ * - Informational/non-bounce NDRs (`AutoResponder`, `Subscribe`, `AddressChange`, `ChallengeVerification`,
+ *   `OpenRelayTest`, `Unknown`, or unlisted) -> `undefined` (ignored so healthy recipients are never auto-suppressed).
  */
-function mapPostmarkBounceType(ev: PostmarkWebhookEventPayload): NormalizedActivityEventType {
+function mapPostmarkBounceType(ev: PostmarkWebhookEventPayload): NormalizedActivityEventType | undefined {
     const bounceType = ev.Type?.trim().toLowerCase() ?? '';
     if (bounceType === 'spamcomplaint' || ev.TypeCode === 100001) {
         return 'Spam Complaint';
@@ -1195,7 +1256,55 @@ function mapPostmarkBounceType(ev: PostmarkWebhookEventPayload): NormalizedActiv
     if (DROPPED_BOUNCE_TYPES.has(bounceType) || (ev.TypeCode !== undefined && DROPPED_BOUNCE_TYPE_CODES.has(ev.TypeCode))) {
         return 'Dropped';
     }
-    return 'Soft Bounce';
+    if (SOFT_BOUNCE_TYPES.has(bounceType) || (ev.TypeCode !== undefined && SOFT_BOUNCE_TYPE_CODES.has(ev.TypeCode))) {
+        return 'Soft Bounce';
+    }
+    return undefined;
+}
+
+/**
+ * Embeds HTTP Basic Auth userinfo into a Postmark `InboundHookUrl` so Postmark can authenticate
+ * inbound POSTs. Preserves existing URL userinfo; otherwise uses credential Basic Auth,
+ * `webhookSecret` / `inboundSharedSecret`, or `clientState` (with username `'postmark'`).
+ */
+function buildAuthenticatedInboundUrl(
+    notificationUrl: string,
+    clientState: string | undefined,
+    credentials?: PostmarkCredentials
+): { Url?: string; ErrorMessage?: string } {
+    let parsed: URL;
+    try {
+        parsed = new URL(notificationUrl);
+    } catch {
+        return { ErrorMessage: 'NotificationUrl is not a valid URL' };
+    }
+    if (parsed.username && parsed.password) {
+        return { Url: parsed.toString() };
+    }
+
+    const basicUser = credentials?.webhookBasicAuthUsername?.trim();
+    const basicPass = credentials?.webhookBasicAuthPassword;
+    if (basicUser && typeof basicPass === 'string' && basicPass.trim().length > 0) {
+        parsed.username = basicUser;
+        parsed.password = basicPass;
+        return { Url: parsed.toString() };
+    }
+
+    const secret =
+        credentials?.webhookSecret?.trim() ||
+        credentials?.inboundSharedSecret?.trim() ||
+        clientState?.trim() ||
+        '';
+    if (secret.length > 0) {
+        parsed.username = 'postmark';
+        parsed.password = secret;
+        return { Url: parsed.toString() };
+    }
+
+    return {
+        ErrorMessage:
+            'CreateSubscription requires webhook Basic Auth credentials, webhookSecret, or ClientState so Postmark can authenticate InboundHookUrl',
+    };
 }
 
 /**

@@ -92,13 +92,23 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         });
     });
 
-    it('CreateSubscription updates PUT /server with InboundDomain and InboundHookUrl', async () => {
+    it('CreateSubscription embeds Basic Auth userinfo into InboundHookUrl and fails fast if no auth is available', async () => {
+        // No auth in URL, credentials, or ClientState -> fails fast before network call
+        const noAuth = await provider.CreateSubscription({
+            Identifier: 'inbound.example.com',
+            NotificationUrl: 'https://api.example.com/comms/inbound/postmark/cred-1',
+            ChangeTypes: ['created'],
+            ClientState: '',
+        });
+        expect(noAuth.Success).toBe(false);
+        expect(fetchMock).not.toHaveBeenCalled();
+
         fetchMock.mockResolvedValue(
             new Response(
                 JSON.stringify({
                     ID: 123,
                     InboundDomain: 'inbound.example.com',
-                    InboundHookUrl: 'https://api.example.com/comms/inbound/postmark/cred-1',
+                    InboundHookUrl: 'https://postmark:test-client-state@api.example.com/comms/inbound/postmark/cred-1',
                 }),
                 { status: 200 }
             )
@@ -119,7 +129,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(init.method).toBe('PUT');
         expect(JSON.parse(init.body as string)).toEqual({
             InboundDomain: 'inbound.example.com',
-            InboundHookUrl: 'https://api.example.com/comms/inbound/postmark/cred-1',
+            InboundHookUrl: 'https://postmark:test-client-state@api.example.com/comms/inbound/postmark/cred-1',
         });
     });
 
@@ -142,17 +152,30 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('DeleteSubscription validates SubscriptionID and clears both InboundHookUrl and InboundDomain', async () => {
+    it('DeleteSubscription checks GET /server first and only clears InboundHookUrl/InboundDomain when InboundDomain matches SubscriptionID', async () => {
         const missingSub = await provider.DeleteSubscription({ SubscriptionID: '' });
         expect(missingSub.Success).toBe(false);
         expect(fetchMock).not.toHaveBeenCalled();
 
-        fetchMock.mockResolvedValue(new Response('', { status: 200 }));
+        // Different domain active on server -> no-op, never clobbers active subscription
+        fetchMock.mockResolvedValueOnce(
+            new Response(JSON.stringify({ InboundDomain: 'other.example.com' }), { status: 200 })
+        );
+        const noOp = await provider.DeleteSubscription({ SubscriptionID: 'inbound.example.com' });
+        expect(noOp.Success).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Matching domain active on server -> clears both InboundHookUrl and InboundDomain
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ InboundDomain: 'INBOUND.EXAMPLE.COM' }), { status: 200 })
+            )
+            .mockResolvedValueOnce(new Response('', { status: 200 }));
 
         const res = await provider.DeleteSubscription({ SubscriptionID: 'inbound.example.com' });
         expect(res.Success).toBe(true);
         expect(drainResponseBodyMock).toHaveBeenCalledTimes(1);
-        const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
         expect(url).toBe('https://api.postmarkapp.com/server');
         expect(init.method).toBe('PUT');
         expect(JSON.parse(init.body as string)).toEqual({
@@ -208,6 +231,10 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(n.Message?.Body).toBe('Plain text reply');
         expect((n.RawData as Record<string, unknown>)['attachmentCount']).toBe(1);
         expect((n.RawData as Record<string, unknown>)['Attachments']).toBeUndefined();
+        // Large body/header fields are excluded from RawData to stay under WorkQueue's 256 KB limit
+        expect((n.RawData as Record<string, unknown>)['TextBody']).toBeUndefined();
+        expect((n.RawData as Record<string, unknown>)['HtmlBody']).toBeUndefined();
+        expect((n.RawData as Record<string, unknown>)['Headers']).toBeUndefined();
         expect((n.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
 
         // With trustedAuthServIds configured, skips spoofed 'evil.example' entry and hoists only the trusted MTA's header

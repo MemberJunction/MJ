@@ -438,6 +438,7 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 );
 
                 // 2. Subscription's ClientStateHash secret succeeds even though credential holds a different webhookSecret
+                //    and returns Postmark's SuggestedResponseStatus (200, not 202)
                 const subAuthed = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
                     method: 'POST',
                     headers: {
@@ -446,7 +447,7 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                     },
                     body: inboundPayload,
                 });
-                expect(subAuthed.status).toBe(202);
+                expect(subAuthed.status).toBe(200);
                 expect(enqueued).toHaveLength(1);
                 expect(enqueued[0].Channel).toBe('Email');
                 expect(enqueued[0].ProviderKey).toBe('postmark');

@@ -54,7 +54,7 @@ import { CommunicationEngine } from '@memberjunction/communication-engine';
 
 await CommunicationEngine.Instance.SendSingleMessage(
   'Postmark',
-  'Standard Email',
+  'Email',
   message,
   undefined,
   false,
@@ -84,8 +84,8 @@ Enable the event triggers you want (`Delivery`, `Bounce`, `SpamComplaint`, `Open
 - **Custom Header (`HttpHeaders`)**: Add `X-MJ-Webhook-Secret: <webhookSecret>` (or `Authorization: Bearer <webhookSecret>`) in Postmark's webhook custom headers.
 
 Event mapping notes:
-- `SubscriptionChange` inspects `SuppressionReason`: `HardBounce` -> `Hard Bounce`, `SpamComplaint` -> `Spam Complaint`, `ManualSuppression` -> `Unsubscribed` (only when `SuppressSending === true`; reactivations are ignored).
-- `Bounce` classifies conservatively against Postmark's `TypeCode` table: only permanent address failures (`HardBounce` / `BadEmailAddress`) map to `Hard Bounce`; `SpamComplaint` (`100001`) maps to `Spam Complaint`; `SpamNotification` (`512`) and unknown/transient types map to `Soft Bounce`; policy/API blocks (`Blocked`, `DMARCPolicy`, `SMTPApiError`, etc.) map to `Dropped`.
+- `SubscriptionChange` emits `Unsubscribed` only when `SuppressSending === true`, `SuppressionReason === 'ManualSuppression'`, and `Origin === 'Recipient'` (`HardBounce` / `SpamComplaint` are handled by their dedicated webhooks to prevent duplicate suppressions, and admin/customer suppressions are not recorded as user opt-outs).
+- `Bounce` classifies strictly against Postmark's `TypeCode` table: permanent address failures (`HardBounce` / `BadEmailAddress`) map to `Hard Bounce`; `SpamComplaint` (`100001`) maps to `Spam Complaint`; policy/API blocks (`Blocked`, `DMARCPolicy`, `SMTPApiError`, etc.) map to `Dropped`; explicit transient/filter types (`SoftBounce`, `Transient`, `DnsError`, `SpamNotification` `512`, `MailboxFull`) map to `Soft Bounce`; informational NDRs (`AutoResponder`, `Subscribe`, `AddressChange`, `ChallengeVerification`, `Unknown`, etc.) are ignored.
 
 ### 2. Inbound Email Webhooks (`POST /comms/inbound/postmark/:credentialId`)
 
