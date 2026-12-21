@@ -3,7 +3,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { delimiter, dirname, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LogError } from '@memberjunction/core';
-import { ISandboxProvider, SandboxConfig, SandboxHandle, WorkspaceKey } from './ISandboxProvider.js';
+import { ISandboxProvider, SandboxConfig, SandboxFinalizeOutcome, SandboxHandle, SandboxProviderCapabilities, WorkspaceKey } from './ISandboxProvider.js';
 import { ChildProcessExecutor } from './ChildProcessExecutor.js';
 
 /**
@@ -23,6 +23,11 @@ import { ChildProcessExecutor } from './ChildProcessExecutor.js';
  */
 export class LocalDirectorySandboxProvider implements ISandboxProvider {
     public readonly Name = 'local' as const;
+    public readonly Capabilities: SandboxProviderCapabilities = {
+        SupportsHibernation: true,
+        SupportsCheckpoints: false,
+        SupportsForking: false,
+    };
     private readonly rootPath: string;
 
     /**
@@ -157,8 +162,11 @@ export class LocalDirectorySandboxProvider implements ISandboxProvider {
     }
 
     /** @inheritdoc */
-    public async Finalize(handle: SandboxHandle, _outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
-        if (!handle.Ephemeral) {
+    public async Finalize(
+        handle: SandboxHandle,
+        outcome: SandboxFinalizeOutcome,
+    ): Promise<void> {
+        if (!handle.Ephemeral || outcome === 'awaiting_feedback') {
             // Durable scopes keep their files — that is the whole point of them.
             return;
         }
