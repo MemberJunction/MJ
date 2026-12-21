@@ -1100,4 +1100,58 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     expect(syncSpy).not.toHaveBeenCalled();
     comp.ngOnDestroy();
   });
+
+  it('prioritizes Master.LogoUrl under tight MaxTotalBytes and counts ExistingEmbedMap bytes toward the budget', async () => {
+    const localExport = new SlideDeckExportService();
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+    const logoUrl = 'https://cdn.northstar.example/priority-logo.png';
+    const slideUrl = 'https://cdn.northstar.example/slide-photo.png';
+    const preUrl = 'https://cdn.northstar.example/pre.png';
+
+    const makePngBytes = (len: number): Uint8Array<ArrayBuffer> => {
+      const buf = new Uint8Array(new ArrayBuffer(len));
+      buf.set(validPng, 0);
+      return buf;
+    };
+    const preDataUri = `data:image/png;base64,${Buffer.from(makePngBytes(40)).toString('base64')}`;
+
+    const deck: SlideDeckSpec = {
+      ...SlideDeckEngine.Instance.CreateDefaultDeck('Priority Budget', 'deck-priority'),
+      Master: {
+        ...SlideDeckEngine.Instance.CreateDefaultDeck('Priority Budget', 'deck-priority').Master,
+        LogoUrl: logoUrl,
+      },
+      Slides: [
+        {
+          SlideID: 'sp1',
+          SlideNumber: 1,
+          Layout: 'Blank',
+          Title: 'Photo',
+          SpeakerNotes: '',
+          Regions: [{ RegionID: 'rp1', Label: 'Slide Photo', Kind: 'image', MarkdownContent: '', ImageUrl: slideUrl }],
+        },
+      ],
+    };
+
+    const callOrder: string[] = [];
+    const mockFetch: typeof fetch = vi.fn(async (input: string | URL | Request): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      callOrder.push(url);
+      return new Response(makePngBytes(60), { status: 200, headers: { 'content-type': 'image/png' } });
+    });
+
+    // Total budget 110 bytes: 40 (pre-supplied) + 60 (logo) = 100 <= 110; slide photo (60) would push to 160 -> skipped
+    const result = await localExport.ResolveOfflineAssetsAsDataUris(deck, {
+      FetchImpl: mockFetch,
+      ExistingEmbedMap: { [preUrl]: preDataUri },
+      MaxBytesPerAsset: 60,
+      MaxTotalBytes: 110,
+      MaxConcurrency: 2,
+    });
+
+    expect(callOrder[0]).toBe(logoUrl);
+    expect(result.has(preUrl)).toBe(true);
+    expect(result.has(logoUrl)).toBe(true);
+    expect(result.has(slideUrl)).toBe(false);
+  });
 });

@@ -268,7 +268,11 @@ export async function ExecuteApplyBrandKitTool(
                     'Unable to resolve the requested MJ: Brand Kit. Call list_brand_kits to inspect available kits.',
             };
         }
-        if (brandId && (!resolved.BrandKit.BrandID || !UUIDsEqual(resolved.BrandKit.BrandID, brandId))) {
+        if (
+            brandId &&
+            brandKitLookup.brandKitId &&
+            (!resolved.BrandKit.BrandID || !UUIDsEqual(resolved.BrandKit.BrandID, brandId))
+        ) {
             return {
                 success: false,
                 data: null,

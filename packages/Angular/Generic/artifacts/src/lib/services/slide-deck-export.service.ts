@@ -470,8 +470,12 @@ export class SlideDeckExportService {
     options?: ResolveOfflineAssetsOptions,
   ): Promise<Map<string, string>> {
     const resolved = this.copyEmbedAssetMap(options?.ExistingEmbedMap);
-    const urlsToFetch = this.collectExternalImageUrlsForDeck(deck, Boolean(options?.IncludeHiddenSlides), resolved);
-    if (urlsToFetch.length === 0) {
+    const { LogoUrl: logoUrl, SlideUrls: slideUrls } = this.collectExternalImageUrlsForDeck(
+      deck,
+      Boolean(options?.IncludeHiddenSlides),
+      resolved,
+    );
+    if (!logoUrl && slideUrls.length === 0) {
       return resolved;
     }
 
@@ -488,26 +492,68 @@ export class SlideDeckExportService {
     );
     const maxTotalBytes = this.resolvePositiveLimit(options?.MaxTotalBytes, OFFLINE_ASSET_TOTAL_MAX_BYTES);
 
-    let nextIndex = 0;
-    let totalBytes = 0;
-    const workerCount = Math.min(maxConcurrency, urlsToFetch.length);
-    const runWorker = async (): Promise<void> => {
-      while (nextIndex < urlsToFetch.length) {
-        const idx = nextIndex++;
-        if (totalBytes >= maxTotalBytes) {
-          return;
-        }
-        const url = urlsToFetch[idx];
-        const remainingBudget = Math.min(maxBytes, maxTotalBytes - totalBytes);
-        const fetched = await this.fetchRasterImageAsDataUri(url, fetchFn, timeoutMs, remainingBudget);
-        if (fetched && totalBytes + fetched.ByteLength <= maxTotalBytes) {
-          totalBytes += fetched.ByteLength;
-          resolved.set(url, fetched.DataUri);
-        }
+    // Account for pre-supplied inline data URIs so aggregate deck budgets stay honest.
+    let committedBytes = this.estimateExistingEmbedMapBytes(resolved);
+
+    // Fetch Master.LogoUrl first so slide photos cannot starve brand identity under tight budgets.
+    if (logoUrl && committedBytes < maxTotalBytes) {
+      const logoBudget = Math.min(maxBytes, maxTotalBytes - committedBytes);
+      const logoFetched = await this.fetchRasterImageAsDataUri(logoUrl, fetchFn, timeoutMs, logoBudget);
+      if (logoFetched && committedBytes + logoFetched.ByteLength <= maxTotalBytes) {
+        committedBytes += logoFetched.ByteLength;
+        resolved.set(logoUrl, logoFetched.DataUri);
       }
-    };
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    }
+
+    // Coordinator loop reserves each in-flight fetch's upper-bound budget before launching it so
+    // peak buffered memory across concurrent fetches never exceeds maxTotalBytes.
+    let nextIdx = 0;
+    let reservedBytes = 0;
+    const inFlight = new Set<Promise<void>>();
+    while (nextIdx < slideUrls.length || inFlight.size > 0) {
+      while (nextIdx < slideUrls.length && inFlight.size < maxConcurrency) {
+        const remaining = maxTotalBytes - committedBytes - reservedBytes;
+        if (remaining <= 0) {
+          break;
+        }
+        const url = slideUrls[nextIdx++];
+        const slotBudget = Math.min(maxBytes, remaining);
+        reservedBytes += slotBudget;
+        const task = this.fetchRasterImageAsDataUri(url, fetchFn, timeoutMs, slotBudget)
+          .then((fetched) => {
+            if (fetched && committedBytes + fetched.ByteLength <= maxTotalBytes) {
+              committedBytes += fetched.ByteLength;
+              resolved.set(url, fetched.DataUri);
+            }
+          })
+          .finally(() => {
+            reservedBytes -= slotBudget;
+            inFlight.delete(task);
+          });
+        inFlight.add(task);
+      }
+      if (inFlight.size === 0) {
+        break;
+      }
+      await Promise.race(inFlight);
+    }
     return resolved;
+  }
+
+  private estimateExistingEmbedMapBytes(embedMap: ReadonlyMap<string, string>): number {
+    let total = 0;
+    for (const value of embedMap.values()) {
+      const commaIdx = value.indexOf(',');
+      if (commaIdx === -1 || !value.slice(0, commaIdx).toLowerCase().includes(';base64')) {
+        continue;
+      }
+      const b64Len = value.length - commaIdx - 1;
+      if (b64Len > 0) {
+        const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+        total += Math.max(0, Math.floor((b64Len * 3) / 4) - padding);
+      }
+    }
+    return total;
   }
 
   private resolvePositiveLimit(raw: number | undefined, fallback: number): number {
@@ -544,31 +590,35 @@ export class SlideDeckExportService {
     deck: SlideDeckSpec,
     includeHidden: boolean,
     alreadyResolved: ReadonlyMap<string, string>,
-  ): string[] {
-    const uniqueUrls = new Set<string>();
-    const addCandidate = (rawUrl: string | undefined | null): void => {
+  ): { LogoUrl: string | null; SlideUrls: string[] } {
+    const sanitizeExternal = (rawUrl: string | undefined | null): string | null => {
       const sanitized = SlideDeckEngine.Instance.SanitizeImageUrl(rawUrl);
       if (!sanitized || sanitized.toLowerCase().startsWith('data:') || alreadyResolved.has(sanitized)) {
-        return;
+        return null;
       }
-      uniqueUrls.add(sanitized);
+      return sanitized;
     };
 
     const existingThemeLogo = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Theme?.LogoDataUri);
-    if (!existingThemeLogo || !existingThemeLogo.toLowerCase().startsWith('data:')) {
-      addCandidate(deck.Master?.LogoUrl);
-    }
+    const logoUrl =
+      !existingThemeLogo || !existingThemeLogo.toLowerCase().startsWith('data:')
+        ? sanitizeExternal(deck.Master?.LogoUrl)
+        : null;
 
+    const uniqueSlideUrls = new Set<string>();
     const slides = includeHidden ? deck.Slides : deck.Slides.filter((s) => !s.Hidden);
     for (const slide of slides) {
       for (const region of slide.Regions) {
         if (region.Kind === 'image') {
-          addCandidate(region.ImageUrl);
+          const candidate = sanitizeExternal(region.ImageUrl);
+          if (candidate && candidate !== logoUrl) {
+            uniqueSlideUrls.add(candidate);
+          }
         }
       }
     }
 
-    return [...uniqueUrls];
+    return { LogoUrl: logoUrl, SlideUrls: [...uniqueSlideUrls] };
   }
 
   private async readResponseBytesBounded(response: Response, maxBytes: number): Promise<Uint8Array | null> {

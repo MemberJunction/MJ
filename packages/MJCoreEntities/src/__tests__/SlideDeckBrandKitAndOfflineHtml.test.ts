@@ -925,4 +925,55 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         const reimported = engine.ImportDeckFromPptxBytes(mutatedZip);
         expect(reimported.Theme.LogoDataUri).toBeUndefined();
     });
+
+    it('rejects var(--...) color tokens in standalone offline HTML and picks surface-matched logos with usable PublicURL', () => {
+        // 1. Standalone offline HTML must not emit unresolved var(--mj-...) color tokens
+        const deck = engine.CreateDefaultDeck('CSS Var Deck', 'deck-css-var');
+        deck.Theme.PrimaryColor = 'var(--mj-brand-primary)';
+        deck.Theme.AccentColor = 'var(--mj-brand-accent, #0ea5e9)';
+        const htmlRes = engine.BuildStandaloneHtmlDeck(deck);
+        expect(htmlRes.Html).not.toContain('var(--mj-brand-primary)');
+        expect(htmlRes.Html).not.toContain('var(--mj-brand-accent');
+        expect(htmlRes.Html).toContain('--deck-primary: #4f46e5;');
+        expect(htmlRes.Html).toContain('--deck-accent: #0ea5e9;');
+
+        // 2. Light stage must NOT pick "light-on-dark" over "dark-on-light", and must prefer assets with PublicURL
+        const kit = buildMockResolvedBrandKit();
+        kit.AssetSnapshot = [
+            {
+                AssetID: 'a0000000-0000-4000-8000-000000000001',
+                FileID: 'f0000000-0000-4000-8000-000000000001',
+                Name: 'Primary Private Logo',
+                AssetType: 'Logo',
+                IsPrimary: true,
+                PublicURL: undefined
+            },
+            {
+                AssetID: 'a0000000-0000-4000-8000-000000000002',
+                FileID: 'f0000000-0000-4000-8000-000000000002',
+                Name: 'Acme Logo light-on-dark',
+                AssetType: 'Logo',
+                IsPrimary: false,
+                PublicURL: 'https://cdn.acme.example/logo-light-on-dark.png'
+            },
+            {
+                AssetID: 'a0000000-0000-4000-8000-000000000003',
+                FileID: 'f0000000-0000-4000-8000-000000000003',
+                Name: 'Acme Logo dark-on-light',
+                AssetType: 'Logo',
+                IsPrimary: false,
+                PublicURL: 'https://cdn.acme.example/logo-dark-on-light.png'
+            }
+        ];
+
+        const lightDeck = engine.ApplyBrandKitToDeck(engine.CreateDefaultDeck('Light Stage', 'deck-light'), kit, {
+            ColorMode: 'light'
+        });
+        expect(lightDeck.Master.LogoUrl).toBe('https://cdn.acme.example/logo-dark-on-light.png');
+
+        const darkDeck = engine.ApplyBrandKitToDeck(engine.CreateDefaultDeck('Dark Stage', 'deck-dark'), kit, {
+            ColorMode: 'dark'
+        });
+        expect(darkDeck.Master.LogoUrl).toBe('https://cdn.acme.example/logo-light-on-dark.png');
+    });
 });

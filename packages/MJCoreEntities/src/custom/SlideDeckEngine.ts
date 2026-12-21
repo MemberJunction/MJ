@@ -1285,18 +1285,18 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
         const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
 
         const tokens: StandaloneHtmlThemeTokens = {
-            Primary: sanitizeBrandColorToken(this, deck.Theme?.PrimaryColor) ?? '#4f46e5',
-            Accent: sanitizeBrandColorToken(this, deck.Theme?.AccentColor) ?? '#0ea5e9',
-            Background: sanitizeBrandColorToken(this, deck.Theme?.BackgroundColor) ?? '#ffffff',
-            Surface: sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor) ?? '#f8fafc',
-            Text: sanitizeBrandColorToken(this, deck.Theme?.TextColor) ?? '#0f172a',
-            Muted: sanitizeBrandColorToken(this, deck.Theme?.MutedTextColor) ?? '#475569',
+            Primary: sanitizeBrandColorToken(this, deck.Theme?.PrimaryColor, false) ?? '#4f46e5',
+            Accent: sanitizeBrandColorToken(this, deck.Theme?.AccentColor, false) ?? '#0ea5e9',
+            Background: sanitizeBrandColorToken(this, deck.Theme?.BackgroundColor, false) ?? '#ffffff',
+            Surface: sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor, false) ?? '#f8fafc',
+            Text: sanitizeBrandColorToken(this, deck.Theme?.TextColor, false) ?? '#0f172a',
+            Muted: sanitizeBrandColorToken(this, deck.Theme?.MutedTextColor, false) ?? '#475569',
             HeadingFont: sanitizeBrandFontStack(this, deck.Theme?.HeadingFont) ?? 'Inter, system-ui, sans-serif',
             BodyFont: sanitizeBrandFontStack(this, deck.Theme?.BodyFont) ?? 'Inter, system-ui, sans-serif',
             CardRadiusPx: Math.max(0, Math.min(32, Math.round(Number(deck.Theme?.CardRadiusPx ?? 14)) || 0)),
             SecondaryGradient:
-                sanitizeBrandColorToken(this, deck.Theme?.SecondaryGradientColor) ??
-                sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor) ??
+                sanitizeBrandColorToken(this, deck.Theme?.SecondaryGradientColor, false) ??
+                sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor, false) ??
                 '#f8fafc',
             BackgroundStyle: deck.Theme?.BackgroundStyle ?? 'accent-strip',
             CardElevation: deck.Theme?.CardElevation ?? 'soft'
@@ -3556,7 +3556,11 @@ function filterNonEmptyStrings(values: ReadonlyArray<unknown> | undefined | null
     return out;
 }
 
-function sanitizeBrandColorToken(engine: SlideDeckEngine, raw: string | undefined | null): string | undefined {
+function sanitizeBrandColorToken(
+    engine: SlideDeckEngine,
+    raw: string | undefined | null,
+    allowCssVars = true
+): string | undefined {
     const cssSafe = engine.SanitizeCssValue(raw, '');
     if (!cssSafe) {
         return undefined;
@@ -3567,7 +3571,7 @@ function sanitizeBrandColorToken(engine: SlideDeckEngine, raw: string | undefine
     if (/^(?:rgba?|hsla?)\(\s*[0-9.%\s,/+-]+\s*\)$/i.test(cssSafe)) {
         return cssSafe;
     }
-    if (/^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(cssSafe)) {
+    if (allowCssVars && /^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(cssSafe)) {
         return cssSafe;
     }
     if (/^[a-z]{3,24}$/i.test(cssSafe)) {
@@ -3746,6 +3750,31 @@ function resolveBrandCardRadiusPx(
     return DEFAULT_BRAND_KIT_CARD_RADIUS_PX;
 }
 
+function logoMatchesSurface(nameLower: string, preferDarkSurface: boolean): boolean {
+    const isForLightBg =
+        nameLower.includes('dark-on-light') ||
+        nameLower.includes('on-light') ||
+        nameLower.includes('for-light') ||
+        nameLower.includes('light-bg') ||
+        nameLower.includes('light-mode');
+    const isForDarkBg =
+        nameLower.includes('light-on-dark') ||
+        nameLower.includes('on-dark') ||
+        nameLower.includes('for-dark') ||
+        nameLower.includes('dark-bg') ||
+        nameLower.includes('dark-mode') ||
+        nameLower.includes('inverse') ||
+        (!isForLightBg && nameLower.includes('dark'));
+    if (preferDarkSurface) {
+        return isForDarkBg;
+    }
+    return !isForDarkBg && (isForLightBg || nameLower.includes('light'));
+}
+
+function hasUsableLogoPublicUrl(asset: IBrandKitAssetSnapshotItem): boolean {
+    return typeof asset.PublicURL === 'string' && asset.PublicURL.trim().length > 0;
+}
+
 function selectBrandKitLogoAsset(
     assets: ReadonlyArray<IBrandKitAssetSnapshotItem>,
     options: SlideDeckBrandKitBindingOptions | undefined,
@@ -3769,13 +3798,20 @@ function selectBrandKitLogoAsset(
         return undefined;
     }
     const sorted = [...logoCandidates].sort((a, b) => {
+        // Prefer logo assets that actually carry a PublicURL so private file-only primary entries
+        // don't hide a secondary public logo URL.
+        const aHasUrl = hasUsableLogoPublicUrl(a);
+        const bHasUrl = hasUsableLogoPublicUrl(b);
+        if (aHasUrl !== bHasUrl) {
+            return aHasUrl ? -1 : 1;
+        }
         if (Boolean(a.IsPrimary) !== Boolean(b.IsPrimary)) {
             return a.IsPrimary ? -1 : 1;
         }
         const aName = (a.Name ?? '').toLowerCase();
         const bName = (b.Name ?? '').toLowerCase();
-        const aMatchesSurface = preferDarkSurface ? aName.includes('dark') || aName.includes('light-on-dark') : aName.includes('light');
-        const bMatchesSurface = preferDarkSurface ? bName.includes('dark') || bName.includes('light-on-dark') : bName.includes('light');
+        const aMatchesSurface = logoMatchesSurface(aName, preferDarkSurface);
+        const bMatchesSurface = logoMatchesSurface(bName, preferDarkSurface);
         if (aMatchesSurface !== bMatchesSurface) {
             return aMatchesSurface ? -1 : 1;
         }

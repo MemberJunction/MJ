@@ -767,5 +767,12 @@ describe('SlideDeckToolLibrary', () => {
         const mismatchRes = await lib.InvokeTool('apply_brand_kit', { brandKitId: kitA1.ID, brandId: brandB }, raw, ctx);
         expect(mismatchRes.success).toBe(false);
         expect(mismatchRes.errorMessage).toContain('does not belong to brandId');
+
+        // 6. Resolving by brandId alone preserves ParentBrandID inheritance (parent brand's kit returned for child brand)
+        const childBrand = '55555555-5555-4555-8555-555555555555';
+        resolveSpy.mockResolvedValueOnce(makeResolved(kitA1));
+        const inheritedRes = await lib.InvokeTool('apply_brand_kit', { brandId: childBrand }, raw, ctx);
+        expect(inheritedRes.success).toBe(true);
+        expect((inheritedRes.data as { brandKitId: string }).brandKitId).toBe(kitA1.ID);
     });
 });
