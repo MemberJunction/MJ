@@ -384,7 +384,7 @@ describe('IdentityVerificationModel — the server decides', () => {
 
   it('MarkVerified (SMS) sets masked destination and does not mark Email confirmed', () => {
     const { m } = model();
-    m.Fill({ field: 'email', value: 'unproven@victim.example' }, 'agent');
+    m.Fill({ field: 'email', value: 'typed@example.com' }, 'agent');
     expect(m.View.Email.Confirmed).toBe(false);
     expect(
       m.MarkVerified(
@@ -400,7 +400,7 @@ describe('IdentityVerificationModel — the server decides', () => {
     expect(m.View.VerifiedChannel).toBe('sms');
     expect(m.View.Destination).toBe('***4567');
     expect(m.View.Email.Confirmed).toBe(false);
-    expect(m.View.Email.Value).toBe('unproven@victim.example');
+    expect(m.View.Email.Value).toBe('typed@example.com');
   });
 
   it('keeps what the person entered when a recovered event carries no name', () => {

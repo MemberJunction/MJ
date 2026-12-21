@@ -745,7 +745,7 @@ export async function RunVerificationChallengeStoreConformanceSuite(
         const afterVoidStatus = await store.GetChallengeStatus('scope:void', baseMs + 50);
         assertConformance(afterVoidStatus.VerificationState !== 'verified', 'two-phase-bounds', `expected non-verified status after VoidChallenge, got ${afterVoidStatus.VerificationState}`);
 
-        // 2b. Hitting MaxCodeAttempts during recovery voids the consumed-but-unapplied challenge and locks out new reserves.
+        // Case 6: Hitting MaxCodeAttempts during recovery voids the consumed-but-unapplied challenge and locks out new reserves.
         const rRecLock = await store.ReserveChallenge(baseReserve({
             ScopeKey: 'scope:rec-lock',
             TokenHash: 'tok_reclock_1',

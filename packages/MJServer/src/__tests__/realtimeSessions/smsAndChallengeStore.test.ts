@@ -5,6 +5,7 @@ import * as mjCore from '@memberjunction/core';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { IsIdentityVerifiedEventPayload, type IdentityVerifiedEventPayload } from '@memberjunction/ai-core-plus';
 import {
+    BuildVerificationEmailAsync,
     BuildVerificationSms,
     BuildVerifyConfirmHtml,
     BuildVerifyErrorHtml,
@@ -83,11 +84,11 @@ describe('BuildVerificationSms, VerifyPageChannel, RedactProviderErrorText, and 
         const body = BuildVerificationSms({
             Code: '123456',
             TtlMinutes: 10,
-            BrandName: `Acme https://evil.test www.phish.co login.spoof.io/path\n\x07 ${'X'.repeat(60)}`,
+            BrandName: `Support https://example.test www.sample.co portal.example.org/path\n\x07 ${'X'.repeat(60)}`,
         });
-        expect(body).not.toContain('evil.test');
-        expect(body).not.toContain('phish.co');
-        expect(body).not.toContain('spoof.io');
+        expect(body).not.toContain('example.test');
+        expect(body).not.toContain('sample.co');
+        expect(body).not.toContain('example.org');
         expect(body).not.toContain('\n');
         expect(body).not.toContain('\x07');
         expect(body).toContain('Your verification code is 123456.');
@@ -115,16 +116,23 @@ describe('BuildVerificationSms, VerifyPageChannel, RedactProviderErrorText, and 
 
     it('redacts exact runtime secrets, phone numbers, and emails from untrusted provider text', () => {
         const redacted = RedactProviderErrorText(
-            'Twilio failed for +1 (555) 123-4567 and pat@acme.com code 654321 link https://api.example.com/realtime/verify/mj_rv_secret',
+            'Twilio failed for +1 (555) 123-4567 and pat@corp.example code 654321 link https://api.example.com/realtime/verify/mj_rv_secret',
             ['654321', 'mj_rv_secret', 'https://api.example.com/realtime/verify/mj_rv_secret'],
         );
         expect(redacted).not.toContain('555');
-        expect(redacted).not.toContain('pat@acme.com');
+        expect(redacted).not.toContain('pat@corp.example');
         expect(redacted).not.toContain('654321');
         expect(redacted).not.toContain('mj_rv_secret');
         expect(redacted).toContain('[redacted]');
         expect(redacted).toContain('[redacted-phone]');
         expect(redacted).toContain('[redacted-email]');
+
+        const withUuid = RedactProviderErrorText(
+            `Session ${SESSION_ID} failed for +1 (555) 123-4567`,
+        );
+        expect(withUuid).toContain(SESSION_ID);
+        expect(withUuid).toContain('[redacted-phone]');
+        expect(withUuid).not.toContain('555');
     });
 
     it('validates opaque token length (64 hex chars) and prefix strictly', () => {
@@ -159,7 +167,7 @@ describe('BuildVerificationSms, VerifyPageChannel, RedactProviderErrorText, and 
             identityVerification: {
                 SendCount: 1,
                 Verified: {
-                    Email: 'leaked@victim.example',
+                    Email: 'other@example.com',
                     Name: 'Pat',
                     VerifiedAt: '2030-01-01T00:00:00.000Z',
                     Method: 'code',
@@ -215,6 +223,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
     let settingsOverride: Partial<VerificationSettings>;
     let omitSendSms: boolean;
     let recordedReserves: ReserveChallengeInput[];
+    let mutateErrorMessageOverride: string | undefined;
     let workflow: RealtimeSessionVerificationWorkflow;
     const servers: Array<{ Close: () => Promise<void> }> = [];
 
@@ -249,7 +258,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
             MutateSessionConfig: async <T>(id: string, _caller: unknown, mutate: ConfigMutation<T>) => {
                 if (mutateThrowCount > 0) {
                     mutateThrowCount -= 1;
-                    return { Persisted: false, ErrorMessage: `Transient port exception on ${id}` };
+                    return { Persisted: false, ErrorMessage: mutateErrorMessageOverride ?? `Transient port exception on ${id}` };
                 }
                 if (!sessionSnapshot || id.toLowerCase() !== sessionSnapshot.AgentSessionID.toLowerCase()) {
                     return { Persisted: false, NotFound: true, ErrorMessage: `Session ${id} could not be read.` };
@@ -264,7 +273,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
                 }
                 if (mutateFailCount > 0) {
                     mutateFailCount -= 1;
-                    return { Session: loaded, Outcome, Persisted: false, ErrorMessage: `Transient save failure on ${id}` };
+                    return { Session: loaded, Outcome, Persisted: false, ErrorMessage: mutateErrorMessageOverride ?? `Transient save failure on ${id}` };
                 }
                 sessionSnapshot = { ...sessionSnapshot, ConfigRaw: NextConfigRaw };
                 return { Session: { ...sessionSnapshot }, Outcome, Persisted: true };
@@ -318,6 +327,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         mutateDelayMs = 0;
         omitSendSms = false;
         recordedReserves = [];
+        mutateErrorMessageOverride = undefined;
         settingsOverride = {};
         authorizeScopeFn = async () => true;
         sessionSnapshot = {
@@ -988,13 +998,13 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
             { ScopeKey: 's:elink', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat', VerifyLinkPath: null },
             makeCaller(),
         )).ErrorCode).toBe('invalid_input');
-        for (const badPath of ['//evil.example/verify', 'relative/verify', '/verify?a=1', '/verify#frag']) {
+        for (const badPath of ['//other.example/verify', 'relative/verify', '/verify?a=1', '/verify#frag']) {
             expect((await workflow.RequestChallengeVerification(
                 { ScopeKey: 's:path', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', VerifyLinkPath: badPath },
                 makeCaller(),
             )).ErrorCode).toBe('invalid_input');
         }
-        for (const badBase of ['http://evil.example', 'javascript:alert(1)', 'https://u:p@example.com']) {
+        for (const badBase of ['http://other.example', 'javascript:void(0)', 'https://u:p@example.com']) {
             expect((await workflow.RequestChallengeVerification(
                 { ScopeKey: 's:url', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', PublicBaseUrl: badBase },
                 makeCaller(),
@@ -1047,7 +1057,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         expect(normRedeem).toMatchObject({ Success: true, VerificationState: 'verified', Channel: 'sms', VerifiedPhoneLast4: '0001' });
 
         // Independent SMS-never-email checks:
-        // (a) RequestChallengeVerification stores Email: '' even if smuggled
+        // (a) RequestChallengeVerification stores Email: '' even if supplied
         expect(recordedReserves[recordedReserves.length - 1].Email).toBe('');
         // (b) completeChallengeVerification blanks Email even if a buggy store returns one on an SMS record
         store.RedeemCodeAtomically = async () => ({
@@ -1057,7 +1067,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
                 ScopeKey: 's:buggy',
                 Channel: 'sms',
                 Name: 'Pat',
-                Email: 'spoofed@victim.example',
+                Email: 'other@example.com',
                 PhoneLast4: '1234',
                 BoundAgentSessionID: null,
                 VerifiedAtIso: new Date(nowMs).toISOString(),
@@ -1069,7 +1079,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         store.RedeemCodeAtomically = async () => ({
             Kind: 'already_verified',
             Channel: 'sms',
-            VerifiedEmail: 'spoofed@victim.example',
+            VerifiedEmail: 'other@example.com',
             VerifiedPhoneLast4: '1234',
             VerifiedAt: new Date(nowMs).toISOString(),
         });
@@ -1079,7 +1089,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         store.GetChallengeStatus = async () => ({
             VerificationState: 'verified',
             Channel: 'sms',
-            VerifiedEmail: 'spoofed@victim.example',
+            VerifiedEmail: 'other@example.com',
             VerifiedPhoneLast4: '1234',
             VerifiedAt: new Date(nowMs).toISOString(),
         });
@@ -1105,13 +1115,23 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         expect(closed).toMatchObject({ Success: false, ErrorCode: 'session_closed' });
         expect(recordedReserves).toHaveLength(0);
 
-        // Full email channel on store path (session-less)
+        // Full email channel on store path (session-less) matches BuildVerificationEmailAsync output
         const emailReq = await workflow.RequestChallengeVerification(
             { ScopeKey: 's:email-store', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat' },
             makeCaller(OWNER_USER_ID),
         );
         expect(emailReq).toMatchObject({ Success: true, VerificationState: 'pending', Channel: 'email' });
         const emailCode = sentEmails[0].Text.match(/\b(\d{6})\b/)![1];
+        const emailLink = sentEmails[0].Text.match(/https:\/\/\S+/)![0];
+        const expectedEmail = await BuildVerificationEmailAsync({
+            Name: 'Pat',
+            Code: emailCode,
+            LinkUrl: emailLink,
+            TtlMinutes: 15,
+        });
+        expect(sentEmails[0].Subject).toBe(expectedEmail.Subject);
+        expect(sentEmails[0].Text).toBe(expectedEmail.Text);
+        expect(sentEmails[0].Html).toBe(expectedEmail.Html);
         const emailRedeem = await workflow.SubmitChallengeCode({ ScopeKey: 's:email-store', Code: emailCode }, makeCaller(OWNER_USER_ID));
         expect(emailRedeem).toMatchObject({
             Success: true,
@@ -1119,5 +1139,69 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
             Channel: 'email',
             VerifiedEmail: 'pat@corp.example',
         });
+    });
+
+    it('redacts error text logged on bound-session update and SendCount persistence failures', async () => {
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+        try {
+            // (a) SendCount update failure redacts provider/DB error text
+            mutateFailCount = 1;
+            mutateErrorMessageOverride = 'SendCount DB error for pat@corp.example (+15551234567)';
+            const req = await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:redact-err', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', AgentSessionID: SESSION_ID },
+                makeCaller(OWNER_USER_ID),
+            );
+            expect(req.Success).toBe(true);
+            const sendCountLogs = logErrorSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('SendCount'));
+            expect(sendCountLogs.length).toBeGreaterThan(0);
+            for (const msg of sendCountLogs) {
+                expect(msg).not.toContain('pat@corp.example');
+                expect(msg).not.toContain('+15551234567');
+                expect(msg).toContain('[redacted-email]');
+            }
+
+            // (b) Transient session-load failure (!Session || !Outcome) redacts ErrorMessage
+            logErrorSpy.mockClear();
+            const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+            mutateThrowCount = 1;
+            mutateErrorMessageOverride = 'Transient DB timeout for pat@corp.example (+15551234567)';
+            const transientRes = await workflow.SubmitChallengeCode(
+                { ScopeKey: 's:redact-err', Code: code },
+                makeCaller(OWNER_USER_ID),
+            );
+            expect(transientRes).toMatchObject({ Success: false, ErrorCode: 'persist_failed' });
+            const transientLogs = logErrorSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('transient failure'));
+            expect(transientLogs).toHaveLength(1);
+            expect(transientLogs[0]).not.toContain('pat@corp.example');
+            expect(transientLogs[0]).not.toContain('+15551234567');
+            expect(transientLogs[0]).toContain('[redacted-email]');
+            expect(transientLogs[0]).toContain('[redacted-phone]');
+
+            // (c) Transient session-persist failure (!Persisted with Session & Outcome) redacts ErrorMessage
+            logErrorSpy.mockClear();
+            mutateFailCount = 1;
+            mutateErrorMessageOverride = 'Persist conflict for pat@corp.example (+15551234567)';
+            const persistRes = await workflow.SubmitChallengeCode(
+                { ScopeKey: 's:redact-err', Code: code },
+                makeCaller(OWNER_USER_ID),
+            );
+            expect(persistRes).toMatchObject({ Success: false, ErrorCode: 'persist_failed' });
+            const persistLogs = logErrorSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('failed to update bound session'));
+            expect(persistLogs).toHaveLength(1);
+            expect(persistLogs[0]).not.toContain('pat@corp.example');
+            expect(persistLogs[0]).not.toContain('+15551234567');
+            expect(persistLogs[0]).toContain('[redacted-email]');
+            expect(persistLogs[0]).toContain('[redacted-phone]');
+
+            // Verify retry now completes cleanly
+            mutateErrorMessageOverride = undefined;
+            const retryOk = await workflow.SubmitChallengeCode(
+                { ScopeKey: 's:redact-err', Code: code },
+                makeCaller(OWNER_USER_ID),
+            );
+            expect(retryOk).toMatchObject({ Success: true, VerificationState: 'verified', Channel: 'sms', VerifiedPhoneLast4: '4567' });
+        } finally {
+            logErrorSpy.mockRestore();
+        }
     });
 });

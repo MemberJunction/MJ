@@ -290,12 +290,14 @@ export function IsWellFormedOpaqueVerificationToken(
 }
 
 const REDACT_EMAIL_PATTERN = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}/g;
-const REDACT_PHONE_PATTERN = /\+?\d[\d\s()./-]{5,}\d(?:\s*(?:x|ext\.?)\s*\d+)?/gi;
+const REDACT_UUID_EXACT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REDACT_UUID_OR_PHONE_PATTERN =
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\+?\d[\d\s()./-]{5,}\d(?:\s*(?:x|ext\.?)\s*\d+)?/gi;
 
 /**
  * Redacts exact runtime secrets (e.g. issued code, link token, link URL), phone numbers, and email
- * addresses from untrusted communication-provider or store error text before writing to server logs.
- * Apply only to untrusted external/provider strings — never to internal MJ messages carrying UUIDs.
+ * addresses from provider, store, or persistence error text before writing to server logs, while
+ * preserving canonical UUIDs (such as session IDs) intact.
  */
 export function RedactProviderErrorText(
     raw: string | undefined | null,
@@ -315,7 +317,7 @@ export function RedactProviderErrorText(
     }
     const sanitized = text
         .replace(REDACT_EMAIL_PATTERN, '[redacted-email]')
-        .replace(REDACT_PHONE_PATTERN, '[redacted-phone]')
+        .replace(REDACT_UUID_OR_PHONE_PATTERN, (match) => (REDACT_UUID_EXACT_PATTERN.test(match) ? match : '[redacted-phone]'))
         // eslint-disable-next-line no-control-regex -- strip control chars from untrusted provider strings
         .replace(/[\u0000-\u001F\u007F]/g, ' ')
         .trim();

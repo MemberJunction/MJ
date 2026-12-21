@@ -76,7 +76,7 @@ import {
     type VerifiedIdentity,
 } from './verificationCore.js';
 import { randomBytes } from 'node:crypto';
-import { BuildVerificationEmail, BuildVerificationEmailAsync, BuildVerificationSms } from './verificationPages.js';
+import { BuildVerificationEmailAsync, BuildVerificationSms } from './verificationPages.js';
 import type {
     ChallengeStoreStatus,
     RedeemCodeAtomicallyResult,
@@ -320,9 +320,9 @@ export interface RequestChallengeVerificationInput {
     ResendCooldownMs?: number;
     /**
      * Time-window-bounded quota buckets checked atomically by the store (every bucket MUST have
-     * finite `WindowMs > 0` and `Limit >= 1`). For `'sms'`, when omitted or empty, a safe default
-     * per-destination bucket (5 sends per hour, keyed by hashed phone) is enforced automatically to
-     * prevent SMS pumping.
+     * finite `WindowMs > 0` and `Limit >= 1`). For `'sms'`, a default per-destination bucket
+     * (5 sends per hour, keyed by hashed phone) is always enforced automatically alongside any
+     * caller-supplied buckets.
      */
     QuotaBuckets?: ReadonlyArray<VerificationQuotaBucket>;
     /** Optional short sender/brand label for SMS messages (URLs stripped, capped at 40 chars). */
@@ -347,7 +347,7 @@ export interface SubmitChallengeCodeInput {
 
 /** Default per-destination SMS quota applied in addition to any caller buckets. */
 export const DEFAULT_SMS_DESTINATION_QUOTA_LIMIT = 5;
-/** Default sliding window (1 hour) for the built-in SMS per-destination anti-pumping quota. */
+/** Default sliding window (1 hour) for the built-in SMS per-destination quota. */
 export const DEFAULT_SMS_DESTINATION_QUOTA_WINDOW_MS = 3_600_000;
 /** Upper bound (signed 32-bit timer ceiling, ms) accepted for store quota bucket windows. */
 const MAX_QUOTA_BUCKET_WINDOW_MS = 2_147_483_647;
@@ -720,7 +720,7 @@ export class RealtimeSessionVerificationWorkflow {
                 }
                 normalizedDestination = parsedPhone.Phone;
                 phoneLast4 = parsedPhone.Last4;
-                // SECURITY: SMS verification proves phone possession only — NEVER echo an unproven email.
+                // SMS verification proves phone possession only; the result never carries an email address.
                 storedEmail = '';
             } else {
                 const parsedEmail = ParseEmailAddress(input.Destination);
@@ -759,7 +759,7 @@ export class RealtimeSessionVerificationWorkflow {
                 return floorRefusal;
             }
 
-            // On SMS, ALWAYS enforce the built-in per-destination anti-pumping bucket IN ADDITION TO
+            // On SMS, always enforce the built-in per-destination quota bucket in addition to
             // any caller-supplied buckets (caller buckets never displace it).
             const effectiveQuotaBuckets: ReadonlyArray<VerificationQuotaBucket> =
                 channel === 'sms'
@@ -856,7 +856,7 @@ export class RealtimeSessionVerificationWorkflow {
                     });
                     delivery = await sendSms({ To: normalizedDestination, Body: body });
                 } else {
-                    const emailContent = BuildVerificationEmail({
+                    const emailContent = await BuildVerificationEmailAsync({
                         Name: name,
                         Code: code,
                         LinkUrl: linkUrl ?? `${effectiveBaseUrl}${verifyPath}/${token}`,
@@ -925,7 +925,9 @@ export class RealtimeSessionVerificationWorkflow {
                 if (counted.Persisted && counted.Outcome) {
                     sessionSendsRemaining = Math.max(0, policy.maxSendsPerSession - counted.Outcome.SendCount);
                 } else if (!counted.Persisted && counted.ErrorMessage) {
-                    LogError(`RealtimeSessionVerification: failed to increment SendCount on session ${boundSession.AgentSessionID}: ${counted.ErrorMessage}`);
+                    LogError(
+                        `RealtimeSessionVerification: failed to increment SendCount on session ${boundSession.AgentSessionID}: ${RedactProviderErrorText(counted.ErrorMessage, secrets)}`,
+                    );
                 }
             }
 
@@ -1234,7 +1236,7 @@ export class RealtimeSessionVerificationWorkflow {
         method: VerifiedIdentity['Method'],
         caller: VerificationCaller,
     ): Promise<VerificationOperationResult> {
-        // SECURITY: SMS channel NEVER emits an email address as proven.
+        // SMS verification proves phone possession only; the result never carries an email address.
         const verifiedEmail = challenge.Channel === 'sms' ? '' : challenge.Email;
         const verifiedPhoneLast4 = challenge.Channel === 'sms' ? challenge.PhoneLast4 : undefined;
         const store = this.ports.ChallengeStore;
@@ -1330,7 +1332,7 @@ export class RealtimeSessionVerificationWorkflow {
             // exception): leave the consumed challenge unapplied so retrying completes verification.
             if (!sessionUpdate.Session || !sessionUpdate.Outcome) {
                 LogError(
-                    `RealtimeSessionVerification: transient failure loading/updating bound session ${boundSessionId}: ${sessionUpdate.ErrorMessage ?? 'unknown error'}`,
+                    `RealtimeSessionVerification: transient failure loading/updating bound session ${boundSessionId}: ${RedactProviderErrorText(sessionUpdate.ErrorMessage)}`,
                 );
                 return failure('persist_failed', 'We could not record your verification on the session. Please try again.', {
                     Channel: challenge.Channel,
@@ -1398,7 +1400,7 @@ export class RealtimeSessionVerificationWorkflow {
             // Transient DB/write failure on an open session: leave challenge unapplied so retry succeeds.
             if (!sessionUpdate.Persisted) {
                 LogError(
-                    `RealtimeSessionVerification: failed to update bound session ${boundSessionId} after challenge redemption: ${sessionUpdate.ErrorMessage ?? 'unknown error'}`,
+                    `RealtimeSessionVerification: failed to update bound session ${boundSessionId} after challenge redemption: ${RedactProviderErrorText(sessionUpdate.ErrorMessage)}`,
                 );
                 return failure('persist_failed', 'We could not record your verification on the session. Please try again.', {
                     Channel: challenge.Channel,

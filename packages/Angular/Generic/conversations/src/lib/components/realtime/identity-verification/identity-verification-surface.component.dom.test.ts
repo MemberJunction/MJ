@@ -185,7 +185,7 @@ describe('IdentityVerificationSurfaceComponent (DOM)', () => {
   it('shows masked phone destination (and never an unproven agent-filled email) when verified via SMS', async () => {
     const { fixture, model } = render((m) => {
       m.Fill({ field: 'name', value: 'Pat Caller' }, 'agent');
-      m.Fill({ field: 'email', value: 'unproven@victim.example' }, 'agent');
+      m.Fill({ field: 'email', value: 'typed@example.com' }, 'agent');
     });
     model.MarkVerified({
       VerifiedEmail: '',
@@ -199,13 +199,13 @@ describe('IdentityVerificationSurfaceComponent (DOM)', () => {
     const detail = text(fixture, '.idv__done-detail');
     expect(detail).toContain('Pat Caller');
     expect(detail).toContain('***4567');
-    expect(detail).not.toContain('unproven@victim.example');
+    expect(detail).not.toContain('typed@example.com');
   });
 
   it('renders the name alone (and never falls back to a typed email) when SMS verification has an empty destination', async () => {
     const { fixture, model } = render((m) => {
       m.Fill({ field: 'name', value: 'Pat Caller' }, 'agent');
-      m.Fill({ field: 'email', value: 'unproven@victim.example' }, 'agent');
+      m.Fill({ field: 'email', value: 'typed@example.com' }, 'agent');
     });
     model.MarkVerified({
       VerifiedEmail: '',
@@ -217,7 +217,7 @@ describe('IdentityVerificationSurfaceComponent (DOM)', () => {
     await settle(fixture);
     const detail = text(fixture, '.idv__done-detail');
     expect(detail.trim()).toBe('Pat Caller');
-    expect(fixture.nativeElement.textContent).not.toContain('unproven@victim.example');
+    expect(fixture.nativeElement.textContent).not.toContain('typed@example.com');
   });
 
   it('has no axe violations in any stage', async () => {

@@ -545,13 +545,13 @@ describe('RealtimeSessionVerificationService', () => {
 
             // Email request on SMS-only server fails closed before reserving or consuming quota.
             const emailOnSmsOnly = await service.RequestVerification(
-                { AgentSessionID: SESSION_ID, Name: 'Pat', Email: 'pat@acme.com' },
+                { AgentSessionID: SESSION_ID, Name: 'Pat', Email: 'pat@corp.example' },
                 caller,
             );
             expect(emailOnSmsOnly).toMatchObject({ Success: false, ErrorCode: 'verification_unavailable' });
 
             const storeEmailOnSmsOnly = await service.RequestChallengeVerification(
-                { ScopeKey: 'shipped:scope:1', Channel: 'email', Destination: 'pat@acme.com', Name: 'Pat' },
+                { ScopeKey: 'shipped:scope:1', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat' },
                 caller,
             );
             expect(storeEmailOnSmsOnly).toMatchObject({ Success: false, ErrorCode: 'verification_unavailable' });
