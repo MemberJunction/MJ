@@ -1,5 +1,38 @@
 # @memberjunction/scheduling-engine
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [3a91547]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/task-graph@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/notifications@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/integration-engine@6.2.7
+  - @memberjunction/materialization@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/rubrics@6.2.7
+  - @memberjunction/scheduling-engine-base@6.2.7
+  - @memberjunction/templates@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/scheduling-base-types@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

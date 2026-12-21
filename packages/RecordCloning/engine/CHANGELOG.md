@@ -1,5 +1,24 @@
 # @memberjunction/record-cloning
 
+## 6.2.7
+
+### Patch Changes
+
+- 1ee63b4: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. Cloning an Application or an Action now requires an Owner. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/record-cloning-base@6.2.7
+  - @memberjunction/record-graph@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

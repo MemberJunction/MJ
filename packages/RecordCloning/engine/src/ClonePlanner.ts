@@ -46,7 +46,7 @@ import {
     SplitPresetKey,
 } from '@memberjunction/record-cloning-base';
 import { EscapeSQLString } from '@memberjunction/global';
-import { CloneAuthorizer } from './CloneAuthorization';
+import { CloneAuthorizer, RequiredCloneUserType } from './CloneAuthorization';
 import { ComputeClonePlanHash } from './ClonePlanHash';
 import { DeriveTargetKey, IsUuidColumn, KeyStrategyFor, ToRecordKeyString } from './CloneKeys';
 
@@ -218,11 +218,12 @@ export class ClonePlanner {
         }
 
         // Verify root authorization / RequiredUserType
-        if (rootConfig?.RequiredUserType && contextUser.Type?.trim() !== rootConfig.RequiredUserType?.trim()) {
+        const requiredUserType = RequiredCloneUserType(rootEntityInfo.Name, rootConfig?.RequiredUserType);
+        if (requiredUserType && contextUser.Type?.trim() !== requiredUserType.trim()) {
             warnings.push({
                 Code: 'REQUIRED_USER_TYPE_MISMATCH',
                 Severity: 'Error',
-                Message: `Cloning entity '${entityName}' requires user type '${rootConfig.RequiredUserType}', current user is '${contextUser.Type}'.`,
+                Message: `Cloning entity '${entityName}' requires user type '${requiredUserType}', current user is '${contextUser.Type}'.`,
             });
             planBlocked = true;
         }

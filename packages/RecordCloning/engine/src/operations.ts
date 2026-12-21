@@ -56,7 +56,7 @@ import type {
 import { SqlEquals } from '@memberjunction/record-graph';
 import { ClonePlanner } from './ClonePlanner';
 import { CloneExecutor } from './CloneExecutor';
-import { CloneAuthorizer } from './CloneAuthorization';
+import { CloneAuthorizer, RequiredCloneUserType } from './CloneAuthorization';
 import { KeyFromPairs, ToRecordKeyString } from './CloneKeys';
 
 type PlanValue = string | number | boolean | null;
@@ -205,11 +205,12 @@ export class RecordCloneOperationsHandler {
         if (!entity.GetUserPermisions(contextUser).CanCreate) {
             return { ...base, CanClone: false, Reason: `You don't have permission to create '${entity.Name}' records.` };
         }
-        if (config.RequiredUserType && contextUser.Type?.trim() !== config.RequiredUserType.trim()) {
+        const requiredUserType = RequiredCloneUserType(entity.Name, config.RequiredUserType);
+        if (requiredUserType && contextUser.Type?.trim() !== requiredUserType.trim()) {
             return {
                 ...base,
                 CanClone: false,
-                Reason: `Cloning '${entity.Name}' requires user type '${config.RequiredUserType}'.`,
+                Reason: `Cloning '${entity.Name}' requires user type '${requiredUserType}'.`,
             };
         }
         if (!authorization.Granted) {
