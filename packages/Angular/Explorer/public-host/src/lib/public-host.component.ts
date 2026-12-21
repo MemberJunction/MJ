@@ -82,7 +82,8 @@ export class PublicHostComponent implements OnInit {
 
   public readonly State = signal<PublicHostState>('loading');
   public readonly PageComponent = signal<Type<unknown> | null>(null);
-  public readonly SignInURL = BuildSignInURL();
+  /** On a hostname whose root is routed to a public page, a plain `/` would come straight back here. */
+  public readonly SignInURL = BuildSignInURL({ ForceSignIn: IsHostnameRoutedToPublicPage(this.config, window.location.hostname) });
 
   private readonly path = ParsePublicPagePath(window.location.pathname);
 

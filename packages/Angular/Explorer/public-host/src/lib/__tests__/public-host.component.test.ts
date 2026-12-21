@@ -47,4 +47,23 @@ describe('PublicHostComponent', () => {
     expect(host.State()).toBe('missing');
     expect(tags).toEqual([{ name: 'robots', content: 'noindex' }]);
   });
+
+  /** Builds the host for a missing page on the given hostname and returns its own sign-in link. */
+  function signInLinkOn(hostname: string, hostnameRoutes?: PublicHostConfig['HostnameRoutes']): string {
+    vi.stubGlobal('window', { location: { pathname: '/p/marketplace', hostname } });
+    const config: PublicHostConfig = { Environment: { MJAPI_URI: 'https://api.example.com' } as PublicHostConfig['Environment'], PublicPages: [], HostnameRoutes: hostnameRoutes };
+    angular.tokens.set(PUBLIC_HOST_CONFIG, config);
+    angular.tokens.set(PublicPageContext, new PublicPageContext({ Slug: 'marketplace', SubPath: '', Search: '', Pathname: '/p/marketplace', MJAPIURL: 'https://api.example.com', Navigate: vi.fn() }));
+    return new PublicHostComponent().SignInURL;
+  }
+
+  it('links its error view to /?signin=1 on a hostname routed to a public page, so the link reaches Explorer', () => {
+    const routes = [{ Hostname: 'dev.example.com', Slug: 'marketplace' }];
+    expect(signInLinkOn('dev.example.com', routes)).toBe('/?signin=1');
+  });
+
+  it('links its error view to / when the hostname is not routed', () => {
+    expect(signInLinkOn('intranet.example.test', [{ Hostname: 'dev.example.com', Slug: 'marketplace' }])).toBe('/');
+    expect(signInLinkOn('dev.example.com')).toBe('/');
+  });
 });
