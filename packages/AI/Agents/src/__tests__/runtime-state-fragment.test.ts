@@ -2,7 +2,6 @@ import { AIPromptParams, CreateWorkflowBudget, ExecuteAgentParams, MJAIAgentEnti
 import { UserInfo } from '@memberjunction/core';
 import { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { AgentNativeToolsAndPrefixCacheHelper } from '../helpers/prompt/AgentNativeToolsAndPrefixCacheHelper';
-import { DEFAULT_LOOP_AGENT_PROMPT_PARAMS } from '../agent-types/loop-agent-prompt-params';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 /**
  * Unit tests for RuntimeStateFragmentBuilder.
@@ -298,7 +297,7 @@ describe('AgentNativeToolsAndPrefixCacheHelper runtime meter integration', () =>
             PromptTurnCount: 2,
             TreeBudget: budget,
         });
-        ctx.Hooks.ResolveRuntimeStateDelivery = async () => 'trailingMessage';
+        ctx.Hooks.ResolveRuntimeStateDelivery = async () => 'trailing';
         ctx.Hooks.ResolveFragmentDateTime = async () => FROZEN.DateTime;
         ctx.Hooks.ReadScratchpadFromTemplateData = () => null;
         ctx.Hooks.ResolveRelocatedSpecialization = async () => null;

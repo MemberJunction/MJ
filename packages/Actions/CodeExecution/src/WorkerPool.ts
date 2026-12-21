@@ -460,6 +460,20 @@ export class WorkerPool {
             };
         }
 
+        // Short-circuit requests whose AbortSignal was already aborted before submission
+        // so they never enter the queue or dispatch an IPC execute message to a worker.
+        if (params.abortSignal?.aborted) {
+            const reason =
+                typeof params.abortSignal.reason === 'string'
+                    ? params.abortSignal.reason
+                    : 'Caller aborted';
+            return {
+                success: false,
+                error: reason,
+                errorType: 'TIMEOUT'
+            };
+        }
+
         // Check if queue is full
         if (this.requestQueue.length >= this.maxQueueSize) {
             return {
@@ -613,8 +627,24 @@ export class WorkerPool {
             return; // All workers busy, wait for one to finish
         }
 
-        // Get next request from queue
-        const request = this.requestQueue.shift();
+        // Get next non-aborted request from queue
+        let request: PendingRequest | undefined;
+        while (this.requestQueue.length > 0) {
+            const candidate = this.requestQueue.shift();
+            if (!candidate) {
+                continue;
+            }
+            if (candidate.aborted || candidate.params.abortSignal?.aborted) {
+                const reason =
+                    typeof candidate.params.abortSignal?.reason === 'string'
+                        ? candidate.params.abortSignal.reason
+                        : 'Caller aborted';
+                this.abortRequest(candidate, reason);
+                continue;
+            }
+            request = candidate;
+            break;
+        }
         if (!request) {
             return;
         }

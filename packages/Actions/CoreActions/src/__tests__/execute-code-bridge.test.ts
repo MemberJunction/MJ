@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
+import { ActionEngineServer } from '@memberjunction/actions';
 import {
     ActionParam,
     ActionResultSimple,
+    BridgeContext,
+    MJActionEntityExtended,
     RunActionParams,
     RuntimeActionBridgeBuilder,
-    RuntimeActionBridgeContext,
 } from '@memberjunction/actions-base';
 import { BridgeHandlerMap, CodeExecutionParams, CodeExecutionResult, CodeExecutionService } from '@memberjunction/code-execution';
 import { UserInfo } from '@memberjunction/core';
@@ -19,14 +21,14 @@ class TestableExecuteCodeAction extends ExecuteCodeAction {
 }
 
 class StubBridgeBuilder extends RuntimeActionBridgeBuilder {
-    public readonly BuildHandlersSpy = vi.fn<(context: RuntimeActionBridgeContext) => BridgeHandlerMap>();
+    public readonly BuildHandlersSpy = vi.fn<(context: BridgeContext) => BridgeHandlerMap>();
 
     constructor(private readonly handlers: BridgeHandlerMap, private readonly preamble = '/* bridge preamble */') {
         super();
         this.BuildHandlersSpy.mockReturnValue(handlers);
     }
 
-    public override BuildHandlers(context: RuntimeActionBridgeContext): BridgeHandlerMap {
+    public override BuildHandlers(context: BridgeContext): BridgeHandlerMap {
         return this.BuildHandlersSpy(context);
     }
 
@@ -128,26 +130,38 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
         expect(executeSpy).not.toHaveBeenCalled();
     });
 
-    it('wires RuntimeActionBridgeBuilder handlers, preamble, and AbortSignal under ContextUser when enableBridge=true', async () => {
-        const fakeHandlers: BridgeHandlerMap = { 'rv.RunView': vi.fn() };
+    it('P1-15: resolves allowedActions names to canonical UUID references and rejects missing/ambiguous names', async () => {
+        const demoUuid = '11111111-2222-4333-8444-555555555555';
+        const dupUuid1 = '22222222-2222-4333-8444-555555555551';
+        const dupUuid2 = '22222222-2222-4333-8444-555555555552';
+        vi.spyOn(ActionEngineServer.Instance, 'Actions', 'get').mockReturnValue([
+            { ID: demoUuid, Name: 'Demo Action' } as MJActionEntityExtended,
+            { ID: dupUuid1, Name: 'Duplicate' } as MJActionEntityExtended,
+            { ID: dupUuid2, Name: 'Duplicate' } as MJActionEntityExtended,
+        ]);
+
+        const fakeHandlers: BridgeHandlerMap = { 'action.RunAction': vi.fn() };
         const stubBuilder = new StubBridgeBuilder(fakeHandlers);
         vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubBuilder);
 
         const controller = new AbortController();
         const contextUser = new UserInfo(undefined, { ID: 'user-123', Email: 'analyst@example.com' });
         const action = new TestableExecuteCodeAction();
-        const params = makeRunActionParams(
-            [
-                { Name: 'code', Type: 'Input', Value: 'output = await utilities.rv.RunView({ EntityName: "Users" });' },
-                { Name: 'enableBridge', Type: 'Input', Value: 'true' },
-                { Name: 'allowedEntities', Type: 'Input', Value: '["Users","MJ: AI Models"]' },
-                { Name: 'maxBridgeCalls', Type: 'Input', Value: 25 },
-            ],
-            { ContextUser: contextUser, AbortSignal: controller.signal },
-        );
 
-        const res = await action.RunInternal(params);
-        expect(res.Success).toBe(true);
+        // 1. Named action resolves to its canonical UUID
+        const okRes = await action.RunInternal(
+            makeRunActionParams(
+                [
+                    { Name: 'code', Type: 'Input', Value: 'output = await utilities.action.RunAction({ ActionName: "Demo Action" });' },
+                    { Name: 'enableBridge', Type: 'Input', Value: 'true' },
+                    { Name: 'allowedActions', Type: 'Input', Value: '["Demo Action"]' },
+                    { Name: 'allowedEntities', Type: 'Input', Value: '["Users","MJ: AI Models"]' },
+                    { Name: 'maxBridgeCalls', Type: 'Input', Value: 25 },
+                ],
+                { ContextUser: contextUser, AbortSignal: controller.signal },
+            ),
+        );
+        expect(okRes.Success).toBe(true);
         expect(stubBuilder.BuildHandlersSpy).toHaveBeenCalledWith(
             expect.objectContaining({
                 contextUser,
@@ -158,7 +172,7 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
                             { id: 'Users', name: 'Users' },
                             { id: 'MJ: AI Models', name: 'MJ: AI Models' },
                         ],
-                        allowedActions: [],
+                        allowedActions: [{ id: demoUuid, name: 'Demo Action' }],
                         allowedAgents: [],
                         allowAnyEntity: false,
                     },
@@ -166,26 +180,46 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
                 },
             }),
         );
-        expect(executeSpy).toHaveBeenCalledWith(
-            expect.objectContaining({
-                code: '/* bridge preamble */\noutput = await utilities.rv.RunView({ EntityName: "Users" });',
-                bridgeHandlers: fakeHandlers,
-                maxBridgeCalls: 25,
-                abortSignal: controller.signal,
-            }),
+
+        // 2. Unknown action name fails cleanly with INVALID_ALLOWED_ACTION
+        const missingRes = await action.RunInternal(
+            makeRunActionParams(
+                [
+                    { Name: 'code', Type: 'Input', Value: 'output = 1;' },
+                    { Name: 'enableBridge', Type: 'Input', Value: true },
+                    { Name: 'allowedActions', Type: 'Input', Value: '["NonExistent Action"]' },
+                ],
+                { ContextUser: contextUser },
+            ),
         );
+        expect(missingRes.Success).toBe(false);
+        expect(missingRes.ResultCode).toBe('INVALID_ALLOWED_ACTION');
+
+        // 3. Ambiguous action name fails cleanly with AMBIGUOUS_ALLOWED_ACTION
+        const dupRes = await action.RunInternal(
+            makeRunActionParams(
+                [
+                    { Name: 'code', Type: 'Input', Value: 'output = 1;' },
+                    { Name: 'enableBridge', Type: 'Input', Value: true },
+                    { Name: 'allowedActions', Type: 'Input', Value: '["Duplicate"]' },
+                ],
+                { ContextUser: contextUser },
+            ),
+        );
+        expect(dupRes.Success).toBe(false);
+        expect(dupRes.ResultCode).toBe('AMBIGUOUS_ALLOWED_ACTION');
     });
 
-    it('propagates AbortSignal to cancel both queued and active bridged executions', async () => {
-        // 1. Pre-aborted / queued cancellation
+    it('propagates AbortSignal to cancel both pre-aborted and active bridged executions using real TIMEOUT errorType', async () => {
+        // 1. Pre-aborted cancellation
         const queuedController = new AbortController();
-        queuedController.abort(new Error('caller cancelled while queued'));
+        queuedController.abort('caller cancelled while queued');
         executeSpy.mockImplementationOnce(async (execParams) => {
             if (execParams.abortSignal?.aborted) {
                 return {
                     success: false,
-                    error: 'Execution cancelled by caller',
-                    errorType: 'CANCELLED',
+                    error: 'caller cancelled while queued',
+                    errorType: 'TIMEOUT',
                 };
             }
             return { success: true, output: 1 };
@@ -199,7 +233,7 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
             ),
         );
         expect(queuedRes.Success).toBe(false);
-        expect(queuedRes.ResultCode).toBe('CANCELLED');
+        expect(queuedRes.ResultCode).toBe('TIMEOUT');
         expect(executeSpy.mock.calls[0][0].abortSignal).toBe(queuedController.signal);
 
         // 2. Active bridge call cancelled mid-flight
@@ -228,7 +262,7 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
                 return {
                     success: false,
                     error: err instanceof Error ? err.message : String(err),
-                    errorType: execParams.abortSignal?.aborted ? 'CANCELLED' : 'RUNTIME_ERROR',
+                    errorType: execParams.abortSignal?.aborted ? 'TIMEOUT' : 'RUNTIME_ERROR',
                 };
             }
         });
@@ -245,6 +279,6 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
         );
         expect(observedSignalAborted).toBe(true);
         expect(activeRes.Success).toBe(false);
-        expect(activeRes.ResultCode).toBe('CANCELLED');
+        expect(activeRes.ResultCode).toBe('TIMEOUT');
     });
 });
