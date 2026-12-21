@@ -357,8 +357,10 @@ export async function ScanCheckedConversations(
         if (!res?.Success || !Array.isArray(res.Results)) {
             throw new Error(`conversation page ${page + 1} failed: ${res?.ErrorMessage ?? 'no result'}`);
         }
-        const conversationIds = [...new Set(res.Results.map((row) => conversationIdOf(kind, row)).filter((id) => IsValidUUID(id)))];
-        const allowed = await check(conversationIds);
+        // Rows of one conversation spread over many pages; each conversation is checked once.
+        const conversationIds = [...new Set(res.Results.map((row) => conversationIdOf(kind, row)).filter((id) => IsValidUUID(id)))]
+            .filter((id) => !readable.has(NormalizeUUID(id)) && !unreadable.has(NormalizeUUID(id)));
+        const allowed = conversationIds.length > 0 ? await check(conversationIds) : new Set<string>();
         for (const id of conversationIds) {
             const norm = NormalizeUUID(id);
             (allowed.has(norm) ? readable : unreadable).set(norm, id);

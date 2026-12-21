@@ -863,6 +863,27 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
         });
     });
 
+    it('checks each conversation once while scanning messages spread over many pages', async () => {
+        await withLimits({ PageSize: 10 }, async () => {
+            const store: Store = { Conversations: [], Details: [], ReadableRecords: new Set([READABLE_RECORD]), Queries: [] };
+            for (let c = 0; c < 5; c++) {
+                store.Conversations.push(conversation(uuid('7', c), U2, READABLE_RECORD));
+            }
+            // Message IDs interleave the conversations, so every scan page holds all five.
+            for (let m = 0; m < 20; m++) {
+                for (let c = 0; c < 5; c++) {
+                    store.Details.push({ ID: uuid('E', m * 10 + c), ConversationID: uuid('7', c) });
+                }
+            }
+            installStore(store);
+            const count = await runThroughHooks(store, { EntityName: 'MJ: Conversation Details', ResultType: 'count_only' }, CALLER);
+            expect(count.TotalRowCount).toBe(100);
+            expect(store.Queries.filter((q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount)).toHaveLength(11);
+            const lookups = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && Array.isArray(q.Fields) && q.Fields.includes('AnchorMetadata'));
+            expect(lookups).toHaveLength(1);
+        });
+    });
+
     it('never names the unreadable set of an incomplete scan', () => {
         const metadata = { EntityByName: () => undefined } as unknown as IMetadataProvider;
         const scope = BuildConversationReadScope(metadata, 'conversations', {

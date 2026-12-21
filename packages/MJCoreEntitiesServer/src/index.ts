@@ -53,7 +53,6 @@ export {
     BuildConversationReadScope,
     BuildDirectPredicate,
     BuildReadablePredicate,
-    ConversationScanLimits,
     NO_ROWS_PREDICATE
 } from './custom/AnchoredConversationReadScope';
 export type { AnchoredScopeKind, ConversationReadScope } from './custom/AnchoredConversationReadScope';

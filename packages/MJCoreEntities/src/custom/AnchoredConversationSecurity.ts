@@ -378,9 +378,22 @@ function singleUuidKey(entityInfo: EntityInfo): EntityFieldInfo | null {
 }
 
 /**
+ * The UUID a linked record ID names under `key`: the ID itself, or the value of its `Key|value`
+ * form. Null when it names something else.
+ */
+function uuidKeyValue(key: EntityFieldInfo, recordId: string): string | null {
+    if (IsValidUUID(recordId)) {
+        return recordId;
+    }
+    const parts = recordId.split('|');
+    const named = parts.length === 2 && parts[0].trim().toLowerCase() === key.Name.toLowerCase() ? parts[1].trim() : '';
+    return IsValidUUID(named) ? named : null;
+}
+
+/**
  * Decides the records of `recordIds` that one read as `user` can, by record ID:
- * - with a single UUID key, each record given as a UUID is readable exactly when the read returns
- *   its row (UUIDs compare reliably); the rest are left undecided;
+ * - with a single UUID key, each record naming a UUID (plain, or in `Key|value` form) is readable
+ *   exactly when the read returns its row (UUIDs compare reliably); the rest are left undecided;
  * - otherwise every record is readable when the read returns one row per record (each filter
  *   matches at most one row, so every filter matched), and all are left undecided when it does not.
  * A read that fails leaves every record undecided.
@@ -398,8 +411,11 @@ async function decideChunk(provider: IMetadataProvider, user: UserInfo, entityIn
     const uuidKey = singleUuidKey(entityInfo);
     if (uuidKey) {
         const returned = new Set(rows.map((row) => NormalizeUUID(String(row[uuidKey.Name] ?? ''))));
-        for (const id of recordIds.filter((r) => IsValidUUID(r))) {
-            decided.set(id, returned.has(NormalizeUUID(id)));
+        for (const id of recordIds) {
+            const value = uuidKeyValue(uuidKey, id);
+            if (value) {
+                decided.set(id, returned.has(NormalizeUUID(value)));
+            }
         }
         return decided;
     }

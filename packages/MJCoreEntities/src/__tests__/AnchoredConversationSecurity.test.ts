@@ -267,7 +267,8 @@ describe('AnchoredConversationSecurity', () => {
             const conversations = Array.from({ length: 150 }, (_v, i) => ({
                 ID: `conv-${i}`,
                 LinkedEntityID: 'entity-emp',
-                LinkedRecordID: recordId(i),
+                // Both stored forms: the bare UUID and the `ID|<uuid>` key form.
+                LinkedRecordID: i % 3 === 0 ? `ID|${recordId(i)}` : recordId(i),
                 AnchorType: 'Record',
                 AnchorKey: null,
                 AnchorMetadata: null,
