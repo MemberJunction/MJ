@@ -109,6 +109,42 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
         );
     });
 
+    it('does NOT force disableEnvironmentFallback on Twilio so TWILIO_PHONE_NUMBER env fallback still works', async () => {
+        const parseSpy = vi.fn(async () => ({
+            Success: true,
+            SignatureValid: true,
+            Notifications: [],
+        }));
+        const fakeTwilio = { ParseNotification: parseSpy } as unknown as BaseCommunicationProvider;
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: fakeTwilio,
+                CredentialID: credentialId,
+                Credentials: { authToken: 'secret' },
+                Subscriptions: [],
+            }),
+            async () => {},
+            async (baseUrl) => {
+                const resp = await fetch(`${baseUrl}/comms/inbound/twilio/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/x-www-form-urlencoded',
+                        'x-twilio-signature': 'valid-sig',
+                    },
+                    body: 'From=%2B15559998888&To=%2B15550001111&Body=Hello',
+                });
+                expect(resp.status).toBe(202);
+                expect(parseSpy).toHaveBeenCalledWith(
+                    expect.anything(),
+                    { authToken: 'secret' }
+                );
+            }
+        );
+    });
+
     it('enforces shared secret on SendGrid Inbound Parse and ClientStateHash on Microsoft Graph & Gmail', async () => {
         const enqueued: CommsInboundWorkPayload[] = [];
         const secret = 'super-secret-webhook-token-42';
@@ -369,7 +405,7 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 CommunicationProviderID: PROVIDER_ID,
                 ProviderInstance: realPostmark,
                 CredentialID: credentialId,
-                Credentials: { webhookSecret: credSecret },
+                Credentials: { webhookSecret: credSecret, trustedAuthServIds: ['mx.postmarkapp.com'] } as Record<string, unknown>,
                 Subscriptions: [
                     {
                         ID: SUB_ID,

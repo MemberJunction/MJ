@@ -1,6 +1,5 @@
 ---
 "@memberjunction/communication-postmark": minor
-"@memberjunction/communication-engine": minor
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/ng-dashboards": minor

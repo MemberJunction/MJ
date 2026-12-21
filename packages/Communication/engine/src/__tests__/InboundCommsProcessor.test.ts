@@ -379,31 +379,6 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
             }).Verified
         ).toBe(true);
 
-        // Postmark Headers array ({ Name, Value }[]) aligned dmarc=pass -> Verified: true
-        expect(
-            EvaluateInboundEmailSenderAuth('alice@victim.com', {
-                Headers: [
-                    { Name: 'X-Other', Value: 'abc' },
-                    {
-                        Name: 'Authentication-Results',
-                        Value: 'mx.postmarkapp.com; dkim=pass header.d=victim.com; dmarc=pass header.from=victim.com',
-                    },
-                ],
-            }).Verified
-        ).toBe(true);
-
-        // Postmark Headers array spoofed dmarc=fail -> Verified: false
-        expect(
-            EvaluateInboundEmailSenderAuth('alice@victim.com', {
-                Headers: [
-                    {
-                        Name: 'Authentication-Results',
-                        Value: 'mx.postmarkapp.com; dkim=pass header.d=evil.com; dmarc=fail header.from=victim.com',
-                    },
-                ],
-            }).Verified
-        ).toBe(false);
-
         // Missing auth -> fail closed
         expect(EvaluateInboundEmailSenderAuth('alice@victim.com').Verified).toBe(false);
     });

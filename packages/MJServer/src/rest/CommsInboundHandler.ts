@@ -551,9 +551,16 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             RequestUrl: resolveRequestUrl(req),
         };
 
-        const parseCredentials: InboundCredentialSecrets = ctx.Credentials
-            ? { ...ctx.Credentials, disableEnvironmentFallback: true }
-            : { disableEnvironmentFallback: true };
+        // Disable global env-var webhook secret fallback for Postmark so a per-credential
+        // route cannot be authenticated by COMMUNICATION_VENDOR_WEBHOOK_SECRET__POSTMARK.
+        // Other providers (e.g. Twilio) still rely on env fallback for non-secret config
+        // such as TWILIO_PHONE_NUMBER that is not stored in their credential schema.
+        const parseCredentials =
+            providerKey === 'postmark'
+                ? ctx.Credentials
+                    ? { ...ctx.Credentials, disableEnvironmentFallback: true }
+                    : { disableEnvironmentFallback: true }
+                : (ctx.Credentials ?? undefined);
 
         let parseResult: ParseNotificationResult;
         try {

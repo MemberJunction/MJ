@@ -288,6 +288,8 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                     CredentialID: 'cred-tw-1',
                     SignatureVerifiedAtIngress: true,
                 });
+                // Never persist request auth headers into WorkQueue payloads
+                expect(published[0].Headers).toBeUndefined();
                 const events = JSON.parse(String(published[0].RawBody)) as Array<{ CommunicationProviderID: string; EventType: string }>;
                 expect(events[0].CommunicationProviderID).toBe('prov-twilio-1');
                 expect(events[0].EventType).toBe('Unsubscribed');

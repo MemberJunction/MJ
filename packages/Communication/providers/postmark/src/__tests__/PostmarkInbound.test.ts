@@ -176,12 +176,17 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
                 { Name: 'X-Custom', Value: '1' },
                 {
                     Name: 'Authentication-Results',
+                    Value: 'evil.example; dmarc=pass header.from=sender.com',
+                },
+                {
+                    Name: 'Authentication-Results',
                     Value: 'mx.postmarkapp.com; dmarc=pass header.from=sender.com; dkim=pass header.d=sender.com',
                 },
             ],
             Attachments: [{ Name: 'a.pdf', ContentType: 'application/pdf', Content: 'AAAA' }],
         };
 
+        // Fail-closed: without trustedAuthServIds, Authentication-Results is NOT hoisted (prevents header spoofing)
         const res = await provider.ParseNotification({
             RawBody: JSON.stringify(payload),
             Headers: { 'content-type': 'application/json' },
@@ -203,7 +208,18 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(n.Message?.Body).toBe('Plain text reply');
         expect((n.RawData as Record<string, unknown>)['attachmentCount']).toBe(1);
         expect((n.RawData as Record<string, unknown>)['Attachments']).toBeUndefined();
-        expect((n.RawData as Record<string, unknown>)['Authentication-Results']).toBe(
+        expect((n.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
+
+        // With trustedAuthServIds configured, skips spoofed 'evil.example' entry and hoists only the trusted MTA's header
+        const trustedRes = await provider.ParseNotification(
+            {
+                RawBody: JSON.stringify(payload),
+                Headers: { 'content-type': 'application/json' },
+                QueryParams: {},
+            },
+            { trustedAuthServIds: ['mx.postmarkapp.com'] }
+        );
+        expect((trustedRes.Notifications[0].RawData as Record<string, unknown>)['Authentication-Results']).toBe(
             'mx.postmarkapp.com; dmarc=pass header.from=sender.com; dkim=pass header.d=sender.com'
         );
     });

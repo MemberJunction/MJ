@@ -293,6 +293,8 @@ export class CommsWebhookRouterCore {
         }
 
         try {
+            // Omit ctx.Headers: events are already verified and normalized at ingress, so
+            // Authorization / shared-secret headers must not be persisted into WorkQueue payloads.
             await ctx.PublishActivity({
                 Source: 'provider-webhook',
                 ProviderKey: ctx.ProviderKey,
@@ -300,7 +302,6 @@ export class CommsWebhookRouterCore {
                 ...(ctx.CredentialID ? { CredentialID: ctx.CredentialID } : {}),
                 RawBody: JSON.stringify(events),
                 SignatureVerifiedAtIngress: true,
-                Headers: ctx.Headers,
             });
             return { Status: 202, Body: { accepted: true } };
         } catch (ex) {

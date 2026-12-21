@@ -250,7 +250,7 @@ export function EvaluateInboundEmailSenderAuth(
         }
     }
 
-    // 2. Standard RFC 8601 Authentication-Results header (Microsoft Graph / Gmail / Postmark / SMTP).
+    // 2. Standard RFC 8601 Authentication-Results header (Microsoft Graph / Gmail / SMTP).
     const authHeader =
         (headers &&
             Object.entries(headers).find(([k]) => k.toLowerCase() === 'authentication-results')?.[1]) ??
@@ -258,7 +258,7 @@ export function EvaluateInboundEmailSenderAuth(
             ? rawData['authenticationResults']
             : rawData && typeof rawData['Authentication-Results'] === 'string'
               ? rawData['Authentication-Results']
-              : extractHeaderFromRawArray(rawData, 'authentication-results'));
+              : '');
 
     if (authHeader && authHeader.trim().length > 0) {
         // RFC 8601 format: authserv-id; resinfo1; resinfo2; ...
@@ -311,35 +311,6 @@ export function EvaluateInboundEmailSenderAuth(
         Verified: false,
         Detail: 'No SPF/DKIM/DMARC authentication results supplied by provider.',
     };
-}
-
-/**
- * Extracts a header value from provider payloads that deliver headers as an array of
- * `{ Name, Value }` objects (e.g., Postmark Inbound Webhook `Headers`).
- */
-function extractHeaderFromRawArray(
-    rawData: Record<string, unknown> | undefined,
-    targetHeaderLower: string
-): string {
-    if (!rawData || typeof rawData !== 'object') {
-        return '';
-    }
-    const headers = rawData['Headers'] ?? rawData['headers'];
-    if (!Array.isArray(headers)) {
-        return '';
-    }
-    for (const entry of headers) {
-        if (!entry || typeof entry !== 'object') {
-            continue;
-        }
-        const record = entry as { Name?: unknown; name?: unknown; Value?: unknown; value?: unknown };
-        const name = typeof record.Name === 'string' ? record.Name : typeof record.name === 'string' ? record.name : '';
-        const value = typeof record.Value === 'string' ? record.Value : typeof record.value === 'string' ? record.value : '';
-        if (name.trim().toLowerCase() === targetHeaderLower && value.trim().length > 0) {
-            return value.trim();
-        }
-    }
-    return '';
 }
 
 /** Result returned by the pluggable inbound message router callback. */

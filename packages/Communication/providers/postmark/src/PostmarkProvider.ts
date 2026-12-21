@@ -89,6 +89,12 @@ export interface PostmarkCredentials extends ProviderCredentialsBase {
      * Optional HTTP Basic Auth password configured on the Postmark webhook URL.
      */
     webhookBasicAuthPassword?: string;
+    /**
+     * Optional allowlist of trusted RFC 8601 `authserv-id` hostnames (e.g. `['mx.postmarkapp.com']`)
+     * for inbound `Authentication-Results` headers. When unset or empty, inbound `Authentication-Results`
+     * headers are never hoisted (fail-closed) so a sender cannot spoof `SenderAuthVerified`.
+     */
+    trustedAuthServIds?: string[];
 }
 
 /**
@@ -728,7 +734,10 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         if (attachmentCount > 0) {
             rawData['attachmentCount'] = attachmentCount;
         }
-        const authResults = extractPostmarkInboundHeader(payload.Headers, 'authentication-results');
+        const authResults = extractTrustedPostmarkAuthResults(
+            payload.Headers,
+            credentials?.trustedAuthServIds
+        );
         if (authResults) {
             rawData['Authentication-Results'] = authResults;
         }
@@ -783,7 +792,9 @@ export function VerifyPostmarkWebhookAuth(
     );
     const expectedUser = credentials?.webhookBasicAuthUsername?.trim();
     const expectedPass = credentials?.webhookBasicAuthPassword;
-    const hasBasicConfig = Boolean(expectedUser && expectedPass !== undefined);
+    const hasBasicConfig = Boolean(
+        expectedUser && typeof expectedPass === 'string' && expectedPass.trim().length > 0
+    );
     const hasSecretConfig = Boolean(expectedSecret && expectedSecret.trim().length > 0);
 
     if (!hasBasicConfig && !hasSecretConfig) {
@@ -1187,17 +1198,41 @@ function mapPostmarkBounceType(ev: PostmarkWebhookEventPayload): NormalizedActiv
     return 'Soft Bounce';
 }
 
-function extractPostmarkInboundHeader(
+/**
+ * Extracts an RFC 8601 `Authentication-Results` header from Postmark's inbound `Headers` array
+ * ONLY when `trustedAuthServIds` is explicitly configured and the header's `authserv-id`
+ * (the token preceding the first `;`) matches one of those trusted servers.
+ * Fails closed (`undefined`) when `trustedAuthServIds` is unset or no entry matches, preventing
+ * senders from spoofing `SenderAuthVerified` by injecting their own `Authentication-Results` header.
+ */
+function extractTrustedPostmarkAuthResults(
     headers: PostmarkInboundHeader[] | undefined,
-    targetName: string
+    trustedAuthServIds: readonly string[] | undefined
 ): string | undefined {
-    if (!Array.isArray(headers)) {
+    if (!Array.isArray(headers) || !Array.isArray(trustedAuthServIds) || trustedAuthServIds.length === 0) {
         return undefined;
     }
-    const lowerTarget = targetName.toLowerCase();
+    const trusted = new Set(
+        trustedAuthServIds.map((id) => id.trim().toLowerCase()).filter((id) => id.length > 0)
+    );
+    if (trusted.size === 0) {
+        return undefined;
+    }
     for (const entry of headers) {
-        if (entry?.Name?.trim().toLowerCase() === lowerTarget && typeof entry.Value === 'string' && entry.Value.trim().length > 0) {
-            return entry.Value.trim();
+        if (entry?.Name?.trim().toLowerCase() !== 'authentication-results') {
+            continue;
+        }
+        const value = typeof entry.Value === 'string' ? entry.Value.trim() : '';
+        if (!value) {
+            continue;
+        }
+        const semiIdx = value.indexOf(';');
+        if (semiIdx <= 0) {
+            continue;
+        }
+        const authServId = value.slice(0, semiIdx).trim().toLowerCase();
+        if (trusted.has(authServId)) {
+            return value;
         }
     }
     return undefined;

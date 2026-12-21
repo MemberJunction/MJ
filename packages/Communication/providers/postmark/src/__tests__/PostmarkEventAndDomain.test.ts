@@ -163,6 +163,24 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
         expect(res.SuggestedResponseStatus).toBe(401);
     });
 
+    it('rejects Basic Auth bypass when webhookBasicAuthPassword is empty or whitespace', () => {
+        const emptyPassHeader = `Basic ${Buffer.from('postmark:').toString('base64')}`;
+        const emptyResult = VerifyPostmarkWebhookAuth(
+            { authorization: emptyPassHeader },
+            { webhookBasicAuthUsername: 'postmark', webhookBasicAuthPassword: '' }
+        );
+        expect(emptyResult.Valid).toBe(false);
+        expect(emptyResult.Configured).toBe(false);
+
+        const whitespacePassHeader = `Basic ${Buffer.from('postmark:   ').toString('base64')}`;
+        const whitespaceResult = VerifyPostmarkWebhookAuth(
+            { authorization: whitespacePassHeader },
+            { webhookBasicAuthUsername: 'postmark', webhookBasicAuthPassword: '   ' }
+        );
+        expect(whitespaceResult.Valid).toBe(false);
+        expect(whitespaceResult.Configured).toBe(false);
+    });
+
     it('verifies HTTP Basic Auth and normalizes Delivery, Bounce, SpamComplaint, Open, Click, and SubscriptionChange', async () => {
         const basicHeader = `Basic ${Buffer.from('pmuser:pmpass').toString('base64')}`;
         const auth = VerifyPostmarkWebhookAuth(
