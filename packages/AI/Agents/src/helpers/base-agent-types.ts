@@ -570,3 +570,13 @@ export interface BaseIterationContext {
 
 
 
+
+
+/**
+ * Shared run teardown outcome derived from `AIAgentRun.Status` and propagated through
+ * `BaseAgent.finalizeRun`, helper hooks, and sandbox finalizers.
+ *
+ * `'awaiting_feedback'` preserves/hibernates resumable workspaces instead of tearing them down
+ * as completed runs.
+ */
+export type AgentRunLifecycleOutcome = 'success' | 'failure' | 'cancelled' | 'awaiting_feedback';

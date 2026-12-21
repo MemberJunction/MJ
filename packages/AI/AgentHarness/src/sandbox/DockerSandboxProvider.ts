@@ -3,7 +3,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LogError, LogStatus } from '@memberjunction/core';
-import { ISandboxProvider, SandboxConfig, SandboxHandle, WorkspaceKey } from './ISandboxProvider.js';
+import { ISandboxProvider, SandboxConfig, SandboxFinalizeOutcome, SandboxHandle, SandboxProviderCapabilities, WorkspaceKey } from './ISandboxProvider.js';
 import { HarnessProcess, HarnessProcessSpec, SandboxExecutor } from './SandboxExecutor.js';
 import { WrapChildProcess } from './ChildProcessExecutor.js';
 import { BuildHostEnvironment, DOCKER_CLI_ENV_ALLOWLIST, IsValidEnvName } from './HostEnvironment.js';
@@ -80,6 +80,11 @@ export function ResolveDockerUser(
  */
 export class DockerSandboxProvider implements ISandboxProvider {
     public readonly Name = 'docker' as const;
+    public readonly Capabilities: SandboxProviderCapabilities = {
+        SupportsHibernation: true,
+        SupportsCheckpoints: false,
+        SupportsForking: false,
+    };
     private readonly hostRootPath: string;
     private readonly defaultImage: string;
     private readonly dockerRunner?: (args: string[]) => Promise<string>;
@@ -184,7 +189,10 @@ export class DockerSandboxProvider implements ISandboxProvider {
     }
 
     /** @inheritdoc */
-    public async Finalize(handle: SandboxHandle, _outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
+    public async Finalize(
+        handle: SandboxHandle,
+        outcome: SandboxFinalizeOutcome,
+    ): Promise<void> {
         const containerName = BuildContainerName(handle.Key.RunId);
         const hostPath = join(this.hostRootPath, this.buildRelativePath(handle.Key));
         let stopError: unknown;
@@ -219,7 +227,7 @@ export class DockerSandboxProvider implements ISandboxProvider {
         }
         this.containers.delete(containerName);
 
-        if (handle.Ephemeral) {
+        if (handle.Ephemeral && outcome !== 'awaiting_feedback') {
             try {
                 await rm(hostPath, { recursive: true, force: true });
             } catch (e) {

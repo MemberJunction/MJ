@@ -219,9 +219,27 @@ export interface SubstrateEgressPolicy {
     rules: SubstrateEgressRule[];
 }
 
+/** Durable storage lifecycle state of a Tag snapshot (`ateapi.proto` `SnapshotStorageState`). */
+export type SubstrateSnapshotStorageState =
+    | 'SNAPSHOT_STORAGE_STATE_UNSPECIFIED'
+    | 'SNAPSHOT_STORAGE_STATE_PENDING'
+    | 'SNAPSHOT_STORAGE_STATE_COMPLETED';
+
+/** Tag status returned by `Control.GetTag` (`ateapi.proto` `TagStatus`). */
+export interface SubstrateTagStatus {
+    snapshot?: {
+        uuid?: string;
+        generation?: number;
+        durableSnapshot?: { state?: SubstrateSnapshotStorageState };
+        durable_snapshot?: { state?: SubstrateSnapshotStorageState };
+    };
+    actorTemplateUid?: string;
+}
+
 /** Snapshot tag pinned to external object storage (`ateapi.proto` `Tag`). */
 export interface SubstrateTag {
     metadata: SubstrateResourceMetadata;
+    status?: SubstrateTagStatus;
     scope?: 'TAG_SCOPE_ATESPACE' | 'TAG_SCOPE_PUBLISHED';
     sourceActor?: SubstrateObjectRef;
     sourceActorName?: string;
@@ -270,6 +288,8 @@ export interface ISubstrateControlClient {
         rules: SubstrateEgressRule[],
     ): Promise<SubstrateEgressPolicy>;
     CreateTag(atespace: string, actorName: string, tagName: string): Promise<SubstrateTag>;
+    GetTag?(atespace: string, tagName: string): Promise<SubstrateTag | null>;
+    DeleteTag?(atespace: string, tagName: string): Promise<void>;
 }
 
 /** Default LLM vendor API hostnames permitted under `mcp-only` and `allowlist` policies. */
@@ -574,6 +594,30 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
                 sourceActor: { atespace, name: actorName },
             },
         });
+    }
+
+    public async GetTag(atespace: string, tagName: string): Promise<SubstrateTag | null> {
+        const res = await this.rpc<(SubstrateTag & { tag?: SubstrateTag }) | null>(
+            'GetTag',
+            {
+                tag: { atespace, name: tagName },
+            },
+            true,
+        );
+        if (!res) {
+            return null;
+        }
+        return res.tag ?? res;
+    }
+
+    public async DeleteTag(atespace: string, tagName: string): Promise<void> {
+        await this.rpc<Record<string, unknown>>(
+            'DeleteTag',
+            {
+                tag: { atespace, name: tagName },
+            },
+            true,
+        );
     }
 
     private async rpc<T>(method: string, body: Record<string, unknown>, allowNotFound = false): Promise<T> {

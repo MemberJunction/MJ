@@ -353,7 +353,7 @@ describe('SubstrateSandboxProvider', () => {
         });
 
         const tagName = await autoProvider.CheckpointStep(handle, 'Step_01/Verify');
-        expect(tagName).toMatch(/^step-step-01-verify-[0-9a-f]{8}$/);
+        expect(tagName).toMatch(/^step-run-turbo-step-01-verify-[0-9a-f]{8}$/);
         expect(autoClient.SuspendActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }), {
             durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
         });
