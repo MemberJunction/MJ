@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Mock dependencies before importing the module under test
@@ -399,6 +399,59 @@ describe('ConversationEngine', () => {
             runViewResultQueue.push({ Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser, true);
             expect(engine.Conversations).toHaveLength(0);
+        });
+    });
+
+    // ========================================================================
+    // VISIBLE CONVERSATIONS FILTER
+    // ========================================================================
+    describe('GetVisibleConversationsFilter', () => {
+        const shareConversations = (...ids: string[]) =>
+            vi.mocked(ResourcePermissionEngine.Instance.GetUserAvailableResources).mockReturnValue(
+                ids.map((id) => ({ ResourceRecordID: id })) as unknown as ReturnType<typeof ResourcePermissionEngine.Instance.GetUserAvailableResources>
+            );
+
+        afterEach(() => {
+            vi.mocked(ResourcePermissionEngine.Instance.GetUserAvailableResources).mockReturnValue([]);
+        });
+
+        it('limits rows to conversations the user owns or was granted, like the list', async () => {
+            shareConversations('conv-s1', 'conv-s2');
+
+            const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
+
+            expect(filter).toBe(
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both')"
+            );
+        });
+
+        it('keeps only the ownership clause when nothing is shared with the user', async () => {
+            shareConversations();
+
+            const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
+
+            expect(filter).toBe(
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both')"
+            );
+        });
+
+        it('includes app-scoped conversations only when asked to', async () => {
+            shareConversations();
+
+            const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeApplicationScoped: true });
+
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0)");
+        });
+
+        it('matches the filter the conversation list loads with', async () => {
+            shareConversations('conv-s1');
+            runViewResultQueue.push({ Success: true, Results: [] });
+
+            await engine.LoadConversations('env-1', contextUser, true);
+            const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
+
+            const listRead = runViewParamsLog.find((p) => p['EntityName'] === 'MJ: Conversations');
+            expect(listRead?.['ExtraFilter']).toBe(filter);
         });
     });
 

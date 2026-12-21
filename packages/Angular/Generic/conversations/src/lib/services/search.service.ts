@@ -8,10 +8,16 @@ import {
   MJCollectionEntity,
   MJCollectionArtifactEntity,
   MJTaskEntity,
-  MJArtifactEntity
+  MJArtifactEntity,
+  ConversationEngine
 } from '@memberjunction/core-entities';
-import { RunView, UserInfo, Metadata, IMetadataProvider } from '@memberjunction/core';
+import { RunView, RunViewParams, UserInfo, Metadata, IMetadataProvider } from '@memberjunction/core';
 import { BuildConversationTasksFilter } from './conversation-tasks-filter';
+
+/** Most message results one search returns. */
+const MESSAGE_SEARCH_MAX_RESULTS = 100;
+/** Most conversation IDs one message read filters by; larger lists are split across reads. */
+const MESSAGE_SEARCH_CONVERSATION_BATCH = 1000;
 
 /**
  * Types of searchable content
@@ -246,49 +252,54 @@ export class SearchService {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    // The IDs come from a separate query so this filter names only Conversation Details
-    // columns, which every provider can quote.
-    let filter = `ConversationID IN (${conversationIds.map(id => `'${id}'`).join(',')})`;
-    filter += ` AND LOWER(Message) LIKE '%${this.escapeSQL(lowerQuery)}%'`;
-    filter += ` AND (HiddenToUser IS NULL OR HiddenToUser=0)`;
-
+    let messageFilter = ` AND LOWER(Message) LIKE '%${this.escapeSQL(lowerQuery)}%'`;
+    messageFilter += ` AND (HiddenToUser IS NULL OR HiddenToUser=0)`;
     if (dateRange.start) {
-      filter += ` AND __mj_CreatedAt >= '${dateRange.start.toISOString()}'`;
+      messageFilter += ` AND __mj_CreatedAt >= '${dateRange.start.toISOString()}'`;
     }
     if (dateRange.end) {
-      filter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
+      messageFilter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
     }
 
-    const result = await rv.RunView<MJConversationDetailEntity>(
-      {
+    // The IDs come from a separate query so this filter names only Conversation Details
+    // columns, which every provider can quote. They go out in batches so each filter stays small.
+    const batches: RunViewParams[] = [];
+    for (let i = 0; i < conversationIds.length; i += MESSAGE_SEARCH_CONVERSATION_BATCH) {
+      const batch = conversationIds.slice(i, i + MESSAGE_SEARCH_CONVERSATION_BATCH);
+      batches.push({
         EntityName: 'MJ: Conversation Details',
-        ExtraFilter: filter,
+        ExtraFilter: `ConversationID IN (${batch.map(id => `'${id}'`).join(',')})${messageFilter}`,
         OrderBy: '__mj_CreatedAt DESC',
-        MaxRows: 100,
+        MaxRows: MESSAGE_SEARCH_MAX_RESULTS,
         ResultType: 'entity_object'
-      },
-      currentUser
-    );
+      });
+    }
 
-    if (!result.Success || !result.Results) {
-      console.error('Failed to search messages:', result.ErrorMessage);
+    const results = await rv.RunViews(batches, currentUser);
+    const failed = results.find(r => !r.Success || !r.Results);
+    if (failed) {
+      console.error('Failed to search messages:', failed.ErrorMessage);
       return [];
     }
 
-    return result.Results.map(msg => this.mapMessageToSearchResult(msg, query));
+    const messages = results.flatMap(r => r.Results as MJConversationDetailEntity[]);
+    return messages
+      .sort((a, b) => new Date(b.__mj_CreatedAt).getTime() - new Date(a.__mj_CreatedAt).getTime())
+      .slice(0, MESSAGE_SEARCH_MAX_RESULTS)
+      .map(msg => this.mapMessageToSearchResult(msg, query));
   }
 
   /**
-   * IDs of every conversation in the environment that the user can read. Not capped, so older
+   * IDs of every conversation the conversation list shows the user. Not capped, so older
    * conversations stay searchable.
    */
   private async getVisibleConversationIds(environmentId: string, currentUser: UserInfo): Promise<string[]> {
     const rv = RunView.FromMetadataProvider(this.Provider);
-    const result = await rv.RunView<Pick<MJConversationEntity, 'ID'>>(
+    const result = await rv.RunView<Pick<MJConversationEntity, 'ID' | 'UserID'>>(
       {
         EntityName: 'MJ: Conversations',
-        ExtraFilter: `EnvironmentID='${environmentId}' AND (IsArchived IS NULL OR IsArchived=0)`,
-        Fields: ['ID'],
+        ExtraFilter: await ConversationEngine.Instance.GetVisibleConversationsFilter(environmentId, currentUser),
+        Fields: ['ID', 'UserID'],
         IgnoreMaxRows: true,
         ResultType: 'simple'
       },
