@@ -403,6 +403,17 @@ class KernelHandler(BaseHTTPRequestHandler):
         self._send_json(200, result)
 
 
+class FastThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer subclass that skips blocking reverse-DNS getfqdn() on bind."""
+
+    def server_bind(self) -> None:
+        # Call socketserver.TCPServer.server_bind directly without HTTPServer's blocking getfqdn()
+        super(ThreadingHTTPServer.__mro__[2], self).server_bind()
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+
 def create_server(host: str = "0.0.0.0", port: int = 80, workspace_dir: str = WORKSPACE_DIR) -> tuple[ThreadingHTTPServer, KernelSupervisor]:
     supervisor = KernelSupervisor(workspace_dir=workspace_dir)
 
@@ -410,7 +421,7 @@ def create_server(host: str = "0.0.0.0", port: int = 80, workspace_dir: str = WO
         pass
 
     BoundKernelHandler.supervisor = supervisor
-    server = ThreadingHTTPServer((host, port), BoundKernelHandler)
+    server = FastThreadingHTTPServer((host, port), BoundKernelHandler)
     return server, supervisor
 
 
@@ -422,7 +433,7 @@ def main() -> None:
     os.makedirs(WORKSPACE_DIR, exist_ok=True)
     os.chdir(WORKSPACE_DIR)
     port = int(os.environ.get("PORT", "80"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), KernelHandler)
+    server = FastThreadingHTTPServer(("0.0.0.0", port), KernelHandler)
     try:
         server.serve_forever()
     finally:

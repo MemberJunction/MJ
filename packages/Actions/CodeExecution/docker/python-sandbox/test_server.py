@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.request
+import http.client
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,15 +42,19 @@ class PythonKernelServerTest(unittest.TestCase):
 
     def _exec(self, payload: dict) -> dict:
         data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/v1/kernel/execute",
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request(
+                "POST",
+                "/v1/kernel/execute",
+                body=data,
+                headers={"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
             self.assertEqual(resp.status, 200)
             return json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
 
     def test_concurrent_executions_do_not_corrupt_results_and_restore_stdout(self) -> None:
         results: dict[str, dict] = {}
