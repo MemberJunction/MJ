@@ -32,8 +32,10 @@ import {
     EntityDeleteOptions,
     EntityInfo,
     ProviderType,
+    RLSSessionContext,
     type IEntitySubtypeSelectorConfig,
 } from '@memberjunction/core';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import {
     SQLCodeGenBase,
     SQLServerCodeGenProvider,
@@ -48,6 +50,7 @@ import {
     IntegrationCheckContext,
     SkipCheck,
 } from '@memberjunction/testing-integration';
+import { PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
 
 type Dialect = 'sqlserver' | 'postgresql';
 
@@ -885,6 +888,18 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
     const schema = convEntity.SchemaName;
     const qo = (name: string) => runner!.quoteObj(schema, name);
     const q = runner!.quoteId;
+    const rlsProvider = ctx.Provider as unknown as GenericDatabaseProvider;
+    const queryStamped = async <T = Record<string, unknown>>(sql: string, description: string): Promise<T[]> => {
+        const prevStamp = rlsProvider.EnableRLSSessionStamping;
+        rlsProvider.EnableRLSSessionStamping = true;
+        try {
+            return await RLSSessionContext.Instance.RunWithUser(ctx.User, async () =>
+                rlsProvider.ExecuteSQL<T>(sql, undefined, { description, ignoreLogging: true }, ctx.User),
+            );
+        } finally {
+            rlsProvider.EnableRLSSessionStamping = prevStamp;
+        }
+    };
 
     try {
         const tag = crypto.randomBytes(4).toString('hex');
@@ -948,13 +963,20 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
             `Direct MJ: Comments delete must succeed: ${reloadedComment1.LatestResult?.CompleteMessage ?? ''}`,
         );
 
-        const liveComment1 = await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment1Id}'`);
-        const liveConv1 = await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwConversations')} WHERE ${q('ID')} = '${comment1Id}'`);
+        const liveComment1 = await queryStamped(
+            `SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment1Id}'`,
+            'ISD2 check vwComments hides deleted Comment #1',
+        );
+        const liveConv1 = await queryStamped(
+            `SELECT ${q('ID')} FROM ${qo('vwConversations')} WHERE ${q('ID')} = '${comment1Id}'`,
+            'ISD2 check vwConversations hides upward-deleted Conversation #1',
+        );
         AssertEqual(liveComment1.length, 0, 'Deleted Comment #1 must disappear from vwComments');
         AssertEqual(liveConv1.length, 0, 'Parent Conversation for Comment #1 must ALSO be soft-deleted and hidden from vwConversations');
 
-        const baseConv1 = await runner!.query<Record<string, unknown>>(
+        const baseConv1 = await queryStamped<Record<string, unknown>>(
             `SELECT ${q('__mj_DeletedAt')} AS deleted_at FROM ${qo('Conversation')} WHERE ${q('ID')} = '${comment1Id}'`,
+            'ISD2 check Conversation base table row carries __mj_DeletedAt',
         );
         Assert(
             baseConv1.length === 1 && baseConv1[0]['deleted_at'] != null,
@@ -976,7 +998,10 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
         const comment2Id = String(comment2.Get('ID'));
         createdIds.push(comment2Id);
 
-        const liveComment2 = await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment2Id}'`);
+        const liveComment2 = await queryStamped(
+            `SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment2Id}'`,
+            'ISD2 check vwComments shows recreated Comment #2',
+        );
         AssertEqual(liveComment2.length, 1, 'New Comment #2 on the same record must be visible in vwComments');
     } finally {
         if (origCommentsDesc) {
@@ -984,10 +1009,16 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
         } else {
             delete (entitiesMeta as unknown as Record<string, unknown>)['CommentsConfig'];
         }
-        // Hard-clean scratch core rows in child-before-parent order so shared DB stays spotless
-        for (const id of createdIds) {
-            await runner!.exec(`DELETE FROM ${qo('Comment')} WHERE ${q('ID')} = '${id}'`).catch(() => undefined);
-            await runner!.exec(`DELETE FROM ${qo('Conversation')} WHERE ${q('ID')} = '${id}'`).catch(() => undefined);
+        // Hard-clean scratch core rows under RLS session stamping so shared DB stays spotless
+        if (createdIds.length > 0) {
+            const idList = createdIds.map(id => `'${id}'`).join(', ');
+            await PurgeSoftDeletedTestConversations(
+                rlsProvider,
+                ctx.User,
+                runner!.dialect === 'postgresql',
+                schema,
+                `${q('ID')} IN (${idList})`,
+            ).catch(() => undefined);
         }
     }
 }
