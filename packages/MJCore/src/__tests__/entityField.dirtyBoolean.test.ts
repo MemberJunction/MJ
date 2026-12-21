@@ -127,6 +127,10 @@ describe('EntityField.Dirty for nullable boolean/bit fields (#6476)', () => {
         ['null -> true', null, true],
         ['0 -> null', 0, null],
         ['null -> 0', null, 0],
+        ['NaN -> false', NaN, false],
+        ['false -> NaN', false, NaN],
+        ['NaN -> true', NaN, true],
+        ['true -> NaN', true, NaN],
         ['false -> true', false, true],
         ['true -> false', true, false],
     ])('reports Dirty === true for %s', (_label, oldValue, newValue) => {
@@ -141,6 +145,7 @@ describe('EntityField.Dirty for nullable boolean/bit fields (#6476)', () => {
         ['null -> undefined', null, undefined],
         ['null -> null', null, null],
         ['undefined -> null', undefined, null],
+        ['undefined -> undefined', undefined, undefined],
         ['false -> false', false, false],
         ['false -> 0', false, 0],
         ['true -> 1', true, 1],
@@ -184,6 +189,7 @@ describe('EntityField.Dirty for nullable boolean/bit fields (#6476)', () => {
         const saved1 = await recordFromFalse.Save();
         expect(saved1, recordFromFalse.LatestResult?.CompleteMessage).toBe(true);
         expect(save1).toHaveBeenCalledTimes(1);
+        expect(save1.mock.calls[0]?.[0].GetFieldByName('DefaultAutoRenew')?.Value).toBeNull();
 
         const { provider: p2, saveSpy: save2 } = createMockEntityProvider();
         const recordFromNull = new ContractTypeTestEntity(entityInfo, p2);
@@ -196,6 +202,7 @@ describe('EntityField.Dirty for nullable boolean/bit fields (#6476)', () => {
         const saved2 = await recordFromNull.Save();
         expect(saved2, recordFromNull.LatestResult?.CompleteMessage).toBe(true);
         expect(save2).toHaveBeenCalledTimes(1);
+        expect(save2.mock.calls[0]?.[0].GetFieldByName('DefaultAutoRenew')?.Value).toBe(false);
     });
 
     it('keeps BaseEntity clean and skips provider Save for null -> undefined and false -> false', async () => {
