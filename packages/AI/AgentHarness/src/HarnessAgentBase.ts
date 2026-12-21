@@ -1421,6 +1421,7 @@ export class HarnessAgentBase extends BaseAgent {
         config?: HarnessAgentConfig,
     ): Promise<Record<string, string>> {
         const environment: Record<string, string> = {};
+        const isSubstrateSandbox = config?.sandbox?.provider === 'substrate';
         let hasExplicitApiKeyGrant = false;
         try {
             const rv = new RunView();
@@ -1438,7 +1439,6 @@ export class HarnessAgentBase extends BaseAgent {
             }
 
             const rows = grants.Success ? (grants.Results ?? []) : [];
-            const isSubstrateSandbox = config?.sandbox?.provider === 'substrate';
             for (const grant of rows) {
                 if (!grant.EnvVariableName) {
                     // No variable name means the adapter decides how to surface it; nothing to
@@ -1556,7 +1556,7 @@ export class HarnessAgentBase extends BaseAgent {
                     `(subscription; indicator=${resolvedAuthIndicator ?? 'detected'}); ` +
                     `skipping API-key fallback and stripping provider API-key env vars.`,
             );
-        } else if (Object.keys(environment).length === 0) {
+        } else if (Object.keys(environment).length === 0 && !isSubstrateSandbox) {
             this.applyVendorKeyFallback(environment);
         } else if (
             driverClass === 'AntigravityCliAdapter' ||
@@ -1573,7 +1573,9 @@ export class HarnessAgentBase extends BaseAgent {
             if (!environment.GH_TOKEN && !environment.GITHUB_TOKEN && contextUser?.ID) {
                 const delegatedToken = await this.resolveUserDelegatedGitHubToken(contextUser);
                 if (delegatedToken) {
-                    environment.GH_TOKEN = delegatedToken;
+                    environment.GH_TOKEN = isSubstrateSandbox
+                        ? SUBSTRATE_SECRET_PLACEHOLDER
+                        : delegatedToken;
                     isUserDelegatedGitHub = true;
                 }
             }
