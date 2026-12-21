@@ -1657,4 +1657,221 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
         expect(c.DeleteActor).not.toHaveBeenCalled();
         expect(c.actors.get(`mj-default/${actorName}`)?.metadata.uid).toBe('B');
     });
+
+    it('P0-04 (R8): refuses UID-only reconciliation DeleteActor when CreateActor omitted version so a recovered actor survives', async () => {
+        const actors = new Map<string, { uid: string; version?: number; state: string }>();
+        const deleteCalls: Array<{ uid?: string; version?: number | string }> = [];
+        let resumeAttempts = 0;
+
+        const client: ISubstrateControlClient = {
+            GetActor: vi.fn(async (atespace, name) => {
+                const a = actors.get(`${atespace}/${name}`);
+                if (!a) return null;
+                return {
+                    metadata: {
+                        atespace,
+                        name,
+                        uid: a.uid,
+                        ...(a.version !== undefined ? { version: a.version } : {}),
+                    },
+                    status: { state: a.state as 'ACTOR_STATE_RUNNING' | 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            CreateActor: vi.fn(async (req) => {
+                // CreateActor returns uid but OMITS version!
+                actors.set(`${req.atespace}/${req.name}`, {
+                    uid: 'uid-1',
+                    state: 'ACTOR_STATE_SUSPENDED',
+                });
+                return {
+                    metadata: { atespace: req.atespace, name: req.name, uid: 'uid-1' },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            ResumeActor: vi.fn(async (atespace, name) => {
+                resumeAttempts += 1;
+                if (resumeAttempts === 1) {
+                    throw new Error('503 initial resume failed');
+                }
+                const a = actors.get(`${atespace}/${name}`)!;
+                a.version = (a.version ?? 1) + 1;
+                a.state = 'ACTOR_STATE_RUNNING';
+                return {
+                    metadata: { atespace, name, uid: a.uid, version: a.version },
+                    status: { state: 'ACTOR_STATE_RUNNING' },
+                };
+            }),
+            SuspendActor: vi.fn(async (atespace, name) => {
+                const a = actors.get(`${atespace}/${name}`)!;
+                a.version = (a.version ?? 1) + 1;
+                a.state = 'ACTOR_STATE_SUSPENDED';
+                return {
+                    metadata: { atespace, name, uid: a.uid, version: a.version },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            RevertActor: vi.fn(async () => ({})),
+            DeleteActor: vi.fn(async (atespace, name, opts) => {
+                deleteCalls.push({ uid: opts?.uid, version: opts?.version });
+                if (deleteCalls.length === 1) {
+                    throw new Error('503 compensating delete failed');
+                }
+                actors.delete(`${atespace}/${name}`);
+            }),
+            CreateActorEgressPolicy: vi.fn(async () => undefined),
+            GetActorTemplate: vi.fn(async (atespace, name) => ({
+                metadata: { atespace, name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            })),
+            CreateActorTemplate: vi.fn(async (req) => ({
+                metadata: { atespace: req.atespace, name: req.name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            })),
+        };
+
+        const reg1 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const reg2 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const p1 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg1 });
+        const p2 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg2 });
+        const key: WorkspaceKey = { Scope: 'run', AgentId: 'a', RunId: 'r8-uid-only' };
+
+        await expect(p1.Provision(key, {})).rejects.toThrow('503 initial resume failed');
+        expect(deleteCalls).toHaveLength(1);
+        expect(reg1.GetPendingCleanups()).toHaveLength(1);
+
+        // Reconcile on p1 MUST NOT issue a UID-only DeleteActor when version is omitted,
+        // and MUST NOT prematurely clear the cleanup record.
+        const rec1 = await p1.ReconcilePendingCleanups();
+        expect(rec1).toEqual({ Reconciled: 0, Remaining: 1 });
+        expect(deleteCalls).toHaveLength(1); // zero UID-only reconciliation deletes!
+        expect(actors.size).toBe(1);
+
+        // Recovering through p2 succeeds and leaves the actor running with an active lease.
+        const recovered = await p2.Provision(key, {});
+        expect(recovered.Provider).toBe('substrate');
+        expect(actors.size).toBe(1);
+        expect(Array.from(actors.values())[0].state).toBe('ACTOR_STATE_RUNNING');
+
+        // Reconcile after confirmed recovery retires the stale cleanup record without deleting.
+        const rec2 = await p1.ReconcilePendingCleanups();
+        expect(rec2).toEqual({ Reconciled: 0, Remaining: 0 });
+        expect(deleteCalls).toHaveLength(1);
+        expect(actors.size).toBe(1);
+
+        // Clean up active owner lease so test does not leak ledger state.
+        await p2.Finalize(recovered, 'success');
+    });
+
+    it('P1 (R8): defers pending cleanup during unconfirmed in-flight provisioning and deletes orphan if GetActor fails with 503', async () => {
+        const actors = new Map<string, { uid: string; version: number; state: string }>();
+        let deleteAttempts = 0;
+        let releaseStalledGet!: () => void;
+        let markGetEntered!: () => void;
+        const getEntered = new Promise<void>((resolve) => {
+            markGetEntered = resolve;
+        });
+        const stalledGet = new Promise<void>((resolve) => {
+            releaseStalledGet = resolve;
+        });
+        let stallNextGet = false;
+
+        const client: ISubstrateControlClient = {
+            GetActor: vi.fn(async (atespace, name) => {
+                if (stallNextGet) {
+                    stallNextGet = false;
+                    markGetEntered();
+                    await stalledGet;
+                    throw new Error('503 concurrent GetActor failed');
+                }
+                const a = actors.get(`${atespace}/${name}`);
+                if (!a) return null;
+                return {
+                    metadata: { atespace, name, uid: a.uid, version: a.version },
+                    status: { state: a.state as 'ACTOR_STATE_RUNNING' | 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            CreateActor: vi.fn(async (req) => {
+                actors.set(`${req.atespace}/${req.name}`, {
+                    uid: 'uid-p1',
+                    version: 1,
+                    state: 'ACTOR_STATE_SUSPENDED',
+                });
+                return {
+                    metadata: { atespace: req.atespace, name: req.name, uid: 'uid-p1', version: 1 },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            ResumeActor: vi.fn(async (atespace, name) => {
+                const a = actors.get(`${atespace}/${name}`)!;
+                a.version += 1;
+                a.state = 'ACTOR_STATE_RUNNING';
+                return {
+                    metadata: { atespace, name, uid: a.uid, version: a.version },
+                    status: { state: 'ACTOR_STATE_RUNNING' },
+                };
+            }),
+            SuspendActor: vi.fn(async (atespace, name) => {
+                const a = actors.get(`${atespace}/${name}`)!;
+                a.version += 1;
+                a.state = 'ACTOR_STATE_SUSPENDED';
+                return {
+                    metadata: { atespace, name, uid: a.uid, version: a.version },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            RevertActor: vi.fn(async () => ({})),
+            DeleteActor: vi.fn(async (atespace, name, opts) => {
+                deleteAttempts += 1;
+                if (deleteAttempts === 1) {
+                    throw new Error('503 transient Finalize DeleteActor failure');
+                }
+                const a = actors.get(`${atespace}/${name}`);
+                if (!a) return;
+                if (opts?.uid !== a.uid || Number(opts?.version) !== a.version) {
+                    throw new Error('412 FAILED_PRECONDITION');
+                }
+                actors.delete(`${atespace}/${name}`);
+            }),
+            CreateActorEgressPolicy: vi.fn(async () => undefined),
+            GetActorTemplate: vi.fn(async (atespace, name) => ({
+                metadata: { atespace, name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            })),
+            CreateActorTemplate: vi.fn(async (req) => ({
+                metadata: { atespace: req.atespace, name: req.name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            })),
+        };
+
+        const reg1 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const reg2 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const p1 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg1 });
+        const p2 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg2 });
+        const key: WorkspaceKey = { Scope: 'run', AgentId: 'a', RunId: 'r8-inflight-p1' };
+
+        const h1 = await p1.Provision(key, {});
+        // Finalize fails DeleteActor -> records PendingCleanup with uid-p1, version 2.
+        await p1.Finalize(h1, 'success');
+        expect(reg1.GetPendingCleanups()).toHaveLength(1);
+        expect(actors.size).toBe(1);
+
+        // Start concurrent reacquisition on p2 stalled inside GetActor.
+        stallNextGet = true;
+        const p2Provision = p2.Provision(key, {});
+        await getEntered;
+
+        // Reconcile while p2 is stalled in unconfirmed GetActor: MUST defer (Remaining: 1), NOT clear!
+        const recWhileInFlight = await p1.ReconcilePendingCleanups();
+        expect(recWhileInFlight).toEqual({ Reconciled: 0, Remaining: 1 });
+        expect(reg1.GetPendingCleanups()).toHaveLength(1);
+
+        // Now reject p2's GetActor with 503.
+        releaseStalledGet();
+        await expect(p2Provision).rejects.toThrow('503 concurrent GetActor failed');
+
+        // Next reconciliation tick MUST delete the orphan cleanly!
+        const recAfterFail = await p1.ReconcilePendingCleanups();
+        expect(recAfterFail).toEqual({ Reconciled: 1, Remaining: 0 });
+        expect(actors.size).toBe(0);
+    });
 });
