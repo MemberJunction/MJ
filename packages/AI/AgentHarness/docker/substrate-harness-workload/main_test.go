@@ -41,7 +41,7 @@ func TestHandleExecDeliversOversizedStdinIntact(t *testing.T) {
 		}
 		switch frame.Type {
 		case "stdout":
-			stdoutBuilder.WriteString(frame.Data)
+			if frame.Data != nil { stdoutBuilder.WriteString(*frame.Data) }
 		case "exit":
 			exitCode = frame.Code
 		}
@@ -95,5 +95,43 @@ func TestHandleExecReportsScannerErrorOnOversizedLine(t *testing.T) {
 	}
 	if exitCode == nil || *exitCode == 0 {
 		t.Fatalf("expected non-zero exit code on stream error, got %v", exitCode)
+	}
+}
+
+func TestHandleExecPreservesBlankStdoutLines(t *testing.T) {
+	payloadBytes, _ := json.Marshal(execRequest{Command: "sh", Args: []string{"-c", "printf 'first\n\nthird\n'"}, Cwd: t.TempDir()})
+	body := string(payloadBytes)
+	req := httptest.NewRequest(http.MethodPost, "/v1/exec", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	handleExec(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var stdoutLines []string
+	var sawExitZero bool
+	for _, rawLine := range strings.Split(strings.TrimSpace(rec.Body.String()), "\n") {
+		var rawMap map[string]any
+		if err := json.Unmarshal([]byte(rawLine), &rawMap); err != nil {
+			t.Fatalf("invalid JSON frame %q: %v", rawLine, err)
+		}
+		if rawMap["type"] == "stdout" {
+			val, ok := rawMap["data"].(string)
+			if !ok {
+				t.Fatalf("expected stdout frame to include string data field even for blank line, got: %s", rawLine)
+			}
+			stdoutLines = append(stdoutLines, val)
+		}
+		if rawMap["type"] == "exit" && rawMap["code"] == float64(0) {
+			sawExitZero = true
+		}
+	}
+	if !sawExitZero {
+		t.Fatalf("expected exit code 0, raw body: %s", rec.Body.String())
+	}
+	if len(stdoutLines) != 3 || stdoutLines[0] != "first" || stdoutLines[1] != "" || stdoutLines[2] != "third" {
+		t.Fatalf("expected [first, '', third], got %#v", stdoutLines)
 	}
 }

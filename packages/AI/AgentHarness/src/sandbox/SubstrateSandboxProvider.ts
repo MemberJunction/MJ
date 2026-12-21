@@ -56,6 +56,10 @@ export interface SubstratePendingCleanup {
     Atespace: string;
     ActorName: string;
     AteApiAddress: string;
+    /** Acquisition generation that created/owned this actor incarnation; reconciliation aborts if generation advanced. */
+    Generation: number;
+    /** Unique lease/incarnation token identifying the exact acquisition that failed cleanup. */
+    IncarnationId: string;
     LastError: string;
     FailedAt: string;
 }
@@ -70,6 +74,7 @@ interface PendingLeaseWaiter {
 interface ScheduledIdleTimer {
     Timer: ReturnType<typeof setTimeout>;
     Generation: number;
+    OwnerId?: string;
 }
 
 interface ParsedCleanupToken {
@@ -286,6 +291,7 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         delayMs: number,
         expectedGeneration: number,
         callback: (maintenanceLease: SubstrateWorkspaceLease) => Promise<void>,
+        ownerId?: string,
     ): void {
         const key = this.keyOf(atespace, actorName);
         this.CancelIdleTimer(atespace, actorName);
@@ -306,7 +312,7 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         if (typeof timer.unref === 'function') {
             timer.unref();
         }
-        this.idleTimers.set(key, { Timer: timer, Generation: expectedGeneration });
+        this.idleTimers.set(key, { Timer: timer, Generation: expectedGeneration, OwnerId: ownerId });
     }
 
     public CancelIdleTimer(atespace: string, actorName: string): void {
@@ -323,6 +329,16 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
             clearTimeout(entry.Timer);
         }
         this.idleTimers.clear();
+    }
+
+    /** Cancels only idle timers scheduled by the specified provider instance `ownerId`. */
+    public CancelIdleTimersForOwner(ownerId: string): void {
+        for (const [key, entry] of Array.from(this.idleTimers.entries())) {
+            if (entry.OwnerId === ownerId) {
+                clearTimeout(entry.Timer);
+                this.idleTimers.delete(key);
+            }
+        }
     }
 
     public Clear(): void {
@@ -364,20 +380,38 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
  * (`<= 63` chars, lowercase alphanumeric + hyphens) from a `WorkspaceKey`.
  */
 export function BuildSubstrateActorName(key: WorkspaceKey): string {
+    const structuredIdentity = JSON.stringify([
+        key.Scope,
+        key.Scope === 'run' ? null : key.AgentId,
+        key.Scope === 'agent-user' ? (key.UserId ?? 'anon') : null,
+        key.Scope === 'run' ? key.RunId : null,
+    ]);
+    const digest = shortStableHash(structuredIdentity);
+
     switch (key.Scope) {
         case 'run':
-            return finalizeDnsLabel(`run-${normalizeSegment(key.RunId, 48)}`);
+            return finalizeDnsLabel(`run-${sanitizeSlug(key.RunId, 49)}-${digest}`);
         case 'agent':
-            return finalizeDnsLabel(`agent-${normalizeSegment(key.AgentId, 48)}`);
+            return finalizeDnsLabel(`agent-${sanitizeSlug(key.AgentId, 47)}-${digest}`);
         case 'agent-user':
             return finalizeDnsLabel(
-                `au-${normalizeSegment(key.AgentId, 24)}-${normalizeSegment(key.UserId ?? 'anon', 24)}`,
+                `au-${sanitizeSlug(key.AgentId, 20)}-${sanitizeSlug(key.UserId ?? 'anon', 20)}-${digest}`,
             );
     }
 }
 
 function shortStableHash(raw: string): string {
     return createHash('sha256').update(raw).digest('hex').slice(0, 8);
+}
+
+function sanitizeSlug(raw: string, maxLen: number): string {
+    const cleaned = raw
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    const sliced = cleaned.slice(0, maxLen).replace(/-+$/g, '');
+    return sliced.length > 0 ? sliced : 'id';
 }
 
 function normalizeSegment(raw: string, maxLen: number): string {
@@ -421,6 +455,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     private readonly controlClientOverride?: ISubstrateControlClient;
     private readonly executorFactory?: (atespace: string, actorName: string, routerUrl: string) => SandboxExecutor;
     private readonly actorRegistry: SubstrateActorRegistry;
+    private readonly providerInstanceId = randomUUID();
 
     public constructor(options?: SubstrateSandboxProviderOptions | SubstrateSandboxOptions) {
         if (options && ('defaults' in options || 'controlClient' in options || 'executorFactory' in options || 'actorRegistry' in options)) {
@@ -435,9 +470,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         }
     }
 
-    /** Cancels all pending warm-idle suspend timers managed on the shared registry. */
+    /** Cancels pending warm-idle suspend timers scheduled by this provider instance without disturbing sibling providers. */
     public Dispose(): void {
-        this.actorRegistry.CancelAllIdleTimers();
+        this.actorRegistry.CancelIdleTimersForOwner(this.providerInstanceId);
     }
 
     /** Returns any ephemeral actors whose remote `DeleteActor` previously failed and awaits retry. */
@@ -445,11 +480,33 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         return this.actorRegistry.GetPendingCleanups();
     }
 
-    /** Retries remote deletion for all pending failed ephemeral cleanups. */
+    /**
+     * Retries remote deletion for pending failed cleanups whose actor incarnation has NOT been
+     * reacquired. Coordinates via a generation-fenced maintenance lease so a stale compensation
+     * record can NEVER delete a recovered or actively leased workspace.
+     */
     public async ReconcilePendingCleanups(): Promise<{ Reconciled: number; Remaining: number }> {
         const pending = this.actorRegistry.GetPendingCleanups();
         let reconciled = 0;
         for (const item of pending) {
+            const currentGeneration = this.actorRegistry.GetGeneration(item.Atespace, item.ActorName);
+            if (currentGeneration > item.Generation) {
+                // Actor was subsequently reacquired under a newer generation — retire obsolete cleanup.
+                this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                continue;
+            }
+            const maintLease = this.actorRegistry.TryAcquireMaintenanceLease(
+                item.Atespace,
+                item.ActorName,
+                item.Generation,
+            );
+            if (!maintLease) {
+                // Active lease or concurrent acquisition won; skip destructive cleanup.
+                if (this.actorRegistry.GetGeneration(item.Atespace, item.ActorName) > item.Generation) {
+                    this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                }
+                continue;
+            }
             try {
                 const client = this.getControlClient(item.AteApiAddress);
                 await client.DeleteActor(item.Atespace, item.ActorName);
@@ -459,9 +516,12 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 const detail = error instanceof Error ? error.message : String(error);
                 this.actorRegistry.RecordPendingCleanup({
                     ...item,
+                    Generation: maintLease.Generation,
                     LastError: detail,
                     FailedAt: new Date().toISOString(),
                 });
+            } finally {
+                this.actorRegistry.ReleaseLease(item.Atespace, item.ActorName, maintLease.LeaseId);
             }
         }
         return { Reconciled: reconciled, Remaining: this.actorRegistry.GetPendingCleanups().length };
@@ -476,7 +536,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const atespace = merged.atespace;
         const actorName = BuildSubstrateActorName(key);
         const concurrencyMode: 'queue' | 'fail' = config.Concurrency === 'fail' ? 'fail' : 'queue';
-        const lease = await this.actorRegistry.AcquireLease(atespace, actorName, key.RunId, concurrencyMode);
+        const lease = await this.actorRegistry.AcquireLease(atespace, actorName, key.RunId, concurrencyMode, config.AbortSignal);
 
         const client = this.getControlClient(merged.ateApiAddress);
         const startMs = Date.now();
@@ -537,6 +597,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                       defaultWorkingDirectory: SUBSTRATE_WORKSPACE_PATH,
                   });
 
+            // Retire any obsolete cleanup record from an earlier failed incarnation now that this actor is healthy.
+            this.actorRegistry.ClearPendingCleanup(atespace, actorName);
             // Publish binding ONLY after all provisioning steps (including executor creation) succeed.
             this.actorRegistry.Register({
                 Atespace: atespace,
@@ -586,6 +648,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         Atespace: atespace,
                         ActorName: actorName,
                         AteApiAddress: merged.ateApiAddress,
+                        Generation: lease.Generation,
+                        IncarnationId: lease.LeaseId,
                         LastError: detail,
                         FailedAt: new Date().toISOString(),
                     });
@@ -652,6 +716,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     Atespace: meta.atespace,
                     ActorName: meta.actorName,
                     AteApiAddress: meta.ateApiAddress,
+                    Generation: this.actorRegistry.GetGeneration(meta.atespace, meta.actorName),
+                    IncarnationId: meta.leaseId ?? randomUUID(),
                     LastError: detail,
                     FailedAt: new Date().toISOString(),
                 });
@@ -724,6 +790,11 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     ): Promise<void> {
         const desiredWire = MapSnapshotFidelityToWire(preferredFidelity);
         if (!client.GetActorTemplate) {
+            if (requireConfirmedFidelity) {
+                throw new Error(
+                    `Control client does not implement GetActorTemplate; cannot confirm requested preferredFidelity=${preferredFidelity} (${desiredWire}) for ${templateAtespace}/${templateName}.`,
+                );
+            }
             return;
         }
         const existingTemplate = await client.GetActorTemplate(templateAtespace, templateName);
@@ -754,6 +825,13 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 image: actorTemplateImage,
                 preferredFidelity,
             });
+            return;
+        }
+        if (requireConfirmedFidelity) {
+            throw new Error(
+                `ActorTemplate ${templateAtespace}/${templateName} was not found and no actorTemplateImage was supplied; ` +
+                    `cannot confirm requested preferredFidelity=${preferredFidelity} (${desiredWire}).`,
+            );
         }
     }
 
@@ -781,6 +859,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     LogError(`Warm-idle suspend failed for ${atespace}/${actorName}: ${detail}`);
                 }
             },
+            this.providerInstanceId,
         );
     }
 

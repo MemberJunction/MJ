@@ -118,12 +118,21 @@ post_expect_ok_or_exists() {
   exit 1
 }
 
-post_expect_ok_or_exists "/substrate.ateapi.v1.Control/CreateAtespace"   "{"atespace":{"metadata":{"name":"${ATESPACE}"}}}"
+CREATE_ATESPACE_BODY="$(jq -n --arg name "${ATESPACE}" '{atespace: {metadata: {name: $name}}}')"
+post_expect_ok_or_exists "/substrate.ateapi.v1.Control/CreateAtespace" "${CREATE_ATESPACE_BODY}"
 
-post_expect_ok_or_exists "/substrate.ateapi.v1.Control/CreateActorTemplate"   "{"actorTemplate":{"metadata":{"atespace":"${ATESPACE}","name":"${ACTOR_TEMPLATE}"},"containers":[{"name":"harness","image":"${IMAGE_DIGEST}"}],"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_ROOTFS"},"resources":{"limits":{"cpuMillicores":1000,"memoryBytes":1073741824}}}}"
+CREATE_TEMPLATE_BODY="$(jq -n \
+  --arg atespace "${ATESPACE}" \
+  --arg name "${ACTOR_TEMPLATE}" \
+  --arg image "${IMAGE_DIGEST}" \
+  '{actorTemplate: {metadata: {atespace: $atespace, name: $name}, containers: [{name: "harness", image: $image}], snapshotConfig: {preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS"}, resources: {limits: {cpuMillicores: 1000, memoryBytes: 1073741824}}}}')"
+post_expect_ok_or_exists "/substrate.ateapi.v1.Control/CreateActorTemplate" "${CREATE_TEMPLATE_BODY}"
 
 echo "==> 8. Verifying ActorTemplate '${ATESPACE}/${ACTOR_TEMPLATE}' image digest and fidelity"
-TEMPLATE_JSON="$(curl -sf -X POST "${ATE_API_URL}/substrate.ateapi.v1.Control/GetActorTemplate"   -H "Content-Type: application/json"   -d "{"actorTemplate":{"atespace":"${ATESPACE}","name":"${ACTOR_TEMPLATE}"}}")"
+GET_TEMPLATE_BODY="$(jq -n --arg atespace "${ATESPACE}" --arg name "${ACTOR_TEMPLATE}" '{actorTemplate: {atespace: $atespace, name: $name}}')"
+TEMPLATE_JSON="$(curl -sf -X POST "${ATE_API_URL}/substrate.ateapi.v1.Control/GetActorTemplate" \
+  -H "Content-Type: application/json" \
+  -d "${GET_TEMPLATE_BODY}")"
 ACTUAL_IMAGE="$(printf '%s' "${TEMPLATE_JSON}" | jq -r '.containers[0].image // .actorTemplate.containers[0].image // empty')"
 ACTUAL_FIDELITY="$(printf '%s' "${TEMPLATE_JSON}" | jq -r '.snapshotConfig.preferredFidelity // .actorTemplate.snapshotConfig.preferredFidelity // empty')"
 if [ "${ACTUAL_IMAGE}" != "${IMAGE_DIGEST}" ]; then
@@ -136,6 +145,14 @@ if [ "${ACTUAL_FIDELITY}" != "SNAPSHOT_FIDELITY_ROOTFS" ]; then
 fi
 
 echo ""
+if [ -n "${HARNESS_CLI:-}" ]; then
+  echo "==> 9. Verifying harness CLI '${HARNESS_CLI}' is installed in image ${IMAGE_DIGEST}"
+  if ! docker run --rm --entrypoint sh "${IMAGE_DIGEST}" -c "command -v '${HARNESS_CLI}' >/dev/null 2>&1"; then
+    echo "ERROR: Harness CLI '${HARNESS_CLI}' is not installed in ${IMAGE_DIGEST}. Rebuild with --build-arg HARNESS_CLI_PACKAGES=<pkg>." >&2
+    exit 1
+  fi
+fi
+
 echo "Agent Substrate kind cluster (${KUBE_CONTEXT}) is ready with verified template ${ATESPACE}/${ACTOR_TEMPLATE}!"
 kubectl --context "${KUBE_CONTEXT}" get pods -n ate-system
 echo ""
