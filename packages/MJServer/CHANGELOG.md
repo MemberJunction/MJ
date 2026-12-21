@@ -1,5 +1,147 @@
 # Change Log - @memberjunction/server
 
+## 6.1.13
+
+### Patch Changes
+
+- 8e4f9a4: Security fix in file storage access (backport of #5175).
+- 9e6d005: Security fix in artifact file downloads (backport of #6215).
+- 7f658bc: Security fix in owner checks for user routines and resource permissions (#6782).
+- 1a1be62: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run, and the dispatcher checks again before it runs each action (action steps and loop body actions), checking the user who submitted the graph. An action bound to the submitting agent run (or one of its parent runs, for the same user) or to the durable entity-action binding that submitted the graph needs no authorization of the user. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID, and only from the run's owner or an Owner-type user.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- a632e2d: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 4fe0685: Security fix in sign-in email verification (#6785).
+  - Sign-in refuses an identity provider token whose `email_verified` (or Entra ID `xms_edov`) claim is false, before the user lookup and before automatic user creation. This applies to MJServer sign-in, MCP server bearer tokens and the MCP OAuth proxy.
+  - Each auth provider accepts a new `requireVerifiedEmail` option (default off). When it is on, sign-in needs a verified claim and uses only the token's `email` claim to find the user.
+
+- 656c48c: Security fix in record access checks.
+- ce4ac8b: Failed entity saves and deletes no longer return the executed SQL to the caller. The caller gets the database's own message without the statement, its parameters or the provider's "Error executing SQL" wrapper; the server log keeps the full text. MJServer's GraphQL server also removes provider SQL from any error message before it is sent.
+- 3fa1f82: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- 61aac48: Security fix in permission lookups (#7591).
+- 7c67ee6: Security fix in remote operations and realtime sessions (backport of #6671).
+- 1f0aad2: Security fix in artifact, collection and dashboard sharing (backport of #6671).
+- fb4f72b: Security fix in view reads (backport of #6671).
+- fd24b36: Security fix in agent runs in conversations. A web-widget guest's agent reply is saved again.
+- 242cb86: `ExecuteTransactionGroup` accepts transaction variables only when they link a new record to the records that refer to it: each `Define` reads the primary key of an item the group creates, and each `Use` writes, on a different item the group creates, a foreign key that relates to the entity of that `Define` item. Each variable is registered with the entity's own field name. Any other variable refuses the group before any item is saved, with an error that names the variable.
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [a632e2d]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [f8c91c3]
+- Updated dependencies [3fa1f82]
+- Updated dependencies [849e9c6]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+- Updated dependencies [120569d]
+- Updated dependencies [5da16d5]
+  - @memberjunction/storage@6.1.13
+  - @memberjunction/search-engine@6.1.13
+  - @memberjunction/core-actions@6.1.13
+  - @memberjunction/core-entities-server@6.1.13
+  - @memberjunction/ai-agents@6.1.13
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/task-graph@6.1.13
+  - @memberjunction/ai-mcp-client@6.1.13
+  - @memberjunction/doc-utils@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/postgresql-dataprovider@6.1.13
+  - @memberjunction/esignature@6.1.13
+  - @memberjunction/codegen-lib@6.1.13
+  - @memberjunction/ai-agent-manager@6.1.13
+  - @memberjunction/scheduling-engine@6.1.13
+  - @memberjunction/testing-engine@6.1.13
+  - @memberjunction/tag-engine@6.1.13
+  - @memberjunction/computer-use-engine@6.1.13
+  - @memberjunction/ai-prompts@6.1.13
+  - @memberjunction/ai-vectors-pinecone@6.1.13
+  - @memberjunction/ai-vector-sync@6.1.13
+  - @memberjunction/communication-ms-graph@6.1.13
+  - @memberjunction/queue@6.1.13
+  - @memberjunction/sqlserver-dataprovider@6.1.13
+  - @memberjunction/templates@6.1.13
+  - @memberjunction/ai-agent-manager-actions@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/clustering-engine@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/tag-engine-base@6.1.13
+  - @memberjunction/ai-bridge-base@6.1.13
+  - @memberjunction/ai-bridge-ringcentral@6.1.13
+  - @memberjunction/ai-bridge-teams@6.1.13
+  - @memberjunction/ai-bridge-twilio@6.1.13
+  - @memberjunction/ai-bridge-vonage@6.1.13
+  - @memberjunction/ai-bridge-server@6.1.13
+  - @memberjunction/remote-browser-base@6.1.13
+  - @memberjunction/remote-browser-server@6.1.13
+  - @memberjunction/api-keys@6.1.13
+  - @memberjunction/actions-apollo@6.1.13
+  - @memberjunction/actions-bizapps-accounting@6.1.13
+  - @memberjunction/actions-bizapps-crm@6.1.13
+  - @memberjunction/actions-bizapps-formbuilders@6.1.13
+  - @memberjunction/actions-bizapps-lms@6.1.13
+  - @memberjunction/actions-bizapps-social@6.1.13
+  - @memberjunction/actions@6.1.13
+  - @memberjunction/communication-types@6.1.13
+  - @memberjunction/communication-engine@6.1.13
+  - @memberjunction/entity-communications-base@6.1.13
+  - @memberjunction/entity-communications-server@6.1.13
+  - @memberjunction/notifications@6.1.13
+  - @memberjunction/communication-sendgrid@6.1.13
+  - @memberjunction/credentials@6.1.13
+  - @memberjunction/encryption@6.1.13
+  - @memberjunction/external-change-detection@6.1.13
+  - @memberjunction/graphql-dataprovider@6.1.13
+  - @memberjunction/integration-engine@6.1.13
+  - @memberjunction/integration-engine-base@6.1.13
+  - @memberjunction/lists@6.1.13
+  - @memberjunction/livekit-room-server@6.1.13
+  - @memberjunction/data-context@6.1.13
+  - @memberjunction/record-comparison@6.1.13
+  - @memberjunction/scheduling-actions@6.1.13
+  - @memberjunction/scheduling-engine-base@6.1.13
+  - @memberjunction/schema-engine@6.1.13
+  - @memberjunction/testing-engine-base@6.1.13
+  - @memberjunction/version-history@6.1.13
+  - @memberjunction/computer-use@6.1.13
+  - @memberjunction/remote-browser-cdp@6.1.13
+  - @memberjunction/remote-browser-selfhost@6.1.13
+  - @memberjunction/ai-vectordb@6.1.13
+  - @memberjunction/auth-providers@6.1.13
+  - @memberjunction/component-registry-client-sdk@6.1.13
+  - @memberjunction/integration-schema-builder@6.1.13
+  - @memberjunction/interactive-component-types@6.1.13
+  - @memberjunction/data-context-server@6.1.13
+  - @memberjunction/redis-provider@6.1.13
+  - @memberjunction/server-extensions-core@6.1.13
+  - @memberjunction/ai-provider-bundle@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/config@6.1.13
+  - @memberjunction/integration-progress-artifacts@6.1.13
+  - @memberjunction/lists-base@6.1.13
+  - @memberjunction/global@6.1.13
+  - @memberjunction/network-utils@6.1.13
+  - @memberjunction/sql-dialect@6.1.13
+  - @memberjunction/sql-parser@6.1.13
+  - @memberjunction/scheduling-base-types@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

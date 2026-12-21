@@ -1,5 +1,47 @@
 # Change Log - @memberjunction/a2aserver
 
+## 6.1.13
+
+### Patch Changes
+
+- 656c48c: Security fix in record access checks.
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [9e6d005]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [a632e2d]
+- Updated dependencies [4fe0685]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3fa1f82]
+- Updated dependencies [61aac48]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [7c67ee6]
+- Updated dependencies [1f0aad2]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fb4f72b]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+- Updated dependencies [242cb86]
+  - @memberjunction/server@6.1.13
+  - @memberjunction/ai-agents@6.1.13
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/server-bootstrap-lite@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/sqlserver-dataprovider@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/api-keys@6.1.13
+  - @memberjunction/encryption@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/config@6.1.13
+  - @memberjunction/dynamic-packages@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes
