@@ -5,6 +5,7 @@ import {
 } from '../sandbox/SubstrateSandboxProvider.js';
 import {
     CreateSubstrateActorInput,
+    HttpSubstrateControlClient,
     ISubstrateControlClient,
 } from '../substrate/SubstrateControlClient.js';
 
@@ -68,7 +69,9 @@ describe('SubstrateSandboxProvider Pillar 5 — Checkpoints, Hibernation & Copy-
 
         const tag = await provider.CheckpointStep(handle, 'step-uuid-001');
         expect(tag).toBe('step-step-uuid-001');
-        expect(client.SuspendActor).toHaveBeenCalledWith('mj-p5', 'au-agent-1-user-1');
+        expect(client.SuspendActor).toHaveBeenCalledWith('mj-p5', 'au-agent-1-user-1', {
+            durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
+        });
         expect(createdTags).toEqual([
             { atespace: 'mj-p5', actorName: 'au-agent-1-user-1', tagName: 'step-step-uuid-001' },
         ]);
@@ -94,7 +97,9 @@ describe('SubstrateSandboxProvider Pillar 5 — Checkpoints, Hibernation & Copy-
         await provider.Finalize(handle, 'awaiting_feedback');
 
         expect(client.DeleteActor).not.toHaveBeenCalled();
-        expect(client.SuspendActor).toHaveBeenCalledWith('mj-p5', 'run-run-hitl-42');
+        expect(client.SuspendActor).toHaveBeenCalledWith('mj-p5', 'run-run-hitl-42', {
+            durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
+        });
         expect(createdTags).toEqual([
             { atespace: 'mj-p5', actorName: 'run-run-hitl-42', tagName: 'await-run-hitl-42' },
         ]);
@@ -129,5 +134,41 @@ describe('SubstrateSandboxProvider Pillar 5 — Checkpoints, Hibernation & Copy-
         expect(registry.Lookup('mj-p5', 'fork-branch-a-agent-1')?.Status).toBe('Cancelled');
         expect(registry.Lookup('mj-p5', 'fork-branch-b-agent-1')?.Status).toBe('Running');
         expect(branchB.Provider).toBe('substrate');
+    });
+
+    it('ForkFromTag emits sourceTag ObjectRef end-to-end through HttpSubstrateControlClient', async () => {
+        const rpcCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+        const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+            const method = String(url).split('/').pop() ?? '';
+            const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+            rpcCalls.push({ method, body });
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+
+        const httpClient = new HttpSubstrateControlClient({
+            baseUrl: 'http://127.0.0.1:8080',
+            bearerToken: 'fork-token',
+            fetchImpl: fetchMock as unknown as typeof fetch,
+        });
+
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-p5', actorTemplateName: 'mj-harness-sandbox' },
+            controlClient: httpClient,
+            actorRegistry: registry,
+        });
+
+        await provider.ForkFromTag(
+            { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'branch-http' },
+            'step-v2',
+        );
+
+        const createCall = rpcCalls.find((c) => c.method === 'CreateActor');
+        expect(createCall?.body).toEqual({
+            actor: {
+                metadata: { atespace: 'mj-p5', name: 'fork-branch-http-agent-1' },
+                actorTemplate: { atespace: 'mj-p5', name: 'mj-harness-sandbox' },
+                sourceTag: { atespace: 'mj-p5', name: 'step-v2' },
+            },
+        });
     });
 });

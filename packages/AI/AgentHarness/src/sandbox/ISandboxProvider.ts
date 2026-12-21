@@ -87,7 +87,11 @@ export interface SandboxConfig {
     AllowedHosts?: string[];
     /** Out-of-band egress credential injection rules (used by `SubstrateSandboxProvider`). */
     CredentialInjectionRules?: SubstrateCredentialInjectionRule[];
-    /** Optional Substrate snapshot Tag name to seed a copy-on-write forked Actor from (`Concurrency: 'fork'`). */
+    /**
+     * Optional Substrate snapshot Tag name to seed a copy-on-write forked Actor from (`Concurrency: 'fork'`).
+     * Day-1 baseline uses portable disk/workspace + browser-profile snapshots (5–10 min warm idle TTL,
+     * 15–30s cold wake); full RAM checkpoint/restore (`MEMORY`) is an optional turbo fast-path.
+     */
     SourceSnapshotTag?: string;
     /** Workspace mode and attach boundary configuration (honoured by local provider). */
     workspace?: SandboxWorkspaceOptions;
@@ -156,6 +160,9 @@ export interface ISandboxProvider {
      *
      * Must be safe to call on every exit path including crash and cancellation, and must not throw —
      * a finalize that throws inside a failure path masks the original error with a cleanup error.
+     * Passing `'awaiting_feedback'` hibernates the workspace (on Substrate: synchronous suspend +
+     * snapshot Tag using the Day-1 portable disk/workspace + browser-profile persistence baseline;
+     * full RAM checkpoint/restore via `'MEMORY'` is an optional turbo fast-path).
      */
     Finalize(
         handle: SandboxHandle,

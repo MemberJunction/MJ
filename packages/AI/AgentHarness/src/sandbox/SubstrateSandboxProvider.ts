@@ -131,15 +131,15 @@ export interface SubstrateSandboxProviderOptions {
 /**
  * Agent Substrate (`agent-substrate/substrate`) implementation of {@link ISandboxProvider}.
  *
- * Maps MJ `WorkspaceKey` scopes (`run`, `agent`, `agent-user`) to Kubernetes-hosted Substrate
+ * - Maps MJ `WorkspaceKey` scopes (`run`, `agent`, `agent-user`) to Kubernetes-hosted Substrate
  * Actors running under `gVisor` or microVMs:
  * - Enforces `none`, `mcp-only`, and `allowlist` network policies via `atenet-egress`.
- * - Hydrates Actors from Golden Snapshot `ActorTemplate`s and suspends durable Actors on
+ * - Creates/resumes Actors from `ActorTemplate`s and suspends durable Actors on
  *   `Finalize()` (`SuspendActor`), freeing worker pods while preserving state.
  * - Day-1 baseline defaults to `preferredFidelity: 'DISK'` (portable disk/workspace +
  *   browser-profile persistence across GKE/EKS/AKS/`kind`/arm64 with a 5–10 min warm idle TTL
- *   and 15–30s cold wake budget). `'MEMORY'` is an optional turbo fast-path when supported by
- *   the underlying runtime.
+ *   and 15–30s cold wake budget). `'MEMORY'` (full RAM checkpoint/restore) is an optional turbo
+ *   fast-path when supported by the underlying runtime.
  * - Tracks Actor-to-Run bindings in {@link SubstrateActorRegistry} for zero-credential egress
  *   attestation and `actorJwt` verification.
  */
@@ -264,10 +264,14 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         try {
             const client = this.getControlClient(meta.ateApiAddress);
             if (outcome === 'awaiting_feedback') {
-                // Zero-cost hibernation: even ephemeral run actors suspend & pin a snapshot Tag
-                // while waiting for human approval (`MJ: AI Agent Requests`) or wake triggers.
+                // Zero-cost hibernation: even ephemeral run actors suspend synchronously & pin a
+                // snapshot Tag while waiting for human approval (`MJ: AI Agent Requests`) or wake
+                // triggers. Synchronous durability guarantees the external snapshot is persisted
+                // before CreateTag references it.
                 const awaitTag = finalizeDnsLabel(`await-${normalizeSegment(handle.Key.RunId, 50)}`);
-                await client.SuspendActor(meta.atespace, meta.actorName);
+                await client.SuspendActor(meta.atespace, meta.actorName, {
+                    durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
+                });
                 await client.CreateTag(meta.atespace, meta.actorName, awaitTag);
                 LogStatus(`Substrate actor hibernated for AwaitingFeedback: ${meta.atespace}/${meta.actorName} (tag=${awaitTag})`);
             } else if (handle.Ephemeral) {
