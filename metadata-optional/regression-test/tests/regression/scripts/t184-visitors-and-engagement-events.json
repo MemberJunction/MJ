@@ -1,0 +1,40 @@
+{
+  "TestId": "379A0E8B-B295-4925-AEC8-357703F63CDC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "28f4df68",
+  "RecordedAt": "2026-12-21T09:52:55.648Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Visitors grid has loaded and displays 0 records ('No Visitors to display'). Now navigating to the Engagement Events grid as instructed.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

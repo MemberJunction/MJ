@@ -165,3 +165,6 @@ Three `BaseRemotableOperation` classes in `packages/AI/Agents/src/operations/Lim
 - **`Limits.PauseRun`** (`LimitsPauseRunServerOperation`): non-destructively pauses an active `Running` run with a persisted checkpoint.
 
 In MJ Explorer, **`AdminLimitsResourceComponent`** (`@RegisterClass(BaseResourceComponent, 'AdminLimitsResource')`, wired into `metadata/applications/.admin-application.json` as **Execution Limits**) provides four interactive views (`Hierarchy & Backstops`, `Tier Provenance`, `Budget Utilization`, and `Active & Paused Runs` with inspect drawer and Approve & Resume modal).
+
+
+> **Companion Admin Governance Surface:** Right beside **Execution Limits** inside `Admin → System & Dev → Governance & Schema`, **`AdminEgressGovernanceResource`** governs Agent Computer outbound network egress, Org Ceiling SSRF locks, asymmetric upload quotas, cross-actor dead-drop collusion detection, and out-of-band decision auditing. See [`guides/AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md`](../guides/AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md) and [`guides/AGENT_COMPUTER_EGRESS_GOVERNANCE.md`](../guides/AGENT_COMPUTER_EGRESS_GOVERNANCE.md).
