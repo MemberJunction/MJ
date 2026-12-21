@@ -8,7 +8,7 @@ MemberJunction uses **[Agent Substrate](https://github.com/agent-substrate/subst
 
 ## 1. Overview & Architecture
 
-Agent Substrate lets MemberJunction give each run, user, or persistent Chief of Staff persona an isolated Linux environment ("actor") that:
+Agent Substrate lets MemberJunction give each run, user, or persistent agent instance (for example, a Chief of Staff, research analyst, or coding assistant) an isolated Linux environment ("actor") that:
 
 - Runs inside a **gVisor (`runsc`)** sandbox with zero host mounts and zero plaintext secrets in process environment variables.
 - Persists `/workspace` files, SQLite state, and Chromium browser profiles in **S3-compatible object storage (`rustfs`)** via `SNAPSHOT_FIDELITY_ROOTFS`.
@@ -100,7 +100,7 @@ flowchart LR
 |---|---|---|---|
 | `'run'` | `run-<runSlug>-<hash8>` | Yes | Fresh sandbox deleted on run completion/failure/cancellation (unless paused for `awaiting_feedback`). |
 | `'agent'` | `agent-<agentSlug>-<hash8>` | No | Durable workspace shared across runs of a single agent. |
-| `'agent-user'` | `au-<agentSlug>-<userSlug>-<hash8>` | No | **Default.** Durable per-agent, per-user workspace — the pattern used for persistent Chief of Staff computers (e.g., `cos-alice`, `cos-bob`, `cos-carol`). |
+| `'agent-user'` | `au-<agentSlug>-<userSlug>-<hash8>` | No | **Default.** Durable per-agent, per-user workspace — the pattern used for persistent agent instances belonging to any MJ agent (for example, a Chief of Staff, analyst, or operations agent). |
 | Copy-on-write fork | `fork-<runSlug>-<agentSlug>-<hash8>` | Yes | Ephemeral branch actor created from a snapshot tag via `BuildForkedSubstrateActorName` (`Concurrency: 'fork'`). |
 
 The 8-character suffix (`shortStableHash`) is a SHA-256 digest of the JSON-encoded structured tuple `[Scope, AgentId, UserId, RunId]`, preventing hyphen-boundary collisions (such as `(a-b, c)` vs `(a, b-c)`).
@@ -379,14 +379,14 @@ When testing cross-node wake and eviction locally on macOS without disturbing an
 
 ## 7. Verified Multi-Node Benchmark Summary
 
-All numbers below come from a live **3-node Kubernetes `v1.37.0` (`kind`) cluster** inside an isolated 14 GiB Apple `vz` Colima VM (`1 control-plane + 2 worker nodes`, `mj-gvisor-pool` 2 replicas balanced 1+1, `SNAPSHOT_FIDELITY_ROOTFS`, `gVisor` `runsc`, `rustfs`, `atenet-egress`, `ate-idp-server`, `k8s-credential-provider`).
+All numbers below come from a live **3-node Kubernetes `v1.37.0` (`kind`) cluster** inside an isolated 14 GiB Apple `vz` Colima VM (`1 control-plane + 2 worker nodes`, `mj-gvisor-pool` 2 replicas balanced 1+1, `SNAPSHOT_FIDELITY_ROOTFS`, `gVisor` `runsc`, `rustfs`, `atenet-egress`, `ate-idp-server`, `k8s-credential-provider`). The benchmark used Chief of Staff actors (`cos-alice`, `cos-bob`, `cos-carol`) as one representative example of persistent agent instances; the same lifecycle applies to any MJ agent.
 
 ### Cluster Footprint
 
 | State | Total VM RAM | Node Breakdown |
 |---|---:|---|
 | Idle / steady-state | **2.03 GiB** | `worker-1` 471 MiB, `worker-2` 809 MiB, `control-plane` 733 MiB, `kind-registry` 19 MiB |
-| Active (3 CoS actors) | **2.63 GiB** | 11+ GiB headroom remaining inside the 14 GiB VM |
+| Active (3 persistent agent actors) | **2.63 GiB** | 11+ GiB headroom remaining inside the 14 GiB VM |
 
 ### Initial Placement & Latency (`SNAPSHOT_FIDELITY_ROOTFS`)
 
