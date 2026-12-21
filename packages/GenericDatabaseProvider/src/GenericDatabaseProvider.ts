@@ -20,8 +20,6 @@ import {
     BaseEntity,
     BaseEntityResult,
     ConcurrencyCheckMode,
-    SerializeCloneChangeContext,
-    SerializeSyncChangeContext,
     DatabaseProviderBase,
     EntityInfo,
     EntityFieldInfo,
@@ -3140,10 +3138,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected override async OnSaveCompleted(entity: BaseEntity, saveSQLResult: SaveSQLResult, user: UserInfo, options: EntitySaveOptions, context: SaveContext): Promise<Record<string, unknown> | null> {
-        const superPatches = await super.OnSaveCompleted(entity, saveSQLResult, user, options, context);
-
-        // Build parallel post-save tasks — geocoding and ISA sibling propagation
-        // are independent (write to RecordGeoCode and RecordChange respectively).
+        // Run super.OnSaveCompleted (which handles ISA overlapping-subtype sibling
+        // record-change propagation) in parallel with non-ambient geocoding — they
+        // are independent (write to RecordChange and RecordGeoCode respectively).
         let geoResult: GeocodeResult | null = null;
 
         // Geocoding: outside an ambient/group transaction, await inline so the SP result
@@ -3181,43 +3178,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
-        // ISA sibling record-change propagation — when saving an overlapping-subtype entity,
-        // propagate the record change to sibling branches so their change history stays in sync.
-        const overlappingChangeData = saveSQLResult.extraData?.overlappingChangeData as
-            | { changesJSON: string; changesDescription: string }
-            | undefined;
-        const siblingPromise = (
-            overlappingChangeData &&
-            entity.EntityInfo.AllowMultipleSubtypes &&
-            entity.EntityInfo.TrackRecordChanges
-        )
-            // No explicit connectionSource: sibling writes must land in the same transaction as the
-            // save that triggered them, which is what happens by default — ExecuteSQL runs on the
-            // provider's ambient transaction when no source is given.
-            ? this.PropagateRecordChangesToSiblings(
-                entity.EntityInfo,
-                overlappingChangeData,
-                entity.PrimaryKey.Values(),
-                user?.ID ?? '',
-                options.ISAActiveChildEntityName,
-                undefined,
-                entity.CloneContext ? 'Clone' : entity.SyncContext ? 'Sync' : 'Internal',
-                entity.CloneContext
-                    ? SerializeCloneChangeContext(entity.CloneContext)
-                    : entity.SyncContext
-                      ? SerializeSyncChangeContext(entity.SyncContext)
-                      : null,
-                entity.SyncContext?.IntegrationID ?? null,
-            )
-            : null;
+        const superPromise = super.OnSaveCompleted(entity, saveSQLResult, user, options, context);
+        let superPatches: Record<string, unknown> | null = null;
 
-        // Await both in parallel
-        if (geoPromise && siblingPromise) {
-            [geoResult] = await Promise.all([geoPromise, siblingPromise]);
-        } else if (geoPromise) {
-            geoResult = await geoPromise;
-        } else if (siblingPromise) {
-            await siblingPromise;
+        // Await both in parallel when non-ambient geocoding is active
+        if (geoPromise) {
+            [superPatches, geoResult] = await Promise.all([superPromise, geoPromise]);
+        } else {
+            superPatches = await superPromise;
         }
 
         // Build patches: merge super's patches with geocoding lat/lng if available.
