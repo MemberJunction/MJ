@@ -730,6 +730,16 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         continue;
                     }
                 }
+                // Re-check process-wide recovery ledger AFTER awaiting GetActor so a concurrent
+                // idempotent same-version ResumeActor on another registry cannot race DeleteActor.
+                if (
+                    ledger.HasActiveOwner(item.Atespace, item.ActorName) ||
+                    (item.RecoverySeqAtFailure !== undefined &&
+                        ledger.GetSeq(item.Atespace, item.ActorName) > item.RecoverySeqAtFailure)
+                ) {
+                    this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                    continue;
+                }
                 const deleteOpts = buildDeleteActorOptions(item.ActorUid, item.ActorVersion);
                 await (deleteOpts
                     ? client.DeleteActor(item.Atespace, item.ActorName, deleteOpts)
@@ -861,7 +871,10 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     `Substrate actor ${atespace}/${actorName} UID changed from '${actorUid}' to '${resumedUid}' during ResumeActor; refusing to adopt replacement actor.`,
                 );
             }
-            actorUid = actorUid ?? resumedUid;
+            // Never adopt a ResumeActor UID as creation ownership when CreateActor omitted metadata.uid.
+            if (!createdInThisAttempt) {
+                actorUid = actorUid ?? resumedUid;
+            }
             if (resumed?.metadata?.version !== undefined) {
                 if (!SubstrateVersionsEqual(resumed.metadata.version, actorVersion)) {
                     mutatedVersionDuringAttempt = true;
@@ -929,57 +942,66 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             };
         } catch (error) {
             if (createdInThisAttempt) {
-                // Always target our immutable createdUid (never a replacement actor's UID).
-                const targetUid = createdUid ?? actorUid;
-                const targetVersion =
-                    createdUid !== undefined && actorUid !== undefined && actorUid !== createdUid
-                        ? createdVersion
-                        : (actorVersion ?? createdVersion);
-                const deleteOpts = buildDeleteActorOptions(targetUid, targetVersion);
-                try {
-                    await (deleteOpts
-                        ? client.DeleteActor(atespace, actorName, deleteOpts)
-                        : client.DeleteActor(atespace, actorName));
-                    this.actorRegistry.Delete(atespace, actorName);
-                } catch (cleanupError) {
-                    const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-                    this.actorRegistry.RecordPendingCleanup({
-                        Atespace: atespace,
-                        ActorName: actorName,
-                        AteApiAddress: merged.ateApiAddress,
-                        Generation: lease.Generation,
-                        IncarnationId: lease.LeaseId,
-                        ActorUid: targetUid,
-                        ActorVersion: targetVersion,
-                        IsEphemeral: key.Scope === 'run',
-                        RecoverySeqAtFailure: SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName),
-                        LastError: detail,
-                        FailedAt: new Date().toISOString(),
-                    });
+                // Require an authoritative creation UID before issuing destructive compensation;
+                // never adopt a replacement UID or delete an unidentified creation.
+                if (createdUid !== undefined && createdUid.trim().length > 0) {
+                    const targetUid = createdUid;
+                    const targetVersion = actorVersion ?? createdVersion;
+                    const deleteOpts = buildDeleteActorOptions(targetUid, targetVersion);
+                    try {
+                        await (deleteOpts
+                            ? client.DeleteActor(atespace, actorName, deleteOpts)
+                            : client.DeleteActor(atespace, actorName));
+                        this.actorRegistry.Delete(atespace, actorName);
+                    } catch (cleanupError) {
+                        const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+                        this.actorRegistry.RecordPendingCleanup({
+                            Atespace: atespace,
+                            ActorName: actorName,
+                            AteApiAddress: merged.ateApiAddress,
+                            Generation: lease.Generation,
+                            IncarnationId: lease.LeaseId,
+                            ActorUid: targetUid,
+                            ActorVersion: targetVersion,
+                            IsEphemeral: key.Scope === 'run',
+                            RecoverySeqAtFailure: SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName),
+                            LastError: detail,
+                            FailedAt: new Date().toISOString(),
+                        });
+                        LogError(
+                            `Compensating DeleteActor failed for ${atespace}/${actorName} after provisioning error: ${detail}`,
+                        );
+                    }
+                } else {
                     LogError(
-                        `Compensating DeleteActor failed for ${atespace}/${actorName} after provisioning error: ${detail}`,
+                        `Skipping compensating DeleteActor for ${atespace}/${actorName}: CreateActor did not return an authoritative metadata.uid.`,
                     );
                 }
             } else {
-                // P1-04: If an earlier failed creation left an unresolved pending cleanup for this same
-                // actor incarnation AND this failed reacquisition attempt mutated its version (e.g. ResumeActor
-                // succeeded before executorFactory threw), keep compensation aligned with the new version.
+                // P1-04: Refresh compensation version ONLY while original ownership remains valid (never
+                // after another registry has already recovered the actor — retire stale cleanup instead!).
                 const existingPending = this.actorRegistry.GetPendingCleanup(atespace, actorName);
-                if (
-                    existingPending &&
-                    mutatedVersionDuringAttempt &&
-                    (existingPending.ActorUid === undefined ||
-                        actorUid === undefined ||
-                        existingPending.ActorUid === actorUid)
-                ) {
-                    this.actorRegistry.RecordPendingCleanup({
-                        ...existingPending,
-                        ActorUid: existingPending.ActorUid ?? actorUid,
-                        ActorVersion: actorVersion ?? existingPending.ActorVersion,
-                        RecoverySeqAtFailure: SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName),
-                        LastError: error instanceof Error ? error.message : String(error),
-                        FailedAt: new Date().toISOString(),
-                    });
+                if (existingPending) {
+                    const ledger = SubstrateRecoveryLedger.Instance;
+                    const supersededByRecovery =
+                        ledger.HasActiveOwner(atespace, actorName) ||
+                        (existingPending.RecoverySeqAtFailure !== undefined &&
+                            ledger.GetSeq(atespace, actorName) > existingPending.RecoverySeqAtFailure);
+                    if (supersededByRecovery) {
+                        this.actorRegistry.ClearPendingCleanup(atespace, actorName);
+                    } else if (
+                        mutatedVersionDuringAttempt &&
+                        existingPending.ActorUid !== undefined &&
+                        actorUid === existingPending.ActorUid
+                    ) {
+                        this.actorRegistry.RecordPendingCleanup({
+                            ...existingPending,
+                            ActorVersion: actorVersion ?? existingPending.ActorVersion,
+                            // Preserve original RecoverySeqAtFailure — never restore obsolete authorization!
+                            LastError: error instanceof Error ? error.message : String(error),
+                            FailedAt: new Date().toISOString(),
+                        });
+                    }
                 }
             }
             if (coordinatorLeaseToken && this.workspaceCoordinator) {
