@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "592a2b6b",
-  "RecordedAt": "2026-12-02T00:14:36.995Z",
+  "RecordedAt": "2026-12-21T08:53:08.923Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,36 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click Data Explorer to open the Data Explorer application.",
+      "Instruction": "On the MJ Explorer home page. The goal requires opening the Employees entity grid. I'll navigate directly to the Data Explorer grid URL for MJ: Employees, which is the reliable fallback.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 364,
-            "YMin": 581,
-            "XMax": 634,
-            "YMax": 668
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "We are in Data Explorer -> Data. To open the Employees entity grid deterministically, I will navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "navigate",
         "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
@@ -51,14 +23,14 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "We are on the Employees grid. I will type 'Castillo' into the 'Filter records...' box to find Avery Castillo.",
+      "Instruction": "The Employees entity grid is loaded. I will type 'Castillo' into the quick filter box (index 43) to find Avery Castillo.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -66,13 +38,13 @@
         "PressEnter": true,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter records... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Name": "Quick filter rows... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 491,
-            "YMin": 121,
-            "XMax": 1091,
-            "YMax": 159
+            "XMin": 712,
+            "YMin": 68,
+            "XMax": 1132,
+            "YMax": 99
           }
         }
       },
@@ -83,32 +55,7 @@
       }
     },
     {
-      "Instruction": "The filter 'Castillo' is applied and Avery Castillo's row is visible at index 40. I will click her row to open the record preview.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "row",
-          "Name": "AB791C20-21AD-4D77-862D-D629FB641C8B\nAvery\nCastillo\nDirector of Data\navery.castillo@aurora-analytics.example\n555-0101\nAv",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[5]",
-          "BoundingBox": {
-            "XMin": 50,
-            "YMin": 566,
-            "XMax": 1450,
-            "YMax": 606
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "Avery Castillo's record preview is open on the right, and the 'Open Full Record' button is visible at index 88. I will click it to open the full record form.",
+      "Instruction": "The grid is now filtered and shows Avery Castillo in row index 67. I will click that row to open its preview/selection.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -116,13 +63,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Add selected records to a list",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[4]",
+          "Scope": "toolbar:Grid actions",
           "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
+            "XMin": 785,
+            "YMin": 222,
+            "XMax": 816,
+            "YMax": 252
           }
         }
       },
@@ -132,11 +80,28 @@
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       },
       "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Avery Castillo preview pane is open. I will click 'Open full record' (index 85) to open the full record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
+      },
+      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "We are now on Avery Castillo's full record form. I will click the 'Employee Skills' section in the left form navigation (index 27) to open/expand it and view her related rows.",
+      "Instruction": "The full record for Avery Castillo is now loaded. I will click on 'Employee Skills 3' (index 27) in the left section navigation to open that related-records section.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -145,13 +110,13 @@
         "Target": {
           "Role": "button",
           "Name": "Employee Skills\n3",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[5]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[3]",
           "Scope": "navigation:Form sections",
           "BoundingBox": {
             "XMin": 85,
-            "YMin": 440,
+            "YMin": 356,
             "XMax": 275,
-            "YMax": 478
+            "YMax": 394
           }
         }
       },

@@ -344,7 +344,7 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
 function mountRealtimeVerify(app: Application, log: RouteLog): void {
     const verification = RealtimeSessionVerificationService.Instance;
     if (configInfo.realtime?.identityVerification?.enabled && !verification.IsEnabled) {
-        console.warn('[RealtimeVerify] realtime.identityVerification.enabled is true but verification is unavailable: it needs a communicationProvider and an hmacSecret of at least 16 characters.');
+        console.warn('[RealtimeVerify] realtime.identityVerification.enabled is true but verification is unavailable: it needs a communicationProvider or smsCommunicationProvider and an hmacSecret of at least 16 characters.');
     }
     if (!verification.IsEnabled) {
         return;
