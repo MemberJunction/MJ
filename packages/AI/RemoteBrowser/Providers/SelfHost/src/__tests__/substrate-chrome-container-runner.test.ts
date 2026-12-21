@@ -1,5 +1,10 @@
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import net from 'node:net';
+import tls from 'node:tls';
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SubstrateChromeContainerRunner } from '../substrate-chrome-container-runner';
@@ -469,6 +474,132 @@ describe('SubstrateChromeContainerRunner', () => {
         } finally {
             for (const s of tunnelSockets) s.destroy();
             await new Promise<void>((resolve) => mockConnectRouter.close(() => resolve()));
+        }
+    });
+
+
+    it('P1-10: authenticates via mTLS client certificate over TLS CONNECT listener (:8444 contract)', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-mtls-test-'));
+        const runOpenssl = (args: string[]): void => {
+            execFileSync('openssl', args, { cwd: tmpDir, stdio: 'pipe' });
+        };
+        const mtlsSockets = new Set<tls.TLSSocket>();
+        let mtlsServer: tls.Server | undefined;
+
+        try {
+            // Generate ephemeral test CA, server cert (SAN: IP:127.0.0.1, DNS:atenet-router.ate-system.svc), and client cert
+            runOpenssl(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '1', '-subj', '/CN=test-ca']);
+            fs.writeFileSync(
+                path.join(tmpDir, 'server.ext'),
+                'subjectAltName=IP:127.0.0.1,DNS:atenet-router.ate-system.svc\nextendedKeyUsage=serverAuth\n',
+            );
+            runOpenssl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'server.key', '-out', 'server.csr', '-subj', '/CN=atenet-router.ate-system.svc']);
+            runOpenssl(['x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'server.crt', '-days', '1', '-extfile', 'server.ext']);
+            fs.writeFileSync(path.join(tmpDir, 'client.ext'), 'extendedKeyUsage=clientAuth\n');
+            runOpenssl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'client.key', '-out', 'client.csr', '-subj', '/CN=spiffe-atenet-client']);
+            runOpenssl(['x509', '-req', '-in', 'client.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'client.crt', '-days', '1', '-extfile', 'client.ext']);
+
+            const caPem = fs.readFileSync(path.join(tmpDir, 'ca.crt'));
+            const serverCertPem = fs.readFileSync(path.join(tmpDir, 'server.crt'));
+            const serverKeyPem = fs.readFileSync(path.join(tmpDir, 'server.key'));
+            const clientCertPem = fs.readFileSync(path.join(tmpDir, 'client.crt'));
+            const clientKeyPem = fs.readFileSync(path.join(tmpDir, 'client.key'));
+
+            const verifiedClientSubjects: string[] = [];
+            const observedInnerHosts: string[] = [];
+
+            mtlsServer = tls.createServer(
+                {
+                    key: serverKeyPem,
+                    cert: serverCertPem,
+                    ca: caPem,
+                    requestCert: true,
+                    rejectUnauthorized: true,
+                },
+                (sock) => {
+                    mtlsSockets.add(sock);
+                    sock.on('close', () => mtlsSockets.delete(sock));
+                    const peer = sock.getPeerCertificate();
+                    verifiedClientSubjects.push(String(peer.subject?.CN ?? ''));
+
+                    let phase: 'connect' | 'inner' = 'connect';
+                    let buf = Buffer.alloc(0);
+                    sock.on('data', (chunk: Buffer) => {
+                        buf = Buffer.concat([buf, chunk]);
+                        if (phase === 'connect') {
+                            const idx = buf.indexOf('\r\n\r\n');
+                            if (idx < 0) return;
+                            buf = buf.subarray(idx + 4);
+                            phase = 'inner';
+                            sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+                            if (buf.length === 0) return;
+                        }
+                        if (phase === 'inner') {
+                            const idx = buf.indexOf('\r\n\r\n');
+                            if (idx < 0) return;
+                            const head = buf.subarray(0, idx).toString('utf8');
+                            buf = buf.subarray(idx + 4);
+                            const lines = head.split('\r\n');
+                            const hostHeader = lines.find((l) => l.toLowerCase().startsWith('host:'))?.slice(5).trim() ?? '';
+                            observedInnerHosts.push(hostHeader);
+                            const body = JSON.stringify({
+                                Browser: 'HeadlessChrome/130.0',
+                                webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/mtls-guid',
+                            });
+                            sock.write(
+                                'HTTP/1.1 200 OK\r\n' +
+                                    'Content-Type: application/json\r\n' +
+                                    `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+                                    'Connection: close\r\n\r\n' +
+                                    body,
+                            );
+                            sock.end();
+                        }
+                    });
+                },
+            );
+
+            await new Promise<void>((resolve) => mtlsServer!.listen(0, '127.0.0.1', () => resolve()));
+            const addr = mtlsServer.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+            const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+                const method = String(url).split('/').pop() ?? '';
+                if (method === 'GetActor') return new Response('not found', { status: 404 });
+                return new Response(JSON.stringify({}), { status: 200 });
+            });
+
+            const runner = new SubstrateChromeContainerRunner({
+                ateRouterBaseUrl: `https://127.0.0.1:${port}`,
+                connectRouterBaseUrl: `https://127.0.0.1:${port}`,
+                cdpRoutingMode: 'router-proxy',
+                useConnectTunnel: true,
+                cdpActorPort: 9222,
+                routerTls: {
+                    caCertPem: caPem,
+                    clientCertPem,
+                    clientKeyPem,
+                    servername: 'atenet-router.ate-system.svc',
+                },
+                fetchImpl: fetchMock,
+            });
+            runnersToDispose.push(runner);
+
+            const handle = await runner.Acquire({ Configuration: { sessionKey: 'mtls-cdp' } });
+            const resp = await fetch(`${handle.CdpEndpoint}/json/version`);
+            expect(resp.status).toBe(200);
+            const json = (await resp.json()) as { webSocketDebuggerUrl: string };
+            expect(json.webSocketDebuggerUrl).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/mtls-guid$/);
+            expect(verifiedClientSubjects).toEqual(['spiffe-atenet-client']);
+            expect(observedInnerHosts).toEqual(['127.0.0.1:9222']);
+
+            await handle.Release();
+        } finally {
+            for (const s of mtlsSockets) s.destroy();
+            if (mtlsServer) {
+                await new Promise<void>((resolve) => mtlsServer!.close(() => resolve()));
+            }
+            fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
 });

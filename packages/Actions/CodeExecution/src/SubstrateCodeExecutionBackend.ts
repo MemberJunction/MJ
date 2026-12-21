@@ -32,6 +32,8 @@ export interface SubstrateCodeExecutionOptions {
      * otherwise stateful JavaScript is explicitly rejected.
      */
     nodeTemplateName?: string;
+    /** Timeout in ms for background/ephemeral DeleteActor cleanup RPCs (defaults to 5000ms). */
+    cleanupTimeoutMs?: number;
     /** Optional fetch override for unit tests. */
     fetchImpl?: typeof fetch;
 }
@@ -58,7 +60,7 @@ interface ActorReadinessResult {
     /** Authoritative control-plane actor UID when returned by `ate-api-server`. */
     actorUid?: string;
     /** Authoritative control-plane actor version when returned by `ate-api-server`. */
-    actorVersion?: number;
+    actorVersion?: number | string;
 }
 
 /** Active shared acquisition flight with independent per-waiter abort/deadline ref-counting. */
@@ -75,7 +77,7 @@ interface PendingActorCleanup {
     incarnationId: string;
     isDurable: boolean;
     actorUid?: string;
-    actorVersion?: number;
+    actorVersion?: number | string;
 }
 
 /**
@@ -115,6 +117,7 @@ export class SubstrateCodeExecutionBackend {
     private readonly pythonTemplateName: string;
     private readonly nodeTemplateName: string | undefined;
     private readonly fetchImpl: typeof fetch;
+    private readonly cleanupTimeoutMs: number;
     private readonly provisionedActors = new Set<string>();
     private readonly actorGenerations = new Map<string, number>();
     private readonly confirmedRecoveryGenerations = new Map<string, number>();
@@ -141,6 +144,7 @@ export class SubstrateCodeExecutionBackend {
         this.pythonTemplateName = options.pythonTemplateName ?? 'mj-python-datascience';
         this.nodeTemplateName = options.nodeTemplateName?.trim() || undefined;
         this.fetchImpl = options.fetchImpl ?? fetch;
+        this.cleanupTimeoutMs = options.cleanupTimeoutMs ?? 5000;
     }
 
     /** Returns true when a Substrate router endpoint is configured. */
@@ -212,7 +216,7 @@ export class SubstrateCodeExecutionBackend {
                 if (
                     entry.actorVersion !== undefined &&
                     remoteMeta.version !== undefined &&
-                    remoteMeta.version !== entry.actorVersion
+                    normalizeVersion(remoteMeta.version) !== normalizeVersion(entry.actorVersion)
                 ) {
                     // Remote actor was mutated/recovered by another backend instance.
                     this.pendingCleanups.delete(actorName);
@@ -220,9 +224,9 @@ export class SubstrateCodeExecutionBackend {
                 }
                 const hasAuthoritativeMatch =
                     entry.actorUid !== undefined &&
-                    entry.actorVersion !== undefined &&
+                    normalizeVersion(entry.actorVersion) !== undefined &&
                     remoteMeta.uid === entry.actorUid &&
-                    remoteMeta.version === entry.actorVersion;
+                    normalizeVersion(remoteMeta.version) === normalizeVersion(entry.actorVersion);
                 if (!hasAuthoritativeMatch) {
                     // Without authoritative UID+version confirmation that this is still our untouched
                     // failed incarnation, never blindly delete a running or durable session actor
@@ -377,7 +381,7 @@ export class SubstrateCodeExecutionBackend {
         let readinessGeneration = this.actorGenerations.get(actorName) ?? 0;
         let readinessIncarnationId: string = crypto.randomUUID();
         let readinessActorUid: string | undefined;
-        let readinessActorVersion: number | undefined;
+        let readinessActorVersion: number | string | undefined;
         this.activeExecutions.set(actorName, (this.activeExecutions.get(actorName) ?? 0) + 1);
 
         try {
@@ -430,11 +434,13 @@ export class SubstrateCodeExecutionBackend {
                     !isEphemeral,
                     invocationController.signal,
                 );
-                createdByThisInvocation = createdByThisInvocation || reprovisioned.createdByThisInvocation;
+                // Recompute creation ownership independently for the reprovisioned incarnation;
+                // never carry creation ownership from an earlier deleted incarnation onto another owner's actor.
+                createdByThisInvocation = reprovisioned.createdByThisInvocation;
                 readinessGeneration = reprovisioned.generation;
                 readinessIncarnationId = reprovisioned.incarnationId;
-                readinessActorUid = reprovisioned.actorUid ?? readinessActorUid;
-                readinessActorVersion = reprovisioned.actorVersion ?? readinessActorVersion;
+                readinessActorUid = reprovisioned.actorUid;
+                readinessActorVersion = reprovisioned.actorVersion;
                 const retryAttempt = await this.invokeKernel(
                     actorName,
                     templateName,
@@ -462,35 +468,40 @@ export class SubstrateCodeExecutionBackend {
                 executionTimeMs: Date.now() - startMs,
             };
         } finally {
-            clearTimeout(deadlineTimer);
-            if (params.abortSignal) {
-                params.abortSignal.removeEventListener('abort', onExternalAbort);
-            }
-            const remainingActive = Math.max(0, (this.activeExecutions.get(actorName) ?? 1) - 1);
-            if (remainingActive === 0) {
-                this.activeExecutions.delete(actorName);
-            } else {
-                this.activeExecutions.set(actorName, remainingActive);
-            }
+            try {
+                const remainingActive = Math.max(0, (this.activeExecutions.get(actorName) ?? 1) - 1);
+                if (remainingActive === 0) {
+                    this.activeExecutions.delete(actorName);
+                } else {
+                    this.activeExecutions.set(actorName, remainingActive);
+                }
 
-            // Delete an ephemeral actor ONLY when this invocation confirmed creation ownership.
-            if (isEphemeral && createdByThisInvocation && this.ateApiBaseUrl) {
-                const cleanupPromise = this.runTrackedCleanup(
-                    actorName,
-                    {
+                // Delete an ephemeral actor ONLY when this invocation confirmed creation ownership.
+                // Keep deadlineTimer and external abort listener ACTIVE during the bounded cleanup wait
+                // so a stalled DeleteActor can never hold a completed execution past its deadline/cancellation.
+                if (isEphemeral && createdByThisInvocation && this.ateApiBaseUrl) {
+                    const cleanupPromise = this.runTrackedCleanup(
                         actorName,
-                        generation: readinessGeneration,
-                        incarnationId: readinessIncarnationId,
-                        isDurable: false,
-                        actorUid: readinessActorUid,
-                        actorVersion: readinessActorVersion,
-                    },
-                    'failed to clean up ephemeral actor',
-                );
-                if (!invocationController.signal.aborted) {
-                    await raceWithAbort(cleanupPromise, invocationController.signal).catch(() => {
-                        // Bounded by caller deadline/abort; background cleanup remains tracked in pendingCleanups.
-                    });
+                        {
+                            actorName,
+                            generation: readinessGeneration,
+                            incarnationId: readinessIncarnationId,
+                            isDurable: false,
+                            actorUid: readinessActorUid,
+                            actorVersion: readinessActorVersion,
+                        },
+                        'failed to clean up ephemeral actor',
+                    );
+                    if (!invocationController.signal.aborted && Date.now() < deadlineMs) {
+                        await raceWithAbort(cleanupPromise, invocationController.signal).catch(() => {
+                            // Bounded by caller deadline/abort; background cleanup remains tracked in pendingCleanups.
+                        });
+                    }
+                }
+            } finally {
+                clearTimeout(deadlineTimer);
+                if (params.abortSignal) {
+                    params.abortSignal.removeEventListener('abort', onExternalAbort);
                 }
             }
         }
@@ -639,8 +650,10 @@ export class SubstrateCodeExecutionBackend {
         this.actorGenerations.set(actorName, generation);
         const incarnationId = crypto.randomUUID();
         let createdInThisAttempt = false;
+        let createdUid: string | undefined;
+        let createdVersion: number | string | undefined;
         let actorUid: string | undefined;
-        let actorVersion: number | undefined;
+        let actorVersion: number | string | undefined;
         try {
             const existing = await this.controlRpc(
                 'GetActor',
@@ -665,23 +678,41 @@ export class SubstrateCodeExecutionBackend {
                 );
                 createdInThisAttempt = true;
                 const createdMeta = extractActorMetadata(created);
-                actorUid = createdMeta.uid;
-                actorVersion = createdMeta.version;
+                createdUid = createdMeta.uid;
+                createdVersion = createdMeta.version;
+                actorUid = createdUid;
+                actorVersion = createdVersion;
             } else {
                 const existingMeta = extractActorMetadata(existing);
                 actorUid = existingMeta.uid;
                 actorVersion = existingMeta.version;
             }
+            const resumeOptions: Record<string, unknown> = {};
+            if (actorUid !== undefined) {
+                resumeOptions.uid = actorUid;
+            }
+            if (actorVersion !== undefined) {
+                const normVer = normalizeVersion(actorVersion);
+                if (normVer !== undefined) {
+                    resumeOptions.version = typeof actorVersion === 'number' ? actorVersion : normVer;
+                }
+            }
             const resumed = await this.controlRpc(
                 'ResumeActor',
                 {
                     actor: { atespace: this.atespace, name: actorName },
+                    ...(Object.keys(resumeOptions).length > 0 ? { options: resumeOptions } : {}),
                 },
                 false,
                 signal,
             );
             const resumedMeta = extractActorMetadata(resumed);
-            actorUid = resumedMeta.uid ?? actorUid;
+            if (actorUid !== undefined && resumedMeta.uid !== undefined && resumedMeta.uid !== actorUid) {
+                throw new Error(
+                    `Substrate code actor ${this.atespace}/${actorName} UID changed from '${actorUid}' to '${resumedMeta.uid}' during ResumeActor; refusing to adopt replacement actor.`,
+                );
+            }
+            actorUid = actorUid ?? resumedMeta.uid;
             actorVersion = resumedMeta.version ?? actorVersion;
 
             // Retire any stale failed-compensation record from an earlier incarnation now that the actor is healthy.
@@ -700,6 +731,12 @@ export class SubstrateCodeExecutionBackend {
             };
         } catch (error) {
             if (createdInThisAttempt) {
+                // Always target the immutable createdUid (never a replacement actor's UID).
+                const targetUid = createdUid ?? actorUid;
+                const targetVersion =
+                    createdUid !== undefined && actorUid !== undefined && actorUid !== createdUid
+                        ? createdVersion
+                        : (actorVersion ?? createdVersion);
                 const cleanupPromise = this.runTrackedCleanup(
                     actorName,
                     {
@@ -707,8 +744,8 @@ export class SubstrateCodeExecutionBackend {
                         generation,
                         incarnationId,
                         isDurable,
-                        actorUid,
-                        actorVersion,
+                        actorUid: targetUid,
+                        actorVersion: targetVersion,
                     },
                     'compensating DeleteActor failed for',
                 );
@@ -902,24 +939,34 @@ export class SubstrateCodeExecutionBackend {
 
     private async deleteActorInternal(
         actorName: string,
-        options?: { uid?: string; version?: number },
+        options?: { uid?: string; version?: number | string },
     ): Promise<void> {
         const deleteOptions: Record<string, unknown> = {};
         if (options?.uid !== undefined) {
             deleteOptions.uid = options.uid;
         }
         if (options?.version !== undefined) {
-            deleteOptions.version = options.version;
+            const norm = normalizeVersion(options.version);
+            if (norm !== undefined) {
+                deleteOptions.version = typeof options.version === 'number' ? options.version : norm;
+            }
         }
-        await this.controlRpc(
-            'DeleteActor',
-            {
-                actor: { atespace: this.atespace, name: actorName },
-                ...(Object.keys(deleteOptions).length > 0 ? { options: deleteOptions } : {}),
-            },
-            true,
-        );
-        this.provisionedActors.delete(actorName);
+        const cleanupController = new AbortController();
+        const cleanupTimer = setTimeout(() => cleanupController.abort(), this.cleanupTimeoutMs);
+        try {
+            await this.controlRpc(
+                'DeleteActor',
+                {
+                    actor: { atespace: this.atespace, name: actorName },
+                    ...(Object.keys(deleteOptions).length > 0 ? { options: deleteOptions } : {}),
+                },
+                true,
+                cleanupController.signal,
+            );
+            this.provisionedActors.delete(actorName);
+        } finally {
+            clearTimeout(cleanupTimer);
+        }
     }
 
     private async controlRpc(
@@ -957,9 +1004,20 @@ export class SubstrateCodeExecutionBackend {
 }
 
 
+function normalizeVersion(raw: unknown): string | undefined {
+    if (typeof raw === 'number') {
+        return Number.isFinite(raw) && Number.isInteger(raw) ? String(raw) : undefined;
+    }
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        return /^-?\d+$/.test(trimmed) ? trimmed : undefined;
+    }
+    return undefined;
+}
+
 function extractActorMetadata(raw: Record<string, unknown> | null): {
     uid?: string;
-    version?: number;
+    version?: number | string;
     isRunning: boolean;
 } {
     if (!raw || typeof raw !== 'object') {
@@ -980,12 +1038,13 @@ function extractActorMetadata(raw: Record<string, unknown> | null): {
         : typeof actor.state === 'string'
           ? actor.state
           : undefined;
-    const uid = typeof meta?.uid === 'string' ? meta.uid : undefined;
-    const version = typeof meta?.version === 'number' && Number.isFinite(meta.version)
-        ? meta.version
-        : typeof meta?.version === 'string' && /^\d+$/.test(meta.version)
-          ? Number(meta.version)
-          : undefined;
+    const uid = typeof meta?.uid === 'string' && meta.uid.trim().length > 0 ? meta.uid : undefined;
+    const version =
+        typeof meta?.version === 'number' && Number.isFinite(meta.version) && Number.isInteger(meta.version)
+            ? meta.version
+            : typeof meta?.version === 'string' && /^-?\d+$/.test(meta.version.trim())
+              ? meta.version.trim()
+              : undefined;
     const isRunning =
         state === 'ACTOR_STATE_RUNNING' ||
         state === 'RUNNING' ||

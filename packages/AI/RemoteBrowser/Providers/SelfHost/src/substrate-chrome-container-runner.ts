@@ -38,6 +38,23 @@ const HASH_SUFFIX_LENGTH = 8;
  */
 export type SubstrateCdpRoutingMode = 'router-proxy' | 'gateway-path';
 
+/**
+ * TLS / mTLS transport credentials for authenticating against pinned upstream `atenet-router`
+ * HTTPS (`:443`) and CONNECT TLS (`:8444`) listeners (which require SPIFFE client certificates).
+ */
+export interface SubstrateRouterTlsOptions {
+    /** PEM-encoded CA trust bundle for verifying the router's serving certificate (`servicedns.podcert.ate.dev/identity`). */
+    caCertPem?: string | Buffer;
+    /** PEM-encoded SPIFFE client certificate chain presented to `atenet-router` for mTLS authentication. */
+    clientCertPem?: string | Buffer;
+    /** PEM-encoded private key corresponding to `clientCertPem`. */
+    clientKeyPem?: string | Buffer;
+    /** Optional TLS SNI server name override (e.g. `atenet-router.ate-system.svc`). */
+    servername?: string;
+    /** Whether to reject untrusted router server certificates. Defaults to `true`. */
+    rejectUnauthorized?: boolean;
+}
+
 /** Configuration for {@link SubstrateChromeContainerRunner}. */
 export interface SubstrateChromeContainerRunnerOptions {
     /** Base URL of `ate-api-server` (e.g. `http://127.0.0.1:8080`). */
@@ -66,6 +83,8 @@ export interface SubstrateChromeContainerRunnerOptions {
     actorDnsSuffix?: string;
     /** Target Chromium DevTools port inside the actor when `useConnectTunnel` is enabled. Defaults to `9222`. */
     cdpActorPort?: number;
+    /** Optional TLS/mTLS client-certificate configuration for direct `atenet-router` `:443` / `:8444` CONNECT authentication. */
+    routerTls?: SubstrateRouterTlsOptions;
     /** Substrate atespace for headless Chromium actors. Defaults to `'mj-browser'`. */
     atespace?: string;
     /** Atespace containing the `ActorTemplate` referenced on `CreateActor`. Defaults to `atespace`. */
@@ -109,6 +128,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
     private readonly connectRouterBaseUrl: string;
     private readonly actorDnsSuffix: string;
     private readonly cdpActorPort: number;
+    private readonly routerTls?: SubstrateRouterTlsOptions;
     private readonly atespace: string;
     private readonly actorTemplateAtespace: string;
     private readonly actorTemplateName: string;
@@ -145,6 +165,19 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         this.connectRouterBaseUrl = (options.connectRouterBaseUrl ?? this.ateRouterBaseUrl).replace(/\/+$/, '');
         this.actorDnsSuffix = (options.actorDnsSuffix ?? DEFAULT_ACTOR_DNS_SUFFIX).replace(/^\.+|\.+$/g, '');
         this.cdpActorPort = options.cdpActorPort ?? DEFAULT_CDP_ACTOR_PORT;
+        const envCa = process.env.SUBSTRATE_ROUTER_CA_CERT;
+        const envCert = process.env.SUBSTRATE_ROUTER_CLIENT_CERT;
+        const envKey = process.env.SUBSTRATE_ROUTER_CLIENT_KEY;
+        const envServername = process.env.SUBSTRATE_ROUTER_SERVERNAME;
+        if (options.routerTls || envCa || envCert || envKey || envServername) {
+            this.routerTls = {
+                caCertPem: options.routerTls?.caCertPem ?? envCa,
+                clientCertPem: options.routerTls?.clientCertPem ?? envCert,
+                clientKeyPem: options.routerTls?.clientKeyPem ?? envKey,
+                servername: options.routerTls?.servername ?? envServername,
+                rejectUnauthorized: options.routerTls?.rejectUnauthorized ?? true,
+            };
+        }
         this.atespace = options.atespace ?? process.env.SUBSTRATE_BROWSER_ATESPACE ?? 'mj-browser';
         this.actorTemplateAtespace = options.actorTemplateAtespace ?? this.atespace;
         this.actorTemplateName = options.actorTemplateName ?? 'mj-chromium-headless';
@@ -363,7 +396,17 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         const upstreamHost = routerUrl.hostname;
 
         const baseSocket: net.Socket = isHttps
-            ? tls.connect({ host: upstreamHost, port: upstreamPort, servername: upstreamHost })
+            ? tls.connect({
+                  host: upstreamHost,
+                  port: upstreamPort,
+                  servername: this.routerTls?.servername ?? upstreamHost,
+                  ...(this.routerTls?.caCertPem ? { ca: this.routerTls.caCertPem } : {}),
+                  ...(this.routerTls?.clientCertPem ? { cert: this.routerTls.clientCertPem } : {}),
+                  ...(this.routerTls?.clientKeyPem ? { key: this.routerTls.clientKeyPem } : {}),
+                  ...(this.routerTls?.rejectUnauthorized !== undefined
+                      ? { rejectUnauthorized: this.routerTls.rejectUnauthorized }
+                      : {}),
+              })
             : net.connect(upstreamPort, upstreamHost);
 
         baseSocket.once('error', onError);
@@ -498,17 +541,34 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                 return;
             }
 
-            const transport = isHttps ? https : http;
-            const upstreamReq = transport.request(
-                {
-                    hostname: upstreamHost,
-                    port: upstreamPort,
-                    path: fullPath,
-                    method: req.method,
-                    headers: forwardHeaders,
-                },
-                handleUpstreamResponse,
-            );
+            const upstreamReq = isHttps
+                ? https.request(
+                      {
+                          hostname: upstreamHost,
+                          port: upstreamPort,
+                          path: fullPath,
+                          method: req.method,
+                          headers: forwardHeaders,
+                          servername: this.routerTls?.servername ?? upstreamHost,
+                          ...(this.routerTls?.caCertPem ? { ca: this.routerTls.caCertPem } : {}),
+                          ...(this.routerTls?.clientCertPem ? { cert: this.routerTls.clientCertPem } : {}),
+                          ...(this.routerTls?.clientKeyPem ? { key: this.routerTls.clientKeyPem } : {}),
+                          ...(this.routerTls?.rejectUnauthorized !== undefined
+                              ? { rejectUnauthorized: this.routerTls.rejectUnauthorized }
+                              : {}),
+                      },
+                      handleUpstreamResponse,
+                  )
+                : http.request(
+                      {
+                          hostname: upstreamHost,
+                          port: upstreamPort,
+                          path: fullPath,
+                          method: req.method,
+                          headers: forwardHeaders,
+                      },
+                      handleUpstreamResponse,
+                  );
             upstreamReq.on('error', (err) => {
                 if (!res.headersSent) {
                     res.writeHead(502, { 'Content-Type': 'text/plain' });

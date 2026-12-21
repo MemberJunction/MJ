@@ -794,4 +794,123 @@ describe('Round 5 regressions (#7315 — Astra R4)', () => {
         expect(execRes.output).toBe('reprovisioned-ok');
         expect(ops.slice(-4)).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'execute']);
     });
+
+
+    it('never adopts a replacement for cleanup', async () => {
+        const deleted: string[] = [];
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            fetchImpl: async (url, init) => {
+                const op = String(url).split('/').pop();
+                if (op === 'GetActor') return new Response(null, { status: 404 });
+                if (op === 'CreateActor')
+                    return Response.json({
+                        metadata: { uid: 'A', version: 1 },
+                    });
+                if (op === 'ResumeActor')
+                    return Response.json({
+                        actor: { metadata: { uid: 'B', version: 2 } },
+                    });
+                if (op === 'DeleteActor') deleted.push(String(init?.body));
+                return Response.json({ success: true });
+            },
+        });
+
+        await backend.Execute({ language: 'python', code: 'x=1' });
+        expect(deleted.join()).not.toContain('"uid":"B"');
+    });
+
+    it('P0-04: recomputes creation ownership on router-404 retry so another owner actor is never deleted', async () => {
+        const deleted: string[] = [];
+        let firstExec = true;
+        let getCount = 0;
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            fetchImpl: async (url, init) => {
+                const op = String(url).split('/').pop();
+                if (op === 'GetActor') {
+                    getCount += 1;
+                    if (getCount === 1) return new Response(null, { status: 404 });
+                    // On retry, actor B already exists (owned by someone else)
+                    return Response.json({ metadata: { uid: 'B-external', version: 5 }, status: { state: 'ACTOR_STATE_SUSPENDED' } });
+                }
+                if (op === 'CreateActor') {
+                    return Response.json({ metadata: { uid: 'A-mine', version: 1 } });
+                }
+                if (op === 'ResumeActor') {
+                    const body = init?.body ? (JSON.parse(String(init.body)) as { options?: { uid?: string } }) : {};
+                    return Response.json({ metadata: { uid: body.options?.uid ?? 'A-mine', version: 2 } });
+                }
+                if (op === 'execute') {
+                    if (firstExec) {
+                        firstExec = false;
+                        return new Response('gone', { status: 404 });
+                    }
+                    return Response.json({ success: true, output: 'ok' });
+                }
+                if (op === 'DeleteActor') {
+                    deleted.push(String(init?.body));
+                }
+                return Response.json({});
+            },
+        });
+
+        const res = await backend.Execute({ language: 'python', code: 'x=1' });
+        expect(res.success).toBe(true);
+        // Must NOT delete B-external because this invocation did not create B-external
+        expect(deleted).toHaveLength(0);
+    });
+
+    it('P1-08: keeps deadline and external abort active through final ephemeral cleanup', async () => {
+        let deleteStarted!: () => void;
+        const deleteReady = new Promise<void>((r) => {
+            deleteStarted = r;
+        });
+        let releaseStalledDelete!: () => void;
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            cleanupTimeoutMs: 250,
+            fetchImpl: async (url, init) => {
+                const op = String(url).split('/').pop();
+                if (op === 'GetActor') return new Response(null, { status: 404 });
+                if (op === 'CreateActor') return Response.json({ metadata: { uid: 'eph-1', version: 1 } });
+                if (op === 'ResumeActor') return Response.json({ metadata: { uid: 'eph-1', version: 2 } });
+                if (op === 'execute') return Response.json({ success: true, output: 42 });
+                if (op === 'DeleteActor') {
+                    deleteStarted();
+                    return await new Promise<Response>((_, reject) => {
+                        releaseStalledDelete = () => reject(new Error('manual release'));
+                        init?.signal?.addEventListener('abort', () => reject(new Error('cleanup aborted')), { once: true });
+                    });
+                }
+                return Response.json({});
+            },
+        });
+
+        const ac = new AbortController();
+        const t0 = Date.now();
+        const execPromise = backend.Execute({
+            language: 'python',
+            code: 'output = 42',
+            timeoutSeconds: 5,
+            abortSignal: ac.signal,
+        });
+        await deleteReady;
+        // Abort while final ephemeral cleanup is stalled -> MUST return immediately!
+        ac.abort();
+        const res = await execPromise;
+        const elapsed = Date.now() - t0;
+
+        expect(res.success).toBe(true);
+        expect(res.output).toBe(42);
+        expect(elapsed).toBeLessThan(200);
+        // Internal cleanup timer bounds the background delete too so reconciliation stays unblocked
+        await new Promise((r) => setTimeout(r, 300));
+        expect(backend.GetPendingCleanups()).toHaveLength(1);
+        void releaseStalledDelete;
+    });
 });
