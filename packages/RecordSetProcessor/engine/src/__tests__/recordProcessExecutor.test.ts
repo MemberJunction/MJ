@@ -517,6 +517,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         });
         expect(noAggRes.Status).toBe('Paused');
         expect(noAggRes.Processed).toBe(0);
+        expect(noAggRes.ErrorMessage).toContain(SPEND_CEILING_AGGREGATE_EXPRESSION);
         expect(noAggRes.ErrorMessage).toContain('aggregate result');
 
         // 4. Aggregate returns error

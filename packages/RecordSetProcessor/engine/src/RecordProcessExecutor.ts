@@ -89,7 +89,7 @@ export type RecordProcessSpendCeilingScope =
  * Aggregate expression used by the daily spend-ceiling gate on `MJ: AI Agent Runs`.
  * Falls back from `NULL` or `0` `TotalCostRollup` to `TotalCost` so standalone
  * `AgentRunner` runs (outside `TaskGraph`) are counted consistently with
- * `LimitsOperations` and `BudgetEnforcementGuard`.
+ * `LimitsOperations` and `TaskGraphGovernanceCoordinator`.
  */
 export const SPEND_CEILING_AGGREGATE_EXPRESSION = 'SUM(COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0))';
 
@@ -100,15 +100,14 @@ export const SPEND_CEILING_AGGREGATE_EXPRESSION = 'SUM(COALESCE(NULLIF(TotalCost
  * `SUM(COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0))` across top-level
  * `MJ: AI Agent Runs` (`ParentRunID IS NULL`) in the current UTC day. Falling back from
  * `NULL` or `0` `TotalCostRollup` to `TotalCost` matches `LimitsOperations` and
- * `BudgetEnforcementGuard` so standalone `AgentRunner` runs (which leave `TotalCostRollup`
- * `NULL` outside `TaskGraph`) are counted instead of summing to `$0.00`. It only tracks work types
+ * `TaskGraphGovernanceCoordinator` so standalone `AgentRunner` runs (which leave `TotalCostRollup`
+ * `NULL` outside `TaskGraph`) are counted instead of summing to `$0.00`. Filtering on
+ * `ParentRunID IS NULL` avoids double-counting both `TaskGraph` trees (where the root's
+ * `TotalCostRollup` already includes descendants) and standalone sub-agent trees (where the
+ * parent's `TotalCost` already rolls up `Sub-Agent` step costs via
+ * `AgentTreeBudgetTracker.CalculateRunTokenStats`). It only tracks work types
  * that produce `MJ: AI Agent Runs` (such as `WorkType = 'Agent'` or an `Action` that invokes
  * tracked agent runs); work types that do not create agent runs will observe `$0.00` spend.
- *
- * **Known limit (`ParentRunID IS NULL`):** For a standalone (non-`TaskGraph`) `AgentRunner` run
- * that spawns child sub-agents, `TotalCostRollup` is `NULL` on the parent and only the parent's
- * direct `TotalCost` is summed; child sub-agent runs are not included here so `TaskGraph` trees
- * (where the root's `TotalCostRollup` already includes descendants) are not double-counted.
  *
  * **Primary-scope attribution (`WorkType = 'Agent'`):** A `primary-scope` ceiling on an `Agent`
  * process requires a matching `Configuration.runtime.scope` so created agent runs carry the same

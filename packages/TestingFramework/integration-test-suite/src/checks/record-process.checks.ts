@@ -406,22 +406,27 @@ export const RecordProcessChecks: NamedCheck[] = [
                 { EntityName: 'MJ: Entities', Fields: ['ID', 'Name'], ResultType: 'simple', MaxRows: 1 },
                 { EntityName: 'MJ: AI Agents', Fields: ['ID'], ResultType: 'simple', MaxRows: 1 },
             ], ctx.User);
+            Assert(entRes.Success, `AP12: failed to query seed entity: ${entRes.ErrorMessage ?? 'unknown'}`);
+            Assert(agentRes.Success, `AP12: failed to query seed AI agent: ${agentRes.ErrorMessage ?? 'unknown'}`);
             const entity = entRes.Results?.[0] as { ID?: string; Name?: string } | undefined;
             const agent = agentRes.Results?.[0] as { ID?: string } | undefined;
             Assert(!!entity?.ID && !!entity?.Name, 'AP12: could not resolve a seed entity');
             Assert(!!agent?.ID, 'AP12: could not resolve a seed AI agent');
 
-            const scopeRecordId = randomUUID().toUpperCase();
-            const processorKey = `SpendCeilingFallbackTest_${randomUUID().replace(/-/g, '')}`;
-            RecordProcessorRegistry.Instance.Register(processorKey, () => new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })));
             Assert(
                 ctx.Provider instanceof DatabaseProviderBase,
                 'AP12 requires a DatabaseProviderBase so test AIAgentRun rows roll back cleanly inside a transaction.',
             );
             const dbProvider = ctx.Provider as DatabaseProviderBase;
-            await dbProvider.BeginTransaction();
+            const scopeRecordId = randomUUID().toUpperCase();
+            const processorKey = `SpendCeilingFallbackTest_${randomUUID().replace(/-/g, '')}`;
+            RecordProcessorRegistry.Instance.Register(processorKey, () => new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })));
+            let txStarted = false;
+            let bodyThrew = false;
 
             try {
+                await dbProvider.BeginTransaction();
+                txStarted = true;
                 // 3 top-level rows (ParentRunID = NULL): 6.00 (null rollup) + 3.50 (non-zero rollup) + 0.75 (zero rollup) = $10.25
                 const fixtures: Array<{ totalCost: number; totalCostRollup: number | null }> = [
                     { totalCost: 6.0, totalCostRollup: null },
@@ -486,13 +491,21 @@ export const RecordProcessChecks: NamedCheck[] = [
                 });
                 AssertEqual(ok.Status, 'Completed', `AP12: expected Completed at $10.26 ceiling (got ${ok.Status}: ${ok.ErrorMessage ?? ''})`);
                 AssertEqual(ok.Processed, 1, `AP12: expected 1 processed at $10.26 ceiling (got ${ok.Processed})`);
+            } catch (err) {
+                bodyThrew = true;
+                throw err;
             } finally {
-                try {
-                    await dbProvider.RollbackTransaction();
-                } catch (err) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    LogError(`record-process.AP12: RollbackTransaction failed for scopeRecordId=${scopeRecordId}: ${msg}`);
-                    throw err;
+                RecordProcessorRegistry.Instance.Unregister(processorKey);
+                if (txStarted) {
+                    try {
+                        await dbProvider.RollbackTransaction();
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        LogError(`record-process.AP12: RollbackTransaction failed for scopeRecordId=${scopeRecordId}: ${msg}`);
+                        if (!bodyThrew) {
+                            throw err;
+                        }
+                    }
                 }
             }
         }
