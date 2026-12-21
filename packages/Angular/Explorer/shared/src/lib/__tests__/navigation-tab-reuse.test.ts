@@ -288,6 +288,97 @@ describe('ObserveTabQueryParams with an owner, after a tab is reused for another
 
     expect(received).toEqual([params]);
   });
+
+  it('does not deliver a transient {} when a plain nav switch returns to an owner that had params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    expect(openLibrary(service)).toBe(tabId); // OpenTab drops queryParams
+    expect(openHome(service)).toBe(tabId);    // plain return, no queryParams
+    // The tab container then restores the cached component's saved params
+    manager.UpdateTabConfiguration(tabId, { queryParams: p1 });
+
+    expect(homeReceived.some((p) => Object.keys(p).length === 0)).toBe(false);
+    expect(homeReceived.at(-1)).toEqual(p1);
+  });
+
+  it('continues skipping transient {} across repeated plain A(P1) -> B({}) -> A({}) returns', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    expect(openLibrary(service)).toBe(tabId);
+    expect(openHome(service)).toBe(tabId);
+    expect(openLibrary(service)).toBe(tabId);
+    expect(openHome(service)).toBe(tabId);
+
+    expect(homeReceived).toEqual([p1]);
+  });
+
+  it('still emits {} when params are cleared while the owner remains visible, and on a later return', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    // Clearing params while visible is a real clear, not a tab-reuse placeholder.
+    service.UpdateTabQueryParams(tabId, { dashboard: null });
+    expect(homeReceived).toEqual([p1, {}]);
+
+    // Because the last visible params were empty, returning with {} still emits.
+    expect(openLibrary(service)).toBe(tabId);
+    expect(openHome(service)).toBe(tabId);
+    expect(homeReceived).toEqual([p1, {}, {}]);
+  });
+
+  it('isolates hidden-to-visible empty-return suppression state per subscription', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const homeOwner = ownerOf(tabById(manager, tabId));
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+
+    const stream = service.ObserveTabQueryParams(tabId, homeOwner);
+    const firstObserver: Record<string, string>[] = [];
+    stream.subscribe((p) => firstObserver.push(p));
+    expect(firstObserver).toEqual([p1]);
+
+    // Switch to Library (queryParams dropped). Subscribe a second observer while Home is hidden.
+    expect(openLibrary(service)).toBe(tabId);
+    const secondObserver: Record<string, string>[] = [];
+    stream.subscribe((p) => secondObserver.push(p));
+    expect(secondObserver).toEqual([]);
+
+    // Plain return to Home with {}: first observer had non-empty params so skips {},
+    // second observer never saw non-empty params while visible so receives {}.
+    expect(openHome(service)).toBe(tabId);
+    expect(firstObserver).toEqual([p1]);
+    expect(secondObserver).toEqual([{}]);
+  });
+
+  it('still emits non-empty params when returning to an owner that previously had params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    const p2 = { dashboard: OTHER_DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    expect(openLibrary(service)).toBe(tabId); // OpenTab drops queryParams to {}
+    replaceTab(manager, tabId, HOME.ID, HOME_NAV_ITEM, p2);
+
+    expect(homeReceived).toEqual([p1, p2]);
+  });
 });
 
 describe('IsTabShowingResource', () => {
