@@ -203,6 +203,38 @@ function createStdinCapture(signal: AbortSignal): StdinCapture {
         return originalWrite(chunk);
     }) as typeof stream.write;
 
+    const originalEnd = stream.end.bind(stream);
+    stream.end = ((
+        chunkOrCb?: unknown,
+        encodingOrCb?: BufferEncoding | (() => void),
+        cb?: () => void,
+    ): PassThrough => {
+        const hasPayload = chunkOrCb !== undefined && typeof chunkOrCb !== 'function';
+        if (dispatched && hasPayload) {
+            const err = new Error(
+                'SubstrateExecExecutor: cannot end Stdin with payload after the execution request has already been dispatched.',
+            );
+            stream.destroy(err);
+            return stream;
+        }
+        if (hasPayload) {
+            touched = true;
+        }
+        if (typeof chunkOrCb === 'function') {
+            return originalEnd(chunkOrCb);
+        }
+        if (typeof encodingOrCb === 'function') {
+            return originalEnd(chunkOrCb, encodingOrCb);
+        }
+        if (encodingOrCb !== undefined) {
+            return originalEnd(chunkOrCb, encodingOrCb, cb);
+        }
+        if (chunkOrCb !== undefined) {
+            return originalEnd(chunkOrCb);
+        }
+        return originalEnd();
+    }) as typeof stream.end;
+
     stream.on('data', (chunk: Buffer | string) => {
         touched = true;
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'));
