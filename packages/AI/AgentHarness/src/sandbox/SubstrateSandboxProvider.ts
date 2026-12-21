@@ -189,7 +189,12 @@ class SubstrateRecoveryLedger extends BaseSingleton<SubstrateRecoveryLedger> {
 
     public HasActiveOwner(atespace: string, actorName: string): boolean {
         const entry = this.entries.get(`${atespace}/${actorName}`);
-        return entry !== undefined && (entry.activeOwners.size > 0 || entry.inFlightProvisions.size > 0);
+        return entry !== undefined && entry.activeOwners.size > 0;
+    }
+
+    public IsProvisioning(atespace: string, actorName: string): boolean {
+        const entry = this.entries.get(`${atespace}/${actorName}`);
+        return entry !== undefined && entry.inFlightProvisions.size > 0;
     }
 
     public BeginProvisioning(atespace: string, actorName: string, ownerToken: string): void {
@@ -736,6 +741,11 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
                 continue;
             }
+            if (ledger.IsProvisioning(item.Atespace, item.ActorName)) {
+                // Unconfirmed concurrent provisioning is in flight — defer cleanup WITHOUT clearing the record
+                // so a subsequent reconciliation tick still deletes the orphan if that attempt fails.
+                continue;
+            }
             const maintLease = this.actorRegistry.TryAcquireReconciliationLease(
                 item.Atespace,
                 item.ActorName,
@@ -795,16 +805,19 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 }
                 const hasAuthoritativeMatch =
                     item.ActorUid !== undefined &&
+                    item.ActorUid.trim().length > 0 &&
                     NormalizeSubstrateVersion(item.ActorVersion) !== undefined &&
                     remote.metadata?.uid === item.ActorUid &&
                     SubstrateVersionsEqual(remote.metadata?.version, item.ActorVersion);
                 if (!hasAuthoritativeMatch) {
-                    // Without authoritative UID+version confirmation that this is still our untouched
-                    // failed incarnation, never blindly delete a running or durable actor.
+                    // Strictly require both authoritative UID and verified version preconditions before
+                    // issuing destructive DeleteActor (SuspendActor fencing cannot invalidate a UID-only
+                    // delete). Retire if the remote actor is running or durable; otherwise defer without
+                    // deleting or clearing the pending cleanup record.
                     if (IsSubstrateActorRunning(remote) || item.IsEphemeral === false) {
                         this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
-                        continue;
                     }
+                    continue;
                 }
                 // Re-check process-wide recovery ledger AFTER awaiting GetActor so a concurrent
                 // idempotent same-version ResumeActor on another registry cannot race DeleteActor.
@@ -814,6 +827,10 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         ledger.GetSeq(item.Atespace, item.ActorName) > item.RecoverySeqAtFailure)
                 ) {
                     this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                    continue;
+                }
+                if (ledger.IsProvisioning(item.Atespace, item.ActorName)) {
+                    // Unconfirmed concurrent provisioning started during GetActor — defer without clearing.
                     continue;
                 }
                 const reconToken = maintLease.LeaseId;
