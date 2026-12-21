@@ -43,10 +43,37 @@ export interface MessagingAdapterSettings {
     DefaultAgentName: string;
 
     /**
-     * Fallback MJ User email for agent execution when the platform user
-     * cannot be mapped to an MJ user. Acts as a service account.
+     * MJ User email for the adapter's service account, used during initialization
+     * (loading metadata and agent definitions).
+     *
+     * By default (`AllowFallbackUser` omitted or `false`), incoming messages whose
+     * sender email does not match an active MJ user are refused rather than
+     * run under this service account.
      */
     ContextUserEmail: string;
+
+    /**
+     * Allow senders whose email cannot be resolved or does not match an active MJ user
+     * to run agents as `ContextUserEmail`.
+     *
+     * Defaults to `false` (such messages are refused). Set `true` only for intentionally
+     * open dev/demo or public bots.
+     *
+     * @default false
+     */
+    AllowFallbackUser?: boolean;
+
+    /**
+     * Optional allow-list of MJ Agent IDs this adapter instance may route to
+     * (via `@mention`, thread affinity, slash commands, form submissions, and
+     * delegation/handoffs).
+     *
+     * When omitted, any active, directly-discoverable agent the calling user has
+     * view and run permission for may be invoked. When specified (including `[]`),
+     * only agents whose ID is in this list are reachable; `DefaultAgentName` must
+     * also belong to this list.
+     */
+    AllowedAgentIDs?: string[];
 
     /** Platform-specific bot token for API access. */
     BotToken: string;
@@ -136,9 +163,19 @@ export interface MessagingAdapterSettings {
 
     /**
      * Microsoft App Tenant ID for single-tenant Bot Framework authentication.
-     * Required when the Azure Bot is configured as Single Tenant.
+     * Required when the Azure Bot is configured as Single Tenant, and also acts
+     * as the default trusted Entra ID tenant for Microsoft Teams identity mapping.
+     * Falls back to `MICROSOFT_APP_TENANT_ID` env var.
      */
     MicrosoftAppTenantId?: string;
+
+    /**
+     * Entra ID (Azure AD) tenant IDs trusted by the Microsoft Teams adapter, in addition to
+     * `MicrosoftAppTenantId`. On `msteams` channels, activities (and resolved roster members)
+     * from any other tenant are refused before email-to-user mapping. Teams messages are
+     * refused when neither setting is configured.
+     */
+    AllowedTenantIDs?: string[];
 
     /**
      * Microsoft App Type: 'SingleTenant', 'MultiTenant', or 'UserAssignedMsi'.

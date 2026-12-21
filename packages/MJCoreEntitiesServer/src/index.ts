@@ -1,4 +1,9 @@
 export * from './custom/MJAIPromptEntityServer.server';
+export * from './custom/ownerOnlyWrites';
+export * from './custom/MJApplicationRoleEntityServer.server';
+export * from './custom/MJAuthorizationRoleEntityServer.server';
+export * from './custom/MJAuthorizationEntityServer.server';
+export * from './custom/MJActionAuthorizationEntityServer.server';
 export * from './custom/MJEntityDocumentEntityServer.server';
 export * from './custom/MJAIPromptRunEntityServer.server';
 export * from './custom/MJConversationDetailEntityServer.server';
@@ -22,6 +27,7 @@ export * from './custom/MJAIAgentNoteEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
+export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJSearchScopeEntityServer.server';
 export * from './custom/MJTagScopeEntityServer.server';
 export * from './custom/MJRecordProcessEntityServer.server';

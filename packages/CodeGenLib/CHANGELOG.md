@@ -1,5 +1,54 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [f8c91c3]
+- Updated dependencies [3fa1f82]
+- Updated dependencies [849e9c6]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+- Updated dependencies [5da16d5]
+  - @memberjunction/core-entities-server@6.1.13
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/server-bootstrap-lite@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/postgresql-dataprovider@6.1.13
+  - @memberjunction/ai-prompts@6.1.13
+  - @memberjunction/sqlserver-dataprovider@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/actions@6.1.13
+  - @memberjunction/external-data-sources@6.1.13
+  - @memberjunction/external-data-source-databricks@6.1.13
+  - @memberjunction/external-data-source-mongodb@6.1.13
+  - @memberjunction/external-data-source-mysql@6.1.13
+  - @memberjunction/external-data-source-oracle@6.1.13
+  - @memberjunction/external-data-source-postgres@6.1.13
+  - @memberjunction/external-data-source-sqlserver@6.1.13
+  - @memberjunction/external-data-source-snowflake@6.1.13
+  - @memberjunction/query-processor@6.1.13
+  - @memberjunction/ai-provider-bundle@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/cli-core@6.1.13
+  - @memberjunction/config@6.1.13
+  - @memberjunction/global@6.1.13
+  - @memberjunction/sql-dialect@6.1.13
+  - @memberjunction/sql-parser@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

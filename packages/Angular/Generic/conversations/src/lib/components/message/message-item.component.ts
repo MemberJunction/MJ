@@ -1469,6 +1469,15 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * True when the current user wrote this message. A message with no `UserID` is the conversation owner's. The
+   * server lets only a message's author change it, so Edit shows only on the viewer's own messages.
+   */
+  public get isOwnMessage(): boolean {
+    const authorID = this.message.UserID || this.conversation?.UserID;
+    return !!authorID && UUIDsEqual(authorID, this.currentUser.ID);
+  }
+
+  /**
    * Get agent response form from message
    * Uses ResponseForm property from MJConversationDetailEntity
    *

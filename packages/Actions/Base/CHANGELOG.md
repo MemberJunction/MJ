@@ -1,5 +1,28 @@
 # Change Log - @memberjunction/actions-base
 
+## 6.1.13
+
+### Patch Changes
+
+- 1a1be62: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run, and the dispatcher checks again before it runs each action (action steps and loop body actions), checking the user who submitted the graph. An action bound to the submitting agent run (or one of its parent runs, for the same user) or to the durable entity-action binding that submitted the graph needs no authorization of the user. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID, and only from the run's owner or an Owner-type user.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- Updated dependencies [7f658bc]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/code-execution@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

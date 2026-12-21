@@ -42,6 +42,8 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 /** Fallback tab accent when an app has no color (matches pre-existing usage) */
 const DEFAULT_APP_COLOR = '#757575';
+/** A single-field key in URL-segment form ('Field|value'); group 1 is the value. */
+const SINGLE_FIELD_URL_SEGMENT = /^[^|]+\|([^|]+)$/;
 /**
  * Container for Golden Layout tabs with app-colored styling.
  *
@@ -457,7 +459,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // configuration emission.
     const nextRecordId = (config['recordId'] as string) || tab.resourceRecordId || '';
     const changed =
-      (existing.ResourceRecordID || '') !== nextRecordId ||
+      !TabContainerComponent.IsSameRecordId(existing.ResourceRecordID, nextRecordId) ||
       (existingConfig['Entity'] as string | undefined) !== (config['Entity'] as string | undefined) ||
       (existingConfig['applicationId'] as string | undefined) !== tab.applicationId;
     if (!changed) {
@@ -2084,8 +2086,10 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       const manager = tab && this.isRecordTab(tab) ? this.recordsLayoutManager : this.layoutManager;
       manager.UpdateTabStyle(tabId, { title: displayName });
 
-      // Update the tab title in workspace configuration for persistence
-      this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      // Update the tab title in workspace configuration for persistence only when it actually changed
+      if (!tab || tab.title !== displayName) {
+        this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      }
 
     } catch (error) {
       console.error('[TabContainer.updateTabTitleFromResource] Error updating tab title:', error);
@@ -2209,6 +2213,19 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   public static IsSameResourceType(a: string | null | undefined, b: string | null | undefined): boolean {
     const normalize = (name: string | null | undefined) => (name ?? '').trim().toLowerCase().replace(/^mj:\s*/, '');
     return normalize(a) === normalize(b);
+  }
+
+  /**
+   * Whether two resource record ids name the same record. A component's ResourceRecordSaved
+   * stores a single-field key in the URL-segment form ('ID|<uuid>'), while its tab may keep the
+   * bare value ('<uuid>'). The field name is dropped only when the other id is a bare value, so
+   * two ids that both contain '|' are compared as they are.
+   */
+  public static IsSameRecordId(a: string | null | undefined, b: string | null | undefined): boolean {
+    const left = (a ?? '').trim().toLowerCase();
+    const right = (b ?? '').trim().toLowerCase();
+    const bareValue = (id: string): string => SINGLE_FIELD_URL_SEGMENT.exec(id)?.[1] ?? id;
+    return left === right || bareValue(left) === right || left === bareValue(right);
   }
 
   private async getResourceTypeId(resourceType: string): Promise<string> {
@@ -2442,9 +2459,13 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
           const existingEntity = existingResourceData?.Configuration?.Entity as string | undefined;
           const newEntity = tab.configuration['Entity'] as string | undefined;
 
+          // The record id comparison accepts the URL-segment form ResourceRecordSaved writes into
+          // the component's Data ('ID|<uuid>' for a tab that keeps '<uuid>'). An exact comparison
+          // reloads the same cached component on every configuration emission, and each reload
+          // emits a new configuration.
           const needsReload = !TabContainerComponent.IsSameResourceType(existingResourceData?.ResourceType, tab.configuration['resourceType'] as string | undefined) ||
                              existingResourceData?.Configuration?.applicationId !== tab.applicationId ||
-                             existingRecordId !== newRecordId ||
+                             !TabContainerComponent.IsSameRecordId(existingRecordId, newRecordId) ||
                              existingEntity !== newEntity ||
                              (tab.configuration['resourceType'] === 'Custom' && existingDriverClass !== newDriverClass);
 

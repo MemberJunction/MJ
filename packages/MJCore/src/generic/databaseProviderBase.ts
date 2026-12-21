@@ -1001,7 +1001,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 throw new Error(`Entity ${entityName} not found in metadata`);
             }
 
-            const entityDependencies: EntityDependency[] = await this.GetEntityDependencies(entityName);
+            const entityDependencies: EntityDependency[] = (await this.GetEntityDependencies(entityName))
+                .filter(dep => this.canReadDependencyEntity(dep.RelatedEntityName, contextUser));
 
             // Deliberately NO early return when there are no hard (foreign key) dependents. An entity
             // whose only dependents are polymorphic EntityID/RecordID links is precisely the case the
@@ -1015,7 +1016,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const result = await this.ExecuteSQL<Record<string, unknown>>(sSQL, undefined, undefined, contextUser);
             if (!result || result.length === 0) return recordDependencies;
 
-            return this.parseRecordDependencyResults(result);
+            return this.parseRecordDependencyResults(result).filter(dep => this.canReadDependencyEntity(dep.RelatedEntityName, contextUser));
         } catch (e) {
             LogError(e);
             throw e;
@@ -1038,6 +1039,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     protected ResolveMergeLinkValue(dependency: RecordDependency, survivingRecordKey: CompositeKey): unknown {
         return dependency.IsSoftLink ? survivingRecordKey.ToRecordID() : survivingRecordKey.GetValueByIndex(0);
+    }
+
+    /**
+     * Whether a related entity is included in a record dependency scan for `contextUser`:
+     * with a user, only entities that user can read; with no user, every entity.
+     */
+    protected canReadDependencyEntity(relatedEntityName: string, contextUser?: UserInfo): boolean {
+        const relatedEntity = this.EntityByName(relatedEntityName);
+        if (!contextUser || !relatedEntity || !relatedEntity.Permissions || relatedEntity.Permissions.length === 0) {
+            return true;
+        }
+        return relatedEntity.GetUserPermisions(contextUser)?.CanRead === true;
     }
 
     /**

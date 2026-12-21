@@ -1,5 +1,13 @@
 # @memberjunction/ai-llamacpp
 
+## 6.1.13
+
+### Patch Changes
+
+- @memberjunction/ai@6.1.13
+- @memberjunction/ai-openai@6.1.13
+- @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

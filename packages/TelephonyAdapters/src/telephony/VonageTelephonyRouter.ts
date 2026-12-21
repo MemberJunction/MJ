@@ -8,6 +8,7 @@ import { Router, urlencoded, json, type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { IncomingMessage } from 'node:http';
 import { RegisterMediaUpgradeRoute } from '@memberjunction/server-extensions-core';
+import { MEDIA_SOCKET_MAX_MESSAGE_BYTES } from './mediaSocketLimits.js';
 import { LogError, LogStatus, UserInfo, IMetadataProvider, Metadata } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -129,15 +130,21 @@ function verifyVonageRequest(config: VonageTelephonyConfig, req: Request, params
  * Attaches the media WSS to the shared HTTP server on {@link VONAGE_MEDIA_WSS_PATH}.
  */
 function attachMediaStreamServer(registry: VonageCallMediaRegistry): void {
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MEDIA_SOCKET_MAX_MESSAGE_BYTES });
     wss.on('connection', (socket: WebSocket, request: IncomingMessage) => wireMediaSocket(socket, request, registry));
     RegisterMediaUpgradeRoute(VONAGE_MEDIA_WSS_PATH, wss);
     LogStatus(`[Telephony][Vonage] media WSS route registered at ${VONAGE_MEDIA_WSS_PATH}`);
 }
 
-/** Wires one media socket: key on the `call_uuid` query param, attach, dispatch inbound frames, tear down on close. */
+/**
+ * Wires one media socket: key on the `call_uuid` query param, attach, dispatch inbound frames, tear down on close.
+ * A socket error (for example an oversized message) is logged, and ws then closes the socket.
+ */
 function wireMediaSocket(socket: WebSocket, request: IncomingMessage, registry: VonageCallMediaRegistry): void {
     const callUuid = readCallUuid(request);
+    socket.on('error', (err: Error) => {
+        LogError(`[Telephony][Vonage] media socket error for call ${loggableCallId(callUuid)}: ${err.message}`);
+    });
     if (!callUuid) {
         LogError('[Telephony][Vonage] media socket connected with no call_uuid; closing.');
         socket.close();
@@ -179,6 +186,14 @@ function readCallUuid(request: IncomingMessage): string | null {
     } catch {
         return null;
     }
+}
+
+/** The longest call id a log line quotes. */
+const MAX_LOGGED_CALL_ID_CHARS = 100;
+
+/** The claimed call id for a log line: printable ASCII only (others become '?'), cut to {@link MAX_LOGGED_CALL_ID_CHARS}. */
+function loggableCallId(callUuid: string | null): string {
+    return (callUuid ?? 'unknown').replace(/[^\x20-\x7E]/g, '?').slice(0, MAX_LOGGED_CALL_ID_CHARS);
 }
 
 /** Appends the call UUID as a `call_uuid` query param to the media URL so the WSS can key the socket. */

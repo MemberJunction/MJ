@@ -1,5 +1,35 @@
 # @memberjunction/ng-explorer-app
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [2379fb3]
+- Updated dependencies [7f658bc]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/ng-conversations@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-bootstrap@6.1.13
+  - @memberjunction/ng-explorer-core@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/ng-base-application@6.1.13
+  - @memberjunction/ng-shared@6.1.13
+  - @memberjunction/ng-workspace-initializer@6.1.13
+  - @memberjunction/ng-base-types@6.1.13
+  - @memberjunction/ng-notifications@6.1.13
+  - @memberjunction/ai-agent-client@6.1.13
+  - @memberjunction/ng-auth-services@6.1.13
+  - @memberjunction/ng-feedback@6.1.13
+  - @memberjunction/ng-agent-client@6.1.13
+  - @memberjunction/ng-explorer-service-worker@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

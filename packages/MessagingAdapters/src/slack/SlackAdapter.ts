@@ -14,7 +14,7 @@
 import { WebClient, type KnownBlock } from '@slack/web-api';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatus } from '@memberjunction/core';
-import { BaseMessagingAdapter, type UploadableFile } from '../base/BaseMessagingAdapter.js';
+import { BaseMessagingAdapter, SanitizeLogValue, type UploadableFile } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import { buildRichResponse, buildErrorBlocks, buildAgentContextBlock, buildDivider } from './slack-block-builder.js';
 import { markdownToBlocks } from './slack-formatter.js';
@@ -416,7 +416,7 @@ export class SlackAdapter extends BaseMessagingAdapter {
             const result = await this.client.users.info({ user: platformUserId });
             return result.user?.profile?.email ?? null;
         } catch (error) {
-            LogStatus(`Slack user email lookup failed for '${platformUserId}' (falling back to service account)`);
+            LogStatus(`Slack user email lookup failed for '${SanitizeLogValue(platformUserId)}'`);
             return null;
         }
     }
