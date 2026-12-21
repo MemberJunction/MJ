@@ -27,6 +27,8 @@ import { RenderServerMetadataTemplate } from '../generic/metadataTemplateRender.
 /** Seeded `MJ: Templates` name for the realtime identity verification email. */
 export const REALTIME_VERIFICATION_EMAIL_TEMPLATE_NAME = 'Realtime Identity Verification - Email';
 
+export { EscapeHtml };
+
 /** Inputs to {@link BuildVerificationEmail}. */
 export interface VerificationEmailInput {
     /** The person's sanitised name. */
