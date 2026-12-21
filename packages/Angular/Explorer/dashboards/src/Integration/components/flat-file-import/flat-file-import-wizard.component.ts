@@ -6,12 +6,13 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import type { FlatFileEntityDescriptor } from '@memberjunction/integration-engine-base';
 import {
   FlatFileImportWizardWidgetComponent,
+  IsRetryableFlatFileRunStatus,
   type FlatFileImportExecutionOutcome,
   type FlatFileImportExecutor,
   type FlatFileIntegrationOption,
@@ -90,11 +91,11 @@ export class FlatFileImportWizardComponent
   private lastStateSnapshot: FlatFileWizardStateSnapshot | null = null;
 
   public readonly LoadIntegrationsCallback = async (): Promise<FlatFileIntegrationOption[]> => {
-    this.dataService.Provider = this.ProviderToUse;
     const summaries = await this.dataService.LoadIntegrationSummaries(this.RunViewToUse);
     return summaries.map(summary => ({
       ID: summary.Integration.ID,
       Name: summary.Integration.Name,
+      IntegrationTypeName: summary.Integration.Integration ?? null,
       IsActive: Boolean(summary.Integration.IsActive),
       Configuration: summary.Integration.Configuration,
     }));
@@ -102,40 +103,49 @@ export class FlatFileImportWizardComponent
 
   public readonly LoadRecentRunsCallback = async (
     limit: number,
-    _companyIntegrationID: string | null
+    companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
-    this.dataService.Provider = this.ProviderToUse;
     const runs = await this.dataService.LoadRecentRuns(limit, this.RunViewToUse);
-    return runs.map(run => ({
-      RunID: run.RunID,
-      IntegrationName: run.IntegrationName,
-      Status: run.Status,
-      StatusColor: mapActivityColor(run.StatusColor),
-      TotalRecords: run.TotalRecords,
-      RelativeTime: run.RelativeTime,
-      RunByUser: run.RunByUser,
-    }));
+    const filtered = companyIntegrationID
+      ? runs.filter(
+          run =>
+            Boolean(run.CompanyIntegrationID) &&
+            UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)
+        )
+      : runs;
+    return filtered.map(run => {
+      const typeLower = (run.IntegrationType ?? run.IntegrationName ?? '').trim().toLowerCase();
+      const isFlatFile = !typeLower || typeLower.includes('flat file');
+      return {
+        RunID: run.RunID,
+        CompanyIntegrationID: run.CompanyIntegrationID,
+        IntegrationName: run.IntegrationName,
+        Status: run.Status,
+        StatusColor: mapActivityColor(run.StatusColor),
+        TotalRecords: run.TotalRecords,
+        RelativeTime: run.RelativeTime,
+        RunByUser: run.RunByUser,
+        CanRetry: isFlatFile && IsRetryableFlatFileRunStatus(run.Status),
+      };
+    });
   };
 
   public readonly PreviewImportCallback: FlatFilePreviewExecutor = async request => {
     if (this.PreviewImportFn) {
       return this.PreviewImportFn(request);
     }
-    this.dataService.Provider = this.ProviderToUse;
-    return this.dataService.PreviewFlatFileImport(request);
+    return this.dataService.PreviewFlatFileImport(request, this.ProviderToUse);
   };
 
   public readonly ExecuteImportCallback: FlatFileImportExecutor = async request => {
     if (this.ExecuteImportFn) {
       return this.ExecuteImportFn(request);
     }
-    this.dataService.Provider = this.ProviderToUse;
-    return this.dataService.RunFlatFileImport(request);
+    return this.dataService.RunFlatFileImport(request, this.ProviderToUse);
   };
 
   override ngOnInit(): void {
     super.ngOnInit();
-    this.dataService.Provider = this.ProviderToUse;
     this.NotifyLoadComplete();
   }
 

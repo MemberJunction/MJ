@@ -50,6 +50,8 @@ function getOutputParam(params: ActionParam[] | undefined, name: string): Action
     return params?.find(p => p.Type === 'Output' && p.Name === name);
 }
 
+const VALID_COMPANY_INTEGRATION_ID = '11111111-1111-4111-8111-111111111111';
+
 const VALID_FILES_JSON = JSON.stringify([
     {
         FileName: 'customers.csv',
@@ -197,10 +199,27 @@ describe('Flat-File Import MJ Actions', () => {
             const dryRunOut = getOutputParam(result.Params, 'DryRunReportJSON');
             const isValidOut = getOutputParam(result.Params, 'IsValid');
 
-            expect(JSON.parse(String(sheetsOut?.Value))).toHaveLength(1);
+            const parsedSheets = JSON.parse(String(sheetsOut?.Value));
+            expect(parsedSheets).toHaveLength(1);
+            expect(parsedSheets[0].Rows).toEqual([]); // raw rows omitted from action output
             expect(JSON.parse(String(suggestionsOut?.Value)).Suggestions).toHaveLength(1);
             expect(JSON.parse(String(dryRunOut?.Value)).IsValid).toBe(true);
             expect(isValidOut?.Value).toBe(true);
+        });
+
+        it('rejects malformed TargetEntityNames JSON and invalid CompanyIntegrationID UUIDs', async () => {
+            const action = new PreviewFlatFileImportAction();
+            const badTargets = await action.Run(
+                makeActionParams({ FilesJSON: VALID_FILES_JSON, TargetEntityNames: '[Customers, Orders' })
+            );
+            expect(badTargets.Success).toBe(false);
+            expect(badTargets.ResultCode).toBe('INVALID_PARAMETER');
+
+            const badCi = await action.Run(
+                makeActionParams({ FilesJSON: VALID_FILES_JSON, CompanyIntegrationID: 'not-a-uuid' })
+            );
+            expect(badCi.Success).toBe(false);
+            expect(badCi.ResultCode).toBe('INVALID_PARAMETER');
         });
     });
 
@@ -215,19 +234,88 @@ describe('Flat-File Import MJ Actions', () => {
             expect(missingCI.ResultCode).toBe('MISSING_PARAMETER');
             expect(missingCI.Message).toContain('CompanyIntegrationID');
 
+            const invalidCI = await action.Run(
+                makeActionParams({ CompanyIntegrationID: 'ci-1', FilesJSON: VALID_FILES_JSON, MappingSpecJSON: VALID_MAPPING_SPEC_JSON })
+            );
+            expect(invalidCI.Success).toBe(false);
+            expect(invalidCI.ResultCode).toBe('INVALID_PARAMETER');
+
             const missingFiles = await action.Run(
-                makeActionParams({ CompanyIntegrationID: 'ci-1', MappingSpecJSON: VALID_MAPPING_SPEC_JSON })
+                makeActionParams({ CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID, MappingSpecJSON: VALID_MAPPING_SPEC_JSON })
             );
             expect(missingFiles.Success).toBe(false);
             expect(missingFiles.ResultCode).toBe('MISSING_PARAMETER');
             expect(missingFiles.Message).toContain('FilesJSON');
 
             const missingSpec = await action.Run(
-                makeActionParams({ CompanyIntegrationID: 'ci-1', FilesJSON: VALID_FILES_JSON })
+                makeActionParams({ CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID, FilesJSON: VALID_FILES_JSON })
             );
             expect(missingSpec.Success).toBe(false);
             expect(missingSpec.ResultCode).toBe('MISSING_PARAMETER');
             expect(missingSpec.Message).toContain('MappingSpecJSON');
+        });
+
+        it('rejects malformed FieldMappings, unbounded MaxExpansionPerRow, and invalid ContentBase64', async () => {
+            const action = new RunFlatFileImportAction();
+            const badMapping = await action.Run(
+                makeActionParams({
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                    FilesJSON: VALID_FILES_JSON,
+                    MappingSpecJSON: JSON.stringify({
+                        Version: '1.0',
+                        EntitySlices: [{ TargetEntityName: 'Customers', FieldMappings: [{ SourceColumn: 'A' }] }],
+                    }),
+                })
+            );
+            expect(badMapping.ResultCode).toBe('INVALID_PARAMETER');
+
+            const badExpansion = await action.Run(
+                makeActionParams({
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                    FilesJSON: VALID_FILES_JSON,
+                    MappingSpecJSON: JSON.stringify({
+                        Version: '1.0',
+                        EntitySlices: [{ TargetEntityName: 'Customers', RowExpansion: { QuantityColumn: 'Qty', MaxExpansionPerRow: 1_000_000 } }],
+                    }),
+                })
+            );
+            expect(badExpansion.ResultCode).toBe('INVALID_PARAMETER');
+
+            const badBase64 = await action.Run(
+                makeActionParams({
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                    FilesJSON: JSON.stringify([{ FileName: 'x.xlsx', ContentBase64: '!!!not-base64!!!' }]),
+                    MappingSpecJSON: VALID_MAPPING_SPEC_JSON,
+                })
+            );
+            expect(badBase64.ResultCode).toBe('INVALID_PARAMETER');
+
+            const blankField = await action.Run(
+                makeActionParams({
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                    FilesJSON: VALID_FILES_JSON,
+                    MappingSpecJSON: JSON.stringify({
+                        Version: '1.0',
+                        EntitySlices: [{ TargetEntityName: 'Customers', FieldMappings: [{ SourceColumn: '   ', DestinationField: 'Email' }] }],
+                    }),
+                })
+            );
+            expect(blankField.ResultCode).toBe('INVALID_PARAMETER');
+
+            const badPipeline = await action.Run(
+                makeActionParams({
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                    FilesJSON: VALID_FILES_JSON,
+                    MappingSpecJSON: JSON.stringify({
+                        Version: '1.0',
+                        EntitySlices: [{
+                            TargetEntityName: 'Customers',
+                            FieldMappings: [{ SourceColumn: 'Email', DestinationField: 'Email', TransformPipelineJson: '{not-json' }],
+                        }],
+                    }),
+                })
+            );
+            expect(badPipeline.ResultCode).toBe('INVALID_PARAMETER');
         });
 
         it('passes DryRunOnly and outputs counts with zero writes', async () => {
@@ -243,7 +331,7 @@ describe('Flat-File Import MJ Actions', () => {
             const action = new RunFlatFileImportAction(orchestrator);
             const result = await action.Run(
                 makeActionParams({
-                    CompanyIntegrationID: 'ci-1',
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
                     FilesJSON: VALID_FILES_JSON,
                     MappingSpecJSON: VALID_MAPPING_SPEC_JSON,
                     DryRunOnly: true,
@@ -304,7 +392,7 @@ describe('Flat-File Import MJ Actions', () => {
             const action = new RunFlatFileImportAction(orchestrator);
             const result = await action.Run(
                 makeActionParams({
-                    CompanyIntegrationID: 'ci-1',
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
                     FilesJSON: VALID_FILES_JSON,
                     MappingSpecJSON: VALID_MAPPING_SPEC_JSON,
                     RetryOfRunID: 'run-prev-9',
@@ -338,7 +426,7 @@ describe('Flat-File Import MJ Actions', () => {
             const action = new RunFlatFileImportAction(orchestrator, loader);
             const result = await action.Run(
                 makeActionParams({
-                    CompanyIntegrationID: 'ci-1',
+                    CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
                     FilesJSON: JSON.stringify([
                         {
                             FileName: 'customers.csv',
@@ -456,6 +544,39 @@ describe('Flat-File Import MJ Actions', () => {
                     loader
                 )
             ).rejects.toThrow(/path traversal/i);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'enc.csv', StoragePath: '%2e%2e/etc/passwd', StorageAccountID: 'ACC-1111' }],
+                    makeTestUser(),
+                    loader
+                )
+            ).rejects.toThrow(/path traversal/i);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'dbl.csv', StoragePath: '%252e%252e/etc/passwd', StorageAccountID: 'ACC-1111' }],
+                    makeTestUser(),
+                    loader
+                )
+            ).rejects.toThrow(/path traversal/i);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'abs.csv', StoragePath: '/etc/passwd', StorageAccountID: 'ACC-1111' }],
+                    makeTestUser(),
+                    loader
+                )
+            ).rejects.toThrow(/absolute path/i);
+
+            const tinyLoader = CreateMJFileStorageContentLoader({ MaxFileBytes: 4 });
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'big.csv', StoragePath: 'imports/big.csv', StorageAccountID: 'ACC-1111' }],
+                    makeTestUser(),
+                    tinyLoader
+                )
+            ).rejects.toThrow(/exceeds the maximum allowed size/i);
         });
 
         it('respects UseAiSuggestions=false on PreviewFlatFileImportAction without invoking AI prompt', async () => {

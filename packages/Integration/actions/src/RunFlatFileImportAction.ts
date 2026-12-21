@@ -11,6 +11,7 @@ import {
     AddActionOutputParam,
     GetActionBooleanParam,
     GetActionStringParam,
+    IsActionUuidParam,
     ParseFilesJsonParam,
     ParseMappingSpecJsonParam,
 } from './FlatFileActionHelpers.js';
@@ -62,6 +63,13 @@ export class RunFlatFileImportAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_PARAMETER',
                     Message: "Parameter 'CompanyIntegrationID' is required",
+                };
+            }
+            if (!IsActionUuidParam(companyIntegrationID)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: "Parameter 'CompanyIntegrationID' must be a valid UUID.",
                 };
             }
 
@@ -125,9 +133,11 @@ export class RunFlatFileImportAction extends BaseAction {
 
             const resultCode = result.RejectedByPreflight
                 ? 'PREFLIGHT_VALIDATION_FAILED'
-                : result.Success
-                    ? 'SUCCESS'
-                    : 'IMPORT_COMPLETED_WITH_ERRORS';
+                : result.DryRunOnly && !result.Success
+                    ? 'PREFLIGHT_VALIDATION_ISSUES'
+                    : result.Success
+                        ? 'SUCCESS'
+                        : 'IMPORT_COMPLETED_WITH_ERRORS';
 
             return {
                 Success: result.Success,

@@ -35,12 +35,16 @@
     <div toolbar class="wizard-stepper" role="tablist" aria-label="Import wizard steps">
       @for (stepDef of Steps; track stepDef.Step) {
         <button
+          mjButton
           type="button"
           role="tab"
+          variant="flat"
+          size="sm"
           class="stepper-item"
           [class.stepper-item--active]="CurrentStep === stepDef.Step"
           [class.stepper-item--done]="CurrentStep > stepDef.Step && IsStepReachable(stepDef.Step)"
           [attr.aria-selected]="CurrentStep === stepDef.Step"
+          [attr.aria-controls]="'ffi-step-panel-' + stepDef.Step"
           [attr.data-step]="stepDef.Step"
           [disabled]="!IsStepReachable(stepDef.Step)"
           (click)="GoToStep(stepDef.Step)">
@@ -66,10 +70,13 @@
       @if (InfoBanner) {
         <mj-alert
           Variant="info"
-          Title="Idempotent Retry"
+          [Title]="ActiveRetryRunID ? 'Idempotent Retry Queued' : 'Column Mapping'"
           [Message]="InfoBanner"
           Dismissible
-          (Dismissed)="InfoBanner = null">
+          (Dismissed)="OnInfoBannerDismissed()">
+          @if (ActiveRetryRunID) {
+            <button mjButton variant="flat" size="sm" type="button" (click)="CancelQueuedRetry()">Cancel Retry</button>
+          }
         </mj-alert>
       }
 
@@ -80,7 +87,7 @@
              STEP 1: Upload & Inspect Files
              ================================================================ -->
         @if (CurrentStep === 1) {
-          <section class="ffi-panel" data-section="step-upload">
+          <section id="ffi-step-panel-1" role="tabpanel" class="ffi-panel" data-section="step-upload">
             <div
               class="dropzone"
               [class.dropzone--active]="IsDragOver"
@@ -99,7 +106,7 @@
                 type="file"
                 class="sr-only"
                 multiple
-                accept=".csv,.tsv,.xlsx"
+                accept=".csv,.tsv,.tab,.xlsx"
                 aria-label="Choose flat files to import"
                 (change)="OnFileInputChange($event)" />
               <button mjButton variant="primary" type="button" (click)="fileInput.click()">
@@ -207,7 +214,7 @@
              STEP 2: Review & Map Columns
              ================================================================ -->
         @if (CurrentStep === 2) {
-          <section class="ffi-panel" data-section="step-mapping">
+          <section id="ffi-step-panel-2" role="tabpanel" class="ffi-panel" data-section="step-mapping">
             <div class="mapping-toolbar">
               <div class="field-group field-group--grow">
                 <label class="field-label" for="ffi-layout-name">Import Layout Name</label>
@@ -293,8 +300,9 @@
                 <div class="slice-card-header">
                   <div class="slice-selectors">
                     <div class="field-group">
-                      <label class="field-label">Source Sheet</label>
+                      <label class="field-label" [attr.for]="'ffi-sheet-' + slice.SliceID">Source Sheet</label>
                       <select
+                        [id]="'ffi-sheet-' + slice.SliceID"
                         class="ffi-select"
                         aria-label="Source sheet for slice"
                         [ngModel]="GetSliceSheetKey(slice)"
@@ -306,8 +314,9 @@
                     </div>
 
                     <div class="field-group">
-                      <label class="field-label">Target Entity</label>
+                      <label class="field-label" [attr.for]="'ffi-entity-' + slice.SliceID">Target Entity</label>
                       <select
+                        [id]="'ffi-entity-' + slice.SliceID"
                         class="ffi-select"
                         aria-label="Target entity for slice"
                         [ngModel]="slice.TargetEntityName"
@@ -373,7 +382,7 @@
                             <span
                               class="pill"
                               [class.pill--success]="col.BadgeKind === 'saved-layout' || col.BadgeKind === 'exact'"
-                              [class.pill--info]="col.BadgeKind === 'smart'"
+                              [class.pill--info]="col.BadgeKind === 'smart' || col.BadgeKind === 'ai'"
                               [class.pill--neutral]="col.BadgeKind === 'manual' || col.BadgeKind === 'unmapped'"
                               [title]="col.Rationale || ''">
                               {{ GetBadgeLabel(col.BadgeKind) }}
@@ -487,8 +496,9 @@
                   @if (slice.ExpansionEnabled) {
                     <div class="expansion-grid">
                       <div class="field-group">
-                        <label class="field-label">Quantity Column</label>
+                        <label class="field-label" [attr.for]="'ffi-qty-' + slice.SliceID">Quantity Column</label>
                         <select
+                          [id]="'ffi-qty-' + slice.SliceID"
                           class="ffi-select"
                           aria-label="Quantity column for row expansion"
                           [(ngModel)]="slice.QuantityColumn"
@@ -501,8 +511,9 @@
                       </div>
 
                       <div class="field-group">
-                        <label class="field-label">Sequence Field (optional)</label>
+                        <label class="field-label" [attr.for]="'ffi-seq-' + slice.SliceID">Sequence Field (optional)</label>
                         <select
+                          [id]="'ffi-seq-' + slice.SliceID"
                           class="ffi-select"
                           aria-label="Sequence field name"
                           [(ngModel)]="slice.SequenceFieldName"
@@ -557,7 +568,7 @@
              STEP 3: Pre-Flight Validation (Dry Run)
              ================================================================ -->
         @if (CurrentStep === 3) {
-          <section class="ffi-panel" data-section="step-preflight">
+          <section id="ffi-step-panel-3" role="tabpanel" class="ffi-panel" data-section="step-preflight">
             @if (DryRunReport) {
               <div class="kpi-grid">
                 <div class="kpi-card">
@@ -662,6 +673,9 @@
                 </h3>
                 <div class="filter-pills" role="group" aria-label="Filter validation issues">
                   <button
+                    mjButton
+                    variant="flat"
+                    size="sm"
                     type="button"
                     class="filter-pill"
                     [class.filter-pill--active]="ValidationFilter === 'all'"
@@ -669,6 +683,9 @@
                     All ({{ DryRunReport.Issues.length }})
                   </button>
                   <button
+                    mjButton
+                    variant="flat"
+                    size="sm"
                     type="button"
                     class="filter-pill"
                     [class.filter-pill--active]="ValidationFilter === 'error'"
@@ -676,6 +693,9 @@
                     Errors ({{ DryRunReport.ErrorCount }})
                   </button>
                   <button
+                    mjButton
+                    variant="flat"
+                    size="sm"
                     type="button"
                     class="filter-pill"
                     [class.filter-pill--active]="ValidationFilter === 'warning'"
@@ -731,7 +751,7 @@
                   Run Import
                 }
               </button>
-              <button mjButton variant="outline" type="button" (click)="RunPreflightCheck()">
+              <button mjButton variant="outline" type="button" (click)="RevalidatePreflight()">
                 <i class="fa-solid fa-rotate" aria-hidden="true"></i>
                 Re-validate
               </button>
@@ -747,7 +767,7 @@
              STEP 4: Import Outcome & Past Imports History
              ================================================================ -->
         @if (CurrentStep === 4) {
-          <section class="ffi-panel" data-section="step-results">
+          <section id="ffi-step-panel-4" role="tabpanel" class="ffi-panel" data-section="step-results">
             @if (LastImportResult) {
               <div class="outcome-section" data-section="import-outcome">
                 <mj-alert
@@ -815,6 +835,27 @@
                     </table>
                   </div>
                 }
+                @if (LastImportResult.Errors.length > 0) {
+                  <h3 class="section-title">
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    Record Errors ({{ LastImportResult.Errors.length }})
+                  </h3>
+                  <div class="issue-list" data-list="import-errors">
+                    @for (err of LastImportResult.Errors; track $index) {
+                      <div class="issue-row issue-row--error">
+                        <span class="pill pill--error">{{ err.ErrorCode }}</span>
+                        <div class="issue-body">
+                          <div class="issue-message">{{ err.ErrorMessage }}</div>
+                          <div class="issue-meta">
+                            @if (err.EntityName) { <span>Entity: {{ err.EntityName }}</span> }
+                            @if (err.SourceRowNumber > 0) { <span>Row {{ err.SourceRowNumber }}</span> }
+                            @if (err.ExternalID) { <span>Key: {{ err.ExternalID }}</span> }
+                          </div>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
               </div>
             }
 
@@ -865,17 +906,19 @@
                           <td>{{ run.RelativeTime }}</td>
                           <td>{{ run.RunByUser }}</td>
                           <td>
-                            <button
-                              mjButton
-                              variant="outline"
-                              size="sm"
-                              type="button"
-                              data-action="retry-import"
-                              [disabled]="IsImporting"
-                              (click)="RetryImport(run.RunID)">
-                              <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
-                              Retry Import
-                            </button>
+                            @if (IsRunRetryable(run)) {
+                              <button
+                                mjButton
+                                variant="outline"
+                                size="sm"
+                                type="button"
+                                data-action="retry-import"
+                                [disabled]="IsImporting"
+                                (click)="RetryImport(run.RunID)">
+                                <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+                                Retry Import
+                              </button>
+                            }
                           </td>
                         </tr>
                       }

@@ -92,7 +92,7 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "JSON-serialized array of parsed FlatFileParsedSheet objects with profiled columns and layout fingerprints",
+            "Description": "JSON-serialized array of parsed FlatFileParsedSheet summaries with profiled columns and layout fingerprints (raw Rows omitted as [])",
             "IsRequired": false
           },
           "primaryKey": {
@@ -152,6 +152,17 @@
           },
           "primaryKey": {
             "ID": "A09CB4A4-46C8-419C-B385-16CF6C230FF5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PREFLIGHT_VALIDATION_ISSUES",
+            "IsSuccess": true,
+            "Description": "Flat file preview completed with one or more blocking pre-flight validation issues"
+          },
+          "primaryKey": {
+            "ID": "5D80506B-8231-429C-90A9-2C7A7A077066"
           }
         },
         {
@@ -413,6 +424,17 @@
           },
           "primaryKey": {
             "ID": "DAF5CF0A-7F9C-44B4-9D7D-7034BD87AB9B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PREFLIGHT_VALIDATION_ISSUES",
+            "IsSuccess": false,
+            "Description": "Dry-run validation found errors with RejectOnValidationError disabled; zero records were written"
+          },
+          "primaryKey": {
+            "ID": "8E621338-7C93-405D-BD71-63C593FE8BB8"
           }
         },
         {

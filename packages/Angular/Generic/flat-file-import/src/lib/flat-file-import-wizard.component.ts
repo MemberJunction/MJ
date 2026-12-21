@@ -17,6 +17,7 @@ import {
   ComputeEntityLoadOrder,
   ComputeLayoutFingerprint,
   ParseFlatFileInput,
+  ResolveSavedLayoutSheetAssignments,
   SplitAndLinkRows,
   SuggestColumnMappings,
   type FlatFileDryRunReport,
@@ -53,6 +54,8 @@ import {
   EncodeUint8ArrayToBase64,
   ExtractEntityDescriptorsFromMetadata,
   FormatFileSize,
+  IsRetryableFlatFileRunStatus,
+  MergeAiSuggestionsIntoSlices,
   ReadSavedLayoutsFromConfig,
   type FlatFileEditableColumnMapping,
   type FlatFileEditableSlice,
@@ -170,6 +173,11 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     | ((limit: number, companyIntegrationID: string | null) => Promise<FlatFileRecentRunSummary[]>)
     | null = null;
 
+  /** Optional loader returning existing parent external keys per entity name for pre-flight FK checks. */
+  @Input() LoadExistingParentKeysFn:
+    | ((companyIntegrationID: string, entityNameByID: ReadonlyMap<string, string>) => Promise<Map<string, Set<string>>>)
+    | null = null;
+
   /** Emitted after every import run completes (succeeded, rejected by pre-flight, or errored). */
   @Output() ImportCompleted = new EventEmitter<FlatFileImportExecutionOutcome>();
 
@@ -223,6 +231,11 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   private _entityDescriptorsOverride: FlatFileEntityDescriptor[] | null = null;
   private _targetEntityNames: string[] | null = null;
   private sliceSequence = 1;
+  private isDestroyed = false;
+  private infoBannerKind: 'retry' | 'mapping' | null = null;
+  private matchedSavedLayoutSheetKeys = new Set<string>();
+  private existingParentKeysByEntity = new Map<string, Set<string>>();
+  private existingParentKeysIntegrationID: string | null = null;
   private readonly clientService = inject(FlatFileImportClientService);
   private readonly cdr = inject(ChangeDetectorRef);
 
@@ -239,7 +252,14 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
     void this.flushPreferences();
+  }
+
+  private safeDetectChanges(): void {
+    if (!this.isDestroyed) {
+      this.cdr.detectChanges();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -249,7 +269,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   async LoadInitialData(preferredIntegrationID?: string): Promise<void> {
     this.IsLoading = true;
     this.ErrorMessage = null;
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
 
     try {
       const targetID = preferredIntegrationID ?? this.CompanyIntegrationID ?? null;
@@ -258,7 +278,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
           ? this.LoadIntegrationsFn()
           : this.clientService.LoadIntegrations(this.effectiveProvider),
         this.LoadRecentRunsFn
-          ? this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, targetID)
+          ? this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, this.ShowIntegrationPicker ? null : targetID)
           : this.clientService.LoadRecentRuns(DEFAULT_HISTORY_LIMIT, this.ShowIntegrationPicker ? null : targetID, this.effectiveProvider),
       ]);
       this.Summaries = summaries;
@@ -270,7 +290,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.ErrorMessage = `Failed to initialize flat-file import wizard: ${message}`;
     } finally {
       this.IsLoading = false;
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       this.emitStateChanged();
     }
   }
@@ -285,19 +305,27 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       const message = err instanceof Error ? err.message : String(err);
       this.ErrorMessage = `Could not refresh import history: ${message}`;
     } finally {
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       this.emitStateChanged();
     }
   }
 
   public SelectIntegration(integrationID: string | null): void {
     this.SelectedIntegrationID = integrationID && integrationID.trim().length > 0 ? integrationID : null;
+    this.existingParentKeysByEntity = new Map();
+    this.existingParentKeysIntegrationID = null;
     this.refreshSavedLayoutsForSelection();
     this.persistPreferences();
     if (this.ParsedSheets.length > 0) {
       this.recomputeSuggestionsAndSlices();
+      if (this.CurrentStep === 3) {
+        this.RunPreflightCheck();
+        void this.loadExistingParentKeysAndRevalidate();
+      } else if (this.CurrentStep === 4) {
+        this.CurrentStep = 2;
+      }
     }
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
     this.emitStateChanged();
   }
 
@@ -328,9 +356,10 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     if (!this.IsStepReachable(step)) return;
     if (step === 3) {
       this.RunPreflightCheck();
+      void this.loadExistingParentKeysAndRevalidate();
     }
     this.CurrentStep = step;
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
     this.emitStateChanged();
   }
 
@@ -382,28 +411,45 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   /** Reads browser File objects (UTF-8 text for CSV/TSV, raw bytes for XLSX) and parses all sheets. */
   public async OnFilesSelected(files: readonly File[]): Promise<void> {
     this.ErrorMessage = null;
+    // Deduplicate duplicate filenames up front (keeping the last file per name) so overwritten files are not orphaned in storage.
+    const lastIndexByName = new Map<string, number>();
+    for (let i = 0; i < files.length; i++) {
+      lastIndexByName.set(files[i].name.toLowerCase(), i);
+    }
+    const uniqueFiles = files.filter((file, i) => lastIndexByName.get(file.name.toLowerCase()) === i);
     const parseInputs: FlatFileParseInput[] = [];
     const sizes: number[] = [];
     const storageUploads: Array<FlatFileStorageUploadResult | undefined> = [];
 
     try {
-      for (const file of files) {
+      for (const file of uniqueFiles) {
         const format = DetectFlatFileFormat(file.name);
         sizes.push(file.size);
+        let parseInput: FlatFileParseInput;
         if (format === 'xlsx') {
           const bytes = await readBrowserFileBytes(file);
-          parseInputs.push({ FileName: file.name, Format: 'xlsx', ContentBytes: bytes });
+          parseInput = { FileName: file.name, Format: 'xlsx', ContentBytes: bytes };
         } else {
           const text = await readBrowserFileText(file);
-          parseInputs.push({ FileName: file.name, Format: format, ContentText: text });
+          parseInput = { FileName: file.name, Format: format, ContentText: text };
         }
-        storageUploads.push(this.UploadFileToStorageFn ? await this.UploadFileToStorageFn(file) : undefined);
+        // Validate local parse before uploading to MJ File Storage to avoid orphaned uploads on bad files.
+        ParseFlatFileInput(parseInput);
+        parseInputs.push(parseInput);
+      }
+      for (let i = 0; i < parseInputs.length; i++) {
+        const matchingFile = uniqueFiles[i];
+        storageUploads.push(
+          this.UploadFileToStorageFn && matchingFile
+            ? await this.UploadFileToStorageFn(matchingFile)
+            : undefined
+        );
       }
       this.HandleParsedFiles(parseInputs, sizes, storageUploads);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.ErrorMessage = `Could not read selected file: ${message}`;
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
     }
   }
 
@@ -420,13 +466,13 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
         this.upsertUploadedSource(source);
       }
       this.rebuildParsedSheets();
-      this.recomputeSuggestionsAndSlices();
+      this.mergeOrRecomputeSuggestionsAndSlices();
       this.invalidateDryRunState();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.ErrorMessage = `Failed to parse uploaded file: ${message}`;
     } finally {
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       this.emitStateChanged();
     }
   }
@@ -442,7 +488,8 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.IsSuggestingWithAi = true;
     this.ErrorMessage = null;
     this.InfoBanner = null;
-    this.cdr.detectChanges();
+    this.infoBannerKind = null;
+    this.safeDetectChanges();
 
     try {
       const previewExecutor: FlatFilePreviewExecutor =
@@ -450,7 +497,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
         (req => this.clientService.PreviewFlatFileImport(req, this.effectiveProvider));
       const outcome = await previewExecutor({
         CompanyIntegrationID: this.SelectedIntegrationID ?? undefined,
-        Files: BuildActionFilesPayload(this.UploadedFiles),
+        Files: BuildActionFilesPayload(this.UploadedFiles, { SampleRowsOnly: true }),
         TargetEntityNames: this._targetEntityNames ?? undefined,
         UseAiSuggestions: true,
       });
@@ -462,6 +509,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
 
       if (outcome.MatchedSavedLayout) {
         this.MatchedSavedLayout = outcome.MatchedSavedLayout;
+        this.refreshMatchedSavedLayoutSheetKeys();
         this.LayoutName = outcome.MatchedSavedLayout.Name;
         this.EditableSlices = BuildEditableSlicesFromSavedLayout(
           outcome.MatchedSavedLayout,
@@ -469,17 +517,22 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
           this.AvailableEntities
         );
         this.InfoBanner = `Matched saved layout "${outcome.MatchedSavedLayout.Name}" from the server.`;
+        this.infoBannerKind = 'mapping';
       } else if (outcome.Suggestions.length > 0) {
         this.MatchedSavedLayout = null;
-        this.EditableSlices = BuildEditableSlicesFromSuggestions(
+        this.matchedSavedLayoutSheetKeys.clear();
+        this.EditableSlices = MergeAiSuggestionsIntoSlices(
+          this.EditableSlices,
           this.ParsedSheets,
           outcome.Suggestions,
           this.AvailableEntities
         );
         this.InfoBanner = `Applied ${outcome.Suggestions.length} AI-suggested column mapping(s). Review before running pre-flight.`;
+        this.infoBannerKind = 'mapping';
       } else {
         this.InfoBanner =
           'No additional AI column suggestions were returned; keeping current column mappings.';
+        this.infoBannerKind = 'mapping';
       }
 
       this.recomputeLoadOrder();
@@ -489,7 +542,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.ErrorMessage = `Could not generate AI column suggestions: ${message}`;
     } finally {
       this.IsSuggestingWithAi = false;
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       this.emitStateChanged();
     }
   }
@@ -501,13 +554,15 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.rebuildParsedSheets();
     if (this.ParsedSheets.length === 0) {
       this.MatchedSavedLayout = null;
+      this.matchedSavedLayoutSheetKeys.clear();
       this.EditableSlices = [];
       this.LoadOrder = EMPTY_LOAD_ORDER;
+      this.clearQueuedRetryState();
     } else {
-      this.recomputeSuggestionsAndSlices();
+      this.mergeOrRecomputeSuggestionsAndSlices();
     }
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
     this.emitStateChanged();
   }
 
@@ -515,16 +570,21 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.UploadedFiles = [];
     this.ParsedSheets = [];
     this.MatchedSavedLayout = null;
+    this.matchedSavedLayoutSheetKeys.clear();
     this.EditableSlices = [];
     this.LoadOrder = EMPTY_LOAD_ORDER;
     this.LayoutName = '';
+    this.clearQueuedRetryState();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
     this.emitStateChanged();
   }
 
   public IsSheetMatchedBySavedLayout(sheet: FlatFileParsedSheet): boolean {
     if (!this.MatchedSavedLayout) return false;
+    if (this.matchedSavedLayoutSheetKeys.has(BuildSheetKey(sheet.FileName, sheet.SheetName))) {
+      return true;
+    }
     const hash = sheet.Fingerprint.Hash || ComputeLayoutFingerprint(sheet.Headers, sheet.SheetName).Hash;
     return hash === this.MatchedSavedLayout.FingerprintHash;
   }
@@ -548,14 +608,14 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.EditableSlices = [...this.EditableSlices, slice];
     this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public RemoveEntitySlice(sliceID: string): void {
     this.EditableSlices = this.EditableSlices.filter(s => s.SliceID !== sliceID);
     this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public OnSliceSheetChange(slice: FlatFileEditableSlice, sheetKey: string): void {
@@ -565,20 +625,24 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     slice.SourceSheetName = sheet.SheetName;
     const fresh = CreateEmptyEditableSlice(slice.SliceID, sheet, this.findEntityByName(slice.TargetEntityName));
     slice.ColumnMappings = fresh.ColumnMappings;
+    slice.ReferenceMappings = [];
     slice.QuantityColumn = '';
     slice.SplitAmountColumns = [];
+    this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public OnSliceEntityChange(slice: FlatFileEditableSlice, entityName: string): void {
     const entity = this.findEntityByName(entityName);
     slice.TargetEntityName = entity?.Name ?? entityName;
     slice.TargetEntityID = entity?.ID;
+    slice.ReferenceMappings = [];
+    slice.SequenceFieldName = '';
     this.applySuggestionsForSingleSlice(slice, entity);
     this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public OnColumnDestinationChange(
@@ -588,15 +652,16 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   ): void {
     mapping.DestinationField = fieldName;
     mapping.BadgeKind = fieldName.trim().length > 0 ? 'manual' : 'unmapped';
+    mapping.Confidence = undefined;
     mapping.Rationale = fieldName.trim().length > 0 ? 'Manually mapped by user' : undefined;
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public ToggleExternalKey(_slice: FlatFileEditableSlice, mapping: FlatFileEditableColumnMapping): void {
     mapping.IsExternalKey = !mapping.IsExternalKey;
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public AddReferenceMapping(slice: FlatFileEditableSlice): void {
@@ -614,20 +679,20 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     ];
     this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public RemoveReferenceMapping(slice: FlatFileEditableSlice, index: number): void {
     slice.ReferenceMappings = slice.ReferenceMappings.filter((_, idx) => idx !== index);
     this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public OnReferenceChanged(): void {
     this.recomputeLoadOrder();
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public ToggleRowExpansion(slice: FlatFileEditableSlice, enabled: boolean): void {
@@ -638,7 +703,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       slice.SequenceFieldName = '';
     }
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public ToggleSplitAmountColumn(slice: FlatFileEditableSlice, columnName: string): void {
@@ -647,13 +712,13 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       ? slice.SplitAmountColumns.filter(c => c !== columnName)
       : [...slice.SplitAmountColumns, columnName];
     this.invalidateDryRunState();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public OnSaveLayoutPreferenceChange(enabled: boolean): void {
     this.SaveLayoutForReuse = enabled;
     this.persistPreferences();
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public GetSliceSheetKey(slice: FlatFileEditableSlice): string {
@@ -693,6 +758,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
 
   public GetBadgeLabel(badgeKind: FlatFileEditableColumnMapping['BadgeKind']): string {
     if (badgeKind === 'saved-layout') return 'Saved Layout';
+    if (badgeKind === 'ai') return 'AI Suggested';
     if (badgeKind === 'exact') return 'Exact';
     if (badgeKind === 'smart') return 'Smart Match';
     if (badgeKind === 'manual') return 'Manual';
@@ -729,13 +795,64 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.RejectOnValidationError,
       this.SaveLayoutForReuse
     );
-    const plan = SplitAndLinkRows(this.ParsedSheets, mappingSpec, this.AvailableEntities);
+    const plan = SplitAndLinkRows(
+      this.ParsedSheets,
+      mappingSpec,
+      this.AvailableEntities,
+      this.existingParentKeysIntegrationID === this.SelectedIntegrationID
+        ? this.existingParentKeysByEntity
+        : undefined
+    );
     this.CurrentImportPlan = plan;
     this.DryRunReport = plan.DryRun;
     this.LoadOrder = plan.LoadOrder;
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
     this.emitStateChanged();
     return plan.DryRun;
+  }
+
+  public async RevalidatePreflight(): Promise<void> {
+    this.RunPreflightCheck();
+    await this.loadExistingParentKeysAndRevalidate();
+  }
+
+  private async loadExistingParentKeysAndRevalidate(): Promise<void> {
+    const ciId = this.SelectedIntegrationID;
+    if (!ciId || this.EditableSlices.length === 0) {
+      return;
+    }
+    const parentEntitiesByID = new Map<string, string>();
+    for (const slice of this.EditableSlices) {
+      for (const ref of slice.ReferenceMappings) {
+        const desc = this.findEntityByName(ref.ParentEntityName);
+        if (desc?.ID) {
+          parentEntitiesByID.set(desc.ID, desc.Name);
+        }
+      }
+    }
+    if (parentEntitiesByID.size === 0) {
+      return;
+    }
+    try {
+      const loaded = this.LoadExistingParentKeysFn
+        ? await this.LoadExistingParentKeysFn(ciId, parentEntitiesByID)
+        : await this.clientService.LoadExistingParentKeys(ciId, parentEntitiesByID, this.effectiveProvider);
+      if (this.isDestroyed || this.SelectedIntegrationID !== ciId) {
+        return;
+      }
+      this.existingParentKeysByEntity = loaded;
+      this.existingParentKeysIntegrationID = ciId;
+      this.RunPreflightCheck();
+    } catch {
+      // Fail soft: local pre-flight report remains visible; server re-validates before writes.
+      this.existingParentKeysIntegrationID = null;
+      if (!this.ActiveRetryRunID && !this.InfoBanner) {
+        this.InfoBanner =
+          'Could not load previously imported parent keys; the server will re-validate parent references before writing.';
+        this.infoBannerKind = 'mapping';
+        this.safeDetectChanges();
+      }
+    }
   }
 
   public OnRejectOnErrorChange(enabled: boolean): void {
@@ -744,13 +861,13 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     if (this.CurrentStep === 3) {
       this.RunPreflightCheck();
     } else {
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
     }
   }
 
   public SetValidationFilter(filter: FlatFileValidationFilter): void {
     this.ValidationFilter = filter;
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
   }
 
   public GetFilteredIssues(): FlatFileValidationIssue[] {
@@ -772,15 +889,23 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   // ---------------------------------------------------------------------------
 
   public async RunImport(retryOfRunID?: string): Promise<FlatFileImportExecutionOutcome | null> {
+    const hasParentRefs = this.EditableSlices.some(s => s.ReferenceMappings.length > 0);
+    if (
+      hasParentRefs &&
+      this.SelectedIntegrationID &&
+      this.existingParentKeysIntegrationID !== this.SelectedIntegrationID
+    ) {
+      await this.loadExistingParentKeysAndRevalidate();
+    }
     const dryRun = this.RunPreflightCheck();
     if (!this.SelectedIntegrationID) {
       this.ErrorMessage = 'Select a Company Integration before running an import.';
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       return null;
     }
     if (!dryRun || (this.RejectOnValidationError && !dryRun.IsValid)) {
       this.ErrorMessage = 'Resolve all pre-flight validation errors before running the import.';
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       return null;
     }
 
@@ -790,18 +915,64 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
 
   /** Retries a previous run idempotently by forwarding RetryOfRunID to Run Flat File Import. */
   public async RetryImport(runID: string): Promise<FlatFileImportExecutionOutcome | null> {
+    const targetRun = this.RecentRuns.find(r => r.RunID === runID);
+    if (targetRun && !this.IsRunRetryable(targetRun)) {
+      this.ErrorMessage = `Run ${runID} is not eligible for flat-file retry.`;
+      this.safeDetectChanges();
+      return null;
+    }
     this.ActiveRetryRunID = runID;
     this.ErrorMessage = null;
 
     if (this.UploadedFiles.length === 0 || this.EditableSlices.length === 0) {
       this.InfoBanner =
-        `Retry queued for run ${runID}. Upload the source file to re-run idempotently — unchanged rows already synced will be skipped automatically.`;
+        `Retry queued for run ${runID}. Upload the original source file to re-run idempotently — already-synced unchanged rows will be skipped automatically.`;
+      this.infoBannerKind = 'retry';
       this.CurrentStep = 1;
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
+      return null;
+    }
+
+    if (targetRun?.CompanyIntegrationID && this.SelectedIntegrationID && !UUIDsEqual(targetRun.CompanyIntegrationID, this.SelectedIntegrationID)) {
+      this.InfoBanner =
+        `Retry queued for run ${runID} (${targetRun.IntegrationName}). Switch connection or confirm the matching file before running.`;
+      this.infoBannerKind = 'retry';
+      this.CurrentStep = 3;
+      this.safeDetectChanges();
       return null;
     }
 
     return this.RunImport(runID);
+  }
+
+  public OnInfoBannerDismissed(): void {
+    const wasRetry = this.infoBannerKind === 'retry';
+    this.InfoBanner = null;
+    this.infoBannerKind = null;
+    if (wasRetry) {
+      this.ActiveRetryRunID = null;
+    }
+    this.safeDetectChanges();
+  }
+
+  public CancelQueuedRetry(): void {
+    this.clearQueuedRetryState();
+    this.safeDetectChanges();
+  }
+
+  private clearQueuedRetryState(): void {
+    this.ActiveRetryRunID = null;
+    if (this.infoBannerKind === 'retry') {
+      this.InfoBanner = null;
+      this.infoBannerKind = null;
+    }
+  }
+
+  public IsRunRetryable(run: FlatFileRecentRunSummary): boolean {
+    if (run.CanRetry !== undefined) {
+      return run.CanRetry;
+    }
+    return IsRetryableFlatFileRunStatus(run.Status);
   }
 
   public ResetWizardForNewImport(): void {
@@ -809,9 +980,10 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.LastImportResult = null;
     this.ActiveRetryRunID = null;
     this.InfoBanner = null;
+    this.infoBannerKind = null;
     this.ErrorMessage = null;
     this.CurrentStep = 1;
-    this.cdr.detectChanges();
+    this.safeDetectChanges();
     this.emitStateChanged();
   }
 
@@ -856,7 +1028,13 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
         return;
       }
     }
-    const firstActive = this.Summaries.find(s => s.IsActive) ?? this.Summaries[0];
+    const flatFileMatches = this.Summaries.filter(s => {
+      const typeLower = (s.IntegrationTypeName ?? '').trim().toLowerCase();
+      return typeLower.includes('flat file') || s.Name.toLowerCase().includes('flat file');
+    });
+    const hasExplicitTypeNames = this.Summaries.some(s => Boolean(s.IntegrationTypeName));
+    const pool = flatFileMatches.length > 0 ? flatFileMatches : hasExplicitTypeNames ? [] : this.Summaries;
+    const firstActive = pool.find(s => s.IsActive) ?? pool[0];
     this.SelectedIntegrationID = firstActive?.ID ?? null;
     this.refreshSavedLayoutsForSelection();
   }
@@ -915,6 +1093,85 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.ParsedSheets = allSheets;
   }
 
+  private mergeOrRecomputeSuggestionsAndSlices(): void {
+    if (!this.hasUserCustomizedSlices()) {
+      this.recomputeSuggestionsAndSlices();
+      return;
+    }
+
+    const suggestionResult = SuggestColumnMappings(
+      this.ParsedSheets,
+      this.AvailableEntities,
+      this.SavedLayouts
+    );
+    if (
+      suggestionResult.MatchedSavedLayout &&
+      (!this.MatchedSavedLayout ||
+        suggestionResult.MatchedSavedLayout.LayoutID !== this.MatchedSavedLayout.LayoutID)
+    ) {
+      this.MatchedSavedLayout = suggestionResult.MatchedSavedLayout;
+      this.refreshMatchedSavedLayoutSheetKeys();
+      this.LayoutName = this.MatchedSavedLayout.Name;
+      this.EditableSlices = BuildEditableSlicesFromSavedLayout(
+        this.MatchedSavedLayout,
+        this.ParsedSheets,
+        this.AvailableEntities
+      );
+      this.sliceSequence = Math.max(this.sliceSequence, this.EditableSlices.length + 1);
+      this.recomputeLoadOrder();
+      return;
+    }
+
+    const sheetByKey = new Map(
+      this.ParsedSheets.map(s => [BuildSheetKey(s.FileName, s.SheetName), s])
+    );
+    const preserved: FlatFileEditableSlice[] = [];
+    const coveredSheetKeys = new Set<string>();
+    for (const slice of this.EditableSlices) {
+      const key = BuildSheetKey(slice.SourceFileName, slice.SourceSheetName);
+      const sheet = sheetByKey.get(key);
+      if (!sheet) continue;
+      const existingCols = new Set(slice.ColumnMappings.map(cm => cm.SourceColumn));
+      const headersMatch =
+        sheet.Headers.length === existingCols.size &&
+        sheet.Headers.every(h => existingCols.has(h));
+      if (!headersMatch) continue;
+      preserved.push(slice);
+      coveredSheetKeys.add(key);
+    }
+
+    const uncoveredSheets = this.ParsedSheets.filter(
+      s => !coveredSheetKeys.has(BuildSheetKey(s.FileName, s.SheetName))
+    );
+    const addedSlices =
+      uncoveredSheets.length > 0
+        ? BuildEditableSlicesFromSuggestions(
+            uncoveredSheets,
+            suggestionResult.Suggestions,
+            this.AvailableEntities
+          ).map(s => ({ ...s, SliceID: `slice-${this.sliceSequence++}` }))
+        : [];
+    this.EditableSlices = [...preserved, ...addedSlices];
+    if (!suggestionResult.MatchedSavedLayout) {
+      this.MatchedSavedLayout = null;
+      this.matchedSavedLayoutSheetKeys.clear();
+    } else {
+      this.refreshMatchedSavedLayoutSheetKeys();
+    }
+    this.recomputeLoadOrder();
+  }
+
+  private hasUserCustomizedSlices(): boolean {
+    return this.EditableSlices.some(
+      slice =>
+        slice.ReferenceMappings.length > 0 ||
+        slice.ExpansionEnabled ||
+        slice.ColumnMappings.some(
+          cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'ai' || cm.BadgeKind === 'saved-layout'
+        )
+    );
+  }
+
   private recomputeSuggestionsAndSlices(): void {
     const suggestionResult = SuggestColumnMappings(
       this.ParsedSheets,
@@ -922,6 +1179,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.SavedLayouts
     );
     this.MatchedSavedLayout = suggestionResult.MatchedSavedLayout;
+    this.refreshMatchedSavedLayoutSheetKeys();
 
     if (this.MatchedSavedLayout) {
       this.LayoutName = this.MatchedSavedLayout.Name;
@@ -940,19 +1198,49 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
         this.AvailableEntities
       );
     }
-    this.sliceSequence = this.EditableSlices.length + 1;
+    this.sliceSequence = Math.max(this.sliceSequence, this.EditableSlices.length + 1);
     this.recomputeLoadOrder();
+  }
+
+  private refreshMatchedSavedLayoutSheetKeys(): void {
+    this.matchedSavedLayoutSheetKeys.clear();
+    if (!this.MatchedSavedLayout) return;
+    const assignments = ResolveSavedLayoutSheetAssignments(
+      this.MatchedSavedLayout,
+      this.ParsedSheets
+    );
+    if (!assignments) return;
+    for (const assignedSheet of assignments.values()) {
+      this.matchedSavedLayoutSheetKeys.add(
+        BuildSheetKey(assignedSheet.FileName, assignedSheet.SheetName)
+      );
+    }
   }
 
   private applySuggestionsForSingleSlice(
     slice: FlatFileEditableSlice,
     entity: FlatFileEntityDescriptor | undefined
   ): void {
-    if (!entity) return;
+    if (!entity) {
+      for (const mapping of slice.ColumnMappings) {
+        mapping.DestinationField = '';
+        mapping.Confidence = undefined;
+        mapping.Rationale = undefined;
+        mapping.BadgeKind = 'unmapped';
+      }
+      return;
+    }
     const sheet = this.findSheetByKey(BuildSheetKey(slice.SourceFileName, slice.SourceSheetName));
     if (!sheet) return;
+    const fkFieldNames = new Set(
+      entity.Fields.filter(f => Boolean(f.RelatedEntityName)).map(f => f.Name.toLowerCase())
+    );
     const result = SuggestColumnMappings([sheet], [entity], []);
-    const byCol = new Map(result.Suggestions.map(s => [s.SourceColumn, s]));
+    const byCol = new Map(
+      result.Suggestions
+        .filter(s => !fkFieldNames.has(s.SuggestedFieldName.toLowerCase()))
+        .map(s => [s.SourceColumn, s])
+    );
     for (const mapping of slice.ColumnMappings) {
       const hit = byCol.get(mapping.SourceColumn);
       if (hit) {
@@ -962,6 +1250,8 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
         mapping.BadgeKind = hit.MatchedBy === 'exact' ? 'exact' : 'smart';
       } else {
         mapping.DestinationField = '';
+        mapping.Confidence = undefined;
+        mapping.Rationale = undefined;
         mapping.BadgeKind = 'unmapped';
       }
     }
@@ -982,13 +1272,14 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       const name = slice.TargetEntityName.trim();
       if (!name) continue;
       const lower = name.toLowerCase();
-      if (byName.has(lower)) continue;
-
-      const base = this.findEntityByName(name) ?? {
-        ID: slice.TargetEntityID ?? name,
-        Name: name,
-        Fields: [],
-      };
+      const existing = byName.get(lower);
+      const base =
+        existing ??
+        this.findEntityByName(name) ?? {
+          ID: slice.TargetEntityID ?? name,
+          Name: name,
+          Fields: [],
+        };
       byName.set(lower, this.enrichDescriptorWithSliceRefs(base, slice));
     }
     return Array.from(byName.values());
@@ -1002,8 +1293,10 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     const fields = [...base.Fields];
     for (const ref of slice.ReferenceMappings) {
       if (!ref.DestinationField || !ref.ParentEntityName) continue;
-      const exists = fields.some(f => f.Name.toLowerCase() === ref.DestinationField.toLowerCase());
-      if (!exists) {
+      const existingIdx = fields.findIndex(
+        f => f.Name.toLowerCase() === ref.DestinationField.toLowerCase()
+      );
+      if (existingIdx < 0) {
         fields.push({
           Name: ref.DestinationField,
           Type: 'uniqueidentifier',
@@ -1012,6 +1305,11 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
           IsPrimaryKey: false,
           RelatedEntityName: ref.ParentEntityName,
         });
+      } else if (!fields[existingIdx].RelatedEntityName) {
+        fields[existingIdx] = {
+          ...fields[existingIdx],
+          RelatedEntityName: ref.ParentEntityName,
+        };
       }
     }
     return { ...base, Fields: fields };
@@ -1041,7 +1339,8 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.IsImporting = true;
     this.ErrorMessage = null;
     this.InfoBanner = null;
-    this.cdr.detectChanges();
+    this.infoBannerKind = null;
+    this.safeDetectChanges();
 
     try {
       const executor: FlatFileImportExecutor =
@@ -1077,7 +1376,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       return failed;
     } finally {
       this.IsImporting = false;
-      this.cdr.detectChanges();
+      this.safeDetectChanges();
       this.emitStateChanged();
     }
   }

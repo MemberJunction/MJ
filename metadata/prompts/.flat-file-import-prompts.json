@@ -13,7 +13,7 @@
       "MaxRetries": 1,
       "RetryDelayMS": 500,
       "RetryStrategy": "Fixed",
-      "PromptRole": "System",
+      "PromptRole": "User",
       "PromptPosition": "First",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
     },

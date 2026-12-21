@@ -7,6 +7,34 @@ import type {
 /** Type alias derived from FlatFileImportRequest to avoid cross-package re-exports. */
 type ActionMappingSpec = FlatFileImportRequest['MappingSpec'];
 
+/** Maximum inline text/base64 payload size accepted per file over action JSON parameters (50 MiB). */
+const MAX_INLINE_FILE_PAYLOAD_CHARS = 50 * 1024 * 1024;
+
+/** Maximum allowed per-row expansion limit accepted from action callers. */
+const MAX_ALLOWED_EXPANSION_PER_ROW = 10_000;
+
+/**
+ * Validates whether a string is a canonical 36-character UUID without regex backtracking.
+ */
+export function IsActionUuidParam(value: string): boolean {
+    if (value.length !== 36) {
+        return false;
+    }
+    for (let i = 0; i < 36; i++) {
+        const code = value.charCodeAt(i);
+        if (i === 8 || i === 13 || i === 18 || i === 23) {
+            if (code !== 45) return false;
+        } else {
+            const isHex =
+                (code >= 48 && code <= 57) ||
+                (code >= 65 && code <= 70) ||
+                (code >= 97 && code <= 102);
+            if (!isHex) return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Extracts a trimmed non-empty string input parameter by case-insensitive name.
  */
@@ -138,30 +166,35 @@ export function ParseMappingSpecJsonParam(
 /**
  * Parses `TargetEntityNames` from either a JSON string array or a comma-separated list.
  */
-export function ParseTargetEntityNamesParam(raw: string | undefined): string[] | undefined {
+export function ParseTargetEntityNamesParam(
+    raw: string | undefined
+): { Names?: string[]; ErrorMessage?: string } {
     if (!raw) {
-        return undefined;
+        return {};
     }
     const trimmed = raw.trim();
     if (trimmed.startsWith('[')) {
         try {
             const parsed: unknown = JSON.parse(trimmed);
-            if (Array.isArray(parsed)) {
-                const names = parsed
-                    .filter((item): item is string => typeof item === 'string')
-                    .map(s => s.trim())
-                    .filter(s => s.length > 0);
-                return names.length > 0 ? names : undefined;
+            if (!Array.isArray(parsed)) {
+                return { ErrorMessage: "Parameter 'TargetEntityNames' JSON must be an array of entity names." };
             }
-        } catch {
-            // Fall through to comma-separated parsing
+            const names = parsed
+                .filter((item): item is string => typeof item === 'string')
+                .map(s => s.trim())
+                .filter(s => s.length > 0);
+            return { Names: names.length > 0 ? names : undefined };
+        } catch (err) {
+            return {
+                ErrorMessage: `Parameter 'TargetEntityNames' is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+            };
         }
     }
     const names = trimmed
         .split(',')
         .map(s => s.trim())
         .filter(s => s.length > 0);
-    return names.length > 0 ? names : undefined;
+    return { Names: names.length > 0 ? names : undefined };
 }
 
 // ─── Internal Helpers ────────────────────────────────────────────────
@@ -198,6 +231,25 @@ function parseSingleInputFile(
         return {
             ErrorMessage: `FilesJSON[${index}] ('${fileName}') must provide 'ContentText', 'ContentBase64', or 'StoragePath'.`,
         };
+    }
+
+    if (contentText !== undefined && contentText.length > MAX_INLINE_FILE_PAYLOAD_CHARS) {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') ContentText exceeds maximum inline size (${MAX_INLINE_FILE_PAYLOAD_CHARS} characters). Upload to MJ File Storage and pass StoragePath.`,
+        };
+    }
+
+    if (contentBase64 !== undefined) {
+        if (contentBase64.length > MAX_INLINE_FILE_PAYLOAD_CHARS) {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') ContentBase64 exceeds maximum inline size (${MAX_INLINE_FILE_PAYLOAD_CHARS} characters). Upload to MJ File Storage and pass StoragePath.`,
+            };
+        }
+        if (!isValidBase64String(contentBase64)) {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains invalid base64 in 'ContentBase64'.`,
+            };
+        }
     }
 
     const rawFmt = obj['Format'];
@@ -242,9 +294,18 @@ function parseSliceEntry(
     const extKeyCols = Array.isArray(s['ExternalKeyColumns'])
         ? s['ExternalKeyColumns'].filter((c): c is string => typeof c === 'string')
         : [];
-    const fieldMappings = parseFieldMappingsArray(s['FieldMappings']);
-    const refMappings = parseReferenceMappingsArray(s['ReferenceMappings']);
-    const rowExpansion = parseRowExpansionField(s['RowExpansion']);
+    const fieldMappings = parseFieldMappingsArray(s['FieldMappings'], index);
+    if (fieldMappings.ErrorMessage) {
+        return { ErrorMessage: fieldMappings.ErrorMessage };
+    }
+    const refMappings = parseReferenceMappingsArray(s['ReferenceMappings'], index);
+    if (refMappings.ErrorMessage) {
+        return { ErrorMessage: refMappings.ErrorMessage };
+    }
+    const rowExpansion = parseRowExpansionField(s['RowExpansion'], index);
+    if (rowExpansion.ErrorMessage) {
+        return { ErrorMessage: rowExpansion.ErrorMessage };
+    }
 
     return {
         Slice: {
@@ -254,26 +315,93 @@ function parseSliceEntry(
             TargetEntityName: targetEntityName,
             TargetEntityID: typeof s['TargetEntityID'] === 'string' ? s['TargetEntityID'] : undefined,
             ExternalKeyColumns: extKeyCols,
-            FieldMappings: fieldMappings,
-            ReferenceMappings: refMappings.length > 0 ? refMappings : undefined,
-            RowExpansion: rowExpansion,
+            FieldMappings: fieldMappings.Entries ?? [],
+            ReferenceMappings:
+                refMappings.Entries && refMappings.Entries.length > 0 ? refMappings.Entries : undefined,
+            RowExpansion: rowExpansion.Rule,
             DeduplicateWithinFile:
                 typeof s['DeduplicateWithinFile'] === 'boolean' ? s['DeduplicateWithinFile'] : undefined,
         },
     };
 }
 
+function isValidBase64String(raw: string): boolean {
+    const cleaned = raw.trim();
+    if (cleaned.length === 0) return false;
+    let nonWhitespaceLen = 0;
+    let paddingCount = 0;
+    for (let i = 0; i < cleaned.length; i++) {
+        const code = cleaned.charCodeAt(i);
+        if (code === 10 || code === 13 || code === 32 || code === 9) {
+            continue;
+        }
+        if (code === 61) { // '='
+            paddingCount++;
+            if (paddingCount > 2) return false;
+            nonWhitespaceLen++;
+            continue;
+        }
+        if (paddingCount > 0) {
+            return false;
+        }
+        const valid =
+            (code >= 65 && code <= 90) ||
+            (code >= 97 && code <= 122) ||
+            (code >= 48 && code <= 57) ||
+            code === 43 || // '+'
+            code === 47;   // '/'
+        if (!valid) return false;
+        nonWhitespaceLen++;
+    }
+    return nonWhitespaceLen > 0 && nonWhitespaceLen % 4 === 0;
+}
+
 function parseFieldMappingsArray(
-    raw: unknown
-): ActionMappingSpec['EntitySlices'][number]['FieldMappings'] {
+    raw: unknown,
+    sliceIndex: number
+): { Entries?: ActionMappingSpec['EntitySlices'][number]['FieldMappings']; ErrorMessage?: string } {
+    if (raw === undefined || raw === null) {
+        return { Entries: [] };
+    }
     if (!Array.isArray(raw)) {
-        return [];
+        return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings must be an array.` };
     }
     const out: ActionMappingSpec['EntitySlices'][number]['FieldMappings'] = [];
-    for (const item of raw) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    for (let i = 0; i < raw.length; i++) {
+        const item = raw[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] must be an object.` };
+        }
         const f = item as Record<string, unknown>;
-        if (typeof f['SourceColumn'] !== 'string' || typeof f['DestinationField'] !== 'string') continue;
+        if (
+            typeof f['SourceColumn'] !== 'string' ||
+            f['SourceColumn'].trim().length === 0 ||
+            typeof f['DestinationField'] !== 'string' ||
+            f['DestinationField'].trim().length === 0
+        ) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires non-empty string 'SourceColumn' and 'DestinationField'.`,
+            };
+        }
+        let transformPipelineJson: string | null = null;
+        if (f['TransformPipelineJson'] !== undefined && f['TransformPipelineJson'] !== null) {
+            if (typeof f['TransformPipelineJson'] !== 'string') {
+                return {
+                    ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].TransformPipelineJson must be a JSON string or null.`,
+                };
+            }
+            const trimmedPipeline = f['TransformPipelineJson'].trim();
+            if (trimmedPipeline.length > 0) {
+                try {
+                    JSON.parse(trimmedPipeline);
+                } catch (err) {
+                    return {
+                        ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].TransformPipelineJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+                    };
+                }
+                transformPipelineJson = trimmedPipeline;
+            }
+        }
         const rawSource = f['Source'];
         const source =
             rawSource === 'saved-layout' ||
@@ -285,8 +413,7 @@ function parseFieldMappingsArray(
         out.push({
             SourceColumn: f['SourceColumn'],
             DestinationField: f['DestinationField'],
-            TransformPipelineJson:
-                typeof f['TransformPipelineJson'] === 'string' ? f['TransformPipelineJson'] : null,
+            TransformPipelineJson: transformPipelineJson,
             IsKeyField: typeof f['IsKeyField'] === 'boolean' ? f['IsKeyField'] : undefined,
             DefaultValue: typeof f['DefaultValue'] === 'string' ? f['DefaultValue'] : null,
             Confidence: typeof f['Confidence'] === 'number' ? f['Confidence'] : undefined,
@@ -294,25 +421,37 @@ function parseFieldMappingsArray(
             Source: source,
         });
     }
-    return out;
+    return { Entries: out };
 }
 
 function parseReferenceMappingsArray(
-    raw: unknown
-): NonNullable<ActionMappingSpec['EntitySlices'][number]['ReferenceMappings']> {
+    raw: unknown,
+    sliceIndex: number
+): { Entries?: NonNullable<ActionMappingSpec['EntitySlices'][number]['ReferenceMappings']>; ErrorMessage?: string } {
+    if (raw === undefined || raw === null) {
+        return { Entries: [] };
+    }
     if (!Array.isArray(raw)) {
-        return [];
+        return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings must be an array.` };
     }
     const out: NonNullable<ActionMappingSpec['EntitySlices'][number]['ReferenceMappings']> = [];
-    for (const item of raw) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    for (let i = 0; i < raw.length; i++) {
+        const item = raw[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings[${i}] must be an object.` };
+        }
         const r = item as Record<string, unknown>;
         if (
             typeof r['DestinationField'] !== 'string' ||
+            r['DestinationField'].trim().length === 0 ||
             typeof r['ParentEntityName'] !== 'string' ||
-            typeof r['SourceParentKeyColumn'] !== 'string'
+            r['ParentEntityName'].trim().length === 0 ||
+            typeof r['SourceParentKeyColumn'] !== 'string' ||
+            r['SourceParentKeyColumn'].trim().length === 0
         ) {
-            continue;
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings[${i}] requires non-empty string 'DestinationField', 'ParentEntityName', and 'SourceParentKeyColumn'.`,
+            };
         }
         out.push({
             DestinationField: r['DestinationField'],
@@ -321,33 +460,53 @@ function parseReferenceMappingsArray(
             IsRequired: Boolean(r['IsRequired']),
         });
     }
-    return out;
+    return { Entries: out };
 }
 
 function parseRowExpansionField(
-    raw: unknown
-): ActionMappingSpec['EntitySlices'][number]['RowExpansion'] {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        return undefined;
+    raw: unknown,
+    sliceIndex: number
+): { Rule?: ActionMappingSpec['EntitySlices'][number]['RowExpansion']; ErrorMessage?: string } {
+    if (raw === undefined || raw === null) {
+        return {};
+    }
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion must be an object.` };
     }
     const obj = raw as Record<string, unknown>;
     const quantityColumn = typeof obj['QuantityColumn'] === 'string' ? obj['QuantityColumn'] : '';
     if (quantityColumn.length === 0) {
-        return undefined;
+        return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion requires non-empty string 'QuantityColumn'.` };
+    }
+    let maxExpansionPerRow: number | undefined;
+    if (obj['MaxExpansionPerRow'] !== undefined && obj['MaxExpansionPerRow'] !== null) {
+        const candidate = obj['MaxExpansionPerRow'];
+        if (
+            typeof candidate !== 'number' ||
+            !Number.isInteger(candidate) ||
+            candidate < 1 ||
+            candidate > MAX_ALLOWED_EXPANSION_PER_ROW
+        ) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.MaxExpansionPerRow must be an integer between 1 and ${MAX_ALLOWED_EXPANSION_PER_ROW}.`,
+            };
+        }
+        maxExpansionPerRow = candidate;
     }
     const splitCols = Array.isArray(obj['SplitAmountColumns'])
         ? obj['SplitAmountColumns'].filter((c): c is string => typeof c === 'string')
         : undefined;
     return {
-        QuantityColumn: quantityColumn,
-        MaxExpansionPerRow:
-            typeof obj['MaxExpansionPerRow'] === 'number' ? obj['MaxExpansionPerRow'] : undefined,
-        SplitAmountColumns: splitCols,
-        SequenceFieldName:
-            typeof obj['SequenceFieldName'] === 'string' ? obj['SequenceFieldName'] : undefined,
-        ExternalIdSuffixFormat:
-            typeof obj['ExternalIdSuffixFormat'] === 'string'
-                ? obj['ExternalIdSuffixFormat']
-                : undefined,
+        Rule: {
+            QuantityColumn: quantityColumn,
+            MaxExpansionPerRow: maxExpansionPerRow,
+            SplitAmountColumns: splitCols,
+            SequenceFieldName:
+                typeof obj['SequenceFieldName'] === 'string' ? obj['SequenceFieldName'] : undefined,
+            ExternalIdSuffixFormat:
+                typeof obj['ExternalIdSuffixFormat'] === 'string'
+                    ? obj['ExternalIdSuffixFormat']
+                    : undefined,
+        },
     };
 }

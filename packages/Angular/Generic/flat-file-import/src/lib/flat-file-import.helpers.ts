@@ -2,8 +2,10 @@ import type { IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
   BuildEntityDescriptorFromEntityInfo,
+  BuildFlatFileSheetKey,
   ComputeLayoutFingerprint,
   NormalizeColumnName,
+  ResolveSavedLayoutSheetAssignments,
   type FlatFileColumnSuggestion,
   type FlatFileEntityDescriptor,
   type FlatFileEntityFieldDescriptor,
@@ -26,6 +28,12 @@ const BASE64_ENCODE_CHUNK_BYTES = 8192;
 /** Bytes per kilobyte for human-readable file size formatting. */
 const BYTES_PER_KB = 1024;
 
+/** Inline preview character threshold above which CSV/TSV AI previews send sampled rows instead of full files. */
+const MAX_INLINE_PREVIEW_SAMPLE_CHARS = 16_384;
+
+/** Maximum data rows included when constructing a compact inline CSV preview for AI column mapping. */
+const MAX_PREVIEW_SAMPLE_ROWS = 25;
+
 /** Step numbers in the 4-step flat-file import wizard. */
 export type FlatFileWizardStep = 1 | 2 | 3 | 4;
 
@@ -33,7 +41,7 @@ export type FlatFileWizardStep = 1 | 2 | 3 | 4;
 export type FlatFileValidationFilter = 'all' | 'error' | 'warning';
 
 /** Visual confidence badge category for a mapped source column. */
-export type FlatFileMappingBadgeKind = 'saved-layout' | 'exact' | 'smart' | 'manual' | 'unmapped';
+export type FlatFileMappingBadgeKind = 'saved-layout' | 'ai' | 'exact' | 'smart' | 'manual' | 'unmapped';
 
 /** Raw uploaded file plus all sheets parsed from it in the browser. */
 export interface FlatFileUploadedSource {
@@ -62,6 +70,7 @@ export type FlatFileStorageUploader = (file: File) => Promise<FlatFileStorageUpl
 export interface FlatFileIntegrationOption {
   ID: string;
   Name: string;
+  IntegrationTypeName?: string | null;
   IsActive: boolean;
   Configuration?: string | null;
 }
@@ -72,12 +81,23 @@ export type FlatFileRunStatusColor = 'success' | 'error' | 'warning' | 'info' | 
 /** Generic summary of a past flat-file import run displayed in Step 4 history. */
 export interface FlatFileRecentRunSummary {
   RunID: string;
+  CompanyIntegrationID?: string;
   IntegrationName: string;
   Status: string;
   StatusColor: FlatFileRunStatusColor;
   TotalRecords: number;
   RelativeTime: string;
   RunByUser: string;
+  CanRetry?: boolean;
+}
+
+/** Returns true when a run status represents a failed, interrupted, or partial run eligible for retry. */
+export function IsRetryableFlatFileRunStatus(status: string): boolean {
+  const lower = status.trim().toLowerCase();
+  if (!lower || lower.includes('success') || lower.includes('complete')) {
+    return false;
+  }
+  return lower.includes('fail') || lower.includes('error') || lower.includes('progress') || lower.includes('partial') || lower.includes('warn');
 }
 
 /** Live wizard state snapshot emitted by `<mj-flat-file-import-wizard>` for host/agent integration. */
@@ -102,6 +122,10 @@ export interface FlatFileEditableColumnMapping {
   SampleValue: string;
   DestinationField: string;
   IsExternalKey: boolean;
+  /** Editable column mapping preserving optional transform pipeline JSON across saved-layout round-trips. */
+  TransformPipelineJson?: string | null;
+  /** Optional default value preserved across saved-layout round-trips. */
+  DefaultValue?: string | null;
   Confidence?: number;
   Rationale?: string;
   BadgeKind: FlatFileMappingBadgeKind;
@@ -128,6 +152,10 @@ export interface FlatFileEditableSlice {
   QuantityColumn: string;
   SplitAmountColumns: string[];
   SequenceFieldName: string;
+  /** Optional row expansion cap preserved across saved-layout round-trips. */
+  MaxExpansionPerRow?: number;
+  /** Optional expanded external-ID suffix format preserved across saved-layout round-trips. */
+  ExternalIdSuffixFormat?: string;
   DeduplicateWithinFile?: boolean;
 }
 
@@ -256,9 +284,9 @@ export function EncodeUint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Builds a stable composite key identifying a parsed sheet within an uploaded file. */
+/** Builds an injective, case-insensitive composite key identifying a parsed sheet within an uploaded file. */
 export function BuildSheetKey(fileName: string, sheetName: string): string {
-  return `${fileName}::${sheetName}`;
+  return BuildFlatFileSheetKey(fileName, sheetName);
 }
 
 /** Extracts FlatFileEntityDescriptor records from a live MJ IMetadataProvider, sorted by name. */
@@ -279,6 +307,7 @@ export function MapSuggestionBadgeKind(
 ): FlatFileMappingBadgeKind {
   if (!hasDestination) return 'unmapped';
   if (matchedBy === 'saved-layout' || source === 'saved-layout') return 'saved-layout';
+  if (matchedBy === 'ai' || source === 'ai') return 'ai';
   if (matchedBy === 'exact') return 'exact';
   if (source === 'manual') return 'manual';
   return 'smart';
@@ -312,8 +341,10 @@ export function BuildEditableSlicesFromSavedLayout(
   sheets: readonly FlatFileParsedSheet[],
   entities: readonly FlatFileEntityDescriptor[]
 ): FlatFileEditableSlice[] {
+  const sheetAssignments = ResolveSavedLayoutSheetAssignments(layout, sheets);
   return layout.MappingSpec.EntitySlices.map((savedSlice, index) => {
-    const sheet = resolveSheetForSavedSlice(savedSlice, sheets);
+    const savedKey = BuildFlatFileSheetKey(savedSlice.SourceFileName, savedSlice.SourceSheetName);
+    const sheet = sheetAssignments?.get(savedKey) ?? resolveSheetForSavedSlice(savedSlice, sheets);
     const entity = findEntityDescriptor(entities, savedSlice.TargetEntityName, savedSlice.TargetEntityID);
     const columnMappings = buildSavedColumnMappings(sheet, savedSlice);
     const refMappings = (savedSlice.ReferenceMappings ?? []).map(ref => ({ ...ref }));
@@ -331,6 +362,8 @@ export function BuildEditableSlicesFromSavedLayout(
       QuantityColumn: expansion?.QuantityColumn ?? '',
       SplitAmountColumns: [...(expansion?.SplitAmountColumns ?? [])],
       SequenceFieldName: expansion?.SequenceFieldName ?? '',
+      MaxExpansionPerRow: expansion?.MaxExpansionPerRow,
+      ExternalIdSuffixFormat: expansion?.ExternalIdSuffixFormat,
       DeduplicateWithinFile: savedSlice.DeduplicateWithinFile,
     };
   });
@@ -428,10 +461,12 @@ export function BuildMappingSpecFromEditableSlices(
   };
 }
 
-/** Converts uploaded sources into the FilesJSON payload accepted by Run Flat File Import. */
+/** Converts uploaded sources into the FilesJSON payload accepted by Preview / Run Flat File Import. */
 export function BuildActionFilesPayload(
-  sources: readonly FlatFileUploadedSource[]
+  sources: readonly FlatFileUploadedSource[],
+  options?: { SampleRowsOnly?: boolean }
 ): FlatFileActionFilePayload[] {
+  const sampleOnly = Boolean(options?.SampleRowsOnly);
   return sources.map(src => {
     if (src.StoragePath) {
       return {
@@ -442,6 +477,22 @@ export function BuildActionFilesPayload(
         StorageAccountName: src.StorageAccountName,
       };
     }
+    if (
+      sampleOnly &&
+      src.Format !== 'xlsx' &&
+      src.ContentText !== undefined &&
+      src.ContentText.length > MAX_INLINE_PREVIEW_SAMPLE_CHARS &&
+      src.Sheets.length === 1
+    ) {
+      const sheet = src.Sheets[0];
+      return {
+        FileName: src.FileName,
+        ContentText: serializeSampleCsv(sheet, MAX_PREVIEW_SAMPLE_ROWS),
+        Format: 'csv',
+        SheetName: sheet.SheetName,
+        HasHeaderRow: true,
+      };
+    }
     return {
       FileName: src.FileName,
       ContentText: src.ContentText,
@@ -449,6 +500,28 @@ export function BuildActionFilesPayload(
       Format: src.Format,
     };
   });
+}
+
+function serializeSampleCsv(sheet: FlatFileParsedSheet, maxRows: number): string {
+  const lines: string[] = [sheet.Headers.map(escapeCsvCell).join(',')];
+  const limit = Math.min(sheet.Rows.length, maxRows);
+  for (let i = 0; i < limit; i++) {
+    const row = sheet.Rows[i];
+    lines.push(
+      sheet.Headers.map(h => {
+        const v = row[h];
+        return escapeCsvCell(v === null || v === undefined ? '' : String(v));
+      }).join(',')
+    );
+  }
+  return lines.join('\n');
+}
+
+function escapeCsvCell(value: string): string {
+  if (value.includes(',') || value.includes('"') || value.includes('\n') || value.includes('\r')) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
 }
 
 /** Parses the output payload returned by Preview Flat File Import into typed mapping suggestions. */
@@ -625,6 +698,8 @@ function parseSavedFieldMappings(raw: unknown): FlatFileFieldMappingEntry[] {
     entries.push({
       SourceColumn: sourceColumn,
       DestinationField: destField,
+      TransformPipelineJson:
+        typeof item['TransformPipelineJson'] === 'string' ? item['TransformPipelineJson'] : null,
       IsKeyField: typeof item['IsKeyField'] === 'boolean' ? item['IsKeyField'] : undefined,
       DefaultValue: typeof item['DefaultValue'] === 'string' ? item['DefaultValue'] : null,
       Confidence: typeof item['Confidence'] === 'number' ? item['Confidence'] : undefined,
@@ -681,16 +756,22 @@ function resolveSheetForSavedSlice(
   );
   if (exact) return exact;
 
-  const bySheetName = sheets.find(
+  // Allow filename rebinding for single-file uploads (e.g. jan_customers.csv -> feb_customers.csv)
+  // when column headers actually cover every mapped column in the saved slice.
+  if (sheets.length === 1 && slice.FieldMappings.length > 0) {
+    const uploadedNorm = new Set(sheets[0].Columns.map(c => c.NormalizedName));
+    const coversAll = slice.FieldMappings.every(fm => uploadedNorm.has(NormalizeColumnName(fm.SourceColumn)));
+    if (coversAll) return sheets[0];
+  }
+
+  const bySheetName = sheets.filter(
     s => s.SheetName.toLowerCase() === slice.SourceSheetName.toLowerCase()
   );
-  if (bySheetName) return bySheetName;
+  if (bySheetName.length === 1 && !slice.SourceFileName) {
+    return bySheetName[0];
+  }
 
-  const expectedCols = new Set(slice.FieldMappings.map(fm => NormalizeColumnName(fm.SourceColumn)));
-  const byHeaderOverlap = sheets.find(s =>
-    s.Columns.some(c => expectedCols.has(c.NormalizedName))
-  );
-  return byHeaderOverlap ?? sheets[0];
+  return undefined;
 }
 
 function buildSavedColumnMappings(
@@ -711,6 +792,8 @@ function buildSavedColumnMappings(
       SampleValue: '',
       DestinationField: fm.DestinationField,
       IsExternalKey: keyColsNorm.has(NormalizeColumnName(fm.SourceColumn)),
+      TransformPipelineJson: fm.TransformPipelineJson ?? null,
+      DefaultValue: fm.DefaultValue ?? null,
       Confidence: 1,
       Rationale: 'Loaded from saved layout',
       BadgeKind: 'saved-layout',
@@ -725,6 +808,8 @@ function buildSavedColumnMappings(
       SampleValue: col.SampleValues[0] ?? '',
       DestinationField: matched?.DestinationField ?? '',
       IsExternalKey: keyColsNorm.has(col.NormalizedName),
+      TransformPipelineJson: matched?.TransformPipelineJson ?? null,
+      DefaultValue: matched?.DefaultValue ?? null,
       Confidence: matched ? 1 : undefined,
       Rationale: matched ? (matched.Rationale ?? 'Loaded from saved layout') : undefined,
       BadgeKind: matched ? 'saved-layout' : 'unmapped',
@@ -972,16 +1057,105 @@ function findEntityDescriptor(
   return entities.find(e => e.Name.toLowerCase() === lower);
 }
 
+/**
+ * Merges server AI column mapping suggestions into existing editable slices while preserving
+ * user-configured manual column mappings, external key selections, parent references, and
+ * grouped-row expansion rules.
+ */
+export function MergeAiSuggestionsIntoSlices(
+  existingSlices: readonly FlatFileEditableSlice[],
+  sheets: readonly FlatFileParsedSheet[],
+  suggestions: readonly FlatFileColumnSuggestion[],
+  entities: readonly FlatFileEntityDescriptor[]
+): FlatFileEditableSlice[] {
+  const aiSlices = BuildEditableSlicesFromSuggestions(sheets, suggestions, entities);
+  if (existingSlices.length === 0) {
+    return aiSlices;
+  }
+
+  const hasUserCustomization = existingSlices.some(
+    s =>
+      s.ReferenceMappings.length > 0 ||
+      s.ExpansionEnabled ||
+      s.ColumnMappings.some(cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout')
+  );
+  if (!hasUserCustomization) {
+    return aiSlices;
+  }
+
+  const aiBySheetAndEntity = new Map<string, FlatFileColumnSuggestion[]>();
+  for (const s of suggestions) {
+    const key = `${BuildFlatFileSheetKey(s.SourceFileName ?? '', s.SourceSheetName ?? '')}::${s.SuggestedEntityName.toLowerCase()}`;
+    const list = aiBySheetAndEntity.get(key) ?? [];
+    list.push(s);
+    aiBySheetAndEntity.set(key, list);
+  }
+
+  const existingKeys = new Set<string>();
+  const usedSliceIds = new Set(existingSlices.map(s => s.SliceID));
+  const merged = existingSlices.map(slice => {
+    const entityKey = `${BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName)}::${slice.TargetEntityName.toLowerCase()}`;
+    existingKeys.add(entityKey);
+    const matching = aiBySheetAndEntity.get(entityKey) ?? [];
+    if (matching.length === 0) {
+      return slice;
+    }
+    const byCol = new Map(matching.map(s => [s.SourceColumn.toLowerCase(), s]));
+    const updatedCols = slice.ColumnMappings.map(col => {
+      if (col.BadgeKind === 'manual' || col.BadgeKind === 'saved-layout') {
+        return col;
+      }
+      const hit = byCol.get(col.SourceColumn.toLowerCase());
+      if (!hit) {
+        return col;
+      }
+      return {
+        ...col,
+        DestinationField: hit.SuggestedFieldName,
+        Confidence: hit.Confidence,
+        Rationale: hit.Rationale,
+        BadgeKind: MapSuggestionBadgeKind(hit.MatchedBy, undefined, true),
+      };
+    });
+    return { ...slice, ColumnMappings: updatedCols };
+  });
+
+  let addedSeq = existingSlices.length + 1;
+  for (const aiSlice of aiSlices) {
+    const aiKey = `${BuildFlatFileSheetKey(aiSlice.SourceFileName, aiSlice.SourceSheetName)}::${aiSlice.TargetEntityName.toLowerCase()}`;
+    if (existingKeys.has(aiKey)) {
+      continue;
+    }
+    existingKeys.add(aiKey);
+    let nextId = aiSlice.SliceID;
+    while (usedSliceIds.has(nextId)) {
+      nextId = `slice-ai-${addedSeq++}`;
+    }
+    usedSliceIds.add(nextId);
+    merged.push({ ...aiSlice, SliceID: nextId });
+  }
+  return merged;
+}
+
 function convertEditableSliceToSpec(slice: FlatFileEditableSlice): FlatFileEntitySliceSpec {
   const fieldMappings: FlatFileFieldMappingEntry[] = slice.ColumnMappings
     .filter(cm => cm.DestinationField.trim().length > 0)
     .map(cm => ({
       SourceColumn: cm.SourceColumn,
       DestinationField: cm.DestinationField,
+      TransformPipelineJson: cm.TransformPipelineJson ?? null,
+      DefaultValue: cm.DefaultValue ?? null,
       IsKeyField: cm.IsExternalKey,
       Confidence: cm.Confidence,
       Rationale: cm.Rationale,
-      Source: cm.BadgeKind === 'saved-layout' ? 'saved-layout' : cm.BadgeKind === 'manual' ? 'manual' : 'heuristic',
+      Source:
+        cm.BadgeKind === 'saved-layout'
+          ? 'saved-layout'
+          : cm.BadgeKind === 'ai'
+            ? 'ai'
+            : cm.BadgeKind === 'manual'
+              ? 'manual'
+              : 'heuristic',
     }));
 
   const externalKeyColumns = slice.ColumnMappings
@@ -1003,6 +1177,8 @@ function convertEditableSliceToSpec(slice: FlatFileEditableSlice): FlatFileEntit
           QuantityColumn: slice.QuantityColumn,
           SplitAmountColumns: slice.SplitAmountColumns.length > 0 ? [...slice.SplitAmountColumns] : undefined,
           SequenceFieldName: slice.SequenceFieldName.trim() || undefined,
+          MaxExpansionPerRow: slice.MaxExpansionPerRow,
+          ExternalIdSuffixFormat: slice.ExternalIdSuffixFormat,
         }
       : undefined;
 

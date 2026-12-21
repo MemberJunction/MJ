@@ -51,6 +51,52 @@ const MAX_AI_PROMPT_SAMPLES_PER_COLUMN = 3;
 /** Maximum character length of a sample value in AI mapping prompts to avoid leaking long payloads. */
 const MAX_AI_SAMPLE_VALUE_LENGTH = 40;
 
+/** Maximum character length for header/sheet/file metadata embedded in AI mapping prompts. */
+const MAX_AI_METADATA_TEXT_LENGTH = 80;
+
+/** Maximum length of CompanyIntegrationRecordMap.ExternalSystemRecordID (NVARCHAR(750)). */
+const MAX_EXTERNAL_RECORD_ID_LENGTH = 750;
+
+/** Maximum absolute values for SQL integer column bounds validation. */
+const SQL_INT_BOUNDS: Readonly<Record<string, readonly [number, number]>> = {
+    tinyint: [0, 255],
+    smallint: [-32768, 32767],
+    int: [-2147483648, 2147483647],
+    integer: [-2147483648, 2147483647],
+};
+
+/**
+ * Joins composite key parts with backslash-escaping so delimiters inside individual
+ * values (e.g. `['a|b', 'c']` vs `['a', 'b|c']`) never collide.
+ */
+export function FormatEscapedCompositeKey(parts: readonly string[]): string {
+    if (parts.length === 1 && !parts[0].includes('\\') && !parts[0].includes('|')) {
+        return parts[0];
+    }
+    return parts.map(part => escapeCompositePart(part)).join('|');
+}
+
+/**
+ * Builds an injective, collision-free lookup key combining a source file name and sheet name.
+ */
+export function BuildFlatFileSheetKey(fileName: string, sheetName: string): string {
+    const fileLower = fileName.toLowerCase();
+    const sheetLower = sheetName.toLowerCase();
+    return `${fileLower.length}:${fileLower}|${sheetLower}`;
+}
+
+function escapeCompositePart(value: string): string {
+    let out = '';
+    for (let i = 0; i < value.length; i++) {
+        const ch = value[i];
+        if (ch === '\\' || ch === '|') {
+            out += '\\';
+        }
+        out += ch;
+    }
+    return out;
+}
+
 /** Canonical synonym groups mapping common flat-file header aliases to normalized field tokens. */
 const FIELD_SYNONYM_MAP: Readonly<Record<string, readonly string[]>> = {
     first_name: ['fname', 'given_name', 'first', 'forename'],
@@ -82,6 +128,20 @@ const FIELD_SYNONYM_MAP: Readonly<Record<string, readonly string[]>> = {
 export function ComputeEntityLoadOrder(
     entities: readonly FlatFileEntityDescriptor[]
 ): FlatFileLoadOrderResult {
+    return computeEntityLoadOrderWithReferences(entities, []);
+}
+
+interface ExtraReferenceEdge {
+    EntityName: string;
+    ParentEntityName: string;
+    FieldName: string;
+    IsRequired: boolean;
+}
+
+function computeEntityLoadOrderWithReferences(
+    entities: readonly FlatFileEntityDescriptor[],
+    extraEdges: readonly ExtraReferenceEdge[]
+): FlatFileLoadOrderResult {
     const entityById = new UUIDMap<FlatFileEntityDescriptor>();
     const entityByNameLower = new Map<string, FlatFileEntityDescriptor>();
     for (const entity of entities) {
@@ -91,7 +151,7 @@ export function ComputeEntityLoadOrder(
         entityByNameLower.set(entity.Name.toLowerCase(), entity);
     }
 
-    const graph = buildDependencyGraph(entities, entityById, entityByNameLower);
+    const graph = buildDependencyGraph(entities, entityById, entityByNameLower, extraEdges);
     return runKahnTopologicalLayers(entities, graph);
 }
 
@@ -117,15 +177,18 @@ export function ExpandGroupedRows(
     rows: ReadonlyArray<FlatFileRow>,
     rule: FlatFileRowExpansionRule,
     fileName: string = '',
-    sheetName: string = ''
+    sheetName: string = '',
+    hasHeaderRow: boolean = true,
+    rowSourceNumbers?: readonly number[]
 ): FlatFileExpandedRowsResult {
     const maxExpansion = rule.MaxExpansionPerRow ?? DEFAULT_MAX_EXPANSION_PER_ROW;
     const outputRows: FlatFileExpandedWorkingRow[] = [];
     const issues: FlatFileValidationIssue[] = [];
     let expandedRecordCount = 0;
+    const rowOffset = hasHeaderRow ? 2 : 1;
 
     for (let idx = 0; idx < rows.length; idx++) {
-        const sourceRowNumber = idx + 2;
+        const sourceRowNumber = rowSourceNumbers?.[idx] ?? (idx + rowOffset);
         const row = rows[idx];
         const qtyResult = parseExpansionQuantity(row[rule.QuantityColumn], maxExpansion);
 
@@ -193,7 +256,8 @@ export function SplitAndLinkRows(
     existingParentKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>
 ): FlatFileImportPlan {
     const effectiveEntities = buildEffectiveEntityDescriptors(mappingSpec, entities);
-    const loadOrder = ComputeEntityLoadOrder(effectiveEntities);
+    const extraEdges = collectExtraReferenceEdges(mappingSpec);
+    const loadOrder = computeEntityLoadOrderWithReferences(effectiveEntities, extraEdges);
     const sheetIndex = indexSheets(sheets);
     const parentEntityNames = collectReferencedParentNames(mappingSpec);
     const sharedSheetKeys = findSharedSheetKeys(mappingSpec);
@@ -227,7 +291,7 @@ export function SplitAndLinkRows(
                 continue;
             }
 
-            const sheetCountKey = `${sheet.FileName.toLowerCase()}::${sheet.SheetName.toLowerCase()}`;
+            const sheetCountKey = BuildFlatFileSheetKey(sheet.FileName, sheet.SheetName);
             if (!countedSheets.has(sheetCountKey)) {
                 countedSheets.add(sheetCountKey);
                 totalInputRows += sheet.RowCount;
@@ -308,6 +372,10 @@ export function RunPreflightValidation(
         });
     }
 
+    const selfRefEntitiesLower = new Set(
+        plan.LoadOrder.SelfReferencingEntities.map(name => name.toLowerCase())
+    );
+
     for (const layerEntry of plan.LoadOrder.Layers) {
         const entityName = layerEntry.EntityName;
         const records = plan.PlannedByEntity.get(entityName) ?? [];
@@ -316,6 +384,10 @@ export function RunPreflightValidation(
         const entityDesc = entityByNameLower.get(entityName.toLowerCase());
         const entitySlices = slicesByEntity.get(entityName.toLowerCase()) ?? [];
         const beforeIssueCount = issues.length;
+
+        if (selfRefEntitiesLower.has(entityName.toLowerCase())) {
+            registerEntityKeysAsAvailable(entityName, records, availableParentKeys);
+        }
 
         validateEntityRecords(
             entityName,
@@ -367,7 +439,7 @@ export function SuggestColumnMappings(
     if (matchedLayout) {
         return {
             MatchedSavedLayout: matchedLayout,
-            Suggestions: buildSuggestionsFromSavedLayout(matchedLayout),
+            Suggestions: buildSuggestionsFromSavedLayout(matchedLayout, sheets),
         };
     }
 
@@ -399,7 +471,7 @@ export function BuildAiColumnMappingPromptPayload(
         Name: entity.Name,
         DisplayName: entity.DisplayName,
         Fields: entity.Fields
-            .filter(f => !f.IsReadOnly && !f.IsVirtual)
+            .filter(f => !f.IsReadOnly && !f.IsVirtual && !f.Name.toLowerCase().startsWith('__mj_'))
             .map(f => ({
                 Name: f.Name,
                 Type: f.Type,
@@ -410,11 +482,11 @@ export function BuildAiColumnMappingPromptPayload(
     }));
 
     const sourceSheets: FlatFileAiSourceSheetSummary[] = sheets.map(sheet => ({
-        FileName: sheet.FileName,
-        SheetName: sheet.SheetName,
-        Headers: [...sheet.Headers],
+        FileName: sanitizeMetadataForAiPrompt(sheet.FileName),
+        SheetName: sanitizeMetadataForAiPrompt(sheet.SheetName),
+        Headers: sheet.Headers.map(h => sanitizeMetadataForAiPrompt(h)),
         Columns: sheet.Columns.map(col => ({
-            Name: col.Name,
+            Name: sanitizeMetadataForAiPrompt(col.Name),
             InferredType: col.InferredType,
             DistinctCount: col.DistinctCount,
             NullCount: col.NullCount,
@@ -509,7 +581,8 @@ interface DependencyGraph {
 function buildDependencyGraph(
     entities: readonly FlatFileEntityDescriptor[],
     entityById: UUIDMap<FlatFileEntityDescriptor>,
-    entityByNameLower: ReadonlyMap<string, FlatFileEntityDescriptor>
+    entityByNameLower: ReadonlyMap<string, FlatFileEntityDescriptor>,
+    extraEdges: readonly ExtraReferenceEdge[]
 ): DependencyGraph {
     const dependsOnByName = new Map<string, Set<string>>();
     const dependentsByName = new Map<string, Set<string>>();
@@ -554,12 +627,63 @@ function buildDependencyGraph(
         }
     }
 
+    // Add topological edges for explicit ReferenceMappings even on entities whose metadata
+    // fields are populated without a formal FK relationship (e.g. soft/unlinked foreign keys),
+    // without synthesizing fake Field descriptors into validation schemas.
+    for (const edge of extraEdges) {
+        const source = entityByNameLower.get(edge.EntityName.toLowerCase());
+        const target = entityByNameLower.get(edge.ParentEntityName.toLowerCase());
+        if (!source || !target) {
+            continue;
+        }
+        const fks = foreignKeysByName.get(source.Name)!;
+        const alreadyListed = fks.some(
+            fk =>
+                fk.FieldName.toLowerCase() === edge.FieldName.toLowerCase() &&
+                fk.RelatedEntityName.toLowerCase() === target.Name.toLowerCase()
+        );
+        if (!alreadyListed) {
+            fks.push({
+                FieldName: edge.FieldName,
+                RelatedEntityName: target.Name,
+                RelatedEntityID: target.ID,
+                IsRequired: edge.IsRequired,
+            });
+        }
+        const isSelfRef =
+            (source.ID && target.ID && UUIDsEqual(source.ID, target.ID)) ||
+            source.Name.toLowerCase() === target.Name.toLowerCase();
+        if (isSelfRef) {
+            selfReferencingSet.add(source.Name);
+            continue;
+        }
+        dependsOnByName.get(source.Name)!.add(target.Name);
+        dependentsByName.get(target.Name)!.add(source.Name);
+    }
+
     return {
         dependsOnByName,
         dependentsByName,
         foreignKeysByName,
         selfReferencing: Array.from(selfReferencingSet).sort(),
     };
+}
+
+function collectExtraReferenceEdges(mappingSpec: FlatFileMappingSpec): ExtraReferenceEdge[] {
+    const edges: ExtraReferenceEdge[] = [];
+    for (const slice of mappingSpec.EntitySlices) {
+        for (const ref of slice.ReferenceMappings ?? []) {
+            if (ref.DestinationField.trim().length > 0 && ref.ParentEntityName.trim().length > 0) {
+                edges.push({
+                    EntityName: slice.TargetEntityName,
+                    ParentEntityName: ref.ParentEntityName,
+                    FieldName: ref.DestinationField,
+                    IsRequired: ref.IsRequired,
+                });
+            }
+        }
+    }
+    return edges;
 }
 
 function resolveRelatedEntity(
@@ -747,7 +871,8 @@ function computeProportionalSplits(
 }
 
 function splitCentsProportionally(totalAmount: number, quantity: number): number[] {
-    const totalCents = Math.round(totalAmount * 100);
+    const sign = totalAmount < 0 ? -1 : 1;
+    const totalCents = sign * Math.round(Number((Math.abs(totalAmount) * 100).toPrecision(12)));
     const baseCents = Math.trunc(totalCents / quantity);
     const remainder = totalCents - baseCents * quantity;
     const step = remainder >= 0 ? 1 : -1;
@@ -787,23 +912,26 @@ function buildEffectiveEntityDescriptors(
             });
         }
         const desc = byNameLower.get(lower)!;
-        for (const ref of slice.ReferenceMappings ?? []) {
-            const hasFieldFk = desc.Fields.some(
-                f =>
-                    f.Name.toLowerCase() === ref.DestinationField.toLowerCase() &&
-                    (f.RelatedEntityName?.toLowerCase() === ref.ParentEntityName.toLowerCase())
-            );
-            if (!hasFieldFk) {
-                const parentDesc = byNameLower.get(ref.ParentEntityName.toLowerCase());
-                desc.Fields.push({
-                    Name: ref.DestinationField,
-                    Type: 'uniqueidentifier',
-                    AllowsNull: !ref.IsRequired,
-                    HasDefault: false,
-                    IsPrimaryKey: false,
-                    RelatedEntityID: parentDesc?.ID ?? null,
-                    RelatedEntityName: ref.ParentEntityName,
-                });
+        // Only synthesize FK field descriptors when no real schema fields were provided for this entity.
+        if (desc.Fields.length === 0) {
+            for (const ref of slice.ReferenceMappings ?? []) {
+                const hasFieldFk = desc.Fields.some(
+                    f =>
+                        f.Name.toLowerCase() === ref.DestinationField.toLowerCase() &&
+                        (f.RelatedEntityName?.toLowerCase() === ref.ParentEntityName.toLowerCase())
+                );
+                if (!hasFieldFk) {
+                    const parentDesc = byNameLower.get(ref.ParentEntityName.toLowerCase());
+                    desc.Fields.push({
+                        Name: ref.DestinationField,
+                        Type: 'uniqueidentifier',
+                        AllowsNull: !ref.IsRequired,
+                        HasDefault: false,
+                        IsPrimaryKey: false,
+                        RelatedEntityID: parentDesc?.ID ?? null,
+                        RelatedEntityName: ref.ParentEntityName,
+                    });
+                }
             }
         }
     }
@@ -821,7 +949,7 @@ function buildEffectiveEntityDescriptors(
 function indexSheets(sheets: readonly FlatFileParsedSheet[]): Map<string, FlatFileParsedSheet> {
     const map = new Map<string, FlatFileParsedSheet>();
     for (const sheet of sheets) {
-        map.set(`${sheet.FileName.toLowerCase()}::${sheet.SheetName.toLowerCase()}`, sheet);
+        map.set(BuildFlatFileSheetKey(sheet.FileName, sheet.SheetName), sheet);
     }
     return map;
 }
@@ -831,20 +959,25 @@ function findSheetForSlice(
     sheets: readonly FlatFileParsedSheet[],
     slice: FlatFileEntitySliceSpec
 ): FlatFileParsedSheet | undefined {
-    const exact = sheetIndex.get(`${slice.SourceFileName.toLowerCase()}::${slice.SourceSheetName.toLowerCase()}`);
+    const exact = sheetIndex.get(BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName));
     if (exact) {
         return exact;
     }
     if (sheets.length === 1 && !slice.SourceFileName && !slice.SourceSheetName) {
         return sheets[0];
     }
-    const bySheet = sheets.filter(s => s.SheetName.toLowerCase() === slice.SourceSheetName.toLowerCase());
-    if (bySheet.length === 1) {
-        return bySheet[0];
+    // Only match loosely on the omitted side so a missing file/sheet never silently binds to an unrelated one.
+    if (!slice.SourceFileName && slice.SourceSheetName) {
+        const bySheet = sheets.filter(s => s.SheetName.toLowerCase() === slice.SourceSheetName.toLowerCase());
+        if (bySheet.length === 1) {
+            return bySheet[0];
+        }
     }
-    const byFile = sheets.filter(s => s.FileName.toLowerCase() === slice.SourceFileName.toLowerCase());
-    if (byFile.length === 1) {
-        return byFile[0];
+    if (!slice.SourceSheetName && slice.SourceFileName) {
+        const byFile = sheets.filter(s => s.FileName.toLowerCase() === slice.SourceFileName.toLowerCase());
+        if (byFile.length === 1) {
+            return byFile[0];
+        }
     }
     return undefined;
 }
@@ -862,7 +995,7 @@ function collectReferencedParentNames(mappingSpec: FlatFileMappingSpec): Set<str
 function findSharedSheetKeys(mappingSpec: FlatFileMappingSpec): Set<string> {
     const counts = new Map<string, number>();
     for (const slice of mappingSpec.EntitySlices) {
-        const key = `${slice.SourceFileName.toLowerCase()}::${slice.SourceSheetName.toLowerCase()}`;
+        const key = BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName);
         counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const shared = new Set<string>();
@@ -882,7 +1015,7 @@ function resolveDeduplicateFlag(
     if (slice.DeduplicateWithinFile !== undefined) {
         return slice.DeduplicateWithinFile;
     }
-    const sheetKey = `${slice.SourceFileName.toLowerCase()}::${slice.SourceSheetName.toLowerCase()}`;
+    const sheetKey = BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName);
     return sharedSheetKeys.has(sheetKey) && parentEntityNames.has(slice.TargetEntityName.toLowerCase());
 }
 
@@ -911,11 +1044,13 @@ function materializeSliceRecords(
     DeduplicatedCount: number;
     Issues: FlatFileValidationIssue[];
 } {
+    const hasHeaderRow = sheet.HasHeaderRow !== false;
+    const rowOffset = hasHeaderRow ? 2 : 1;
     const working: FlatFileExpandedRowsResult = slice.RowExpansion
-        ? ExpandGroupedRows(sheet.Rows, slice.RowExpansion, sheet.FileName, sheet.SheetName)
+        ? ExpandGroupedRows(sheet.Rows, slice.RowExpansion, sheet.FileName, sheet.SheetName, hasHeaderRow, sheet.RowSourceNumbers)
         : {
               Rows: sheet.Rows.map((values, idx): FlatFileExpandedWorkingRow => ({
-                  SourceRowNumber: idx + 2,
+                  SourceRowNumber: sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset),
                   Values: values,
               })),
               ExpandedRecordCount: 0,
@@ -982,7 +1117,7 @@ function composeExternalId(
         parts.push(trimmed);
     }
 
-    const baseId = parts.join('|');
+    const baseId = FormatEscapedCompositeKey(parts);
     if (workingRow.TotalExpanded && workingRow.TotalExpanded > 1 && workingRow.ExpansionIndex !== undefined) {
         return FormatExpandedExternalId(
             baseId,
@@ -1109,11 +1244,70 @@ function validateEntityRecords(
     }
 
     const seenExternalIds = new Set<string>();
+    const hasSchemaFields = fieldByNameLower.size > 0;
+    const flaggedUnknownSliceFields = new Set<string>();
+
+    if (hasSchemaFields) {
+        for (const slice of entitySlices) {
+            for (const fm of slice.FieldMappings) {
+                const destLower = fm.DestinationField.toLowerCase();
+                if (!fieldByNameLower.has(destLower) && !flaggedUnknownSliceFields.has(`fm:${slice.SliceID}:${destLower}`)) {
+                    flaggedUnknownSliceFields.add(`fm:${slice.SliceID}:${destLower}`);
+                    issues.push({
+                        Severity: 'error',
+                        Code: 'UNKNOWN_DESTINATION_FIELD',
+                        Message: `Mapped field '${entityName}.${fm.DestinationField}' does not exist on entity '${entityName}'.`,
+                        FileName: slice.SourceFileName,
+                        SheetName: slice.SourceSheetName,
+                        RowNumber: 0,
+                        ColumnName: fm.SourceColumn,
+                        EntityName: entityName,
+                        FieldName: fm.DestinationField,
+                    });
+                } else {
+                    const matchedField = fieldByNameLower.get(destLower);
+                    if (matchedField && (matchedField.IsReadOnly || matchedField.IsVirtual) && !flaggedUnknownSliceFields.has(`ro:${slice.SliceID}:${destLower}`)) {
+                        flaggedUnknownSliceFields.add(`ro:${slice.SliceID}:${destLower}`);
+                        issues.push({
+                            Severity: 'error',
+                            Code: 'READ_ONLY_DESTINATION_FIELD',
+                            Message: `Mapped field '${entityName}.${matchedField.Name}' is read-only or virtual and cannot be written.`,
+                            FileName: slice.SourceFileName,
+                            SheetName: slice.SourceSheetName,
+                            RowNumber: 0,
+                            ColumnName: fm.SourceColumn,
+                            EntityName: entityName,
+                            FieldName: matchedField.Name,
+                        });
+                    }
+                }
+            }
+            for (const ref of slice.ReferenceMappings ?? []) {
+                const destLower = ref.DestinationField.toLowerCase();
+                if (!fieldByNameLower.has(destLower) && !flaggedUnknownSliceFields.has(`ref:${slice.SliceID}:${destLower}`)) {
+                    flaggedUnknownSliceFields.add(`ref:${slice.SliceID}:${destLower}`);
+                    issues.push({
+                        Severity: 'error',
+                        Code: 'UNKNOWN_DESTINATION_FIELD',
+                        Message: `Parent reference field '${entityName}.${ref.DestinationField}' does not exist on entity '${entityName}'.`,
+                        FileName: slice.SourceFileName,
+                        SheetName: slice.SourceSheetName,
+                        RowNumber: 0,
+                        ColumnName: ref.SourceParentKeyColumn,
+                        EntityName: entityName,
+                        FieldName: ref.DestinationField,
+                    });
+                }
+            }
+        }
+    }
+
     for (const record of records) {
         const slice = record.SliceID ? sliceById.get(record.SliceID) : entitySlices[0];
+        const parentRefNamesLower = new Set(Object.keys(record.ParentReferences).map(k => k.toLowerCase()));
         validateExternalKeyOnRecord(record, slice, seenExternalIds, issues);
-        validateRequiredFieldsOnRecord(record, requiredFields, issues);
-        validateFieldValuesOnRecord(record, fieldByNameLower, issues);
+        validateRequiredFieldsOnRecord(record, requiredFields, parentRefNamesLower, issues);
+        validateFieldValuesOnRecord(record, fieldByNameLower, parentRefNamesLower, issues);
         validateParentReferencesOnRecord(record, slice, availableParentKeys, issues);
     }
 }
@@ -1157,6 +1351,20 @@ function validateExternalKeyOnRecord(
         return;
     }
 
+    if (key.length > MAX_EXTERNAL_RECORD_ID_LENGTH) {
+        issues.push({
+            Severity: 'error',
+            Code: 'EXTERNAL_KEY_TOO_LONG',
+            Message: `External key for entity '${record.EntityName}' at row ${record.SourceRowNumber} has length ${key.length}, exceeding the maximum record-map key length (${MAX_EXTERNAL_RECORD_ID_LENGTH}).`,
+            FileName: record.SourceFileName,
+            SheetName: record.SourceSheetName,
+            RowNumber: record.SourceRowNumber,
+            ColumnName: slice?.ExternalKeyColumns[0],
+            EntityName: record.EntityName,
+        });
+        return;
+    }
+
     const keyLower = key.toLowerCase();
     if (seenExternalIds.has(keyLower)) {
         issues.push({
@@ -1177,14 +1385,14 @@ function validateExternalKeyOnRecord(
 function validateRequiredFieldsOnRecord(
     record: FlatFilePlannedEntityRecord,
     requiredFields: readonly FlatFileEntityFieldDescriptor[],
+    parentRefNamesLower: ReadonlySet<string>,
     issues: FlatFileValidationIssue[]
 ): void {
     for (const field of requiredFields) {
-        const hasParentRef = record.ParentReferences[field.Name] !== undefined;
-        if (hasParentRef) {
+        if (parentRefNamesLower.has(field.Name.toLowerCase())) {
             continue;
         }
-        const value = record.Fields[field.Name];
+        const value = getRecordFieldCaseInsensitive(record.Fields, field.Name);
         const missing =
             value === undefined ||
             value === null ||
@@ -1204,9 +1412,23 @@ function validateRequiredFieldsOnRecord(
     }
 }
 
+function getRecordFieldCaseInsensitive(fields: Record<string, unknown>, name: string): unknown {
+    if (Object.prototype.hasOwnProperty.call(fields, name)) {
+        return fields[name];
+    }
+    const lower = name.toLowerCase();
+    for (const [key, value] of Object.entries(fields)) {
+        if (key.toLowerCase() === lower) {
+            return value;
+        }
+    }
+    return undefined;
+}
+
 function validateFieldValuesOnRecord(
     record: FlatFilePlannedEntityRecord,
     fieldByNameLower: ReadonlyMap<string, FlatFileEntityFieldDescriptor>,
+    parentRefNamesLower: ReadonlySet<string>,
     issues: FlatFileValidationIssue[]
 ): void {
     for (const [fieldName, value] of Object.entries(record.Fields)) {
@@ -1214,7 +1436,7 @@ function validateFieldValuesOnRecord(
             continue;
         }
         // Parent FK columns carry parent external keys until resolution during execution
-        if (record.ParentReferences[fieldName] !== undefined) {
+        if (parentRefNamesLower.has(fieldName.toLowerCase())) {
             continue;
         }
         const fieldDesc = fieldByNameLower.get(fieldName.toLowerCase());
@@ -1296,6 +1518,46 @@ function validateParentReferencesOnRecord(
     }
 }
 
+/**
+ * Coerces a flat-file string value (e.g. `'$1,234.50'`, `'(45.00)'`, `'1,000'`, `'yes'`, `'no'`)
+ * into a typed JS number or boolean matching the target SQL column type, aligned with
+ * pre-flight validation rules. Leaves already-typed values and unrecognized strings untouched.
+ */
+export function CoerceFlatFileValueForSqlType(value: unknown, sqlType: string): unknown {
+    if (value === null || value === undefined || typeof value !== 'string') {
+        return value;
+    }
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+        return value;
+    }
+    const typeLower = sqlType.toLowerCase();
+    if (isIntegerSqlType(typeLower)) {
+        const parsed = ParseNumericString(trimmed);
+        if (parsed && parsed.IsInteger) {
+            return parsed.Value;
+        }
+        return value;
+    }
+    if (isNumericSqlType(typeLower)) {
+        const parsed = ParseNumericString(trimmed);
+        if (parsed) {
+            return parsed.Value;
+        }
+        return value;
+    }
+    if (isBooleanSqlType(typeLower)) {
+        const boolVal = ParseBooleanString(trimmed);
+        if (boolVal !== null) {
+            return boolVal;
+        }
+        if (trimmed === '1') return true;
+        if (trimmed === '0') return false;
+        return value;
+    }
+    return value;
+}
+
 function checkValueMatchesFieldType(
     value: unknown,
     field: FlatFileEntityFieldDescriptor
@@ -1303,12 +1565,22 @@ function checkValueMatchesFieldType(
     const typeLower = field.Type.toLowerCase();
 
     if (isIntegerSqlType(typeLower)) {
+        let intVal: number;
         if (typeof value === 'number') {
-            return Number.isInteger(value) ? null : `value '${value}' is not a valid integer.`;
+            if (!Number.isInteger(value)) {
+                return `value '${value}' is not a valid integer.`;
+            }
+            intVal = value;
+        } else {
+            const parsed = ParseNumericString(String(value));
+            if (!parsed || !parsed.IsInteger) {
+                return `value '${String(value)}' is not a valid integer.`;
+            }
+            intVal = parsed.Value;
         }
-        const parsed = ParseNumericString(String(value));
-        if (!parsed || !parsed.IsInteger) {
-            return `value '${String(value)}' is not a valid integer.`;
+        const bounds = SQL_INT_BOUNDS[typeLower];
+        if (bounds && (intVal < bounds[0] || intVal > bounds[1])) {
+            return `value '${intVal}' is out of range for ${field.Type} (${bounds[0]}..${bounds[1]}).`;
         }
         return null;
     }
@@ -1345,10 +1617,6 @@ function checkValueMatchesFieldType(
         }
         const text = String(value).trim();
         if (IsDateOnlyString(text) || IsDateTimeString(text)) {
-            return null;
-        }
-        const parsedTs = Date.parse(text);
-        if (!Number.isNaN(parsedTs)) {
             return null;
         }
         return `value '${text}' is not a valid date/datetime.`;
@@ -1424,6 +1692,120 @@ function countErrorsSince(
 
 // ─── Column Suggestion Helpers ───────────────────────────────────────
 
+/**
+ * Computes an injective assignment mapping each distinct saved-layout source sheet key
+ * (`BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName)`) to a distinct
+ * uploaded {@link FlatFileParsedSheet}, supporting renamed/dated multi-file uploads
+ * (e.g. `jan_customers.csv` + `jan_orders.csv` -> `feb_customers.csv` + `feb_orders.csv`).
+ * Returns `null` when the uploaded sheets cannot uniquely cover every sheet in the layout.
+ */
+export function ResolveSavedLayoutSheetAssignments(
+    layout: FlatFileSavedLayout,
+    sheets: readonly FlatFileParsedSheet[]
+): Map<string, FlatFileParsedSheet> | null {
+    if (sheets.length === 0) {
+        return null;
+    }
+
+    const slicesBySheet = new Map<string, { SheetKey: string; SheetNameLower: string; RequiredCols: Set<string> }>();
+    for (const slice of layout.MappingSpec.EntitySlices) {
+        const key = BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName);
+        const entry = slicesBySheet.get(key) ?? {
+            SheetKey: key,
+            SheetNameLower: slice.SourceSheetName.toLowerCase(),
+            RequiredCols: new Set<string>(),
+        };
+        for (const fm of slice.FieldMappings) {
+            entry.RequiredCols.add(NormalizeColumnName(fm.SourceColumn));
+        }
+        slicesBySheet.set(key, entry);
+    }
+
+    const requirements = Array.from(slicesBySheet.values());
+    if (requirements.length === 0) {
+        return new Map();
+    }
+    if (sheets.length < requirements.length) {
+        return null;
+    }
+
+    const uploadedMeta = sheets.map(s => ({
+        Sheet: s,
+        SheetKey: BuildFlatFileSheetKey(s.FileName, s.SheetName),
+        SheetNameLower: s.SheetName.toLowerCase(),
+        Headers: new Set(s.Fingerprint.NormalizedHeaders),
+    }));
+
+    const candidatesPerReq = requirements.map(req => {
+        const exactKeyMatches: number[] = [];
+        const sameNameCoverMatches: number[] = [];
+        const headerCoverMatches: number[] = [];
+
+        for (let i = 0; i < uploadedMeta.length; i++) {
+            const up = uploadedMeta[i];
+            if (req.RequiredCols.size === 0) {
+                if (up.SheetKey === req.SheetKey) {
+                    exactKeyMatches.push(i);
+                } else if (requirements.length === 1 && sheets.length === 1) {
+                    headerCoverMatches.push(i);
+                } else if (requirements.length === 1 && up.Sheet.Fingerprint.Hash === layout.FingerprintHash) {
+                    headerCoverMatches.push(i);
+                }
+                continue;
+            }
+            let coversAll = true;
+            for (const col of req.RequiredCols) {
+                if (!up.Headers.has(col)) {
+                    coversAll = false;
+                    break;
+                }
+            }
+            if (!coversAll) {
+                continue;
+            }
+            if (up.SheetKey === req.SheetKey) {
+                exactKeyMatches.push(i);
+            } else if (req.SheetNameLower && up.SheetNameLower === req.SheetNameLower) {
+                sameNameCoverMatches.push(i);
+            } else {
+                headerCoverMatches.push(i);
+            }
+        }
+        return [...exactKeyMatches, ...sameNameCoverMatches, ...headerCoverMatches];
+    });
+
+    const assignedReqBySheet = new Array<number>(uploadedMeta.length).fill(-1);
+    const tryAssign = (reqIdx: number, visited: boolean[]): boolean => {
+        for (const sheetIdx of candidatesPerReq[reqIdx]) {
+            if (visited[sheetIdx]) continue;
+            visited[sheetIdx] = true;
+            if (
+                assignedReqBySheet[sheetIdx] === -1 ||
+                tryAssign(assignedReqBySheet[sheetIdx], visited)
+            ) {
+                assignedReqBySheet[sheetIdx] = reqIdx;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (let reqIdx = 0; reqIdx < requirements.length; reqIdx++) {
+        if (!tryAssign(reqIdx, new Array<boolean>(uploadedMeta.length).fill(false))) {
+            return null;
+        }
+    }
+
+    const assignment = new Map<string, FlatFileParsedSheet>();
+    for (let sheetIdx = 0; sheetIdx < assignedReqBySheet.length; sheetIdx++) {
+        const reqIdx = assignedReqBySheet[sheetIdx];
+        if (reqIdx >= 0) {
+            assignment.set(requirements[reqIdx].SheetKey, uploadedMeta[sheetIdx].Sheet);
+        }
+    }
+    return assignment;
+}
+
 function findMatchingSavedLayout(
     sheets: readonly FlatFileParsedSheet[],
     savedLayouts: readonly FlatFileSavedLayout[]
@@ -1432,7 +1814,12 @@ function findMatchingSavedLayout(
         return null;
     }
     const sheetHashes = new Set(sheets.map(s => s.Fingerprint.Hash));
-    const candidates = savedLayouts.filter(layout => sheetHashes.has(layout.FingerprintHash));
+    const candidates = savedLayouts.filter(layout => {
+        if (!layout.FingerprintHash || !sheetHashes.has(layout.FingerprintHash)) {
+            return false;
+        }
+        return ResolveSavedLayoutSheetAssignments(layout, sheets) !== null;
+    });
     if (candidates.length === 0) {
         return null;
     }
@@ -1443,14 +1830,25 @@ function findMatchingSavedLayout(
     return candidates[0];
 }
 
-function buildSuggestionsFromSavedLayout(layout: FlatFileSavedLayout): FlatFileColumnSuggestion[] {
+function buildSuggestionsFromSavedLayout(
+    layout: FlatFileSavedLayout,
+    sheets: readonly FlatFileParsedSheet[]
+): FlatFileColumnSuggestion[] {
+    const assignments = ResolveSavedLayoutSheetAssignments(layout, sheets);
+    const matchedSheet = sheets.find(s => s.Fingerprint.Hash === layout.FingerprintHash);
+    const sheetByKey = new Map(sheets.map(s => [BuildFlatFileSheetKey(s.FileName, s.SheetName), s]));
     const suggestions: FlatFileColumnSuggestion[] = [];
     for (const slice of layout.MappingSpec.EntitySlices) {
+        const savedKey = BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName);
+        const currentSheet =
+            assignments?.get(savedKey) ??
+            sheetByKey.get(savedKey) ??
+            (sheets.length === 1 ? sheets[0] : matchedSheet);
         for (const fm of slice.FieldMappings) {
             suggestions.push({
                 SourceColumn: fm.SourceColumn,
-                SourceFileName: slice.SourceFileName,
-                SourceSheetName: slice.SourceSheetName,
+                SourceFileName: currentSheet?.FileName ?? slice.SourceFileName,
+                SourceSheetName: currentSheet?.SheetName ?? slice.SourceSheetName,
                 SuggestedEntityName: slice.TargetEntityName,
                 SuggestedFieldName: fm.DestinationField,
                 Confidence: 1.0,
@@ -1630,17 +2028,167 @@ function roundConfidence(value: number): number {
 
 // ─── AI Prompt & Response Validation Helpers ─────────────────────────
 
+function sanitizeMetadataForAiPrompt(raw: string): string {
+    const cleaned = stripControlCharsAndCollapseWhitespace(raw);
+    const truncated = cleaned.length > MAX_AI_METADATA_TEXT_LENGTH
+        ? `${cleaned.slice(0, MAX_AI_METADATA_TEXT_LENGTH)}...`
+        : cleaned;
+    return neutralizeAngleBrackets(truncated);
+}
+
 function sanitizeSampleForAiPrompt(raw: string): string {
-    const trimmed = raw.trim();
+    const trimmed = stripControlCharsAndCollapseWhitespace(raw);
+    if (trimmed.length === 0) {
+        return '';
+    }
     if (IsEmailString(trimmed)) {
         const atIdx = trimmed.indexOf('@');
         const firstChar = trimmed[0] ?? 'x';
-        return `${firstChar}***${trimmed.slice(atIdx)}`;
+        return neutralizeAngleBrackets(`${firstChar}***${trimmed.slice(atIdx)}`);
     }
-    if (trimmed.length > MAX_AI_SAMPLE_VALUE_LENGTH) {
-        return `${trimmed.slice(0, MAX_AI_SAMPLE_VALUE_LENGTH)}...`;
+    if (looksLikeSecretToken(trimmed)) {
+        return '[redacted]';
     }
-    return trimmed;
+    if (looksLikeSsn(trimmed)) {
+        return '[ssn]';
+    }
+    if (looksLikeCardOrAccountNumber(trimmed)) {
+        return '[number]';
+    }
+    if (looksLikePhoneNumber(trimmed)) {
+        return '[phone]';
+    }
+    const maskedEmails = maskEmbeddedEmails(trimmed);
+    const truncated = maskedEmails.length > MAX_AI_SAMPLE_VALUE_LENGTH
+        ? `${maskedEmails.slice(0, MAX_AI_SAMPLE_VALUE_LENGTH)}...`
+        : maskedEmails;
+    return neutralizeAngleBrackets(truncated);
+}
+
+function neutralizeAngleBrackets(raw: string): string {
+    if (!raw.includes('<') && !raw.includes('>')) {
+        return raw;
+    }
+    let out = '';
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === '<') out += '&lt;';
+        else if (ch === '>') out += '&gt;';
+        else out += ch;
+    }
+    return out;
+}
+
+function stripControlCharsAndCollapseWhitespace(raw: string): string {
+    let out = '';
+    let lastWasSpace = true;
+    for (let i = 0; i < raw.length; i++) {
+        const code = raw.charCodeAt(i);
+        if (code < 32 || code === 127) {
+            if (!lastWasSpace) {
+                out += ' ';
+                lastWasSpace = true;
+            }
+        } else if (code === 32) {
+            if (!lastWasSpace) {
+                out += ' ';
+                lastWasSpace = true;
+            }
+        } else {
+            out += raw[i];
+            lastWasSpace = false;
+        }
+    }
+    return out.trim();
+}
+
+function looksLikeSecretToken(value: string): boolean {
+    const lower = value.toLowerCase();
+    if (
+        lower.startsWith('bearer ') ||
+        lower.startsWith('sk-') ||
+        lower.startsWith('ghp_') ||
+        lower.startsWith('gho_') ||
+        lower.startsWith('akia') ||
+        lower.startsWith('xoxb-') ||
+        lower.startsWith('eyj')
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function looksLikeSsn(value: string): boolean {
+    if (value.length !== 11 || value[3] !== '-' || value[6] !== '-') {
+        return false;
+    }
+    for (let i = 0; i < 11; i++) {
+        if (i === 3 || i === 6) continue;
+        const code = value.charCodeAt(i);
+        if (code < 48 || code > 57) return false;
+    }
+    return true;
+}
+
+function looksLikeCardOrAccountNumber(value: string): boolean {
+    let digits = 0;
+    for (let i = 0; i < value.length; i++) {
+        const ch = value[i];
+        const code = ch.charCodeAt(0);
+        if (code >= 48 && code <= 57) {
+            digits++;
+        } else if (ch !== ' ' && ch !== '-') {
+            return false;
+        }
+    }
+    return digits >= 13 && digits <= 19;
+}
+
+function looksLikePhoneNumber(value: string): boolean {
+    let digits = 0;
+    let hasSeparator = false;
+    for (let i = 0; i < value.length; i++) {
+        const ch = value[i];
+        const code = ch.charCodeAt(0);
+        if (code >= 48 && code <= 57) {
+            digits++;
+        } else if (ch === '-' || ch === '.' || ch === ' ' || ch === '(' || ch === ')' || ch === '+') {
+            hasSeparator = true;
+        } else {
+            return false;
+        }
+    }
+    return (hasSeparator && digits >= 10 && digits <= 15) || (!hasSeparator && digits === 10);
+}
+
+const EMAIL_BOUNDARY_CHARS = new Set([' ', ',', ';', ':', '(', ')', '[', ']', '{', '}', '<', '>', '"', "'"]);
+
+function maskEmbeddedEmails(value: string): string {
+    if (!value.includes('@')) {
+        return value;
+    }
+    let out = '';
+    let start = 0;
+    for (let i = 0; i <= value.length; i++) {
+        const isEnd = i === value.length;
+        const ch = isEnd ? '' : value[i];
+        if (isEnd || EMAIL_BOUNDARY_CHARS.has(ch)) {
+            if (i > start) {
+                const token = value.slice(start, i);
+                if (IsEmailString(token)) {
+                    const atIdx = token.indexOf('@');
+                    out += `${token[0] ?? 'x'}***${token.slice(atIdx)}`;
+                } else {
+                    out += token;
+                }
+            }
+            if (!isEnd) {
+                out += ch;
+            }
+            start = i + 1;
+        }
+    }
+    return out;
 }
 
 function parseAiResponsePayload(
@@ -1698,8 +2246,18 @@ function extractSuggestionItems(parsed: Record<string, unknown>): Record<string,
 
 function buildValidHeaderLookup(
     sheets: readonly FlatFileParsedSheet[]
-): Map<string, Map<string, { Header: string; FileName: string; SheetName: string }>> {
-    const bySheet = new Map<string, Map<string, { Header: string; FileName: string; SheetName: string }>>();
+): {
+    ByFileAndSheet: Map<string, Map<string, { Header: string; FileName: string; SheetName: string }>>;
+    ByUniqueSheet: Map<string, Map<string, { Header: string; FileName: string; SheetName: string }>>;
+} {
+    const byFileAndSheet = new Map<string, Map<string, { Header: string; FileName: string; SheetName: string }>>();
+    const sheetCounts = new Map<string, number>();
+    for (const sheet of sheets) {
+        const lower = sheet.SheetName.toLowerCase();
+        sheetCounts.set(lower, (sheetCounts.get(lower) ?? 0) + 1);
+    }
+
+    const byUniqueSheet = new Map<string, Map<string, { Header: string; FileName: string; SheetName: string }>>();
     for (const sheet of sheets) {
         const headerMap = new Map<string, { Header: string; FileName: string; SheetName: string }>();
         for (const header of sheet.Headers) {
@@ -1709,9 +2267,13 @@ function buildValidHeaderLookup(
                 SheetName: sheet.SheetName,
             });
         }
-        bySheet.set(sheet.SheetName.toLowerCase(), headerMap);
+        byFileAndSheet.set(BuildFlatFileSheetKey(sheet.FileName, sheet.SheetName), headerMap);
+        const sheetLower = sheet.SheetName.toLowerCase();
+        if ((sheetCounts.get(sheetLower) ?? 0) === 1) {
+            byUniqueSheet.set(sheetLower, headerMap);
+        }
     }
-    return bySheet;
+    return { ByFileAndSheet: byFileAndSheet, ByUniqueSheet: byUniqueSheet };
 }
 
 function buildGlobalHeaderLookup(
@@ -1740,7 +2302,7 @@ function buildEntityFieldLookup(
     for (const entity of entities) {
         const fieldsByLower = new Map<string, string>();
         for (const field of entity.Fields) {
-            if (!field.IsReadOnly && !field.IsVirtual) {
+            if (!field.IsReadOnly && !field.IsVirtual && !field.Name.toLowerCase().startsWith('__mj_')) {
                 fieldsByLower.set(field.Name.toLowerCase(), field.Name);
             }
         }
@@ -1754,22 +2316,32 @@ function buildEntityFieldLookup(
 
 function validateSingleAiSuggestion(
     item: Record<string, unknown>,
-    validHeadersBySheet: ReadonlyMap<string, ReadonlyMap<string, { Header: string; FileName: string; SheetName: string }>>,
+    validHeadersBySheet: {
+        ByFileAndSheet: ReadonlyMap<string, ReadonlyMap<string, { Header: string; FileName: string; SheetName: string }>>;
+        ByUniqueSheet: ReadonlyMap<string, ReadonlyMap<string, { Header: string; FileName: string; SheetName: string }>>;
+    },
     allValidHeaders: ReadonlyMap<string, { Header: string; FileName: string; SheetName: string }>,
     entityFieldLookup: ReadonlyMap<string, { EntityName: string; FieldsByLower: ReadonlyMap<string, string> }>
 ): FlatFileColumnSuggestion | null {
     const sourceColumnRaw = typeof item['SourceColumn'] === 'string' ? item['SourceColumn'].trim() : '';
     const entityRaw = typeof item['SuggestedEntityName'] === 'string' ? item['SuggestedEntityName'].trim() : '';
     const fieldRaw = typeof item['SuggestedFieldName'] === 'string' ? item['SuggestedFieldName'].trim() : '';
+    const fileRaw = typeof item['SourceFileName'] === 'string' ? item['SourceFileName'].trim() : '';
     const sheetRaw = typeof item['SourceSheetName'] === 'string' ? item['SourceSheetName'].trim() : '';
 
     if (!sourceColumnRaw || !entityRaw || !fieldRaw) {
         return null;
     }
 
-    const headerMatch = sheetRaw
-        ? validHeadersBySheet.get(sheetRaw.toLowerCase())?.get(sourceColumnRaw.toLowerCase())
-        : allValidHeaders.get(sourceColumnRaw.toLowerCase());
+    const colLower = sourceColumnRaw.toLowerCase();
+    let headerMatch: { Header: string; FileName: string; SheetName: string } | undefined;
+    if (fileRaw && sheetRaw) {
+        headerMatch = validHeadersBySheet.ByFileAndSheet.get(BuildFlatFileSheetKey(fileRaw, sheetRaw))?.get(colLower);
+    } else if (sheetRaw) {
+        headerMatch = validHeadersBySheet.ByUniqueSheet.get(sheetRaw.toLowerCase())?.get(colLower);
+    } else {
+        headerMatch = allValidHeaders.get(colLower);
+    }
     if (!headerMatch) {
         return null;
     }

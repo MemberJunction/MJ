@@ -9,6 +9,7 @@ import {
 import { EscapeSQLString } from '@memberjunction/global';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
+  IsRetryableFlatFileRunStatus,
   ParseFlatFileActionResult,
   ParseFlatFilePreviewActionResult,
   type FlatFileImportExecutionOutcome,
@@ -34,12 +35,18 @@ interface SimpleCompanyIntegrationRow {
 
 interface SimpleCompanyIntegrationRunRow {
   ID: string;
+  CompanyIntegrationID?: string | null;
   CompanyIntegration?: string | null;
   Integration?: string | null;
   Status?: string | null;
   TotalRecords?: number | null;
   StartedAt?: string | Date | null;
   RunByUser?: string | null;
+}
+
+interface SimpleRecordMapRow {
+  EntityID?: string | null;
+  ExternalSystemRecordID?: string | null;
 }
 
 interface SimpleActionRow {
@@ -71,6 +78,7 @@ export class FlatFileImportClientService {
     return res.Results.map(row => ({
       ID: row.ID,
       Name: (row.Name ?? row.Integration ?? row.ID).trim(),
+      IntegrationTypeName: row.Integration ?? null,
       IsActive: row.IsActive !== false,
       Configuration: row.Configuration ?? null,
     }));
@@ -87,7 +95,7 @@ export class FlatFileImportClientService {
       : '';
     const res = await rv.RunView<SimpleCompanyIntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
-      Fields: ['ID', 'CompanyIntegration', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],
+      Fields: ['ID', 'CompanyIntegrationID', 'CompanyIntegration', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],
       ExtraFilter: filter,
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
@@ -98,16 +106,70 @@ export class FlatFileImportClientService {
     }
     return res.Results.map(row => {
       const status = (row.Status ?? 'Unknown').trim();
+      const integrationType = (row.Integration ?? '').trim().toLowerCase();
+      const isFlatFile = !integrationType || integrationType.includes('flat file');
       return {
         RunID: row.ID,
+        CompanyIntegrationID: row.CompanyIntegrationID ?? undefined,
         IntegrationName: (row.CompanyIntegration ?? row.Integration ?? 'Integration').trim(),
         Status: status,
         StatusColor: mapRunStatusToColor(status),
         TotalRecords: typeof row.TotalRecords === 'number' ? row.TotalRecords : 0,
         RelativeTime: formatRelativeTime(row.StartedAt),
         RunByUser: (row.RunByUser ?? 'System').trim(),
+        CanRetry: isFlatFile && IsRetryableFlatFileRunStatus(status),
       };
     });
+  }
+
+  /**
+   * Loads existing parent external keys from `MJ: Company Integration Record Maps` so
+   * browser-side pre-flight validation recognizes parents already imported in earlier runs.
+   */
+  public async LoadExistingParentKeys(
+    companyIntegrationID: string,
+    entityNameByID: ReadonlyMap<string, string>,
+    provider?: IMetadataProvider | null
+  ): Promise<Map<string, Set<string>>> {
+    const result = new Map<string, Set<string>>();
+    if (!companyIntegrationID || entityNameByID.size === 0) {
+      return result;
+    }
+
+    const rv = new RunView(this.asRunViewProvider(provider));
+    const escapedCI = EscapeSQLString(companyIntegrationID);
+    const idList = Array.from(entityNameByID.keys())
+      .map(id => `'${EscapeSQLString(id)}'`)
+      .join(',');
+    const res = await rv.RunView<SimpleRecordMapRow>({
+      EntityName: 'MJ: Company Integration Record Maps',
+      Fields: ['EntityID', 'ExternalSystemRecordID'],
+      ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID IN (${idList})`,
+      IgnoreMaxRows: true,
+      ResultType: 'simple',
+    });
+    if (!res.Success) {
+      throw new Error(
+        `Failed to load existing parent record maps: ${res.ErrorMessage ?? 'unknown error'}`
+      );
+    }
+    if (!res.Results) {
+      return result;
+    }
+
+    const lowerMap = new Map<string, string>();
+    for (const [id, name] of entityNameByID.entries()) {
+      lowerMap.set(id.toLowerCase(), name);
+    }
+    for (const row of res.Results) {
+      if (!row.EntityID || !row.ExternalSystemRecordID) continue;
+      const entityName = lowerMap.get(row.EntityID.toLowerCase());
+      if (!entityName) continue;
+      const set = result.get(entityName) ?? new Set<string>();
+      set.add(row.ExternalSystemRecordID.trim().toLowerCase());
+      result.set(entityName, set);
+    }
+    return result;
   }
 
   public async PreviewFlatFileImport(

@@ -11,6 +11,7 @@ import {
     AddActionOutputParam,
     GetActionBooleanParam,
     GetActionStringParam,
+    IsActionUuidParam,
     ParseFilesJsonParam,
     ParseMappingSpecJsonParam,
     ParseTargetEntityNamesParam,
@@ -33,7 +34,7 @@ import {
  *   - CompanyIntegrationID (optional): CompanyIntegration ID to load saved layouts and existing parent record maps
  *
  * Parameters (Output):
- *   - SheetsJSON: JSON array of parsed `FlatFileParsedSheet` objects
+ *   - SheetsJSON: JSON array of parsed `FlatFileParsedSheet` summaries (raw `Rows` omitted as `[]`)
  *   - SuggestionsJSON: JSON object `{ MatchedSavedLayout, Suggestions }`
  *   - DryRunReportJSON: JSON-serialized `FlatFileDryRunReport` (or `null` when no mapping spec is supplied)
  *   - IsValid: boolean indicating whether pre-flight validation succeeded (or `true` prior to mapping)
@@ -86,10 +87,24 @@ export class PreviewFlatFileImportAction extends BaseAction {
                 mappingSpec = parsedSpec.MappingSpec;
             }
 
-            const targetEntityNames = ParseTargetEntityNamesParam(
+            const targetEntitiesParsed = ParseTargetEntityNamesParam(
                 GetActionStringParam(params, 'TargetEntityNames')
             );
+            if (targetEntitiesParsed.ErrorMessage) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: targetEntitiesParsed.ErrorMessage,
+                };
+            }
             const companyIntegrationID = GetActionStringParam(params, 'CompanyIntegrationID');
+            if (companyIntegrationID && !IsActionUuidParam(companyIntegrationID)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: "Parameter 'CompanyIntegrationID' must be a valid UUID.",
+                };
+            }
             const useAiSuggestionsParam = GetActionBooleanParam(params, 'UseAiSuggestions');
             const useAiSuggestions = useAiSuggestionsParam !== false;
             const resolvedFiles = await ResolveStoredFlatFileInputs(
@@ -104,7 +119,7 @@ export class PreviewFlatFileImportAction extends BaseAction {
                 ContextUser: params.ContextUser,
                 CompanyIntegrationID: companyIntegrationID,
                 MappingSpec: mappingSpec,
-                TargetEntityNames: targetEntityNames,
+                TargetEntityNames: targetEntitiesParsed.Names,
                 UseAiSuggestions: useAiSuggestions,
             });
 
@@ -144,7 +159,9 @@ export class PreviewFlatFileImportAction extends BaseAction {
         preview: FlatFilePreviewResult,
         isValid: boolean
     ): void {
-        AddActionOutputParam(params, 'SheetsJSON', JSON.stringify(preview.Sheets));
+        // Omit raw Rows from action output JSON to avoid serializing/logging entire uploaded datasets.
+        const sheetSummaries = preview.Sheets.map(sheet => ({ ...sheet, Rows: [] }));
+        AddActionOutputParam(params, 'SheetsJSON', JSON.stringify(sheetSummaries));
         AddActionOutputParam(
             params,
             'SuggestionsJSON',

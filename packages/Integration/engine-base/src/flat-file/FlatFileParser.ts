@@ -28,6 +28,9 @@ const MAX_DELIMITER_DETECT_LINES = 5;
 /** Hidden worksheet name written by SpreadsheetEngine for embedded workbook metadata. */
 const HIDDEN_SPREADSHEET_META_SHEET = '_mj_sheets_meta';
 
+/** Maximum dense grid cell count allocated when materializing a sparse XLSX worksheet (guards against OOM on stray cells like XFD1048576). */
+const MAX_XLSX_GRID_CELLS = 2_000_000;
+
 /** FNV-1a 64-bit offset basis per the FNV specification. */
 const FNV1A_64_OFFSET_BASIS = 0xcbf29ce484222325n;
 
@@ -130,18 +133,20 @@ export function ParseDelimitedText(
  */
 export function ParseXlsxBytes(
     bytes: Uint8Array,
-    fileName: string
+    fileName: string,
+    options?: { HasHeaderRow?: boolean }
 ): FlatFileParsedSheet[] {
     const workbook = SpreadsheetEngine.Instance.ImportFromXlsxBytes(bytes, null, {
         SkipEvaluate: true,
     });
+    const hasHeaderRow = options?.HasHeaderRow !== false;
 
     const sheets: FlatFileParsedSheet[] = [];
     for (const worksheet of workbook.Worksheets) {
         if (worksheet.Name === HIDDEN_SPREADSHEET_META_SHEET) {
             continue;
         }
-        sheets.push(convertWorksheetToParsedSheet(worksheet, fileName));
+        sheets.push(convertWorksheetToParsedSheet(worksheet, fileName, hasHeaderRow));
     }
     return sheets;
 }
@@ -156,7 +161,9 @@ export function ParseFlatFileInput(input: FlatFileParseInput): FlatFileParsedShe
         if (!input.ContentBytes || input.ContentBytes.byteLength === 0) {
             throw new Error(`Flat file '${input.FileName}' requires ContentBytes to parse XLSX format.`);
         }
-        return ParseXlsxBytes(input.ContentBytes, input.FileName);
+        return ParseXlsxBytes(input.ContentBytes, input.FileName, {
+            HasHeaderRow: input.HasHeaderRow,
+        });
     }
 
     const text = resolveDelimitedText(input);
@@ -264,24 +271,32 @@ export function ParseNumericString(raw: string): { Value: number; IsCurrency: bo
 
     let s = trimmed;
     let negative = false;
+    let hasSign = false;
     let isCurrency = false;
 
     if (s.startsWith('(') && s.endsWith(')') && s.length > 2) {
         negative = true;
+        hasSign = true;
         s = s.slice(1, -1).trim();
     }
-    if (s.startsWith('-')) {
-        negative = !negative;
-        s = s.slice(1).trim();
-    } else if (s.startsWith('+')) {
+    if (s.startsWith('-') || s.startsWith('+')) {
+        if (hasSign) {
+            return null;
+        }
+        negative = s.startsWith('-');
+        hasSign = true;
         s = s.slice(1).trim();
     }
     if (s.length > 0 && CURRENCY_SYMBOLS.has(s[0])) {
         isCurrency = true;
         s = s.slice(1).trim();
     }
-    if (s.startsWith('-')) {
-        negative = !negative;
+    if (s.startsWith('-') || s.startsWith('+')) {
+        if (hasSign) {
+            return null;
+        }
+        negative = s.startsWith('-');
+        hasSign = true;
         s = s.slice(1).trim();
     }
     if (s.length === 0) {
@@ -316,7 +331,7 @@ export function IsDateOnlyString(value: string): boolean {
  * Checks whether a trimmed string represents a date-time value (ISO-8601 or M/D/YYYY HH:MM...).
  */
 export function IsDateTimeString(value: string): boolean {
-    if (value.length < 15) {
+    if (value.length < 13) {
         return false;
     }
     const sepIdx = value.indexOf('T') > 0 ? value.indexOf('T') : value.indexOf(' ');
@@ -553,6 +568,10 @@ function isMatrixRowEmpty(row: readonly string[]): boolean {
     return row.every(cell => cell.trim().length === 0);
 }
 
+function isAnyCellRowEmpty(row: readonly FlatFileCellValue[]): boolean {
+    return row.every(cell => cell === null || cell === undefined || (typeof cell === 'string' && cell.trim().length === 0));
+}
+
 function buildParsedSheetFromMatrix(
     matrix: readonly (readonly FlatFileCellValue[])[],
     fileName: string,
@@ -560,7 +579,12 @@ function buildParsedSheetFromMatrix(
     format: FlatFileFormat,
     hasHeaderRow: boolean
 ): FlatFileParsedSheet {
-    if (matrix.length === 0) {
+    let firstNonEmptyIdx = 0;
+    while (firstNonEmptyIdx < matrix.length && isAnyCellRowEmpty(matrix[firstNonEmptyIdx])) {
+        firstNonEmptyIdx++;
+    }
+
+    if (firstNonEmptyIdx >= matrix.length) {
         return {
             SheetName: sheetName,
             FileName: fileName,
@@ -569,38 +593,55 @@ function buildParsedSheetFromMatrix(
             Rows: [],
             Columns: [],
             RowCount: 0,
+            RowSourceNumbers: [],
+            HasHeaderRow: hasHeaderRow,
             Fingerprint: ComputeLayoutFingerprint([], sheetName),
         };
     }
 
+    const effectiveMatrix = firstNonEmptyIdx > 0 ? matrix.slice(firstNonEmptyIdx) : matrix;
+    const firstRowNumber = firstNonEmptyIdx + 1;
+
     let maxCols = 0;
-    for (const row of matrix) {
+    for (const row of effectiveMatrix) {
         if (row.length > maxCols) {
             maxCols = row.length;
         }
     }
 
     const rawHeaders: string[] = hasHeaderRow
-        ? buildRawHeaderArray(matrix[0], maxCols)
+        ? buildRawHeaderArray(effectiveMatrix[0], maxCols)
         : Array.from({ length: maxCols }, (_v, idx) => `Column_${idx + 1}`);
     const headers = disambiguateHeaders(rawHeaders);
 
     const dataStartIdx = hasHeaderRow ? 1 : 0;
     const rows: FlatFileRow[] = [];
-    for (let r = dataStartIdx; r < matrix.length; r++) {
-        const sourceRow = matrix[r];
+    const rowSourceNumbers: number[] = [];
+    for (let r = dataStartIdx; r < effectiveMatrix.length; r++) {
+        const sourceRow = effectiveMatrix[r];
         const rowObj: FlatFileRow = {};
         let hasAnyValue = false;
         for (let c = 0; c < headers.length; c++) {
             const rawVal = c < sourceRow.length ? sourceRow[c] : null;
             const normalizedVal = normalizeCellValue(rawVal);
-            if (normalizedVal !== null) {
+            if (normalizedVal !== null && !(typeof normalizedVal === 'string' && normalizedVal.trim().length === 0)) {
                 hasAnyValue = true;
             }
-            rowObj[headers[c]] = normalizedVal;
+            const headerName = headers[c];
+            if (headerName === '__proto__') {
+                Object.defineProperty(rowObj, headerName, {
+                    value: normalizedVal,
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                });
+            } else {
+                rowObj[headerName] = normalizedVal;
+            }
         }
-        if (hasAnyValue || sourceRow.length > 0) {
+        if (hasAnyValue) {
             rows.push(rowObj);
+            rowSourceNumbers.push(firstRowNumber + r);
         }
     }
 
@@ -615,6 +656,8 @@ function buildParsedSheetFromMatrix(
         Rows: rows,
         Columns: columns,
         RowCount: rows.length,
+        RowSourceNumbers: rowSourceNumbers,
+        HasHeaderRow: hasHeaderRow,
         Fingerprint: fingerprint,
     };
 }
@@ -664,7 +707,11 @@ function normalizeCellValue(val: FlatFileCellValue | undefined): FlatFileCellVal
     return val;
 }
 
-function convertWorksheetToParsedSheet(worksheet: WorksheetSpec, fileName: string): FlatFileParsedSheet {
+function convertWorksheetToParsedSheet(
+    worksheet: WorksheetSpec,
+    fileName: string,
+    hasHeaderRow: boolean
+): FlatFileParsedSheet {
     const cellCoords: Array<{ row: number; col: number; value: FlatFileCellValue }> = [];
     let maxRow = 0;
     let maxCol = 0;
@@ -684,7 +731,14 @@ function convertWorksheetToParsedSheet(worksheet: WorksheetSpec, fileName: strin
     }
 
     if (maxRow === 0 || maxCol === 0) {
-        return buildParsedSheetFromMatrix([], fileName, worksheet.Name, 'xlsx', true);
+        return buildParsedSheetFromMatrix([], fileName, worksheet.Name, 'xlsx', hasHeaderRow);
+    }
+
+    if (maxRow * maxCol > MAX_XLSX_GRID_CELLS) {
+        throw new Error(
+            `Worksheet '${worksheet.Name}' in '${fileName}' spans ${maxRow}x${maxCol} cells, ` +
+            `exceeding the safe in-memory grid limit (${MAX_XLSX_GRID_CELLS}). Remove stray formatting/cells far outside the data table.`
+        );
     }
 
     const matrix: FlatFileCellValue[][] = Array.from({ length: maxRow }, () =>
@@ -704,7 +758,7 @@ function convertWorksheetToParsedSheet(worksheet: WorksheetSpec, fileName: strin
         fileName,
         worksheet.Name,
         'xlsx',
-        true
+        hasHeaderRow
     );
 }
 
@@ -829,27 +883,65 @@ function isHexCharCode(code: number): boolean {
 }
 
 function stripValidThousandsCommas(raw: string): string | null {
-    let seenDot = false;
-    let digits = 0;
-    const out: string[] = [];
+    const dotIdx = raw.indexOf('.');
+    if (dotIdx !== -1 && raw.indexOf('.', dotIdx + 1) !== -1) {
+        return null;
+    }
+    const intPart = dotIdx === -1 ? raw : raw.slice(0, dotIdx);
+    const fracPart = dotIdx === -1 ? '' : raw.slice(dotIdx + 1);
 
-    for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        const code = ch.charCodeAt(0);
-        if (code >= 48 && code <= 57) {
-            out.push(ch);
-            digits++;
-        } else if (ch === '.') {
-            if (seenDot) return null;
-            seenDot = true;
-            out.push(ch);
-        } else if (ch === ',') {
-            if (seenDot || digits === 0) return null;
-        } else {
+    if (fracPart.includes(',') || !areAllAsciiDigits(fracPart)) {
+        return null;
+    }
+    if (dotIdx !== -1 && intPart.length === 0 && fracPart.length === 0) {
+        return null;
+    }
+
+    let normalizedInt = intPart;
+    if (intPart.includes(',')) {
+        const groups = intPart.split(',');
+        if (groups.length < 2) {
             return null;
         }
+        if (groups[0].length < 1 || groups[0].length > 3 || !areAllAsciiDigits(groups[0])) {
+            return null;
+        }
+        for (let i = 1; i < groups.length; i++) {
+            if (groups[i].length !== 3 || !areAllAsciiDigits(groups[i])) {
+                return null;
+            }
+        }
+        normalizedInt = groups.join('');
+    } else if (!areAllAsciiDigits(intPart)) {
+        return null;
     }
-    return digits > 0 ? out.join('') : null;
+
+    if (normalizedInt.length === 0 && fracPart.length === 0) {
+        return null;
+    }
+    return dotIdx === -1 ? normalizedInt : `${normalizedInt}.${fracPart}`;
+}
+
+function areAllAsciiDigits(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code < 48 || code > 57) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+    if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
+        return false;
+    }
+    const check = new Date(Date.UTC(year, month - 1, day));
+    return (
+        check.getUTCFullYear() === year &&
+        check.getUTCMonth() === month - 1 &&
+        check.getUTCDate() === day
+    );
 }
 
 function parseIsoDatePart(value: string): { year: number; month: number; day: number } | null {
@@ -862,7 +954,7 @@ function parseIsoDatePart(value: string): { year: number; month: number; day: nu
     if (year === null || month === null || day === null) {
         return null;
     }
-    if (month < 1 || month > 12 || day < 1 || day > 31) {
+    if (!isRealCalendarDate(year, month, day)) {
         return null;
     }
     return { year, month, day };
@@ -881,7 +973,7 @@ function parseSlashDatePart(value: string): { year: number; month: number; day: 
     if (yearStr.length !== 4) return null;
     const year = parseStrictPositiveInt(yearStr);
     if (year === null || month === null || day === null) return null;
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    if (!isRealCalendarDate(year, month, day)) return null;
     return { year, month, day };
 }
 
@@ -895,7 +987,47 @@ function isValidTimeComponent(timePart: string): boolean {
     if (minStr.length !== 2) return false;
     const minute = parseStrictPositiveInt(minStr);
     if (minute === null || minute > 59) return false;
-    return true;
+
+    let pos = colonIdx + 3;
+    if (pos < timePart.length && timePart[pos] === ':') {
+        pos++;
+        const secStr = timePart.slice(pos, pos + 2);
+        if (secStr.length !== 2) return false;
+        const second = parseStrictPositiveInt(secStr);
+        if (second === null || second > 59) return false;
+        pos += 2;
+        if (pos < timePart.length && timePart[pos] === '.') {
+            pos++;
+            const fracStart = pos;
+            while (pos < timePart.length) {
+                const code = timePart.charCodeAt(pos);
+                if (code < 48 || code > 57) break;
+                pos++;
+            }
+            if (pos === fracStart || pos - fracStart > 9) return false;
+        }
+    }
+
+    const suffix = timePart.slice(pos).trim();
+    if (suffix.length === 0) return true;
+    const upper = suffix.toUpperCase();
+    if (upper === 'Z' || upper === 'AM' || upper === 'PM') {
+        return true;
+    }
+    if (suffix[0] === '+' || suffix[0] === '-') {
+        const tz = suffix.slice(1);
+        if (tz.length === 5 && tz[2] === ':') {
+            const tzH = parseStrictPositiveInt(tz.slice(0, 2));
+            const tzM = parseStrictPositiveInt(tz.slice(3, 5));
+            return tzH !== null && tzH <= 23 && tzM !== null && tzM <= 59;
+        }
+        if (tz.length === 4) {
+            const tzH = parseStrictPositiveInt(tz.slice(0, 2));
+            const tzM = parseStrictPositiveInt(tz.slice(2, 4));
+            return tzH !== null && tzH <= 23 && tzM !== null && tzM <= 59;
+        }
+    }
+    return false;
 }
 
 function parseStrictPositiveInt(raw: string): number | null {

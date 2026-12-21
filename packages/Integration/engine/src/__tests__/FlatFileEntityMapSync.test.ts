@@ -405,4 +405,91 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
         expect(entityMapSyncer).toHaveBeenCalledTimes(1);
         expect(entityMapSyncer.mock.calls[0][0]).toBe('CI-99999999-9999-4999-8999-999999999999');
     });
+
+    it('throws instead of duplicating rows when RunView fails while loading existing EntityMaps', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const failingRvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(): Promise<RunViewResult<T>> => ({
+                Success: false,
+                ErrorMessage: 'transient SQL error',
+                Results: [],
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                RowCount: 0,
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [],
+        };
+
+        await expect(
+            SyncFlatFileLayoutToEntityMaps(
+                '11111111-1111-4111-8111-111111111111',
+                createSampleLayout(),
+                makeTestUser(),
+                harness.mdProvider,
+                failingRvProvider
+            )
+        ).rejects.toThrow(/transient SQL error/);
+    });
+
+    it('requests IgnoreMaxRows and deactivates removed flat-file-managed EntityMaps without touching unmanaged maps', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const managedStale = {
+            ID: 'EM-STALE',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'old.csv::OldSheet',
+            EntityID: '22222222-2222-4222-8222-222222222222',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({ FlatFileSliceID: 'removed-slice' }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const unmanaged = {
+            ID: 'EM-OTHER',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'salesforce_account',
+            EntityID: '22222222-2222-4222-8222-222222222222',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({ apiVersion: 'v60' }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const runViewCalls: RunViewParams[] = [];
+        const rvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                runViewCalls.push(params);
+                const rows =
+                    params.EntityName === 'MJ: Company Integration Entity Maps'
+                        ? ([managedStale, unmanaged] as T[])
+                        : [];
+                return {
+                    Success: true,
+                    ErrorMessage: '',
+                    Results: rows,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 1,
+                    RowCount: rows.length,
+                    UserViewRunID: '',
+                };
+            },
+            RunViews: async () => [],
+        };
+
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            createSampleLayout(),
+            makeTestUser(),
+            harness.mdProvider,
+            rvProvider
+        );
+
+        expect(runViewCalls.every(c => c.IgnoreMaxRows === true)).toBe(true);
+        expect(managedStale.Status).toBe('Inactive');
+        expect(managedStale.SyncEnabled).toBe(false);
+        expect(managedStale.Save).toHaveBeenCalledTimes(1);
+        expect(unmanaged.Status).toBe('Active');
+        expect(unmanaged.Save).not.toHaveBeenCalled();
+    });
 });

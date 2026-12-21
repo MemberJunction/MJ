@@ -2,6 +2,7 @@ import type { UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
+    FormatEscapedCompositeKey,
     ParseFlatFileInput,
     type FlatFileColumnDataType,
     type FlatFileFormat,
@@ -104,7 +105,7 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
 
     /** Canonical integration name for this connector. */
     public override get IntegrationName(): string {
-        return 'FlatFile';
+        return 'Flat File Import';
     }
 
     /** Flat-file sources are pull-only imports (no outbound writes). */
@@ -438,6 +439,10 @@ function parseSingleSourceDescriptor(item: unknown): FlatFileSourceDescriptor | 
         ContentText: typeof candidate['ContentText'] === 'string' ? candidate['ContentText'] : undefined,
         ContentBase64: typeof candidate['ContentBase64'] === 'string' ? candidate['ContentBase64'] : undefined,
         StoragePath: typeof candidate['StoragePath'] === 'string' ? candidate['StoragePath'] : undefined,
+        StorageAccountID:
+            typeof candidate['StorageAccountID'] === 'string' ? candidate['StorageAccountID'] : undefined,
+        StorageAccountName:
+            typeof candidate['StorageAccountName'] === 'string' ? candidate['StorageAccountName'] : undefined,
     };
 }
 
@@ -459,7 +464,7 @@ function computeConnectorExternalId(
             parts.push(String(val).trim());
         }
         if (allPresent && parts.length > 0) {
-            return parts.join('|');
+            return FormatEscapedCompositeKey(parts);
         }
     }
 

@@ -11,10 +11,11 @@ import type {
     MJCompanyIntegrationFieldMapEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, NormalizeUUID } from '@memberjunction/global';
-import type {
-    FlatFileEntitySliceSpec,
-    FlatFileFieldMappingEntry,
-    FlatFileSavedLayout,
+import {
+    FormatEscapedCompositeKey,
+    type FlatFileEntitySliceSpec,
+    type FlatFileFieldMappingEntry,
+    type FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
 
 /** Outcome returned after synchronizing a saved flat-file layout into native MJ Integration maps. */
@@ -69,6 +70,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
 
     let syncedEntityMapCount = 0;
     let syncedFieldMapCount = 0;
+    const activeEntityMapKeys = new Set<string>();
 
     for (let i = 0; i < slices.length; i++) {
         const slice = slices[i];
@@ -78,7 +80,9 @@ export async function SyncFlatFileLayoutToEntityMaps(
         }
 
         const externalObjectName = resolveExternalObjectName(slice, i);
-        const existingMap = existingMapsByKey.get(buildEntityMapKey(externalObjectName, entityInfo.ID));
+        const entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+        activeEntityMapKeys.add(entityMapKey);
+        const existingMap = existingMapsByKey.get(entityMapKey);
 
         const entityMap = await upsertEntityMap(
             md,
@@ -91,7 +95,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
             i + 1,
             contextUser
         );
-        existingMapsByKey.set(buildEntityMapKey(externalObjectName, entityInfo.ID), entityMap);
+        existingMapsByKey.set(entityMapKey, entityMap);
         syncedEntityMapCount++;
 
         const fieldCount = await syncFieldMapsForEntityMap(
@@ -105,10 +109,47 @@ export async function SyncFlatFileLayoutToEntityMaps(
         syncedFieldMapCount += fieldCount;
     }
 
+    for (const stale of existingEntityMaps) {
+        const staleKey = buildEntityMapKey(stale.ExternalObjectName, stale.EntityID);
+        if (
+            !activeEntityMapKeys.has(staleKey) &&
+            isFlatFileManagedEntityMap(stale) &&
+            stale.Status !== 'Inactive'
+        ) {
+            stale.Status = 'Inactive';
+            stale.SyncEnabled = false;
+            const saved = await stale.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to deactivate removed flat-file EntityMap '${stale.ExternalObjectName}': ` +
+                        `${stale.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                );
+            }
+        }
+    }
+
     return {
         SyncedEntityMapCount: syncedEntityMapCount,
         SyncedFieldMapCount: syncedFieldMapCount,
     };
+}
+
+function isFlatFileManagedEntityMap(entityMap: MJCompanyIntegrationEntityMapEntity): boolean {
+    if (!entityMap.Configuration) {
+        return false;
+    }
+    try {
+        const parsed: unknown = JSON.parse(entityMap.Configuration);
+        return (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            typeof (parsed as Record<string, unknown>)['FlatFileSliceID'] === 'string' &&
+            ((parsed as Record<string, unknown>)['FlatFileSliceID'] as string).trim().length > 0
+        );
+    } catch {
+        return false;
+    }
 }
 
 function buildEntityMapKey(externalObjectName: string, entityID: string): string {
@@ -116,7 +157,10 @@ function buildEntityMapKey(externalObjectName: string, entityID: string): string
 }
 
 function buildFieldMapKey(sourceField: string, destinationField: string): string {
-    return `${sourceField.trim().toLowerCase()}|${destinationField.trim().toLowerCase()}`;
+    return FormatEscapedCompositeKey([
+        sourceField.trim().toLowerCase(),
+        destinationField.trim().toLowerCase(),
+    ]);
 }
 
 async function loadExistingEntityMaps(
@@ -129,11 +173,18 @@ async function loadExistingEntityMaps(
         {
             EntityName: 'MJ: Company Integration Entity Maps',
             ExtraFilter: `CompanyIntegrationID='${escapedID}'`,
+            IgnoreMaxRows: true,
             ResultType: 'entity_object',
         },
         contextUser
     );
-    return res.Success ? (res.Results ?? []) : [];
+    if (!res.Success) {
+        throw new Error(
+            `Failed to load existing Company Integration Entity Maps for '${companyIntegrationID}': ` +
+                `${res.ErrorMessage ?? 'unknown error'}`
+        );
+    }
+    return res.Results ?? [];
 }
 
 function resolveTargetEntityInfo(
@@ -221,11 +272,18 @@ async function syncFieldMapsForEntityMap(
         {
             EntityName: 'MJ: Company Integration Field Maps',
             ExtraFilter: `EntityMapID='${escapedMapID}'`,
+            IgnoreMaxRows: true,
             ResultType: 'entity_object',
         },
         contextUser
     );
-    const existingFields = existingRes.Success ? (existingRes.Results ?? []) : [];
+    if (!existingRes.Success) {
+        throw new Error(
+            `Failed to load existing Company Integration Field Maps for EntityMap '${entityMapID}': ` +
+                `${existingRes.ErrorMessage ?? 'unknown error'}`
+        );
+    }
+    const existingFields = existingRes.Results ?? [];
     const existingFieldsByKey = new Map<string, MJCompanyIntegrationFieldMapEntity>();
     for (const row of existingFields) {
         existingFieldsByKey.set(buildFieldMapKey(row.SourceFieldName, row.DestinationFieldName), row);
@@ -235,6 +293,7 @@ async function syncFieldMapsForEntityMap(
         entityInfo.Fields.map(f => [f.Name.trim().toLowerCase(), f])
     );
 
+    const activeKeys = new Set<string>();
     let count = 0;
     for (let i = 0; i < mappings.length; i++) {
         const fm = mappings[i];
@@ -245,6 +304,7 @@ async function syncFieldMapsForEntityMap(
         }
 
         const fieldKey = buildFieldMapKey(sourceCol, destField);
+        activeKeys.add(fieldKey);
         const existingField = existingFieldsByKey.get(fieldKey);
         const fieldMap =
             existingField ??
@@ -266,7 +326,10 @@ async function syncFieldMapsForEntityMap(
         fieldMap.DestinationFieldLabel = entityField?.DisplayNameOrName ?? destField;
         fieldMap.TransformPipeline = fm.TransformPipelineJson ?? null;
         fieldMap.IsKeyField = Boolean(fm.IsKeyField);
-        fieldMap.IsRequired = entityField ? !entityField.AllowsNull && !entityField.DefaultValue : false;
+        const hasDefault = entityField
+            ? (entityField.HasDefaultValue ?? Boolean(entityField.DefaultValue?.trim()))
+            : false;
+        fieldMap.IsRequired = entityField ? !entityField.AllowsNull && !hasDefault : false;
         fieldMap.DefaultValue = fm.DefaultValue ?? null;
         fieldMap.Priority = i + 1;
         fieldMap.Status = 'Active';
@@ -280,6 +343,20 @@ async function syncFieldMapsForEntityMap(
         }
         existingFieldsByKey.set(fieldKey, fieldMap);
         count++;
+    }
+
+    for (const stale of existingFields) {
+        const staleKey = buildFieldMapKey(stale.SourceFieldName, stale.DestinationFieldName);
+        if (!activeKeys.has(staleKey) && stale.Status !== 'Inactive') {
+            stale.Status = 'Inactive';
+            const saved = await stale.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to deactivate removed flat-file FieldMap '${stale.SourceFieldName}' -> '${stale.DestinationFieldName}': ` +
+                        `${stale.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                );
+            }
+        }
     }
 
     return count;

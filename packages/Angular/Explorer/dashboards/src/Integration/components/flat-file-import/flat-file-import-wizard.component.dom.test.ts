@@ -171,4 +171,70 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
 
     expect(dataService.RunFlatFileImport).toHaveBeenCalledTimes(1);
   });
+
+  it('filters recent runs by CompanyIntegrationID via UUIDsEqual and hides Retry on non-flat-file runs', async () => {
+    const navigation = createFakeNavigation();
+    const dataService = createFakeDataService();
+    dataService.LoadRecentRuns.mockResolvedValue([
+      {
+        RunID: 'RUN-FF-FAILED',
+        CompanyIntegrationID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        IntegrationType: 'Flat File Import',
+        IntegrationName: 'Shared Name',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:00:00Z',
+        RelativeTime: '1h ago',
+        TotalRecords: 5,
+        RunByUser: 'Alex Rivera',
+      },
+      {
+        RunID: 'RUN-SF-FAILED',
+        CompanyIntegrationID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        IntegrationType: 'Salesforce',
+        IntegrationName: 'Shared Name',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:05:00Z',
+        RelativeTime: '55m ago',
+        TotalRecords: 12,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const provider = CreateFakeProvider({ currentUser: { Type: 'Owner' }, runViewResults: [] });
+
+    const fixture = RenderComponentFixture(FlatFileImportWizardComponent, {
+      imports: [FlatFileImportWizardWidgetComponent],
+      declarations: [FlatFileImportWizardComponent],
+      providers: [
+        { provide: NavigationService, useValue: navigation },
+        { provide: IntegrationDataService, useValue: dataService },
+      ],
+      setup: instance => {
+        instance.Provider = provider;
+        instance.EntityDescriptors = [CUSTOMERS_ENTITY];
+        instance.Data = new ResourceData({
+          Configuration: {
+            tabId: 'flat-file-import-tab-2',
+            resourceType: 'Custom',
+            driverClass: 'IntegrationFlatFileImport',
+            navItemName: 'Flat File Import',
+          },
+        });
+        instance.LoadCompleteEvent = vi.fn();
+      },
+    });
+    await settle();
+    fixture.detectChanges();
+
+    const host = fixture.componentInstance;
+    const allRuns = await host.LoadRecentRunsCallback(20, null);
+    expect(allRuns.find(r => r.RunID === 'RUN-FF-FAILED')?.CanRetry).toBe(true);
+    expect(allRuns.find(r => r.RunID === 'RUN-SF-FAILED')?.CanRetry).toBe(false);
+
+    dataService.LoadIntegrationSummaries.mockClear();
+    const scoped = await host.LoadRecentRunsCallback(20, 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA');
+    expect(scoped.map(r => r.RunID)).toEqual(['RUN-FF-FAILED']);
+    expect(dataService.LoadIntegrationSummaries).not.toHaveBeenCalled();
+  });
 });

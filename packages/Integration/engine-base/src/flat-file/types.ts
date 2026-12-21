@@ -83,6 +83,10 @@ export interface FlatFileParsedSheet {
     Columns: FlatFileColumnProfile[];
     /** Total number of data rows parsed. */
     RowCount: number;
+    /** Optional 1-based source line/row number for each entry in {@link Rows} (accurate across leading/interior blank rows). */
+    RowSourceNumbers?: number[];
+    /** Whether the sheet's first row was treated as a header row (defaults to true). */
+    HasHeaderRow?: boolean;
     /** Deterministic layout fingerprint for saved-layout matching. */
     Fingerprint: FlatFileLayoutFingerprint;
 }

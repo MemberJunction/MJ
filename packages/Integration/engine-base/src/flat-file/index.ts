@@ -56,6 +56,10 @@ export {
 export {
     ComputeEntityLoadOrder,
     FormatExpandedExternalId,
+    FormatEscapedCompositeKey,
+    BuildFlatFileSheetKey,
+    CoerceFlatFileValueForSqlType,
+    ResolveSavedLayoutSheetAssignments,
     ExpandGroupedRows,
     SplitAndLinkRows,
     RunPreflightValidation,
