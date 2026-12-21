@@ -667,4 +667,105 @@ describe('SlideDeckToolLibrary', () => {
         expect(staleRes.success).toBe(false);
         expect(staleRes.errorMessage).toContain('Stale revision hash');
     });
+
+    it('applies brandId+companyId AND filtering, scopes brandKitName lookups, and rejects inactive/ambiguous/mismatched kits', async () => {
+        const brandA = '11111111-1111-4111-8111-111111111111';
+        const brandB = '22222222-2222-4222-8222-222222222222';
+        const companyA = '33333333-3333-4333-8333-333333333333';
+        const companyB = '44444444-4444-4444-8444-444444444444';
+
+        const kitA1 = {
+            ID: 'aaaaaaaa-0000-4000-8000-000000000001',
+            Name: 'Corporate Kit',
+            BrandID: brandA,
+            CompanyID: companyA,
+            IsDefault: true,
+            Status: 'Active',
+        } as MJBrandKitEntity;
+        const kitB1 = {
+            ID: 'bbbbbbbb-0000-4000-8000-000000000001',
+            Name: 'Corporate Kit',
+            BrandID: brandB,
+            CompanyID: companyB,
+            IsDefault: false,
+            Status: 'Active',
+        } as MJBrandKitEntity;
+        const kitInactive = {
+            ID: 'cccccccc-0000-4000-8000-000000000001',
+            Name: 'Legacy Kit',
+            BrandID: brandA,
+            CompanyID: companyA,
+            IsDefault: false,
+            Status: 'Inactive',
+        } as MJBrandKitEntity;
+
+        const makeResolved = (kit: MJBrandKitEntity): ResolvedBrandKit => ({
+            Brand: { ID: kit.BrandID, Name: 'Test Brand', Configuration: null } as MJBrandEntity,
+            BrandKit: kit,
+            BrandKitVersion: null,
+            IsPinnedVersion: false,
+            VersionNumber: null,
+            Configuration: {},
+            Style: null,
+            Voice: null,
+            EditorialVoice: null,
+            GenerationPolicy: {
+                AllowGeneratedImages: true,
+                AllowGeneratedVideo: false,
+                AllowSyntheticPeople: false,
+                AvoidSubjects: [],
+            },
+            NeverInvent: [],
+            WebTokens: null,
+            CanonConceptRefs: [],
+            AssetSnapshot: [],
+        });
+
+        vi.spyOn(BrandKitEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([kitA1, kitB1, kitInactive]);
+        vi.spyOn(BrandKitEngine.Instance, 'GetKitsForBrand').mockImplementation((id) =>
+            [kitA1, kitB1, kitInactive].filter((k) => k.Status === 'Active' && k.BrandID === id)
+        );
+        vi.spyOn(BrandKitEngine.Instance, 'GetBrand').mockReturnValue(null);
+        const resolveSpy = vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockImplementation(async (opts) => {
+            const match = [kitA1, kitB1, kitInactive].find((k) => k.ID === opts.brandKitId);
+            return match ? makeResolved(match) : null;
+        });
+
+        const baseDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Scoped Deck', 'deck-scoped');
+        const raw = SlideDeckEngine.Instance.SerializeDeckSpec(baseDeck);
+        const owner = makeUser(ownerId, 'Owner');
+        const ctx = { contextUser: owner, ownerUserId: ownerId, actorUserId: ownerId };
+
+        // 1. Both brandId AND companyId must match
+        const bothRes = await lib.InvokeTool('list_brand_kits', { brandId: brandA, companyId: companyB }, raw, ctx);
+        expect(bothRes.success).toBe(true);
+        expect((bothRes.data as { count: number }).count).toBe(0);
+
+        const matchBothRes = await lib.InvokeTool('list_brand_kits', { brandId: brandA, companyId: companyA }, raw, ctx);
+        expect((matchBothRes.data as { count: number }).count).toBe(1);
+
+        // 2. Ambiguous active brandKitName without brandId/companyId fails clearly
+        const ambigRes = await lib.InvokeTool('apply_brand_kit', { brandKitName: 'Corporate Kit' }, raw, ctx);
+        expect(ambigRes.success).toBe(false);
+        expect(ambigRes.errorMessage).toContain('Multiple active Brand Kits');
+        expect(resolveSpy).not.toHaveBeenCalled();
+
+        // 3. Scoped brandKitName with brandId resolves unambiguously to kitB1
+        const scopedRes = await lib.InvokeTool('apply_brand_kit', { brandKitName: 'Corporate Kit', brandId: brandB }, raw, ctx);
+        expect(scopedRes.success).toBe(true);
+        expect((scopedRes.data as { brandKitId: string }).brandKitId).toBe(kitB1.ID);
+
+        // 4. Inactive brandKitName is rejected instead of silently applied
+        resolveSpy.mockClear();
+        const inactiveRes = await lib.InvokeTool('apply_brand_kit', { brandKitName: 'Legacy Kit' }, raw, ctx);
+        expect(inactiveRes.success).toBe(false);
+        expect(inactiveRes.errorMessage).toContain('inactive');
+        expect(resolveSpy).not.toHaveBeenCalled();
+
+        // 5. Explicit brandKitId belonging to a different brand than brandId is rejected
+        const mismatchRes = await lib.InvokeTool('apply_brand_kit', { brandKitId: kitA1.ID, brandId: brandB }, raw, ctx);
+        expect(mismatchRes.success).toBe(false);
+        expect(mismatchRes.errorMessage).toContain('does not belong to brandId');
+    });
 });

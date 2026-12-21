@@ -1,12 +1,12 @@
 import { Injectable, Optional } from '@angular/core';
-import { UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
-  BuildBlockIdentityBinding,
   DocumentLiveBlockEngine,
+  HasPngSignature,
+  MAX_STANDALONE_HTML_DATA_URI_CHARS,
   SlideDeckEngine,
   SpreadsheetEngine,
-  ValidateFrozenBlockSnapshot,
+  VerifyAndProjectFrozenBlockForExport,
   type SlideDeckSpec,
   type SlideSpec,
   type SlideRegionSpec,
@@ -43,6 +43,12 @@ export interface PptxExportOptions {
   ContextUser?: UserInfo | null;
   /** Optional metadata provider used for viewer-scoped FLS projection. */
   Provider?: IMetadataProvider | null;
+  /** Per-asset fetch timeout in milliseconds for async PPTX brand logo inlining. */
+  AssetFetchTimeoutMs?: number;
+  /** Maximum byte size per fetched PNG brand logo for async PPTX export. */
+  MaxAssetBytes?: number;
+  /** Optional `fetch` implementation override for deterministic unit testing. */
+  AssetFetchImpl?: typeof fetch;
 }
 
 /** Optional configuration passed to printable HTML / PDF export methods. */
@@ -85,6 +91,10 @@ export interface ResolveOfflineAssetsOptions {
   TimeoutMs?: number;
   /** Maximum byte size per fetched image asset (defaults to 5 MB). */
   MaxBytesPerAsset?: number;
+  /** Maximum number of concurrent image fetches (defaults to 6). */
+  MaxConcurrency?: number;
+  /** Maximum total decoded bytes across all inlined assets in a deck (defaults to 25 MB). */
+  MaxTotalBytes?: number;
   /** Optional `fetch` implementation override for deterministic unit testing. */
   FetchImpl?: typeof fetch;
 }
@@ -167,6 +177,8 @@ const ALLOWED_OFFLINE_RASTER_MIMES: ReadonlySet<string> = new Set([
 ]);
 const OFFLINE_ASSET_FETCH_TIMEOUT_MS = 5000; // Per-asset HTTP timeout guarding browser offline HTML export against hanging CDN requests.
 const OFFLINE_ASSET_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB per-image cap guarding single-file offline HTML size and browser memory.
+const OFFLINE_ASSET_TOTAL_MAX_BYTES = 25 * 1024 * 1024; // 25 MiB aggregate cap guarding browser memory and downloaded file size.
+const OFFLINE_ASSET_MAX_CONCURRENCY = 6; // Limits parallel external fetches during offline HTML export.
 const BASE64_CHUNK_BYTES = 8192; // Chunk size keeping String.fromCharCode under JS engine argument stack ceilings.
 
 /**
@@ -254,6 +266,42 @@ export class SlideDeckExportService {
     options?: PptxExportOptions,
   ): PptxExportPackage {
     const pkg = this.ExportToPptxPackage(deck, blockResultsByBlockId, user, options);
+    this.triggerPptxDownload(pkg, fileName);
+    return pkg;
+  }
+
+  /**
+   * Async variant of {@link ExportToPptxPackage} that fetches an external `Master.LogoUrl`
+   * when `Theme.LogoDataUri` is not yet populated and embeds it as `ppt/media/brand-logo.png`
+   * if the response passes PNG magic-byte verification. Fails soft on unreachable or non-PNG logos.
+   */
+  public async ExportToPptxPackageAsync(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    user?: { ID: string; Name: string } | null,
+    options?: PptxExportOptions,
+  ): Promise<PptxExportPackage> {
+    const deckWithLogo = await this.resolveDeckWithInlinePngLogo(deck, options);
+    return this.ExportToPptxPackage(deckWithLogo, blockResultsByBlockId, user, options);
+  }
+
+  /**
+   * Async variant of {@link DownloadPptxFile} that fetches and embeds an external PNG
+   * `Master.LogoUrl` before triggering the `.pptx` download.
+   */
+  public async DownloadPptxFileAsync(
+    deck: SlideDeckSpec,
+    blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+    fileName = 'presentation.pptx',
+    user?: { ID: string; Name: string } | null,
+    options?: PptxExportOptions,
+  ): Promise<PptxExportPackage> {
+    const pkg = await this.ExportToPptxPackageAsync(deck, blockResultsByBlockId, user, options);
+    this.triggerPptxDownload(pkg, fileName);
+    return pkg;
+  }
+
+  private triggerPptxDownload(pkg: PptxExportPackage, fileName: string): void {
     const normalizedName = fileName.toLowerCase().endsWith('.pptx') ? fileName : `${fileName}.pptx`;
     const arrayBuffer = pkg.Bytes.buffer.slice(
       pkg.Bytes.byteOffset,
@@ -263,7 +311,37 @@ export class SlideDeckExportService {
       type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     });
     this.triggerBlobDownload(blob, normalizedName);
-    return pkg;
+  }
+
+  private async resolveDeckWithInlinePngLogo(
+    deck: SlideDeckSpec,
+    options?: PptxExportOptions,
+  ): Promise<SlideDeckSpec> {
+    const existingThemeLogo = (deck.Theme?.LogoDataUri ?? '').trim();
+    if (existingThemeLogo.toLowerCase().startsWith('data:image/png;base64,')) {
+      return deck;
+    }
+    const rawLogoUrl = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Master?.LogoUrl);
+    if (!rawLogoUrl || rawLogoUrl.toLowerCase().startsWith('data:')) {
+      return deck;
+    }
+    const fetchFn = options?.AssetFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+    if (!fetchFn) {
+      return deck;
+    }
+    const timeoutMs = this.resolvePositiveLimit(options?.AssetFetchTimeoutMs, OFFLINE_ASSET_FETCH_TIMEOUT_MS);
+    const maxBytes = this.resolvePositiveLimit(options?.MaxAssetBytes, OFFLINE_ASSET_MAX_BYTES);
+    const fetched = await this.fetchRasterImageAsDataUri(rawLogoUrl, fetchFn, timeoutMs, maxBytes);
+    if (!fetched || !fetched.DataUri.toLowerCase().startsWith('data:image/png;base64,')) {
+      return deck;
+    }
+    return {
+      ...deck,
+      Theme: {
+        ...deck.Theme,
+        LogoDataUri: fetched.DataUri,
+      },
+    };
   }
 
   /**
@@ -402,28 +480,38 @@ export class SlideDeckExportService {
       return resolved;
     }
 
-    const timeoutMs =
-      typeof options?.TimeoutMs === 'number' && Number.isFinite(options.TimeoutMs) && options.TimeoutMs > 0
-        ? options.TimeoutMs
-        : OFFLINE_ASSET_FETCH_TIMEOUT_MS;
-    const maxBytes =
-      typeof options?.MaxBytesPerAsset === 'number' && Number.isFinite(options.MaxBytesPerAsset) && options.MaxBytesPerAsset > 0
-        ? options.MaxBytesPerAsset
-        : OFFLINE_ASSET_MAX_BYTES;
-
-    const entries = await Promise.all(
-      urlsToFetch.map(async (url): Promise<[string, string] | null> => {
-        const dataUri = await this.fetchRasterImageAsDataUri(url, fetchFn, timeoutMs, maxBytes);
-        return dataUri ? [url, dataUri] : null;
-      }),
+    const timeoutMs = this.resolvePositiveLimit(options?.TimeoutMs, OFFLINE_ASSET_FETCH_TIMEOUT_MS);
+    const maxBytes = this.resolvePositiveLimit(options?.MaxBytesPerAsset, OFFLINE_ASSET_MAX_BYTES);
+    const maxConcurrency = Math.max(
+      1,
+      Math.floor(this.resolvePositiveLimit(options?.MaxConcurrency, OFFLINE_ASSET_MAX_CONCURRENCY)),
     );
+    const maxTotalBytes = this.resolvePositiveLimit(options?.MaxTotalBytes, OFFLINE_ASSET_TOTAL_MAX_BYTES);
 
-    for (const entry of entries) {
-      if (entry) {
-        resolved.set(entry[0], entry[1]);
+    let nextIndex = 0;
+    let totalBytes = 0;
+    const workerCount = Math.min(maxConcurrency, urlsToFetch.length);
+    const runWorker = async (): Promise<void> => {
+      while (nextIndex < urlsToFetch.length) {
+        const idx = nextIndex++;
+        if (totalBytes >= maxTotalBytes) {
+          return;
+        }
+        const url = urlsToFetch[idx];
+        const remainingBudget = Math.min(maxBytes, maxTotalBytes - totalBytes);
+        const fetched = await this.fetchRasterImageAsDataUri(url, fetchFn, timeoutMs, remainingBudget);
+        if (fetched && totalBytes + fetched.ByteLength <= maxTotalBytes) {
+          totalBytes += fetched.ByteLength;
+          resolved.set(url, fetched.DataUri);
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return resolved;
+  }
+
+  private resolvePositiveLimit(raw: number | undefined, fallback: number): number {
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : fallback;
   }
 
   private triggerOfflineHtmlDownload(html: string, fileName: string): void {
@@ -483,12 +571,55 @@ export class SlideDeckExportService {
     return [...uniqueUrls];
   }
 
+  private async readResponseBytesBounded(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+          if (!value || value.byteLength === 0) {
+            continue;
+          }
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            return null;
+          }
+          chunks.push(value);
+        }
+      } catch {
+        return null;
+      }
+      if (total === 0) {
+        return null;
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return merged;
+    }
+
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength === 0 || buffer.byteLength > maxBytes) {
+      return null;
+    }
+    return new Uint8Array(buffer);
+  }
+
   private async fetchRasterImageAsDataUri(
     url: string,
     fetchFn: typeof fetch,
     timeoutMs: number,
     maxBytes: number,
-  ): Promise<string | null> {
+  ): Promise<{ DataUri: string; ByteLength: number } | null> {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
@@ -514,21 +645,27 @@ export class SlideDeckExportService {
         return null;
       }
 
-      const buffer = await response.arrayBuffer();
-      if (buffer.byteLength === 0 || buffer.byteLength > maxBytes) {
+      const bytes = await this.readResponseBytesBounded(response, maxBytes);
+      if (!bytes || bytes.byteLength === 0) {
         return null;
       }
 
-      const bytes = new Uint8Array(buffer);
-      const effectiveMime = ALLOWED_OFFLINE_RASTER_MIMES.has(normalizedHeaderMime)
-        ? normalizedHeaderMime
-        : this.sniffRasterMimeFromBytes(bytes);
-      if (!effectiveMime) {
+      // Always verify actual raster magic bytes; reject spoofed/mislabeled Content-Type payloads.
+      const sniffedMime = this.sniffRasterMimeFromBytes(bytes);
+      if (!sniffedMime) {
+        return null;
+      }
+      if (ALLOWED_OFFLINE_RASTER_MIMES.has(normalizedHeaderMime) && normalizedHeaderMime !== sniffedMime) {
         return null;
       }
 
-      const dataUri = this.encodeBytesToDataUri(bytes, effectiveMime);
-      return SlideDeckEngine.Instance.SanitizeImageUrl(dataUri) ?? null;
+      const dataUri = this.encodeBytesToDataUri(bytes, sniffedMime);
+      const maxDataUriChars = Math.max(
+        MAX_STANDALONE_HTML_DATA_URI_CHARS,
+        Math.ceil(maxBytes / 3) * 4 + 64,
+      );
+      const sanitized = SlideDeckEngine.Instance.SanitizeImageUrl(dataUri, maxDataUriChars);
+      return sanitized ? { DataUri: sanitized, ByteLength: bytes.byteLength } : null;
     } catch {
       return null;
     } finally {
@@ -704,16 +841,24 @@ export class SlideDeckExportService {
         if (!block) {
           continue;
         }
-        const gate = this.resolveBlockForHtmlRasterization(slide, region, block, prepared, options?.Provider);
-        if (!gate.Allowed || gate.FlsScrubbedColumns) {
+        const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, {
+          VerifiedBlockIds: prepared.VerifiedBlockIds,
+          VerifiedSnapshotKeys: prepared.VerifiedSnapshotKeys,
+          HostArtifactID: prepared.HostArtifactId || undefined,
+          ContextUser: prepared.ViewerUser,
+          Provider: options?.Provider,
+          PreProjectedBlockIds: prepared.PreProjectedBlockIds,
+        });
+        if (check.HasSnapshot && (!check.Verified || !check.FlsAllowed || check.FlsScrubbedColumns)) {
           continue;
         }
+        const effectiveBlock = check.Snapshot ? { ...block, FrozenSnapshot: check.Snapshot } : block;
 
         let pngBytes: Uint8Array | null = null;
         const explicitBytes = options?.RasterizedImagesByBlockId?.get(block.BlockID);
         if (explicitBytes && explicitBytes.byteLength > 0) {
           pngBytes = explicitBytes;
-        } else if (IsVisualDiagramOrChartBlock(gate.EffectiveBlock)) {
+        } else if (IsVisualDiagramOrChartBlock(effectiveBlock)) {
           const liveResult = blockResultsByBlockId.get(block.BlockID);
           const safeLiveResult =
             liveResult?.Success === true &&
@@ -723,7 +868,7 @@ export class SlideDeckExportService {
               ? liveResult
               : undefined;
           try {
-            const rendered = RasterizeBlockDiagramToPng(gate.EffectiveBlock, themeColors, safeLiveResult);
+            const rendered = RasterizeBlockDiagramToPng(effectiveBlock, themeColors, safeLiveResult);
             if (rendered.byteLength > 0) {
               pngBytes = rendered;
             }
@@ -747,80 +892,10 @@ export class SlideDeckExportService {
     return dataUris;
   }
 
-  private resolveBlockForHtmlRasterization(
-    slide: SlideSpec,
-    region: SlideRegionSpec,
-    block: DocumentBlockSpec,
-    prepared: PreparedDeckExportContext,
-    provider?: IMetadataProvider | null,
-  ): { Allowed: boolean; FlsScrubbedColumns: boolean; EffectiveBlock: DocumentBlockSpec } {
-    const rawSnap = block.FrozenSnapshot;
-    if (!rawSnap) {
-      return { Allowed: true, FlsScrubbedColumns: false, EffectiveBlock: block };
-    }
-
-    const hostArtifactId = prepared.HostArtifactId || undefined;
-    const hasValidEnvelope = Boolean(
-      rawSnap.SecurityWarningAcknowledged === true &&
-        typeof rawSnap.FrozenByUserID === 'string' &&
-        rawSnap.FrozenByUserID.trim().length > 0 &&
-        Array.isArray(rawSnap.Columns) &&
-        Array.isArray(rawSnap.Rows) &&
-        (!hostArtifactId ||
-          !rawSnap.Binding?.ArtifactID ||
-          UUIDsEqual(hostArtifactId, rawSnap.Binding.ArtifactID)),
-    );
-    const currentSnapshotKey = hostArtifactId
-      ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
-      : '';
-    const isPreVerifiedByKey = Boolean(
-      hasValidEnvelope && currentSnapshotKey && prepared.VerifiedSnapshotKeys.has(currentSnapshotKey),
-    );
-    const useStrictKeyVerification = Boolean(hostArtifactId);
-    const isPreVerifiedById = Boolean(
-      !useStrictKeyVerification &&
-        hasValidEnvelope &&
-        (prepared.VerifiedBlockIds.has(block.BlockID) ||
-          (slide.SlideID && region.RegionID && prepared.VerifiedBlockIds.has(`${slide.SlideID}:${region.RegionID}`))),
-    );
-    const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
-    const isVerified =
-      isPreVerified ||
-      ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block, hostArtifactId)).Valid;
-
-    if (!isVerified) {
-      return { Allowed: false, FlsScrubbedColumns: false, EffectiveBlock: block };
-    }
-
-    const skipOfflineLiveProjection =
-      prepared.PreProjectedBlockIds.has(block.BlockID) && !prepared.ViewerUser && !provider;
-    if (skipOfflineLiveProjection) {
-      return { Allowed: true, FlsScrubbedColumns: false, EffectiveBlock: block };
-    }
-
-    const flsProjection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
-      block,
-      prepared.ViewerUser,
-      provider,
-    );
-    if (!flsProjection.Allowed || !flsProjection.Snapshot) {
-      return { Allowed: false, FlsScrubbedColumns: false, EffectiveBlock: block };
-    }
-    const rawColCount = Array.isArray(rawSnap.Columns) ? rawSnap.Columns.length : 0;
-    const projectedColCount = Array.isArray(flsProjection.Snapshot.Columns)
-      ? flsProjection.Snapshot.Columns.length
-      : 0;
-    if (rawColCount > 0 && projectedColCount === 0) {
-      return { Allowed: false, FlsScrubbedColumns: true, EffectiveBlock: block };
-    }
-    return {
-      Allowed: true,
-      FlsScrubbedColumns: projectedColCount < rawColCount,
-      EffectiveBlock: { ...block, FrozenSnapshot: flsProjection.Snapshot },
-    };
-  }
-
   private encodePngBytesToDataUri(bytes: Uint8Array): string {
+    if (!HasPngSignature(bytes)) {
+      return '';
+    }
     return this.encodeBytesToDataUri(bytes, 'image/png');
   }
 

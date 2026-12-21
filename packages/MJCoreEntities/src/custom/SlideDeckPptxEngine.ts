@@ -213,6 +213,16 @@ function encodeBytesToBase64(bytes: Uint8Array): string | undefined {
     }
 }
 
+function hasPngSignature(bytes: Uint8Array): boolean {
+    return (
+        bytes.byteLength >= 4 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47
+    );
+}
+
 function tryDecodePngDataUri(raw: string | undefined | null): DecodedPngMedia | null {
     if (typeof raw !== 'string') {
         return null;
@@ -227,11 +237,7 @@ function tryDecodePngDataUri(raw: string | undefined | null): DecodedPngMedia | 
         return null;
     }
     const bytes = decodeBase64ToBytes(payload);
-    if (!bytes || bytes.length < 8) {
-        return null;
-    }
-    // Verify PNG signature bytes: 89 50 4E 47
-    if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
+    if (!bytes || bytes.length < 8 || !hasPngSignature(bytes)) {
         return null;
     }
     let widthEmu = 1097280;
@@ -1682,7 +1688,10 @@ export function ImportDeckFromPptxBytesInternal(
     const minorFontMatch = /<a:minorFont\b[^>]*>[\s\S]*?<a:latin\s+typeface="([^"]+)"/i.exec(themeXml);
 
     const embeddedLogoBytes = files.get('ppt/media/brand-logo.png');
-    const embeddedLogoBase64 = embeddedLogoBytes && embeddedLogoBytes.length >= 8 ? encodeBytesToBase64(embeddedLogoBytes) : undefined;
+    const embeddedLogoBase64 =
+        embeddedLogoBytes && embeddedLogoBytes.length >= 8 && hasPngSignature(embeddedLogoBytes)
+            ? encodeBytesToBase64(embeddedLogoBytes)
+            : undefined;
     const rehydratedLogoDataUri = embeddedLogoBase64 ? `data:image/png;base64,${embeddedLogoBase64}` : undefined;
 
     const theme: SlideDeckThemeSpec = {

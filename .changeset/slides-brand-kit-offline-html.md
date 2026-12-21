@@ -1,5 +1,4 @@
 ---
-"@memberjunction/core": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/ng-artifacts": minor

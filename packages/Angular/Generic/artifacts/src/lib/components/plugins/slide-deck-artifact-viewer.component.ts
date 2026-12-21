@@ -5069,6 +5069,10 @@ export class SlideDeckArtifactViewerComponent
     BrandKitApplied: boolean;
     ByteLength: number;
   } | null = null;
+  public IsExportingOfflineHtml = false;
+  public IsExportingPptx = false;
+  private inFlightOfflineHtmlExport: Promise<StandaloneHtmlExportPackage> | null = null;
+  private inFlightPptxExport: Promise<SlideDeckPptxPackage> | null = null;
 
   private session: DocumentCollaborationSession | null = null;
   private liveSyncUnavailable = false;
@@ -5160,7 +5164,12 @@ export class SlideDeckArtifactViewerComponent
 
   public override async RunExport(key: string): Promise<void> {
     if (key === 'pptx') {
-      this.OnExportPptx();
+      const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+      if (this.needsRemoteLogoInline(deckToExport)) {
+        await this.OnExportPptxAsync();
+      } else {
+        this.OnExportPptx();
+      }
       return;
     }
     if (key === 'html-offline') {
@@ -7816,10 +7825,14 @@ export class SlideDeckArtifactViewerComponent
         this.SetWorkspaceMode(this.WorkspaceMode === 'diff' ? 'edit' : 'diff');
         break;
       case 'export-pptx':
-        this.OnExportPptx();
+        if (this.needsRemoteLogoInline(this.PresentationFrozenDeck ?? this.Deck)) {
+          void this.OnExportPptxAsync().catch(() => undefined);
+        } else {
+          this.OnExportPptx();
+        }
         break;
       case 'export-html':
-        void this.OnExportOfflineHtml();
+        void this.OnExportOfflineHtml().catch(() => undefined);
         break;
       case 'export-pdf':
         this.OnExportPdf();
@@ -9274,9 +9287,11 @@ export class SlideDeckArtifactViewerComponent
         return;
       }
       const kits = BrandKitEngine.Instance.BrandKits;
-      this.AvailableBrandKits = Array.isArray(kits) ? [...kits] : [];
-      this.hasLoadedBrandKits = true;
       const currentId = this.Deck.Theme?.BrandKitID ?? this.Deck.Master?.BrandKitID ?? '';
+      this.AvailableBrandKits = Array.isArray(kits)
+        ? kits.filter((k) => k.Status === 'Active' || (Boolean(currentId) && UUIDsEqual(k.ID, currentId)))
+        : [];
+      this.hasLoadedBrandKits = true;
       if (currentId && !this.SelectedBrandKitID) {
         this.SelectedBrandKitID = currentId;
       }
@@ -9308,6 +9323,15 @@ export class SlideDeckArtifactViewerComponent
     this.SelectedBrandKitID = trimmedId;
     this.cdr.markForCheck();
     try {
+      const provider = this.getSafeProvider();
+      const user = this.getSafeCurrentUser();
+      if (provider && !BrandKitEngine.Instance.Loaded) {
+        try {
+          await BrandKitEngine.Instance.Config(false, user ?? undefined, provider);
+        } catch {
+          // Offline or mock provider without Brand Kit metadata — fall through to ResolveBrandKit
+        }
+      }
       const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: trimmedId });
       if (this.isComponentDestroyed) {
         return;
@@ -9492,45 +9516,142 @@ export class SlideDeckArtifactViewerComponent
     return pkg;
   }
 
+  private needsRemoteLogoInline(deck: SlideDeckSpec | undefined | null): boolean {
+    if (!deck) {
+      return false;
+    }
+    const existingThemeLogo = (deck.Theme?.LogoDataUri ?? '').trim();
+    if (existingThemeLogo.toLowerCase().startsWith('data:image/png;base64,')) {
+      return false;
+    }
+    const sanitizedLogoUrl = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Master?.LogoUrl);
+    return Boolean(sanitizedLogoUrl && !sanitizedLogoUrl.toLowerCase().startsWith('data:'));
+  }
+
+  /**
+   * Exports the presentation as an OpenXML `.pptx` file asynchronously, fetching and embedding
+   * an external PNG `Master.LogoUrl` when `Theme.LogoDataUri` is not already populated.
+   * Coalesces concurrent clicks so duplicate downloads are prevented.
+   */
+  public OnExportPptxAsync(): Promise<SlideDeckPptxPackage> {
+    if (this.inFlightPptxExport) {
+      return this.inFlightPptxExport;
+    }
+    this.IsExportingPptx = true;
+    this.cdr.markForCheck();
+    const task = (async (): Promise<SlideDeckPptxPackage> => {
+      try {
+        const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+        const verification = this.collectExportVerificationContext(deckToExport);
+        const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pptx`;
+        const exportViewer = this.getSafeCurrentUser();
+        const exportProvider = this.getSafeProvider();
+        const pkg = await this.exportService.DownloadPptxFileAsync(
+          deckToExport,
+          this.blockResultsByBlockId,
+          fileName,
+          this.getCurrentUserSummary(),
+          {
+            VerifiedBlockIds: verification.VerifiedBlockIds,
+            VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+            HostArtifactID: verification.HostArtifactId ?? null,
+            CollaborationService: this.collabService,
+            ContextUser: exportViewer,
+            Provider: exportProvider,
+          },
+        );
+        if (!this.isComponentDestroyed) {
+          this.LastExportedPptxPackage = pkg;
+          this.LastExportedPptxSummary = {
+            SlideCount: pkg.SlideCount,
+            FrozenBlockCount: pkg.FrozenBlockCount,
+            ByteLength: pkg.Bytes.byteLength,
+          };
+          this.cdr.markForCheck();
+        }
+        return pkg;
+      } catch (err) {
+        if (!this.isComponentDestroyed) {
+          this.StatusBannerMessage =
+            err instanceof Error ? `PowerPoint export failed: ${err.message}` : 'PowerPoint export failed.';
+          this.cdr.markForCheck();
+        }
+        throw err;
+      } finally {
+        this.inFlightPptxExport = null;
+        this.IsExportingPptx = false;
+        if (!this.isComponentDestroyed) {
+          this.cdr.markForCheck();
+        }
+      }
+    })();
+    this.inFlightPptxExport = task;
+    return task;
+  }
+
   /**
    * Exports the presentation as a self-contained single-file offline HTML5 presentation (`.html`)
    * with zero external dependencies, frozen viewer-scoped data snapshots, Brand Kit styling,
-   * and base64-inlined brand logos and slide images.
+   * and base64-inlined brand logos and slide images. Coalesces concurrent clicks.
    */
-  public async OnExportOfflineHtml(): Promise<StandaloneHtmlExportPackage> {
-    const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
-    const verification = this.collectExportVerificationContext(deckToExport);
-    const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
-    const exportViewer = this.getSafeCurrentUser();
-    const exportProvider = this.getSafeProvider();
-    const pkg = await this.exportService.DownloadStandaloneHtmlAsync(
-      deckToExport,
-      this.blockResultsByBlockId,
-      fileName,
-      this.getCurrentUserSummary(),
-      {
-        IncludeSpeakerNotes: true,
-        StrictOffline: true,
-        AutoInlineExternalAssets: true,
-        VerifiedBlockIds: verification.VerifiedBlockIds,
-        VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
-        HostArtifactID: verification.HostArtifactId ?? null,
-        CollaborationService: this.collabService,
-        ContextUser: exportViewer,
-        Provider: exportProvider,
-      },
-    );
-    if (!this.isComponentDestroyed) {
-      this.LastExportedOfflineHtmlSummary = {
-        SlideCount: pkg.SlideCount,
-        FrozenBlockCount: pkg.FrozenBlockCount,
-        EmbeddedImageCount: pkg.EmbeddedImageCount,
-        BrandKitApplied: pkg.BrandKitApplied,
-        ByteLength: new TextEncoder().encode(pkg.Html).byteLength,
-      };
-      this.cdr.markForCheck();
+  public OnExportOfflineHtml(): Promise<StandaloneHtmlExportPackage> {
+    if (this.inFlightOfflineHtmlExport) {
+      return this.inFlightOfflineHtmlExport;
     }
-    return pkg;
+    this.IsExportingOfflineHtml = true;
+    this.cdr.markForCheck();
+    const task = (async (): Promise<StandaloneHtmlExportPackage> => {
+      try {
+        const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+        const verification = this.collectExportVerificationContext(deckToExport);
+        const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
+        const exportViewer = this.getSafeCurrentUser();
+        const exportProvider = this.getSafeProvider();
+        const pkg = await this.exportService.DownloadStandaloneHtmlAsync(
+          deckToExport,
+          this.blockResultsByBlockId,
+          fileName,
+          this.getCurrentUserSummary(),
+          {
+            IncludeSpeakerNotes: true,
+            StrictOffline: true,
+            AutoInlineExternalAssets: true,
+            VerifiedBlockIds: verification.VerifiedBlockIds,
+            VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+            HostArtifactID: verification.HostArtifactId ?? null,
+            CollaborationService: this.collabService,
+            ContextUser: exportViewer,
+            Provider: exportProvider,
+          },
+        );
+        if (!this.isComponentDestroyed) {
+          this.LastExportedOfflineHtmlSummary = {
+            SlideCount: pkg.SlideCount,
+            FrozenBlockCount: pkg.FrozenBlockCount,
+            EmbeddedImageCount: pkg.EmbeddedImageCount,
+            BrandKitApplied: pkg.BrandKitApplied,
+            ByteLength: new TextEncoder().encode(pkg.Html).byteLength,
+          };
+          this.cdr.markForCheck();
+        }
+        return pkg;
+      } catch (err) {
+        if (!this.isComponentDestroyed) {
+          this.StatusBannerMessage =
+            err instanceof Error ? `Offline HTML export failed: ${err.message}` : 'Offline HTML export failed.';
+          this.cdr.markForCheck();
+        }
+        throw err;
+      } finally {
+        this.inFlightOfflineHtmlExport = null;
+        this.IsExportingOfflineHtml = false;
+        if (!this.isComponentDestroyed) {
+          this.cdr.markForCheck();
+        }
+      }
+    })();
+    this.inFlightOfflineHtmlExport = task;
+    return task;
   }
 
   public OnExportPdf(): string {

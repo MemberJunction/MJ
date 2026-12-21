@@ -867,4 +867,237 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     expect(pkg.Html).not.toContain('image/svg+xml');
     expect(pkg.EmbeddedImageCount).toBe(4); // logo + 2 photo regions + pre-embedded
   });
+
+  it('rejects spoofed/mismatched MIME bytes, enforces concurrency & total byte budgets, streams oversized bodies, and rejects non-PNG raster inputs', async () => {
+    const localExport = new SlideDeckExportService();
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+    const validJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+
+    // 1. Spoofed image/png header with SVG bytes AND mismatched image/png header with JPEG bytes are both rejected
+    const spoofedSvgUrl = 'https://cdn.northstar.example/spoofed-svg.png';
+    const mismatchedJpegUrl = 'https://cdn.northstar.example/mismatched-jpeg.png';
+    const over1MiBUrl = 'https://cdn.northstar.example/large-photo.png';
+    const streamTooBigUrl = 'https://cdn.northstar.example/stream-too-big.png';
+
+    const over1MiBPng = new Uint8Array(900 * 1024); // ~1.2 MiB base64 (> 1 MiB persisted cap, < 5 MiB offline cap)
+    over1MiBPng.set(validPng, 0);
+
+    const deck: SlideDeckSpec = {
+      ...SlideDeckEngine.Instance.CreateDefaultDeck('Hardening Test', 'deck-harden'),
+      Slides: [
+        {
+          SlideID: 's1',
+          SlideNumber: 1,
+          Layout: 'TwoColumn',
+          Title: 'Asset Hardening',
+          SpeakerNotes: '',
+          Regions: [
+            { RegionID: 'r1', Label: 'Spoofed', Kind: 'image', MarkdownContent: '', ImageUrl: spoofedSvgUrl },
+            { RegionID: 'r2', Label: 'Mismatch', Kind: 'image', MarkdownContent: '', ImageUrl: mismatchedJpegUrl },
+            { RegionID: 'r3', Label: 'Large', Kind: 'image', MarkdownContent: '', ImageUrl: over1MiBUrl },
+            { RegionID: 'r4', Label: 'StreamBig', Kind: 'image', MarkdownContent: '', ImageUrl: streamTooBigUrl },
+          ],
+        },
+      ],
+    };
+
+    const mockFetch: typeof fetch = vi.fn(async (input: string | URL | Request): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === spoofedSvgUrl) {
+        return new Response('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === mismatchedJpegUrl) {
+        return new Response(validJpeg, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === over1MiBUrl) {
+        return new Response(over1MiBPng, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === streamTooBigUrl) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(validPng);
+            controller.enqueue(new Uint8Array(6 * 1024 * 1024));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const resolvedMap = await localExport.ResolveOfflineAssetsAsDataUris(deck, {
+      FetchImpl: mockFetch,
+      MaxConcurrency: 2,
+    });
+    expect(resolvedMap.has(spoofedSvgUrl)).toBe(false);
+    expect(resolvedMap.has(mismatchedJpegUrl)).toBe(false);
+    expect(resolvedMap.has(streamTooBigUrl)).toBe(false);
+    expect(resolvedMap.get(over1MiBUrl)).toMatch(/^data:image\/png;base64,/);
+
+    // 2. Total-byte budget caps total decoded assets across deck
+    let activeFetches = 0;
+    let peakConcurrency = 0;
+    const budgetDeck: SlideDeckSpec = {
+      ...SlideDeckEngine.Instance.CreateDefaultDeck('Budget Deck', 'deck-budget'),
+      Slides: [
+        {
+          SlideID: 'sb1',
+          SlideNumber: 1,
+          Layout: 'Blank',
+          Title: 'Many Assets',
+          SpeakerNotes: '',
+          Regions: [0, 1, 2, 3].map((i) => ({
+            RegionID: `rb-${i}`,
+            Label: `Img ${i}`,
+            Kind: 'image' as const,
+            MarkdownContent: '',
+            ImageUrl: `https://cdn.northstar.example/b-${i}.png`,
+          })),
+        },
+      ],
+    };
+    const budgetFetch: typeof fetch = vi.fn(async (): Promise<Response> => {
+      activeFetches++;
+      peakConcurrency = Math.max(peakConcurrency, activeFetches);
+      await new Promise((r) => setTimeout(r, 15));
+      activeFetches--;
+      const body = new Uint8Array(60);
+      body.set(validPng, 0);
+      return new Response(body, { status: 200, headers: { 'content-type': 'image/png' } });
+    });
+    const budgeted = await localExport.ResolveOfflineAssetsAsDataUris(budgetDeck, {
+      FetchImpl: budgetFetch,
+      MaxConcurrency: 2,
+      MaxTotalBytes: 120,
+    });
+    expect(peakConcurrency).toBeLessThanOrEqual(2);
+    expect(budgeted.size).toBe(2);
+
+    // 3. Explicit non-PNG bytes supplied in RasterizedImagesByBlockId are NOT embedded as image/png
+    const blockDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Fake Raster', 'deck-fake-raster');
+    blockDeck.Slides[0].Regions = [
+      {
+        RegionID: 'r-blk',
+        Label: 'Bad Visual',
+        Kind: 'mj-block',
+        MarkdownContent: '',
+        BlockSpec: { BlockID: 'blk-bad-png', Kind: 'DashboardPart', Mode: 'Live', Title: 'Fake PNG' },
+      },
+    ];
+    const htmlWithBadPng = localExport.ExportToStandaloneHtmlPackage(blockDeck, new Map(), null, {
+      RasterizedImagesByBlockId: new Map([['blk-bad-png', new TextEncoder().encode('<svg>fake</svg>')]]),
+    });
+    expect(htmlWithBadPng.EmbeddedImageCount).toBe(0);
+    expect(htmlWithBadPng.Html).not.toContain('data:image/png;base64,');
+  });
+
+  it('ExportToPptxPackageAsync fetches and embeds an external PNG Master.LogoUrl and skips non-PNG logos gracefully', async () => {
+    const localExport = new SlideDeckExportService();
+    const logoUrl = 'https://cdn.northstar.example/brand-logo.png';
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck('PPTX Logo Deck', 'deck-pptx-async');
+    deck.Master.LogoUrl = logoUrl;
+
+    const pngPkg = await localExport.ExportToPptxPackageAsync(deck, new Map(), null, {
+      AssetFetchImpl: vi.fn(async () => new Response(SAMPLE_PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } })),
+    });
+    const zip = localExport.InspectPptxArchiveBinaryEntries(pngPkg.Bytes);
+    expect(zip.get('ppt/media/brand-logo.png')).toBeDefined();
+    // Original deck stays unmutated
+    expect(deck.Theme.LogoDataUri).toBeUndefined();
+
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const nonPngPkg = await localExport.ExportToPptxPackageAsync(deck, new Map(), null, {
+      AssetFetchImpl: vi.fn(async () => new Response(jpegBytes, { status: 200, headers: { 'content-type': 'image/jpeg' } })),
+    });
+    const nonPngZip = localExport.InspectPptxArchiveBinaryEntries(nonPngPkg.Bytes);
+    expect(nonPngZip.get('ppt/media/brand-logo.png')).toBeUndefined();
+  });
+
+  it('LoadAvailableBrandKits filters inactive kits (retaining the active deck kit) and OnExportOfflineHtml coalesces concurrent calls and reports errors', async () => {
+    const activeKit = buildMockResolvedBrandKit().BrandKit;
+    const retiredKit = Object.create(MJBrandKitEntity.prototype) as MJBrandKitEntity;
+    Object.defineProperties(retiredKit, {
+      ID: { value: '99999999-8888-4777-8666-555555555555', enumerable: true },
+      Name: { value: 'Retired Kit', enumerable: true },
+      Status: { value: 'Inactive', enumerable: true },
+    });
+    vi.spyOn(BrandKitEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([activeKit, retiredKit]);
+
+    const comp = createComponent();
+    await comp.LoadAvailableBrandKits(true);
+    expect(comp.AvailableBrandKits.map((k) => k.ID)).toEqual([activeKit.ID]);
+
+    // When the deck is already bound to a retired kit, keep it in AvailableBrandKits so the label persists
+    comp.Deck = {
+      ...comp.Deck,
+      Theme: { ...comp.Deck.Theme, BrandKitID: retiredKit.ID },
+    };
+    await comp.LoadAvailableBrandKits(true);
+    expect(comp.AvailableBrandKits.map((k) => k.ID)).toEqual([activeKit.ID, retiredKit.ID]);
+
+    // Concurrent OnExportOfflineHtml calls coalesce to a single download
+    const fakePkg = {
+      Html: '<html></html>',
+      FrozenDeck: comp.Deck,
+      SlideCount: 3,
+      FrozenBlockCount: 0,
+      EmbeddedImageCount: 0,
+      BrandKitApplied: false,
+    };
+    let resolveDownload!: (v: typeof fakePkg) => void;
+    const dlSpy = vi.spyOn(exportService, 'DownloadStandaloneHtmlAsync').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+    const p1 = comp.OnExportOfflineHtml();
+    const p2 = comp.OnExportOfflineHtml();
+    expect(comp.IsExportingOfflineHtml).toBe(true);
+    expect(dlSpy).toHaveBeenCalledTimes(1);
+    resolveDownload(fakePkg);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe(r2);
+    expect(comp.IsExportingOfflineHtml).toBe(false);
+
+    // Export failure sets StatusBannerMessage and clears IsExportingOfflineHtml
+    dlSpy.mockRejectedValueOnce(new Error('Network down'));
+    await expect(comp.OnExportOfflineHtml()).rejects.toThrow('Network down');
+    expect(comp.IsExportingOfflineHtml).toBe(false);
+    expect(comp.StatusBannerMessage).toContain('Offline HTML export failed');
+
+    comp.ngOnDestroy();
+  });
+
+  it('RunExport("pptx") delegates to OnExportPptxAsync when Master.LogoUrl is an external URL', async () => {
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Remote Logo PPTX', 'deck-remote-pptx');
+    deck.Master.LogoUrl = 'https://cdn.northstar.example/logo.png';
+    const comp = createComponent({ deck });
+
+    const asyncSpy = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue({
+      Bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      FrozenDeck: deck,
+      SlideCount: 3,
+      FrozenBlockCount: 0,
+    });
+    const syncSpy = vi.spyOn(comp, 'OnExportPptx');
+
+    await comp.RunExport('pptx');
+    expect(asyncSpy).toHaveBeenCalledTimes(1);
+    expect(syncSpy).not.toHaveBeenCalled();
+    comp.ngOnDestroy();
+  });
 });

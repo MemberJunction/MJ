@@ -809,4 +809,120 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         expect(reimported.Master.BrandKitVersionID).toBe(TEST_VERSION_ID);
         expect(reimported.Master.LegalFooterText).toBe('Acme Corporation, Inc. · 100 Innovation Way, Austin, TX 78701');
     });
+
+    it('replaces prior Brand Kit footer/logo when switching kits, preserves custom footer, and clears Master metadata on ApplyTheme', () => {
+        const kitA = buildMockResolvedBrandKit({
+            BrandName: 'Acme Corp',
+            LegalName: 'Acme Corporation, Inc.',
+            DefaultPostalAddress: '100 Innovation Way, Austin, TX',
+            LogoPublicUrl: 'https://cdn.acme.example/logo-a.png'
+        });
+        const kitB = buildMockResolvedBrandKit({
+            BrandName: 'Beta Labs',
+            LegalName: 'Beta Labs LLC',
+            DefaultPostalAddress: '200 Oak Ave, Denver, CO'
+        });
+        kitB.BrandKit.ID = '99999999-9999-4999-8999-999999999901';
+        kitB.AssetSnapshot = [];
+
+        // Start blank -> apply Kit A -> switch to Kit B (no logo)
+        const baseDeck = engine.CreateDefaultDeck('Brand Switch Deck', 'deck-switch');
+        baseDeck.Master.FooterText = '';
+        const deckA = engine.ApplyBrandKitToDeck(baseDeck, kitA, { LogoDataUri: VALID_PNG_DATA_URI });
+        expect(deckA.Master.FooterText).toBe('Acme Corporation, Inc. · 100 Innovation Way, Austin, TX');
+        expect(deckA.Master.LogoUrl).toBe(VALID_PNG_DATA_URI);
+
+        const deckB = engine.ApplyBrandKitToDeck(deckA, kitB);
+        expect(deckB.Master.BrandKitID).toBe(kitB.BrandKit.ID);
+        expect(deckB.Master.FooterText).toBe('Beta Labs LLC · 200 Oak Ave, Denver, CO');
+        expect(deckB.Master.FooterText).not.toContain('Acme Corporation');
+        expect(deckB.Master.LegalFooterText).toBe('Beta Labs LLC · 200 Oak Ave, Denver, CO');
+        expect(deckB.Master.LogoUrl).toBeUndefined();
+
+        // Custom user footer is preserved across kit switches
+        const customDeck = { ...deckA, Master: { ...deckA.Master, FooterText: 'Internal Quarterly Update' } };
+        const customB = engine.ApplyBrandKitToDeck(customDeck, kitB);
+        expect(customB.Master.FooterText).toBe('Internal Quarterly Update');
+        expect(customB.Master.LegalFooterText).toBe('Beta Labs LLC · 200 Oak Ave, Denver, CO');
+
+        // Switching from a Brand Kit back to a Theme Preset clears Master brand ownership completely
+        const resetDeck = engine.ApplyTheme(deckA, 'executive-slate');
+        expect(resetDeck.Theme.BrandKitID).toBeUndefined();
+        expect(resetDeck.Master.BrandKitID).toBeUndefined();
+        expect(resetDeck.Master.BrandKitVersionID).toBeUndefined();
+        expect(resetDeck.Master.LegalFooterText).toBeUndefined();
+        expect(resetDeck.Master.FooterText).toBe('');
+        expect(resetDeck.Master.LogoUrl).toBeUndefined();
+        expect(resetDeck.Master.OrganizationName).toBe('MemberJunction');
+
+        const resetHtml = engine.BuildStandaloneHtmlDeck(resetDeck);
+        expect(resetHtml.BrandKitApplied).toBe(false);
+        expect(resetHtml.Html).not.toContain('Acme Corporation');
+        expect(resetHtml.Html).not.toContain('data:image/png;base64,');
+
+        // Switching to org brand seeds also clears prior Brand Kit master chrome and applies the new org name
+        const seededDeck = engine.ApplyTheme(deckA, {
+            OrganizationName: 'New Org Inc.',
+            PrimaryColor: '#2563EB'
+        });
+        expect(seededDeck.Master.BrandKitID).toBeUndefined();
+        expect(seededDeck.Master.LogoUrl).toBeUndefined();
+        expect(seededDeck.Master.LegalFooterText).toBeUndefined();
+        expect(seededDeck.Master.OrganizationName).toBe('New Org Inc.');
+    });
+
+    it('supports >1 MiB export-time offline data URIs, checks section-header contrast, guards modifier keys, and rejects non-PNG PPTX logos on import', () => {
+        // 1. Export-time EmbedAssetsAsDataUri accepts a >1 MiB base64 PNG data URI while persisted SanitizeImageUrl keeps its 1 MiB cap
+        const over1MiBPngBase64 = `iVBORw0KGgo${'A'.repeat(1_200_000)}`;
+        const over1MiBDataUri = `data:image/png;base64,${over1MiBPngBase64}`;
+        expect(engine.SanitizeImageUrl(over1MiBDataUri)).toBeUndefined();
+
+        const deck = engine.CreateDefaultDeck('Large Asset Deck', 'deck-large-img');
+        const remoteUrl = 'https://cdn.example.invalid/keynote-hero.png';
+        deck.Slides[0].Regions = [
+            {
+                RegionID: 'hero',
+                Label: 'Keynote Hero',
+                Kind: 'image',
+                ImageUrl: remoteUrl,
+                ImageAlt: 'Keynote stage backdrop',
+                MarkdownContent: ''
+            }
+        ];
+        // Section header contrast: mid-slate primary + bright yellow accent (avg luminance > 140) -> dark foreground
+        deck.Theme.PrimaryColor = '#64748B';
+        deck.Theme.AccentColor = '#FACC15';
+        // Invalid CSS token types are rejected strictly in BuildStandaloneHtmlDeck
+        deck.Theme.BackgroundColor = 'Plus Jakarta Sans';
+        deck.Theme.HeadingFont = '#ff0000';
+
+        const htmlRes = engine.BuildStandaloneHtmlDeck(deck, {
+            EmbedAssetsAsDataUri: { [remoteUrl]: over1MiBDataUri }
+        });
+        expect(htmlRes.EmbeddedImageCount).toBe(1);
+        expect(htmlRes.Html).toContain(over1MiBDataUri);
+        expect(htmlRes.Html).toContain('--deck-on-section: #0f172a;');
+        expect(htmlRes.Html).toContain('--deck-bg: #ffffff;');
+        expect(htmlRes.Html).toContain('--deck-heading-font: Inter, system-ui, sans-serif;');
+
+        // 2. Presenter keyboard handler ignores Ctrl/Meta/Alt combos and lets G toggle overview closed
+        const keydownStart = htmlRes.Html.indexOf('document.addEventListener("keydown"');
+        expect(keydownStart).toBeGreaterThan(-1);
+        const keydownBlock = htmlRes.Html.slice(keydownStart);
+        expect(keydownBlock).toContain('if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }');
+        const gIdx = keydownBlock.indexOf('if (key === "g" || key === "G") { toggleOverview(); return; }');
+        const modalGuardIdx = keydownBlock.indexOf('if (overviewModal && !overviewModal.hidden) { return; }');
+        expect(gIdx).toBeGreaterThan(-1);
+        expect(modalGuardIdx).toBeGreaterThan(gIdx);
+
+        // 3. PPTX import ignores fake non-PNG bytes at ppt/media/brand-logo.png
+        const pptxBytes = engine.ExportDeckToPptxBytes(engine.CreateDefaultDeck('Corrupt Logo Test', 'deck-corrupt-logo'));
+        const entries = SpreadsheetEngine.Instance.ExtractZipArchive(pptxBytes);
+        entries.set('ppt/media/brand-logo.png', new TextEncoder().encode('<svg>not a png</svg>'));
+        const mutatedZip = SpreadsheetEngine.Instance.BuildZipArchive(
+            Array.from(entries.entries()).map(([Name, Data]) => ({ Name, Data }))
+        );
+        const reimported = engine.ImportDeckFromPptxBytes(mutatedZip);
+        expect(reimported.Theme.LogoDataUri).toBeUndefined();
+    });
 });

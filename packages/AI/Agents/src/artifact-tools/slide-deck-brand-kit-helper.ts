@@ -237,15 +237,6 @@ export async function ExecuteApplyBrandKitTool(
     const { Deck: deck, Input: input, Context: context, ComputeRevisionHash: computeRevisionHash } = params;
     try {
         await BrandKitEngine.Instance.Config(false, context?.contextUser, context?.provider);
-        const brandKitLookup = resolveRequestedBrandKitId(input);
-        if (brandKitLookup.errorMessage) {
-            return {
-                success: false,
-                data: null,
-                errorMessage: brandKitLookup.errorMessage,
-            };
-        }
-
         const brandId = typeof input.brandId === 'string' && input.brandId.trim() ? input.brandId.trim() : undefined;
         const brandKitVersionId =
             typeof input.brandKitVersionId === 'string' && input.brandKitVersionId.trim()
@@ -253,6 +244,15 @@ export async function ExecuteApplyBrandKitTool(
                 : undefined;
         const companyId =
             typeof input.companyId === 'string' && input.companyId.trim() ? input.companyId.trim() : undefined;
+
+        const brandKitLookup = resolveRequestedBrandKitId(input, brandId, companyId);
+        if (brandKitLookup.errorMessage) {
+            return {
+                success: false,
+                data: null,
+                errorMessage: brandKitLookup.errorMessage,
+            };
+        }
 
         const resolved = await BrandKitEngine.Instance.ResolveBrandKit({
             brandKitId: brandKitLookup.brandKitId,
@@ -266,6 +266,13 @@ export async function ExecuteApplyBrandKitTool(
                 data: null,
                 errorMessage:
                     'Unable to resolve the requested MJ: Brand Kit. Call list_brand_kits to inspect available kits.',
+            };
+        }
+        if (brandId && (!resolved.BrandKit.BrandID || !UUIDsEqual(resolved.BrandKit.BrandID, brandId))) {
+            return {
+                success: false,
+                data: null,
+                errorMessage: `Resolved Brand Kit "${resolved.BrandKit.Name}" does not belong to brandId "${brandId}".`,
             };
         }
 
@@ -308,6 +315,9 @@ function selectMatchingBrandKits(
         kits = includeInactive
             ? BrandKitEngine.Instance.BrandKits.filter((k) => k.BrandID != null && UUIDsEqual(k.BrandID, brandId))
             : BrandKitEngine.Instance.GetKitsForBrand(brandId);
+        if (companyId) {
+            kits = kits.filter((k) => k.CompanyID != null && UUIDsEqual(k.CompanyID, companyId));
+        }
     } else if (companyId) {
         kits = includeInactive
             ? BrandKitEngine.Instance.BrandKits.filter(
@@ -320,7 +330,11 @@ function selectMatchingBrandKits(
     return includeInactive ? kits : kits.filter((k) => k.Status === 'Active');
 }
 
-function resolveRequestedBrandKitId(input: ArtifactToolArgs): { brandKitId?: string; errorMessage?: string } {
+function resolveRequestedBrandKitId(
+    input: ArtifactToolArgs,
+    brandId?: string,
+    companyId?: string
+): { brandKitId?: string; errorMessage?: string } {
     if (typeof input.brandKitId === 'string' && input.brandKitId.trim()) {
         return { brandKitId: input.brandKitId.trim() };
     }
@@ -329,18 +343,25 @@ function resolveRequestedBrandKitId(input: ArtifactToolArgs): { brandKitId?: str
         return {};
     }
     const lowerName = brandKitName.toLowerCase();
-    const allKits = BrandKitEngine.Instance.BrandKits;
-    const activeMatch = allKits.find(
+    const scopedKits = selectMatchingBrandKits(brandId ?? '', companyId ?? '', true);
+    const activeMatches = scopedKits.filter(
         (k) => k.Status === 'Active' && (k.Name ?? '').trim().toLowerCase() === lowerName
     );
-    if (activeMatch) {
-        return { brandKitId: activeMatch.ID };
+    if (activeMatches.length === 1) {
+        return { brandKitId: activeMatches[0].ID };
     }
-    const fallbackMatch = allKits.find(
-        (k) => (k.Name ?? '').trim().toLowerCase() === lowerName || UUIDsEqual(k.ID, brandKitName)
+    if (activeMatches.length > 1) {
+        return {
+            errorMessage: `Multiple active Brand Kits match "${brandKitName}". Pass brandKitId (or narrow with brandId/companyId) after calling list_brand_kits.`,
+        };
+    }
+    const inactiveMatch = scopedKits.find(
+        (k) => (k.Name ?? '').trim().toLowerCase() === lowerName
     );
-    if (fallbackMatch) {
-        return { brandKitId: fallbackMatch.ID };
+    if (inactiveMatch) {
+        return {
+            errorMessage: `Brand Kit "${brandKitName}" is inactive (${inactiveMatch.Status}). Call list_brand_kits to select an active kit or pass brandKitId explicitly.`,
+        };
     }
     return {
         errorMessage: `Brand Kit "${brandKitName}" was not found. Call list_brand_kits to inspect available kits.`,
