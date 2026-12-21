@@ -60,10 +60,10 @@ export interface AuthGateConfig {
    * Optional Agent Substrate `actorJwt` verification configuration for keyless callbacks
    * from sandboxed Substrate Actors into MJ MCPServer.
    */
-  substrateActorJwt?: {
-    verifier: SubstrateActorJwtVerifier;
-    resolveRun: SubstrateActorRunResolver;
-    resolveUser: (userId: string) => Promise<UserInfo | undefined>;
+  SubstrateActorJwt?: {
+    Verifier: SubstrateActorJwtVerifier;
+    ResolveRun: SubstrateActorRunResolver;
+    ResolveUser: (userId: string) => Promise<UserInfo | undefined>;
   };
 }
 
@@ -394,25 +394,25 @@ async function validateBearerOrSubstrateJwt(
   token: string,
   config: AuthGateConfig
 ): Promise<AuthResult> {
-  if (config.substrateActorJwt && isLikelySubstrateActorJwt(token)) {
-    const verified = await config.substrateActorJwt.verifier.Verify(
+  if (config.SubstrateActorJwt && isLikelySubstrateActorJwt(token)) {
+    const verified = await config.SubstrateActorJwt.Verifier.Verify(
       token,
-      config.substrateActorJwt.resolveRun
+      config.SubstrateActorJwt.ResolveRun
     );
-    if (verified.valid === false) {
-      const failure = verified as { valid: false; statusCode: 401 | 403; reason: string };
+    if (verified.Valid === false) {
+      const failure = verified as { Valid: false; StatusCode: 401 | 403; Reason: string };
       return {
         authenticated: false,
         method: 'oauth',
         error: {
-          status: failure.statusCode,
-          code: failure.statusCode === 403 ? 'actor_run_inactive' : 'invalid_token',
-          message: failure.reason,
+          status: failure.StatusCode,
+          code: failure.StatusCode === 403 ? 'actor_run_inactive' : 'invalid_token',
+          message: failure.Reason,
         },
       };
     }
-    const user = verified.run.UserId
-      ? await config.substrateActorJwt.resolveUser(verified.run.UserId)
+    const user = verified.Run.UserId
+      ? await config.SubstrateActorJwt.ResolveUser(verified.Run.UserId)
       : config.getSystemUser();
     if (!user) {
       return {
