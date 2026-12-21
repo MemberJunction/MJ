@@ -219,7 +219,7 @@ export function ExtractIdentityVerificationPolicyFromRealtimeConfig(realtimeConf
 
 /** Clamps `value` into `[min, max]`, falling back to `fallback` when it is not a finite number. */
 function clamp(value: number | undefined, min: number, max: number, fallback: number): number {
-    return value === undefined ? fallback : Math.min(max, Math.max(min, Math.floor(value)));
+    return typeof value !== 'number' || !Number.isFinite(value) ? fallback : Math.min(max, Math.max(min, Math.floor(value)));
 }
 
 /**
@@ -305,6 +305,111 @@ export function EvaluateEmailDomainPolicy(domain: string, policy: ResolvedIdenti
         return { Allowed: false, Reason: 'consumer_domain' };
     }
     return { Allowed: true };
+}
+
+/** Supported delivery channels for mid-session and out-of-band identity verification. */
+export type VerificationChannel = 'email' | 'sms';
+
+/** Outcome of {@link ParsePhoneDestination}. */
+export type ParsedPhone = { Ok: true; Phone: string; Last4: string } | { Ok: false };
+
+/** Allowed input characters before stripping visual separators: leading `+`, digits, ASCII spaces, dashes, parentheses, dots (no newlines/tabs/control chars). */
+const RAW_PHONE_ALLOWED_PATTERN = /^\+[0-9 ().\-]+$/;
+/** Strict E.164 pattern after stripping separators: `+` followed by country code `[1-9]` and 6–14 digits (7–15 digits total). */
+const E164_PHONE_PATTERN = /^\+[1-9]\d{6,14}$/;
+
+/**
+ * Normalises and validates an international phone destination to strict E.164 format (`+[1-9]\d{6,14}`).
+ *
+ * Rejects control characters, newlines, tabs, letters, missing leading `+`, and invalid lengths so
+ * untrusted caller input cannot inject headers or route to unexpected destinations.
+ */
+export function ParsePhoneDestination(raw: string): ParsedPhone {
+    if (typeof raw !== 'string' || /[\r\n\t]/.test(raw)) {
+        return { Ok: false };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || !RAW_PHONE_ALLOWED_PATTERN.test(trimmed)) {
+        return { Ok: false };
+    }
+    const normalized = `+${trimmed.slice(1).replace(/[ ().\-]/g, '')}`;
+    if (!E164_PHONE_PATTERN.test(normalized)) {
+        return { Ok: false };
+    }
+    return { Ok: true, Phone: normalized, Last4: normalized.slice(-4) };
+}
+
+/** Outcome of {@link ValidatePublicBaseUrl}. */
+export type ValidatedPublicBaseUrl = { Ok: true; Url: string } | { Ok: false; Reason: string };
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** Strips trailing `'/'` characters in linear time. */
+function stripTrailingSlashes(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === '/') {
+        end -= 1;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
+/**
+ * Validates and normalises a public verification base URL.
+ *
+ * Accepts `https:` URLs for any host and `http:` URLs strictly for local loopback hosts
+ * (`localhost`, `127.0.0.1`, `[::1]`). Rejects embedded credentials, query strings, fragments,
+ * control characters, and non-HTTP(S) schemes so untrusted URL parts cannot redirect verify links.
+ */
+export function ValidatePublicBaseUrl(raw: string): ValidatedPublicBaseUrl {
+    if (typeof raw !== 'string') {
+        return { Ok: false, Reason: 'PublicBaseUrl must be a string.' };
+    }
+    const trimmed = stripTrailingSlashes(raw.trim());
+    // eslint-disable-next-line no-control-regex -- reject control characters in URLs
+    if (!trimmed || /[\u0000-\u001F\u007F\s]/.test(trimmed)) {
+        return { Ok: false, Reason: 'PublicBaseUrl must be a valid non-empty URL without whitespace or control characters.' };
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return { Ok: false, Reason: 'PublicBaseUrl is not a valid URL.' };
+    }
+    if (parsed.username || parsed.password) {
+        return { Ok: false, Reason: 'PublicBaseUrl must not contain embedded credentials.' };
+    }
+    if (parsed.search || parsed.hash) {
+        return { Ok: false, Reason: 'PublicBaseUrl must not contain query parameters or fragments.' };
+    }
+    const protocol = parsed.protocol.toLowerCase();
+    const hostname = parsed.hostname.toLowerCase();
+    if (protocol === 'https:') {
+        return { Ok: true, Url: trimmed };
+    }
+    if (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname)) {
+        return { Ok: true, Url: trimmed };
+    }
+    return { Ok: false, Reason: 'PublicBaseUrl must use https: (http: is allowed only for localhost/loopback).' };
+}
+
+/** Outcome of {@link ValidateVerifyLinkPath}. */
+export type ValidatedVerifyLinkPath = { Ok: true; Path: string } | { Ok: false; Reason: string };
+
+/**
+ * Validates a relative verify-link mount path (e.g. `'/realtime/verify'`): must start with a single
+ * `'/'`, must not start with `'//'`, and must not contain whitespace, control characters, `'?'`, `'#'`, or `'\\'`.
+ */
+export function ValidateVerifyLinkPath(raw: string): ValidatedVerifyLinkPath {
+    if (typeof raw !== 'string') {
+        return { Ok: false, Reason: 'VerifyLinkPath must be a string.' };
+    }
+    const trimmed = raw.trim();
+    // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//') || /[\s\u0000-\u001F\u007F?#\\]/.test(trimmed)) {
+        return { Ok: false, Reason: 'VerifyLinkPath must start with a single "/" and contain no whitespace, control characters, query, or fragment.' };
+    }
+    const normalized = stripTrailingSlashes(trimmed);
+    return { Ok: true, Path: normalized.length > 0 ? normalized : '/' };
 }
 
 /**
