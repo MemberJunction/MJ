@@ -107,8 +107,10 @@ export type PostmarkSuppressionType =
 const POSTMARK_API_BASE = 'https://api.postmarkapp.com';
 const DEFAULT_MESSAGE_STREAM = 'outbound';
 const DEFAULT_RETURN_PATH_CNAME = 'pm.mtasv.net';
-// Leaves ~76 KB headroom below WorkQueue's 262,144-byte item envelope ceiling so large HTML emails enqueue cleanly.
-const INBOUND_BODY_TRUNCATION_CHARS = 180_000;
+// Leaves ~76 KB headroom below WorkQueue's 262,144-byte item envelope ceiling for UTF-8 JSON-serialized inbound bodies.
+const INBOUND_BODY_TRUNCATION_BYTES = 180_000;
+// Postmark GET /domains max page size per API docs.
+const POSTMARK_DOMAINS_PAGE_SIZE = 500;
 
 /**
  * Implementation of the Postmark transactional email provider as a full peer of SendGrid.
@@ -255,18 +257,30 @@ export class PostmarkProvider extends BaseCommunicationProvider {
 
             // Guard against silently overwriting a different active inbound subscription on the same Postmark server.
             const getResp = await fetch(`${POSTMARK_API_BASE}/server`, { method: 'GET', headers });
-            if (getResp.ok) {
-                const currentServer = safeParseJsonObject(await getResp.text()) as PostmarkServerResponse | undefined;
-                const conflictError = detectServerInboundConflict(
-                    currentServer,
-                    params.Identifier,
-                    params.NotificationUrl
+            const getText = await getResp.text();
+            if (!getResp.ok) {
+                LogError(
+                    `Postmark server pre-read failed before creating subscription for '${params.Identifier}' — status ${getResp.status}. Response: ${getText}`
                 );
-                if (conflictError) {
-                    return { Success: false, ErrorMessage: conflictError };
-                }
-            } else {
-                await DrainResponseBody(getResp);
+                return {
+                    Success: false,
+                    ErrorMessage: `Postmark server pre-read failed: ${getResp.status} ${getText}`,
+                };
+            }
+            const currentServer = safeParseJsonObject(getText) as PostmarkServerResponse | undefined;
+            if (!currentServer) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Postmark server pre-read returned an unparsable response',
+                };
+            }
+            const conflictError = detectServerInboundConflict(
+                currentServer,
+                params.Identifier,
+                params.NotificationUrl
+            );
+            if (conflictError) {
+                return { Success: false, ErrorMessage: conflictError };
             }
 
             const resp = await fetch(`${POSTMARK_API_BASE}/server`, {
@@ -438,12 +452,13 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         }
         try {
             const accountToken = this.resolveAccountToken(credentials);
+            const headers = buildPostmarkHeaders('account', accountToken);
             const returnPathDomain = params.Subdomain
                 ? `${params.Subdomain}.${params.Domain}`
                 : `pm-bounces.${params.Domain}`;
             const resp = await fetch(`${POSTMARK_API_BASE}/domains`, {
                 method: 'POST',
-                headers: buildPostmarkHeaders('account', accountToken),
+                headers,
                 body: JSON.stringify({
                     Name: params.Domain,
                     ReturnPathDomain: returnPathDomain,
@@ -451,6 +466,16 @@ export class PostmarkProvider extends BaseCommunicationProvider {
             });
             const text = await resp.text();
             if (!resp.ok) {
+                if (isPostmarkDuplicateDomainError(resp.status, text)) {
+                    const existing = await this.lookupExistingDomain(params.Domain, headers);
+                    if (existing) {
+                        return {
+                            Success: true,
+                            ProviderDomainID: existing.ID !== undefined ? String(existing.ID) : undefined,
+                            DNSRecords: mapPostmarkDnsRecords(existing),
+                        };
+                    }
+                }
                 return {
                     Success: false,
                     ErrorMessage: `Postmark domain create failed: ${resp.status} ${text}`,
@@ -785,8 +810,8 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         const cc = payload.Cc || '';
         const subject = payload.Subject || '';
         const fullBody = payload.TextBody || payload.HtmlBody || '';
-        const bodyTruncated = fullBody.length > INBOUND_BODY_TRUNCATION_CHARS;
-        const body = bodyTruncated ? fullBody.slice(0, INBOUND_BODY_TRUNCATION_CHARS) : fullBody;
+        const truncated = truncateUtf8JsonString(fullBody, INBOUND_BODY_TRUNCATION_BYTES);
+        const body = truncated.Value;
 
         const attachmentCount = Array.isArray(payload.Attachments) ? payload.Attachments.length : 0;
         // Keep RawData minimal so large HTML emails do not exceed WorkQueue's 256 KB envelope limit
@@ -802,9 +827,9 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         if (attachmentCount > 0) {
             rawData['attachmentCount'] = attachmentCount;
         }
-        if (bodyTruncated) {
+        if (truncated.Truncated) {
             rawData['bodyTruncated'] = true;
-            rawData['originalBodyLength'] = fullBody.length;
+            rawData['originalBodyBytes'] = truncated.OriginalBytes;
         }
 
         const message: GetMessageMessage = {
@@ -832,6 +857,37 @@ export class PostmarkProvider extends BaseCommunicationProvider {
             Notifications: [notification],
             SuggestedResponseStatus: 200,
         };
+    }
+
+    private async lookupExistingDomain(
+        domain: string,
+        headers: Record<string, string>
+    ): Promise<PostmarkDomainResponse | undefined> {
+        const target = domain.trim().toLowerCase();
+        const listResp = await fetch(
+            `${POSTMARK_API_BASE}/domains?count=${POSTMARK_DOMAINS_PAGE_SIZE}&offset=0`,
+            { method: 'GET', headers }
+        );
+        if (!listResp.ok) {
+            await DrainResponseBody(listResp);
+            return undefined;
+        }
+        const listData = safeParseJsonObject(await listResp.text()) as
+            | { Domains?: Array<{ ID?: number | string; Name?: string }> }
+            | undefined;
+        const match = listData?.Domains?.find((d) => d.Name?.trim().toLowerCase() === target);
+        if (!match || match.ID === undefined) {
+            return undefined;
+        }
+        const detailResp = await fetch(
+            `${POSTMARK_API_BASE}/domains/${encodeURIComponent(String(match.ID))}`,
+            { method: 'GET', headers }
+        );
+        if (!detailResp.ok) {
+            await DrainResponseBody(detailResp);
+            return undefined;
+        }
+        return safeParseJsonObject(await detailResp.text()) as PostmarkDomainResponse | undefined;
     }
 }
 
@@ -1139,13 +1195,24 @@ function mapPostmarkEventToActivity(raw: unknown): NormalizedActivityEvent | und
     const rawTimestamp = ev.DeliveredAt ?? ev.BouncedAt ?? ev.ReceivedAt ?? ev.ChangedAt;
     const occurredAt = rawTimestamp ? new Date(rawTimestamp) : new Date();
 
+    // Strip Postmark's raw bounce Content dump (can exceed 200 KB when IncludeBounceContentInHook is enabled)
+    // so the normalized event stays safely under WorkQueue's 256 KB item envelope limit.
+    const rawRecord = raw as Record<string, unknown>;
+    const sanitizedPayload: Record<string, unknown> =
+        typeof rawRecord['Content'] === 'string' && rawRecord['Content'].length > 0
+            ? { ...rawRecord, Content: undefined, contentOmitted: true }
+            : rawRecord;
+    if ('Content' in sanitizedPayload && sanitizedPayload['Content'] === undefined) {
+        delete sanitizedPayload['Content'];
+    }
+
     const activity: NormalizedActivityEvent = {
         CommunicationProviderID: '',
         NormalizedAddress: address,
         EventType: eventType,
         OccurredAt: Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt,
         IsMachineEvent: false,
-        RawPayload: raw as Record<string, unknown>,
+        RawPayload: sanitizedPayload,
     };
 
     const logId = ev.Metadata?.['mj_log_id'];
@@ -1356,10 +1423,57 @@ function detectServerInboundConflict(
         const existingEndpoint = stripUrlUserinfo(existingHookUrl);
         const targetEndpoint = stripUrlUserinfo(targetNotificationUrl);
         if (existingEndpoint && targetEndpoint && existingEndpoint !== targetEndpoint) {
+            if (!existingDomain) {
+                return `Postmark server already has an active InboundHookUrl ('${existingEndpoint}') with no InboundDomain configured. Clear the Inbound Webhook URL in Postmark before creating this subscription.`;
+            }
             return `Postmark server already has an active InboundHookUrl ('${existingEndpoint}'). Delete the existing subscription before registering a different endpoint.`;
         }
     }
     return undefined;
+}
+
+function isPostmarkDuplicateDomainError(status: number, responseText: string): boolean {
+    if (status !== 422 && status !== 409) {
+        return false;
+    }
+    const parsed = safeParseJsonObject(responseText) as { ErrorCode?: number; Message?: string } | undefined;
+    if (parsed?.ErrorCode === 512) {
+        return true;
+    }
+    return typeof parsed?.Message === 'string' && parsed.Message.toLowerCase().includes('already exists');
+}
+
+/**
+ * Truncates `value` so its UTF-8 JSON-serialized byte length (`Buffer.byteLength(JSON.stringify(...), 'utf8')`)
+ * fits within `maxBytes`, avoiding splitting UTF-16 surrogate pairs.
+ */
+function truncateUtf8JsonString(
+    value: string,
+    maxBytes: number
+): { Value: string; Truncated: boolean; OriginalBytes: number } {
+    const originalBytes = Buffer.byteLength(JSON.stringify(value), 'utf8');
+    if (originalBytes <= maxBytes) {
+        return { Value: value, Truncated: false, OriginalBytes: originalBytes };
+    }
+    let low = 0;
+    let high = value.length;
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        const slice = value.slice(0, mid);
+        if (Buffer.byteLength(JSON.stringify(slice), 'utf8') <= maxBytes) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    // Avoid leaving a dangling high surrogate at the truncation boundary.
+    if (low > 0) {
+        const lastCode = value.charCodeAt(low - 1);
+        if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+            low--;
+        }
+    }
+    return { Value: value.slice(0, low), Truncated: true, OriginalBytes: originalBytes };
 }
 
 function stripUrlUserinfo(rawUrl: string): string | undefined {

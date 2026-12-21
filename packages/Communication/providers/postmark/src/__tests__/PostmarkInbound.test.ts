@@ -124,6 +124,39 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(conflict.ErrorMessage).toContain('other.example.com');
         expect(fetchMock).toHaveBeenCalledTimes(1);
 
+        // Pre-read failure (429/500) -> fails closed instead of overwriting server config
+        fetchMock.mockResolvedValueOnce(new Response('rate limited', { status: 429 }));
+        const preReadFail = await provider.CreateSubscription({
+            Identifier: 'inbound.example.com',
+            NotificationUrl: 'https://api.example.com/comms/inbound/postmark/cred-1',
+            ChangeTypes: ['created'],
+            ClientState: 'test-client-state',
+        });
+        expect(preReadFail.Success).toBe(false);
+        expect(preReadFail.ErrorMessage).toContain('429');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+
+        // Server has InboundHookUrl but no InboundDomain -> clear actionable Postmark error message
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ID: 123,
+                    InboundDomain: '',
+                    InboundHookUrl: 'https://postmark:old@other.example.com/hook',
+                }),
+                { status: 200 }
+            )
+        );
+        const orphanHook = await provider.CreateSubscription({
+            Identifier: 'inbound.example.com',
+            NotificationUrl: 'https://api.example.com/comms/inbound/postmark/cred-1',
+            ChangeTypes: ['created'],
+            ClientState: 'test-client-state',
+        });
+        expect(orphanHook.Success).toBe(false);
+        expect(orphanHook.ErrorMessage).toContain('Clear the Inbound Webhook URL in Postmark');
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+
         // No conflict -> GET /server then PUT /server; Result excludes ApiTokens and InboundHookUrl
         fetchMock
             .mockResolvedValueOnce(
@@ -162,7 +195,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect((res.Result as Record<string, unknown>)['ApiTokens']).toBeUndefined();
         expect((res.Result as Record<string, unknown>)['InboundHookUrl']).toBeUndefined();
 
-        const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+        const [url, init] = fetchMock.mock.calls[4] as [string, RequestInit];
         expect(url).toBe('https://api.postmarkapp.com/server');
         expect(init.method).toBe('PUT');
         expect(JSON.parse(init.body as string)).toEqual({
@@ -280,17 +313,18 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect((n.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
     });
 
-    it('ParseNotification truncates oversized inbound bodies so notifications fit under WorkQueue 256 KB limit', async () => {
-        const oversizedBody = 'x'.repeat(250_000);
+    it('ParseNotification truncates oversized multibyte inbound bodies by UTF-8 JSON byte length', async () => {
+        // 150,000 Cyrillic chars = 300,000 UTF-8 bytes (> 180,000-byte cap even though < 180,000 UTF-16 chars)
+        const multibyteBody = 'Д'.repeat(150_000);
         const res = await provider.ParseNotification({
             RawBody: JSON.stringify({
                 From: 'alice@sender.com',
                 To: 'someone@example.com',
                 Cc: 'agent@example.com',
                 OriginalRecipient: 'agent@example.com',
-                Subject: 'Huge email',
+                Subject: 'Huge Cyrillic email',
                 MessageID: 'pm-huge-1',
-                HtmlBody: oversizedBody,
+                HtmlBody: multibyteBody,
             }),
             Headers: { 'content-type': 'application/json' },
             QueryParams: {},
@@ -299,9 +333,9 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(res.Success).toBe(true);
         const n = res.Notifications[0];
         expect(n.Message?.To).toBe('agent@example.com');
-        expect(n.Message?.Body.length).toBe(180_000);
+        expect(Buffer.byteLength(JSON.stringify(n.Message?.Body), 'utf8')).toBeLessThanOrEqual(180_000);
         expect((n.RawData as Record<string, unknown>)['bodyTruncated']).toBe(true);
-        expect((n.RawData as Record<string, unknown>)['originalBodyLength']).toBe(250_000);
+        expect((n.RawData as Record<string, unknown>)['originalBodyBytes']).toBeGreaterThan(299_000);
     });
 
     it('ParseNotification reports SignatureValid without 401 short-circuit on inbound email so CommsInboundHandler can check ClientStateHash', async () => {

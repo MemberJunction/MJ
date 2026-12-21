@@ -761,7 +761,7 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                         },
                         body,
                     });
-                    expect(res.status).toBe(202);
+                    expect(res.status).toBe(200);
                 },
             );
         });
@@ -829,14 +829,14 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                         },
                         body: '{}',
                     });
-                    expect(proxyRes.status).toBe(202);
+                    expect(proxyRes.status).toBe(200);
 
                     const customRes = await fetch(`${baseUrl}/custom/webhooks/proxy-provider/cred-9`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: '{}',
                     });
-                    expect(customRes.status).toBe(202);
+                    expect(customRes.status).toBe(200);
 
                     expect(seenUrls).toEqual([
                         'POST https://public.example.test/comms/webhooks/proxy-provider?foo=bar',

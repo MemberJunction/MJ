@@ -224,6 +224,7 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
                 Email: 'hard@example.com',
                 MessageID: 'm1',
                 Description: 'Unknown user',
+                Content: 'raw-200kb-bounce-dump-content',
                 BouncedAt: '2026-12-20T12:00:00Z',
             },
             {
@@ -369,6 +370,9 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
         ]);
         expect(events[0].BounceCode).toBe('1');
         expect(events[0].BounceReason).toBe('Unknown user');
+        // Raw bounce Content dump is stripped from RawPayload to stay under WorkQueue's 256 KB envelope limit
+        expect((events[0].RawPayload as Record<string, unknown>)['Content']).toBeUndefined();
+        expect((events[0].RawPayload as Record<string, unknown>)['contentOmitted']).toBe(true);
         expect(events[7].TargetURL).toBe('https://example.com/offer');
 
         // Two recipients of the same message in the same second get distinct ProviderEventIDs
@@ -446,6 +450,45 @@ describe('PostmarkProvider — Domain Authentication & Suppression Sync', () => 
         expect((init.headers as Record<string, string>)['X-Postmark-Account-Token']).toBe(
             'env-postmark-account-token'
         );
+    });
+
+    it('CreateDomainAuthentication looks up an already-existing domain via GET /domains on ErrorCode 512', async () => {
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ErrorCode: 512, Message: 'Domain already exists' }), {
+                    status: 422,
+                })
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        TotalCount: 1,
+                        Domains: [{ ID: 81605, Name: 'example.com' }],
+                    }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        ID: 81605,
+                        Name: 'example.com',
+                        DKIMVerified: true,
+                        DKIMHost: '2026pm._domainkey.example.com',
+                        DKIMTextValue: 'k=rsa; p=EXISTING',
+                        ReturnPathDomain: 'pm-bounces.example.com',
+                        ReturnPathDomainVerified: true,
+                        ReturnPathDomainCNAMEValue: 'pm.mtasv.net',
+                    }),
+                    { status: 200 }
+                )
+            );
+
+        const res = await provider.CreateDomainAuthentication({ Domain: 'example.com' });
+        expect(res.Success).toBe(true);
+        expect(res.ProviderDomainID).toBe('81605');
+        expect(res.DNSRecords).toHaveLength(2);
+        expect(res.DNSRecords[0].Validated).toBe(true);
     });
 
     it('VerifyDomainAuthentication verifies DKIM, Return-Path, and _dmarc TXT record', async () => {
