@@ -107,6 +107,7 @@ vi.mock('@memberjunction/ai', () => {
             completionTokens: number;
             cacheReadTokens?: number;
             cacheWriteTokens?: number;
+            thinkingTokens?: number;
             cost?: number;
             costCurrency?: string;
             promptTokensAlreadyExcludesCache?: boolean;
@@ -119,6 +120,7 @@ vi.mock('@memberjunction/ai', () => {
             const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
             u.cacheReadTokens = cacheRead;
             u.cacheWriteTokens = cacheWrite;
+            if (p.thinkingTokens !== undefined) u.thinkingTokens = Math.max(0, p.thinkingTokens);
             if (p.cost !== undefined) u.cost = p.cost;
             if (p.costCurrency !== undefined) u.costCurrency = p.costCurrency;
             return u;
@@ -1003,6 +1005,80 @@ describe('OpenAILLM — native tool calling', () => {
 
             expect(warn).toHaveBeenCalledWith(expect.stringContaining('response_format'));
             warn.mockRestore();
+        });
+    });
+
+    describe('thinkingTokens extraction (non-streaming, streaming, and inherited gateway)', () => {
+        it('extracts completion_tokens_details.reasoning_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockCreate.mockResolvedValueOnce({
+                id: 'chatcmpl-think',
+                object: 'chat.completion',
+                created: 1700000000,
+                model: 'o3-mini',
+                choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 100,
+                    completion_tokens: 250,
+                    completion_tokens_details: { reasoning_tokens: 180 },
+                },
+            });
+            const callNonStreaming = (instance as unknown as Record<string, (p: unknown) => Promise<{ data: { usage: { promptTokens: number; completionTokens: number; thinkingTokens?: number } } }>>)['nonStreamingChatCompletion'].bind(instance);
+            const withReasoning = await callNonStreaming({
+                model: 'o3-mini',
+                messages: [{ role: ChatMessageRole.user, content: 'hi' }],
+            });
+            expect(withReasoning.data.usage.promptTokens).toBe(100);
+            expect(withReasoning.data.usage.completionTokens).toBe(250);
+            expect(withReasoning.data.usage.thinkingTokens).toBe(180);
+
+            mockCreate.mockResolvedValueOnce({
+                id: 'chatcmpl-no-think',
+                object: 'chat.completion',
+                created: 1700000000,
+                model: 'gpt-4o',
+                choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 100, completion_tokens: 40 },
+            });
+            const withoutReasoning = await callNonStreaming({
+                model: 'gpt-4o',
+                messages: [{ role: ChatMessageRole.user, content: 'hi' }],
+            });
+            expect(withoutReasoning.data.usage.completionTokens).toBe(40);
+            expect(withoutReasoning.data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('extracts reasoning_tokens on streaming and preserves usage_details on modelSpecificResponseDetails', () => {
+            const processChunk = (instance as unknown as Record<string, (c: unknown) => { usage: Record<string, unknown> | null }>)['processStreamingChunk'].bind(instance);
+            const finalize = (instance as unknown as Record<string, (c: string, l: unknown, u: unknown) => { data: { usage: { completionTokens: number; thinkingTokens?: number } }; modelSpecificResponseDetails?: Record<string, unknown> }>)['finalizeStreamingResponse'].bind(instance);
+
+            const finalChunk = {
+                model: 'o3-mini',
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 80,
+                    completion_tokens: 150,
+                    completion_tokens_details: { reasoning_tokens: 110 },
+                },
+            };
+            const { usage } = processChunk(finalChunk);
+            expect(usage).toMatchObject({ promptTokens: 80, completionTokens: 150, thinkingTokens: 110 });
+            const finalized = finalize('answer', finalChunk, usage);
+            expect(finalized.data.usage.completionTokens).toBe(150);
+            expect(finalized.data.usage.thinkingTokens).toBe(110);
+            expect(finalized.modelSpecificResponseDetails).toMatchObject({
+                usage_details: { reasoning_tokens: 110 },
+            });
+
+            // Inherited gateway subclass preserves thinkingTokens cleanly
+            class InheritedGateway extends OpenAILLM {}
+            const gateway = new InheritedGateway('gw-key', 'https://openrouter.ai/api/v1');
+            const gwChunk = (gateway as unknown as Record<string, (c: unknown) => { usage: Record<string, unknown> | null }>)['processStreamingChunk'].bind(gateway);
+            const gwFinalize = (gateway as unknown as Record<string, (c: string, l: unknown, u: unknown) => { data: { usage: { thinkingTokens?: number } } }>)['finalizeStreamingResponse'].bind(gateway);
+            const gwProcessed = gwChunk({
+                choices: [],
+                usage: { prompt_tokens: 40, completion_tokens: 60, completion_tokens_details: { reasoning_tokens: 0 } },
+            });
+            expect(gwFinalize('ok', { choices: [] }, gwProcessed.usage).data.usage.thinkingTokens).toBe(0);
         });
     });
 });
