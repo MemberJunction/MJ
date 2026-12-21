@@ -1,4 +1,5 @@
 import { BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
+import { ClientClauseScreen } from "@memberjunction/generic-database-provider";
 import { UserCache } from "@memberjunction/sqlserver-dataprovider";
 import { a2aServerSettings } from './config.js';
 
@@ -265,6 +266,13 @@ export class EntityOperations {
                 };
             }
 
+            // Screened as the GraphQL and REST view routes screen them. Throws on refusal.
+            ClientClauseScreen.ScreenViewClauses(
+                { ExtraFilter: parameters.extraFilter, OrderBy: parameters.orderBy },
+                this.provider.Entities,
+                ClientClauseScreen.DialectFor(this.provider),
+                this.contextUser,
+            );
             const rv = new RunView();
             const queryResult = await rv.RunView({
                 EntityName: entity.Name,
