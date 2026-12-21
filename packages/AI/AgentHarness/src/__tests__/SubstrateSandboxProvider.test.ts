@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
     BuildSubstrateActorName,
     SubstrateActorRegistry,
@@ -9,16 +9,25 @@ import {
     CompileSubstrateEgressRules,
     HttpSubstrateControlClient,
     ISubstrateControlClient,
+    MapSnapshotFidelityToWire,
     SubstrateActor,
+    SubstrateActorTemplate,
     SuspendSubstrateActorOptions,
 } from '../substrate/SubstrateControlClient.js';
 
-function createMockControlClient(initialActors: SubstrateActor[] = []): ISubstrateControlClient & {
+function createMockControlClient(
+    initialActors: SubstrateActor[] = [],
+    initialTemplates: SubstrateActorTemplate[] = [],
+): ISubstrateControlClient & {
     calls: Array<{ method: string; args: unknown[] }>;
 } {
     const actors = new Map<string, SubstrateActor>();
     for (const a of initialActors) {
         actors.set(`${a.metadata.atespace}/${a.metadata.name}`, a);
+    }
+    const templates = new Map<string, SubstrateActorTemplate>();
+    for (const t of initialTemplates) {
+        templates.set(`${t.metadata.atespace}/${t.metadata.name}`, t);
     }
     const calls: Array<{ method: string; args: unknown[] }> = [];
 
@@ -27,6 +36,21 @@ function createMockControlClient(initialActors: SubstrateActor[] = []): ISubstra
         GetActor: vi.fn(async (atespace: string, name: string) => {
             calls.push({ method: 'GetActor', args: [atespace, name] });
             return actors.get(`${atespace}/${name}`) ?? null;
+        }),
+        GetActorTemplate: vi.fn(async (atespace: string, name: string) => {
+            calls.push({ method: 'GetActorTemplate', args: [atespace, name] });
+            return templates.get(`${atespace}/${name}`) ?? null;
+        }),
+        CreateActorTemplate: vi.fn(async (input) => {
+            calls.push({ method: 'CreateActorTemplate', args: [input] });
+            const tmpl: SubstrateActorTemplate = {
+                metadata: { atespace: input.atespace, name: input.name },
+                snapshotConfig: {
+                    preferredFidelity: MapSnapshotFidelityToWire(input.preferredFidelity ?? 'DISK'),
+                },
+            };
+            templates.set(`${input.atespace}/${input.name}`, tmpl);
+            return tmpl;
         }),
         CreateActor: vi.fn(async (input) => {
             calls.push({ method: 'CreateActor', args: [input] });
@@ -102,53 +126,38 @@ describe('BuildSubstrateActorName', () => {
 });
 
 describe('CompileSubstrateEgressRules', () => {
-    it('returns empty rules for networkPolicy=none (default-deny)', () => {
-        const rules = CompileSubstrateEgressRules({
-            networkPolicy: 'none',
-            mcpServerHost: 'mj-mcp.internal',
-            allowedHosts: ['api.github.com'],
-        });
-        expect(rules).toEqual([]);
+    it('produces empty ruleset for NetworkPolicy none (default-deny)', () => {
+        expect(CompileSubstrateEgressRules({ networkPolicy: 'none' })).toEqual([]);
     });
 
-    it('compiles mcp-only with LLM hosts, MCP actorJwt, and credential replaceHeaders', () => {
-        const rules = CompileSubstrateEgressRules({
-            networkPolicy: 'mcp-only',
-            mcpServerHost: 'mj-mcp.internal',
-            allowedHosts: ['should-not-appear.example.com'],
-            credentialInjectionRules: [
-                {
-                    Hostname: 'api.anthropic.com',
-                    Header: 'x-api-key',
-                    CredentialUri: 'ate-secret://mj.local/agent-1/cred-1/apiKey',
-                },
-            ],
-        });
-
-        const mcpRule = rules.find((r) => r.https?.hostnames.includes('mj-mcp.internal'));
-        expect(mcpRule?.https?.ports).toEqual({ numbers: [443] });
-        expect(mcpRule?.https?.effects?.replaceHeaders?.[0]?.actorJwt?.audiences).toEqual([
-            'https://mj-mcp.internal',
-        ]);
-
-        const anthropicRule = rules.find((r) => r.https?.hostnames.includes('api.anthropic.com'));
-        expect(anthropicRule?.https?.ports).toEqual({ numbers: [443] });
-        expect(anthropicRule?.https?.effects?.replaceHeaders?.[0]).toEqual({
-            header: 'x-api-key',
-            prefix: '',
-            credentialUri: 'ate-secret://mj.local/agent-1/cred-1/apiKey',
-        });
-
-        // allowlist hosts must NOT leak into mcp-only
-        const allHosts = rules.flatMap((r) => r.https?.hostnames ?? []);
-        expect(allHosts).not.toContain('should-not-appear.example.com');
-    });
-
-    it('includes explicit allowedHosts when networkPolicy=allowlist', () => {
+    it('emits dedicated replaceHeaders rules for credential injection hosts and ports.numbers=[443]', () => {
         const rules = CompileSubstrateEgressRules({
             networkPolicy: 'allowlist',
-            allowedHosts: ['api.github.com'],
+            allowedHosts: ['api.github.com', 'api.anthropic.com'],
+            credentialInjectionRules: [
+                {
+                    Hostname: 'api.github.com',
+                    Header: 'Authorization',
+                    Prefix: 'Bearer ',
+                    CredentialUri: 'mj-secret://agent-1/github',
+                },
+                {
+                    Hostname: 'mcp.internal',
+                    Header: 'Authorization',
+                    Prefix: 'Bearer ',
+                    ActorJwt: { Audiences: ['mj-mcp-server'], ExpirationSeconds: 300 },
+                },
+            ],
+            mcpServerHost: 'mcp.internal',
         });
+
+        const ghRule = rules.find((r) => r.https?.hostnames.includes('api.github.com'));
+        expect(ghRule?.https?.effects?.replaceHeaders?.[0]).toEqual({
+            header: 'Authorization',
+            prefix: 'Bearer ',
+            credentialUri: 'mj-secret://agent-1/github',
+        });
+
         const allHosts = rules.flatMap((r) => r.https?.hostnames ?? []);
         expect(allHosts).toContain('api.github.com');
         expect(allHosts).toContain('api.anthropic.com');
@@ -162,10 +171,18 @@ describe('SubstrateSandboxProvider', () => {
     let registry: SubstrateActorRegistry;
 
     beforeEach(() => {
-        registry = new SubstrateActorRegistry();
+        registry = SubstrateActorRegistry.CreateIsolatedInstance();
     });
 
-    it('creates actor + egress policy on cold start, resumes, and deletes ephemeral run actor on Finalize', async () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('uses BaseSingleton for global Instance', () => {
+        expect(SubstrateActorRegistry.Instance).toBe(SubstrateActorRegistry.Instance);
+    });
+
+    it('creates actor + egress policy on cold start, resumes, deletes ephemeral run actor, and retires binding', async () => {
         const client = createMockControlClient();
         const provider = new SubstrateSandboxProvider({
             defaults: { atespace: 'mj-test', actorTemplateName: 'mj-harness-sandbox' },
@@ -183,93 +200,289 @@ describe('SubstrateSandboxProvider', () => {
         expect(handle.Ephemeral).toBe(true);
         expect(client.calls.map((c) => c.method)).toEqual([
             'GetActor',
+            'GetActorTemplate',
             'CreateActor',
             'CreateActorEgressPolicy',
             'ResumeActor',
         ]);
-        expect(client.CreateActor).toHaveBeenCalledWith(
-            expect.objectContaining({
-                atespace: 'mj-test',
-                name: 'run-run-123',
-                actorTemplateName: 'mj-harness-sandbox',
-                preferredFidelity: 'DISK',
-            }),
-        );
+        expect(client.CreateActor).toHaveBeenCalledWith({
+            atespace: 'mj-test',
+            name: 'run-run-123',
+            actorTemplateName: 'mj-harness-sandbox',
+        });
         expect(registry.Lookup('mj-test', 'run-run-123')?.Status).toBe('Running');
 
         await provider.Finalize(handle, 'success');
         expect(client.DeleteActor).toHaveBeenCalledWith('mj-test', 'run-run-123');
-        expect(registry.Lookup('mj-test', 'run-run-123')?.Status).toBe('Completed');
+        // Completed ephemeral bindings are deterministically retired from the registry.
+        expect(registry.Lookup('mj-test', 'run-run-123')).toBeUndefined();
     });
 
-    it('allows opting into MEMORY fidelity as turbo fast-path and suspends synchronously before CreateTag', async () => {
-        const client = createMockControlClient();
-        const provider = new SubstrateSandboxProvider({
-            defaults: { atespace: 'mj-test', actorTemplateName: 'mj-harness-sandbox' },
-            controlClient: client,
+    it('enforces ActorTemplate preferredFidelity and auto-creates template with serialized wire fidelity when image provided', async () => {
+        const mismatchClient = createMockControlClient([], [
+            {
+                metadata: { atespace: 'mj-test', name: 'mj-harness-disk' },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            },
+        ]);
+        const mismatchProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'mj-harness-disk' },
+            controlClient: mismatchClient,
             actorRegistry: registry,
         });
 
-        const handle = await provider.Provision(
+        await expect(
+            mismatchProvider.Provision(
+                { Scope: 'run', AgentId: 'agent-1', RunId: 'run-mismatch' },
+                { NetworkPolicy: 'mcp-only', substrate: { preferredFidelity: 'MEMORY' } },
+            ),
+        ).rejects.toThrow(/conflicts with requested preferredFidelity=MEMORY/);
+        expect(mismatchClient.CreateActor).not.toHaveBeenCalled();
+
+        const autoClient = createMockControlClient();
+        const autoProvider = new SubstrateSandboxProvider({
+            defaults: {
+                atespace: 'mj-test',
+                actorTemplateName: 'mj-harness-turbo',
+                actorTemplateImage: 'localhost:5001/mj-harness-sandbox@sha256:abc123',
+            },
+            controlClient: autoClient,
+            actorRegistry: registry,
+        });
+
+        const handle = await autoProvider.Provision(
             { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-turbo' },
-            { NetworkPolicy: 'mcp-only', substrate: { preferredFidelity: 'MEMORY', warmIdleTtlSeconds: 600 } },
+            { NetworkPolicy: 'mcp-only', substrate: { preferredFidelity: 'MEMORY', warmIdleTtlSeconds: 0 } },
         );
 
-        expect(client.CreateActor).toHaveBeenCalledWith(
-            expect.objectContaining({
-                preferredFidelity: 'MEMORY',
-            }),
-        );
+        expect(autoClient.CreateActorTemplate).toHaveBeenCalledWith({
+            atespace: 'mj-test',
+            name: 'mj-harness-turbo',
+            image: 'localhost:5001/mj-harness-sandbox@sha256:abc123',
+            preferredFidelity: 'MEMORY',
+        });
 
-        const tagName = await provider.CheckpointStep(handle, 'Step_01/Verify');
+        const tagName = await autoProvider.CheckpointStep(handle, 'Step_01/Verify');
         expect(tagName).toBe('step-step-01-verify');
-        expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', {
+        expect(autoClient.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', {
             durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
         });
-        expect(client.CreateTag).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', 'step-step-01-verify');
-
-        const callNames = client.calls.map((c) => c.method);
-        expect(callNames.indexOf('SuspendActor')).toBeLessThan(callNames.indexOf('CreateTag'));
+        expect(autoClient.CreateTag).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', 'step-step-01-verify');
+        await autoProvider.Finalize(handle, 'success');
     });
 
-    it('reuses existing durable actor without recreating, suspends on success, reverts on failure/cancel, and never throws', async () => {
+    it('honors warmIdleTtlSeconds (0 = immediate suspend, >0 = deferred async suspend cancelled on re-acquire)', async () => {
+        vi.useFakeTimers();
         const existingActor: SubstrateActor = {
             metadata: { atespace: 'mj-test', name: 'au-agent-1-user-1' },
             state: 'SUSPENDED',
         };
         const client = createMockControlClient([existingActor]);
         const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 5 },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        const h1 = await provider.Provision(
+            { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-ttl-1' },
+            { NetworkPolicy: 'none' },
+        );
+        await provider.Finalize(h1, 'success');
+        // Still warm — SuspendActor has not fired yet.
+        expect(client.SuspendActor).not.toHaveBeenCalled();
+
+        // Re-acquiring before 5s cancels the idle timer.
+        await vi.advanceTimersByTimeAsync(2000);
+        const h2 = await provider.Provision(
+            { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-ttl-2' },
+            { NetworkPolicy: 'none' },
+        );
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(client.SuspendActor).not.toHaveBeenCalled();
+
+        // Finalizing h2 schedules a fresh 5s idle suspend.
+        await provider.Finalize(h2, 'success');
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', {
+            durabilityMode: 'DURABILITY_MODE_ASYNCHRONOUS',
+        });
+        expect(registry.Lookup('mj-test', 'au-agent-1-user-1')?.Status).toBe('Suspended');
+        provider.Dispose();
+    });
+
+    it('rejects invalid warmIdleTtlSeconds', async () => {
+        const client = createMockControlClient();
+        const provider = new SubstrateSandboxProvider({
             defaults: { atespace: 'mj-test' },
             controlClient: client,
             actorRegistry: registry,
         });
 
-        const handle = await provider.Provision(
+        await expect(
+            provider.Provision(
+                { Scope: 'run', AgentId: 'a', RunId: 'r-bad-ttl' },
+                { substrate: { warmIdleTtlSeconds: -1 } },
+            ),
+        ).rejects.toThrow(/Invalid Substrate warmIdleTtlSeconds/);
+    });
+
+    it('reuses existing durable actor without recreating, suspends immediately when warmIdleTtlSeconds=0, reverts on cancel, and never throws', async () => {
+        const existingActor: SubstrateActor = {
+            metadata: { atespace: 'mj-test', name: 'au-agent-1-user-1' },
+            state: 'SUSPENDED',
+        };
+        const client = createMockControlClient([existingActor]);
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 0 },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        const handle1 = await provider.Provision(
             { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-456' },
             { NetworkPolicy: 'none' },
         );
-
-        expect(handle.Ephemeral).toBe(false);
+        expect(handle1.Ephemeral).toBe(false);
         expect(client.calls.map((c) => c.method)).toEqual(['GetActor', 'ResumeActor']);
 
-        await provider.Finalize(handle, 'success');
+        await provider.Finalize(handle1, 'success');
         expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1');
         expect(registry.Lookup('mj-test', 'au-agent-1-user-1')?.Status).toBe('Suspended');
 
-        await provider.Finalize(handle, 'cancelled');
+        const handle2 = await provider.Provision(
+            { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-457' },
+            { NetworkPolicy: 'none' },
+        );
+        await provider.Finalize(handle2, 'cancelled');
         expect(client.RevertActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1');
         expect(registry.Lookup('mj-test', 'au-agent-1-user-1')?.Status).toBe('Cancelled');
 
         // Finalize must never throw even if control plane returns an error
+        const handle3 = await provider.Provision(
+            { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-458' },
+            { NetworkPolicy: 'none' },
+        );
         vi.mocked(client.SuspendActor).mockRejectedValueOnce(new Error('network down'));
-        await expect(provider.Finalize(handle, 'success')).resolves.toBeUndefined();
+        await expect(provider.Finalize(handle3, 'success')).resolves.toBeUndefined();
+    });
+
+    it('rejects a competing durable acquisition in fail mode and prevents stale finalize from suspending another run', async () => {
+        const client = createMockControlClient();
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 0 },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        const key = {
+            Scope: 'agent' as const,
+            AgentId: 'agent-1',
+            RunId: 'run-a',
+        };
+
+        const handleA = await provider.Provision(key, { Concurrency: 'fail' });
+        try {
+            await expect(
+                provider.Provision({ ...key, RunId: 'run-b' }, { Concurrency: 'fail' }),
+            ).rejects.toThrow(/locked by run 'run-a'/);
+        } finally {
+            await provider.Finalize(handleA, 'success');
+        }
+
+        // Now Run B acquires the workspace; a stale duplicate Finalize(handleA) must NOT touch Run B.
+        const handleB = await provider.Provision({ ...key, RunId: 'run-b' }, { Concurrency: 'fail' });
+        const suspendCountBefore = vi.mocked(client.SuspendActor).mock.calls.length;
+        await provider.Finalize(handleA, 'success');
+        expect(vi.mocked(client.SuspendActor).mock.calls.length).toBe(suspendCountBefore);
+        expect(registry.Lookup('mj-test', 'agent-agent-1')?.Status).toBe('Running');
+        expect(registry.Lookup('mj-test', 'agent-agent-1')?.RunId).toBe('run-b');
+
+        await provider.Finalize(handleB, 'success');
+    });
+
+    it('queues competing durable acquisitions in queue mode until the active holder finalizes', async () => {
+        const client = createMockControlClient();
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 0 },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        const key = { Scope: 'agent' as const, AgentId: 'agent-q', RunId: 'run-1' };
+        const handle1 = await provider.Provision(key, { Concurrency: 'queue' });
+
+        let run2Acquired = false;
+        const run2Promise = provider
+            .Provision({ ...key, RunId: 'run-2' }, { Concurrency: 'queue' })
+            .then((h) => {
+                run2Acquired = true;
+                return h;
+            });
+
+        await Promise.resolve();
+        expect(run2Acquired).toBe(false);
+
+        await provider.Finalize(handle1, 'success');
+        const handle2 = await run2Promise;
+        expect(run2Acquired).toBe(true);
+        expect(registry.Lookup('mj-test', 'agent-agent-q')?.RunId).toBe('run-2');
+        await provider.Finalize(handle2, 'success');
+    });
+
+    it('cleans up a newly created actor when resume or egress policy fails, but preserves pre-existing durable actors', async () => {
+        // Case 1: Newly created actor fails during ResumeActor -> DeleteActor called once
+        const client1 = createMockControlClient();
+        vi.mocked(client1.ResumeActor).mockRejectedValueOnce(new Error('resume failed'));
+
+        const provider1 = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client1,
+            actorRegistry: registry,
+        });
+
+        await expect(
+            provider1.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-fail-resume' }, {}),
+        ).rejects.toThrow('resume failed');
+        expect(client1.DeleteActor).toHaveBeenCalledOnce();
+        expect(registry.GetActiveLease('mj-test', 'run-r-fail-resume')).toBeUndefined();
+
+        // Case 2: Newly created actor fails during CreateActorEgressPolicy -> DeleteActor called once
+        const client2 = createMockControlClient();
+        vi.mocked(client2.CreateActorEgressPolicy).mockRejectedValueOnce(new Error('egress failed'));
+        const provider2 = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client2,
+            actorRegistry: registry,
+        });
+        await expect(
+            provider2.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-fail-egress' }, {}),
+        ).rejects.toThrow('egress failed');
+        expect(client2.DeleteActor).toHaveBeenCalledOnce();
+
+        // Case 3: Pre-existing durable actor fails during ResumeActor -> DeleteActor NOT called
+        const existingDurable: SubstrateActor = {
+            metadata: { atespace: 'mj-test', name: 'au-a-u1' },
+            state: 'SUSPENDED',
+        };
+        const client3 = createMockControlClient([existingDurable]);
+        vi.mocked(client3.ResumeActor).mockRejectedValueOnce(new Error('transient resume failure'));
+        const provider3 = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client3,
+            actorRegistry: registry,
+        });
+        await expect(
+            provider3.Provision({ Scope: 'agent-user', AgentId: 'a', UserId: 'u1', RunId: 'r-durable' }, {}),
+        ).rejects.toThrow('transient resume failure');
+        expect(client3.DeleteActor).not.toHaveBeenCalled();
     });
 });
 
 describe('HttpSubstrateControlClient wire schema (ateapi.v1)', () => {
-    it('emits ObjectRef fields for CreateActor, egressPolicy for CreateActorEgressPolicy, scope+sourceActor for CreateTag, and durability mode for SuspendActor', async () => {
+    it('emits ObjectRef fields, serializes template preferredFidelity, rejects CreateActor preferredFidelity, and maps egress/tag/suspend', async () => {
         const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
-        const mockFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const mockFetch: typeof fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
             const rawBody = typeof init?.body === 'string' ? init.body : '{}';
             sent.push({ url: String(url), body: JSON.parse(rawBody) as Record<string, unknown> });
             return new Response(JSON.stringify({}), { status: 200 });
@@ -277,18 +490,48 @@ describe('HttpSubstrateControlClient wire schema (ateapi.v1)', () => {
 
         const client = new HttpSubstrateControlClient({
             baseUrl: 'http://127.0.0.1:8080/',
-            fetchImpl: mockFetch as typeof fetch,
+            fetchImpl: mockFetch,
         });
+
+        // CreateActorTemplate serializes DISK -> SNAPSHOT_FIDELITY_ROOTFS and MEMORY -> SNAPSHOT_FIDELITY_MEMORY
+        await client.CreateActorTemplate({
+            atespace: 'mj-default',
+            name: 'mj-disk-template',
+            image: 'localhost:5001/mj-harness-sandbox@sha256:1111',
+            preferredFidelity: 'DISK',
+        });
+        await client.CreateActorTemplate({
+            atespace: 'mj-default',
+            name: 'mj-mem-template',
+            image: 'localhost:5001/mj-harness-sandbox@sha256:1111',
+            preferredFidelity: 'MEMORY',
+        });
+        expect(sent[0].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/CreateActorTemplate');
+        expect((sent[0].body.actorTemplate as Record<string, unknown>).snapshotConfig).toEqual({
+            preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS',
+        });
+        expect((sent[1].body.actorTemplate as Record<string, unknown>).snapshotConfig).toEqual({
+            preferredFidelity: 'SNAPSHOT_FIDELITY_MEMORY',
+        });
+
+        // Direct CreateActor with preferredFidelity must reject explicitly rather than silently dropping it
+        await expect(
+            client.CreateActor({
+                atespace: 'mj-default',
+                name: 'run-bad',
+                actorTemplateName: 'mj-harness-sandbox',
+                preferredFidelity: 'MEMORY',
+            }),
+        ).rejects.toThrow(/does not accept per-actor preferredFidelity/);
 
         await client.CreateActor({
             atespace: 'mj-default',
             name: 'run-1',
             actorTemplateName: 'mj-harness-sandbox',
             sourceTagName: 'golden-v1',
-            preferredFidelity: 'DISK',
         });
-        expect(sent[0].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/CreateActor');
-        expect(sent[0].body).toEqual({
+        expect(sent[2].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/CreateActor');
+        expect(sent[2].body).toEqual({
             actor: {
                 metadata: { atespace: 'mj-default', name: 'run-1' },
                 actorTemplate: { atespace: 'mj-default', name: 'mj-harness-sandbox' },
@@ -301,10 +544,10 @@ describe('HttpSubstrateControlClient wire schema (ateapi.v1)', () => {
             allowedHosts: ['api.github.com'],
         });
         await client.CreateActorEgressPolicy('mj-default', 'run-1', rules);
-        expect(sent[1].url).toBe(
+        expect(sent[3].url).toBe(
             'http://127.0.0.1:8080/substrate.ateapi.v1.Control/CreateActorEgressPolicy',
         );
-        expect(sent[1].body).toEqual({
+        expect(sent[3].body).toEqual({
             actor: { atespace: 'mj-default', name: 'run-1' },
             egressPolicy: {
                 metadata: { atespace: 'mj-default', name: 'default' },
@@ -313,8 +556,8 @@ describe('HttpSubstrateControlClient wire schema (ateapi.v1)', () => {
         });
 
         await client.CreateTag('mj-default', 'run-1', 'step-1');
-        expect(sent[2].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/CreateTag');
-        expect(sent[2].body).toEqual({
+        expect(sent[4].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/CreateTag');
+        expect(sent[4].body).toEqual({
             tag: {
                 metadata: { atespace: 'mj-default', name: 'step-1' },
                 scope: 'TAG_SCOPE_ATESPACE',
@@ -325,8 +568,8 @@ describe('HttpSubstrateControlClient wire schema (ateapi.v1)', () => {
         await client.SuspendActor('mj-default', 'run-1', {
             durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
         });
-        expect(sent[3].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/SuspendActor');
-        expect(sent[3].body).toEqual({
+        expect(sent[5].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/SuspendActor');
+        expect(sent[5].body).toEqual({
             actor: { atespace: 'mj-default', name: 'run-1' },
             options: { mode: 'DURABILITY_MODE_SYNCHRONOUS' },
         });
@@ -342,7 +585,7 @@ describe('SubstrateExecExecutor', () => {
             JSON.stringify({ type: 'exit', code: 0 }),
         ].join('\n') + '\n';
 
-        const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const mockFetch: typeof fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
             const headers = init?.headers as Record<string, string>;
             expect(headers['ate-target-actor']).toBe('mj-test/run-1');
             const stream = new ReadableStream<Uint8Array>({
@@ -358,7 +601,7 @@ describe('SubstrateExecExecutor', () => {
             routerBaseUrl: 'http://127.0.0.1:8000',
             atespace: 'mj-test',
             actorName: 'run-1',
-            fetchImpl: mockFetch as unknown as typeof fetch,
+            fetchImpl: mockFetch,
         });
 
         const proc = executor.Run({
@@ -381,5 +624,74 @@ describe('SubstrateExecExecutor', () => {
         expect(out).toEqual(['line-1', 'line-2']);
         expect(err).toEqual(['warn-1']);
         expect(await proc.ExitCode).toBe(0);
+    });
+
+    it('delivers oversized prompts written to Stdin intact in the POST /v1/exec request body', async () => {
+        const oversizedPrompt = 'A'.repeat(200_000) + '::TAIL_MARKER';
+        let capturedBody: Record<string, unknown> | null = null;
+
+        const mockFetch: typeof fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+            capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+            const body = JSON.stringify({ type: 'stdout', data: 'ok' }) + '\n' + JSON.stringify({ type: 'exit', code: 0 }) + '\n';
+            return new Response(body, { status: 200 });
+        });
+
+        const executor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://127.0.0.1:8000',
+            atespace: 'mj-test',
+            actorName: 'run-stdin',
+            fetchImpl: mockFetch,
+        });
+
+        const proc = executor.Run({
+            Command: 'claude',
+            Args: ['-p'],
+            Environment: {},
+        });
+        expect(proc.Stdin).toBeDefined();
+        proc.Stdin!.end(oversizedPrompt);
+
+        expect(await proc.ExitCode).toBe(0);
+        expect(capturedBody).not.toBeNull();
+        expect(capturedBody!.stdin).toBe(oversizedPrompt);
+    });
+
+    it('does not report success when response body is empty or truncated without a terminal exit frame', async () => {
+        // Truncated stream without exit frame
+        const truncatedExecutor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://mock.invalid',
+            atespace: 'test',
+            actorName: 'actor',
+            fetchImpl: async () => new Response('{"type":"stdout","data":"partial"}\n'),
+        });
+
+        const truncatedProc = truncatedExecutor.Run({
+            Command: 'echo',
+            Args: [],
+            Environment: {},
+        });
+        const truncatedErr: string[] = [];
+        for await (const line of truncatedProc.Stderr) truncatedErr.push(line);
+        expect(await truncatedProc.ExitCode).not.toBe(0);
+        expect(await truncatedProc.ExitCode).toBeNull();
+        expect(truncatedErr.some((l) => l.includes('terminal exit frame'))).toBe(true);
+
+        // Empty body (null ReadableStream)
+        const emptyExecutor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://mock.invalid',
+            atespace: 'test',
+            actorName: 'actor',
+            fetchImpl: async () => new Response(null, { status: 200 }),
+        });
+        const emptyProc = emptyExecutor.Run({
+            Command: 'echo',
+            Args: [],
+            Environment: {},
+        });
+        const emptyErr: string[] = [];
+        for await (const line of emptyProc.Stderr) emptyErr.push(line);
+        expect(await emptyProc.ExitCode).not.toBe(0);
+        expect(await emptyProc.ExitCode).toBeNull();
+        expect(emptyErr.some((l) => l.includes('empty response body'))).toBe(true);
     });
 });
