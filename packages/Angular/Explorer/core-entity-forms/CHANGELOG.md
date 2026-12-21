@@ -1,5 +1,58 @@
 # Change Log - @memberjunction/ng-core-entity-forms
 
+## 5.51.10
+
+### Patch Changes
+
+- 41993fa: Security fix in template parameter display.
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [fc73722]
+- Updated dependencies [b49986a]
+- Updated dependencies [651b96a]
+- Updated dependencies [9fdb8f0]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/ng-entity-viewer@5.51.10
+  - @memberjunction/ng-code-editor@5.51.10
+  - @memberjunction/ng-markdown@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/ng-base-application@5.51.10
+  - @memberjunction/ng-link-directives@5.51.10
+  - @memberjunction/ng-shared@5.51.10
+  - @memberjunction/ng-testing@5.51.10
+  - @memberjunction/ng-action-gallery@5.51.10
+  - @memberjunction/ng-actions@5.51.10
+  - @memberjunction/ng-agents@5.51.10
+  - @memberjunction/ng-ai-test-harness@5.51.10
+  - @memberjunction/ng-base-forms@5.51.10
+  - @memberjunction/ng-base-types@5.51.10
+  - @memberjunction/ng-deep-diff@5.51.10
+  - @memberjunction/ng-entity-relationship-diagram@5.51.10
+  - @memberjunction/ng-flow-editor@5.51.10
+  - @memberjunction/ng-join-grid@5.51.10
+  - @memberjunction/ng-list-management@5.51.10
+  - @memberjunction/ng-notifications@5.51.10
+  - @memberjunction/ng-record-process-studio@5.51.10
+  - @memberjunction/ng-resource-permissions@5.51.10
+  - @memberjunction/ng-search@5.51.10
+  - @memberjunction/ng-shared-generic@5.51.10
+  - @memberjunction/ng-timeline@5.51.10
+  - @memberjunction/ng-trees@5.51.10
+  - @memberjunction/ng-versions@5.51.10
+  - @memberjunction/graphql-dataprovider@5.51.10
+  - @memberjunction/templates-base-types@5.51.10
+  - @memberjunction/ng-tabstrip@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/ng-ui-components@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

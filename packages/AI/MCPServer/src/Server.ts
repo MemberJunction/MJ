@@ -13,7 +13,7 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData, UserCache } from "@memberjunction/sqlserver-dataprovider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -2814,7 +2814,7 @@ async function loadEntityTools(addToolWithFilter: AddToolFn): Promise<void> {
  * @param addToolWithFilter - Function to register tools with filter check
  * @param entity - The entity to create the tool for
  */
-function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
+export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const paramObject = z.object({
         extraFilter: z.string().optional(),
         orderBy: z.string().optional(),
@@ -2835,7 +2835,9 @@ function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo):
                 OrderBy: props.orderBy ? props.orderBy as string : undefined,
                 Fields: props.fields ? props.fields as string[] : undefined,
             }, sessionUser);
-            return JSON.stringify(result);
+            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+            const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser) ?? result.Results;
+            return JSON.stringify(rows === result.Results ? result : { ...result, Results: rows });
         }
     });
 }
@@ -2865,7 +2867,7 @@ function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
                 return JSON.stringify({success, record: undefined, errorMessage: record.LatestResult.CompleteMessage });
             }
             else {
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record), errorMessage: undefined });
+                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser), errorMessage: undefined });
             }
         }
     });
@@ -2899,7 +2901,7 @@ export function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
                 });
                 record.SetMany(newProps, true);
                 const success = await record.Save();
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -2929,7 +2931,7 @@ export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
             const record = await md.GetEntityObject(entity.Name, sessionUser);
             const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
-                const savedRecordJSON = await convertEntityObjectToJSON(record);
+                const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser);
                 const success = await record.Delete();
                 return JSON.stringify({success, record: savedRecordJSON, errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
             }
@@ -2946,13 +2948,16 @@ export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
  ******************************************************************************/
 
 /**
- * Converts a BaseEntity object to a JSON representation suitable for API responses.
+ * Converts a BaseEntity object to a JSON representation suitable for API responses, projected for
+ * `user` the way the GraphQL resolvers project it (encrypted-field rule and Record Changes payload
+ * masking).
  *
  * @param record - The entity record to convert
+ * @param user - The caller the JSON is returned to
  * @returns JSON string representation of the entity data
  */
-async function convertEntityObjectToJSON(record: BaseEntity): Promise<string> {
-    const output = await record.GetDataObjectJSON({
+async function convertEntityObjectToJSON(record: BaseEntity, user: UserInfo): Promise<string> {
+    const values: Record<string, unknown> = await record.GetDataObject({
         includeRelatedEntityData: false,
         oldValues: false,
         omitEmptyStrings: false,
@@ -2960,7 +2965,8 @@ async function convertEntityObjectToJSON(record: BaseEntity): Promise<string> {
         excludeFields: [],
         relatedEntityList: [],
     });
-    return output;
+    const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+    return JSON.stringify(ProjectEntityValuesForUser(md, record.EntityInfo, values, user) ?? values);
 }
 
 /**
@@ -3098,10 +3104,10 @@ export function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInf
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
             if (await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser)) {
-                return await convertEntityObjectToJSON(record);
+                return await convertEntityObjectToJSON(record, sessionUser);
             }
             // A record that is not found or that the read hooks remove: an unloaded record, so no value is returned.
-            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser));
+            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser), sessionUser);
         }
     });
 }

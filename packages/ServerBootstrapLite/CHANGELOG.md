@@ -1,5 +1,97 @@
 # @memberjunction/server-bootstrap-lite
 
+## 5.51.10
+
+### Patch Changes
+
+- 1b04a9d: Security fix in file storage access (backport of #5175).
+- 3610088: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [686baa5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [86f0ebe]
+- Updated dependencies [3610088]
+- Updated dependencies [707a010]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1361a93]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/storage@5.51.10
+  - @memberjunction/search-engine@5.51.10
+  - @memberjunction/core-actions@5.51.10
+  - @memberjunction/core-entities-server@5.51.10
+  - @memberjunction/ai-agents@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/doc-utils@5.51.10
+  - @memberjunction/ai-agent-manager@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/ai-form-builder@5.51.10
+  - @memberjunction/tag-engine-base@5.51.10
+  - @memberjunction/predictive-studio@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/ai-recommendations-rex@5.51.10
+  - @memberjunction/ai-reranker@5.51.10
+  - @memberjunction/ai-vector-dupe@5.51.10
+  - @memberjunction/ai-vectors-memory@5.51.10
+  - @memberjunction/ai-vectors-pinecone@5.51.10
+  - @memberjunction/ai-vectors-qdrant@5.51.10
+  - @memberjunction/ai-vectors-sqlserver@5.51.10
+  - @memberjunction/ai-vectors-pgvector@5.51.10
+  - @memberjunction/actions-apollo@5.51.10
+  - @memberjunction/actions-bizapps-accounting@5.51.10
+  - @memberjunction/actions-bizapps-crm@5.51.10
+  - @memberjunction/actions-bizapps-formbuilders@5.51.10
+  - @memberjunction/actions-bizapps-lms@5.51.10
+  - @memberjunction/actions-bizapps-social@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/communication-types@5.51.10
+  - @memberjunction/content-autotagging@5.51.10
+  - @memberjunction/encryption@5.51.10
+  - @memberjunction/data-context-server@5.51.10
+  - @memberjunction/queue@5.51.10
+  - @memberjunction/react-linter@5.51.10
+  - @memberjunction/record-comparison@5.51.10
+  - @memberjunction/record-set-processor@5.51.10
+  - @memberjunction/scheduling-actions@5.51.10
+  - @memberjunction/scheduling-engine-base@5.51.10
+  - @memberjunction/scheduling-engine@5.51.10
+  - @memberjunction/templates@5.51.10
+  - @memberjunction/testing-engine@5.51.10
+  - @memberjunction/geo-core@5.51.10
+  - @memberjunction/ai-provider-bundle@5.51.10
+  - @memberjunction/ai-anthropic@5.51.10
+  - @memberjunction/ai-assemblyai@5.51.10
+  - @memberjunction/ai-azure@5.51.10
+  - @memberjunction/ai-bedrock@5.51.10
+  - @memberjunction/ai-betty-bot@5.51.10
+  - @memberjunction/ai-blackforestlabs@5.51.10
+  - @memberjunction/ai-cerebras@5.51.10
+  - @memberjunction/ai-cohere@5.51.10
+  - @memberjunction/ai-elevenlabs@5.51.10
+  - @memberjunction/ai-fireworks@5.51.10
+  - @memberjunction/ai-gemini@5.51.10
+  - @memberjunction/ai-groq@5.51.10
+  - @memberjunction/ai-heygen@5.51.10
+  - @memberjunction/ai-inception@5.51.10
+  - @memberjunction/ai-inworld@5.51.10
+  - @memberjunction/ai-lmstudio@5.51.10
+  - @memberjunction/ai-llamacpp@5.51.10
+  - @memberjunction/ai-local-embeddings@5.51.10
+  - @memberjunction/ai-minimax@5.51.10
+  - @memberjunction/ai-mistral@5.51.10
+  - @memberjunction/ai-ollama@5.51.10
+  - @memberjunction/ai-openai@5.51.10
+  - @memberjunction/ai-openrouter@5.51.10
+  - @memberjunction/ai-vertex@5.51.10
+  - @memberjunction/ai-zhipu@5.51.10
+  - @memberjunction/ai-xai@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes
