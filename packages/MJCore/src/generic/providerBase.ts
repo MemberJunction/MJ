@@ -3101,6 +3101,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             segments.push(`mla:1:${roles}`);
         }
 
+        if (contextUser.ImpersonationContext) {
+            const imp = contextUser.ImpersonationContext;
+            const actorKey = imp.ActorUserID ? NormalizeUUID(imp.ActorUserID) : 'legacy';
+            const scopeMode = imp.ScopeMode ?? 'target';
+            segments.push(`imp:${actorKey}:${scopeMode}`);
+        }
+
         return segments.join('|');
     }
 
@@ -3687,7 +3694,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 user.IsMagicLinkAnonymous === true ||
                 user.WidgetGuestContext ||
                 user.TenantContext ||
-                user.SupportAccessScope)
+                user.SupportAccessScope ||
+                user.ImpersonationContext)
         );
     }
 
@@ -3857,7 +3865,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // authorizes with the proper error message. Query metadata missing from the
                     // provider cache ⇒ ALSO fall through (never serve rows we cannot authorize);
                     // that costs one query run, not correctness.
-                    if (cached && serveFromSlot && executionUser) {
+                    if (
+                        cached &&
+                        serveFromSlot &&
+                        executionUser &&
+                        executionUser.ImpersonationContext?.ScopeMode !== 'targetWithinActor'
+                    ) {
                         if (queryAuth.resolvable) {
                             // Metadata can answer — enforce it. `authorized` comes from the
                             // provider's STRONGEST available check (B45): the base enforces

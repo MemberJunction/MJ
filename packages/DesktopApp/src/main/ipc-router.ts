@@ -654,8 +654,14 @@ function registerMediaIpcHandlers(
             parsed.IncludeAudio
         );
         if (selected && parsed.AllowControl && options.DesktopControlEnabled !== false && options.ControlManager) {
-            await options.ControlManager.SetScreenShareActive(true);
-            await options.ControlManager.GrantQuickControlFromPicker();
+            // G10: quick desktop control is only permitted for a verified whole-screen source with bound display geometry.
+            const isScreenSource = parsed.SourceId.startsWith('screen:');
+            if (isScreenSource) {
+                await options.ControlManager.SetScreenShareActive(true);
+                await options.ControlManager.GrantQuickControlFromPicker({
+                    SessionId: parsed.RequestId,
+                });
+            }
         }
         return selected;
     });
@@ -1835,7 +1841,8 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
         throw new DesktopSecurityError('Invalid IPC payload: ControlExecuteAction requires an object.');
     }
     const kind = Reflect.get(payload, 'Kind');
-    const approvedByUser = expectOptionalBoolean(payload, 'ApprovedByUser', 'ApprovedByUser');
+    // G8: caller-supplied ApprovedByUser over IPC carries zero authority and is ignored.
+    const approvedByUser: boolean | undefined = undefined;
     const spaceRaw = Reflect.get(payload, 'CoordinateSpace');
     const coordinateSpace: 'global' | 'shared-display' | undefined =
         spaceRaw === 'shared-display' || spaceRaw === 'global' ? spaceRaw : undefined;

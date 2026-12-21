@@ -374,6 +374,17 @@ Key exports include:
 | `OAuthModule` | NgModule | OAuth callback handling |
 | `AppRoutingModule` | NgModule | Application routing configuration |
 
+### Embedded-App Shell Hooks (Related to #7805)
+
+All six typed hooks preserve existing default behavior out of the box:
+
+1. **`ShellChromeFlags` additions**: Narrow-only, backward-compatible boolean flags `activity`, `mobileNavActions`, `tabStrip`, and `appConfigure` (all default `true`). Hidden surfaces are removed from the DOM via `@if` (`.activity-wrap`, `.mobile-nav-footer`, `.launcher-configure` via `<mj-app-switcher [ShowConfigure]>`) and tab-strip classes omit `tabs-visible` / add `hide-tab-bar` when `tabStrip` is `false`.
+2. **`NavigationService.ObserveTabQueryParams(tabId, owner)`**: Owner-scoped visibility tracking prevents lost re-emissions across shared tab reuse while preserving deduplication for identical visible emissions (see `@memberjunction/ng-shared`).
+3. **`ShellChromeFlags.shiftClickOpensNewTab`**: Narrow-only boolean flag (default `true`) synced to `NavigationService.ShiftClickOpensNewTab` on startup and policy change, honoring explicit `options.forceNewTab` overrides.
+4. **`ServerConnectivityService.DisconnectGraceMs`**: Optional grace period in milliseconds (default `0`, immediate). Repeated `'disconnected'` events do not reset a pending grace timer; recovery, `Stop()`, and `ngOnDestroy()` cancel it cleanly.
+5. **Clickable, accessible header logo (`LogoClicked`)**: `<button type="button" class="mj-logo" [attr.aria-label]="LogoAriaLabel">` with token-based `:focus-visible` styling. Emits cancelable `LogoClickedEvent` (`Cancel`, `AppId`, `OriginalEvent`), checks `NavigationService.BeforeNavigate$` with `Kind: 'logo'`, and opens the active app's default nav item via `OpenNavItem` when allowed.
+6. **Cancelable `BeforeNavigate` wiring**: Shell navigation, user-menu, mobile-nav footer, nav-bar new-tab, and logo click paths flow through `NavigationService.BeforeNavigate$` / `CheckBeforeNavigate(...)` so hosts can intercept and cancel navigation synchronously.
+
 ### Comment-Thread Deep-Links & Anchor Routing
 
 `explorer-core` wires end-to-end query-param deep-links from `Comment Mention` notifications, shared links, and header popovers straight into the target record field, MJ Doc block, MJ Sheet range, or MJ Slide region:

@@ -1448,6 +1448,13 @@ export class HarnessAgentBase extends BaseAgent {
             run.TokensPrompt = turn.InputTokens;
             run.TokensCompletion = turn.OutputTokens;
             run.TokensUsed = turn.InputTokens + turn.OutputTokens;
+            // Recorded separately without altering TokensCompletion, TokensUsed, or TotalCost.
+            // Adapters normalize ThinkingTokens as a subset of OutputTokens:
+            // ClaudeCodeCloudAdapter and CodexCloudAdapter report thinking/reasoning inside
+            // output_tokens, and AntigravityCliAdapter/AntigravityCloudAdapter fold Gemini
+            // thoughts_token_count into OutputTokens when candidates_token_count is present
+            // (without altering CostUsd).
+            run.TokensThinking = turn.ThinkingTokens ?? null;
             // The ROLLUP columns are what BaseAgent.calculateTokenStats actually sums — the non-rollup
             // ones are ignored by it entirely. Setting only TokensUsed left every harness run
             // reporting zero tokens while its cost was correct, which is a confusing half-truth: it
@@ -1456,6 +1463,7 @@ export class HarnessAgentBase extends BaseAgent {
             run.TokensPromptRollup = turn.InputTokens;
             run.TokensCompletionRollup = turn.OutputTokens;
             run.TokensUsedRollup = turn.InputTokens + turn.OutputTokens;
+            run.TokensThinkingRollup = turn.ThinkingTokens ?? null;
             if (turn.CostUsd !== undefined) {
                 run.TotalCost = turn.CostUsd;
             }
@@ -2309,6 +2317,10 @@ export class HarnessAgentBase extends BaseAgent {
     ): AIPromptRunResult {
         const endTime = new Date();
         const chatResult = new ChatResult(!turn.ErrorMessage, startTime, endTime);
+        const usage = new ModelUsage(turn.InputTokens, turn.OutputTokens);
+        if (typeof turn.ThinkingTokens === 'number' && Number.isFinite(turn.ThinkingTokens)) {
+            usage.thinkingTokens = turn.ThinkingTokens;
+        }
         chatResult.data = {
             choices: [
                 {
@@ -2317,7 +2329,7 @@ export class HarnessAgentBase extends BaseAgent {
                     index: 0,
                 },
             ],
-            usage: new ModelUsage(turn.InputTokens, turn.OutputTokens),
+            usage,
         };
         chatResult.statusText = turn.ErrorMessage ?? 'OK';
         if (turn.ErrorMessage) {
