@@ -127,7 +127,7 @@ export class OmnibarToursProvider extends OmnibarProvider {
                 learningPathKey: lp.Path.PathKey,
             };
             suggestions.push({
-                type: 'learning-path',
+                type: 'Learning Path',
                 id: `lp:${lp.Path.PathKey}`,
                 name: lp.Path.Name,
                 displayName: `${lp.Path.Name} (${lp.CompletedCount}/${lp.TotalCount})`,
@@ -177,7 +177,7 @@ export class OmnibarToursProvider extends OmnibarProvider {
                 learningPathKey: lp.Path.PathKey,
             };
             suggestions.push({
-                type: 'learning-path',
+                type: 'Learning Path',
                 id: `lp:${lp.Path.PathKey}`,
                 name: lp.Path.Name,
                 displayName: `${lp.Path.Name} (${lp.CompletedCount}/${lp.TotalCount})`,

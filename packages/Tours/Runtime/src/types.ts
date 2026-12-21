@@ -260,7 +260,11 @@ export interface ITourStartLocation {
     NavItemKey?: string;
     DriverClass?: string;
     EntityName?: string;
+    /** Optional specific record ID (or `{{Context.User.ID}}` template) to open when launching. */
+    RecordId?: string;
     RequireOpenRecord?: boolean;
+    /** Restricts contextual tours to an open record of the specified entity name. */
+    RequiresEntity?: string;
     UrlPattern?: string;
     UrlMatchMode?: 'glob' | 'regex' | 'exact';
 }

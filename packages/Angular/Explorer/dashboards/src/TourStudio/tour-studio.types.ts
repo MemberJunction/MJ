@@ -528,7 +528,9 @@ export function BuildTourDefinitionFromEntities(
           ApplicationName: tour.StartLocationObject.Application,
           NavItemKey: tour.StartLocationObject.NavItem,
           EntityName: tour.StartLocationObject.Entity,
+          RecordId: tour.StartLocationObject.RecordID,
           RequireOpenRecord: tour.StartLocationObject.RequiresOpenRecord,
+          RequiresEntity: tour.StartLocationObject.RequiresEntity,
           UrlPattern: tour.StartLocationObject.UrlPattern,
         }
       : null,

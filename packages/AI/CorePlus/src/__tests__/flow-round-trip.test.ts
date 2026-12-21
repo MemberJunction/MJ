@@ -12,7 +12,7 @@ import { describe, it, expect } from 'vitest';
 import { CompileFlowToTaskGraph, type FlowCompilerPath, type FlowCompilerStep } from '../task-graph/flow-graph-compiler';
 import { ConvertTaskGraphToAgentSpec } from '../task-graph/task-graph-to-agent-spec';
 import { TaskNode, NormalizeDependency } from '../task-graph/task-graph-spec';
-import { ComputeEligibleTasks, ComputeTasksToBlock, type TaskGraphNode } from '../task-graph/graph-algorithms';
+import { ComputeEligibleTasks, ComputeTasksToBlock, type TaskGraphNode } from '@memberjunction/graph';
 import type { AgentSpec } from '../agent-spec';
 
 const options = {

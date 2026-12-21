@@ -17,7 +17,9 @@
         "Description": "User explores record sections, rail tools, tags, record links, and audit trails on an open record."
       },
       "StartLocation": {
-        "RequiresOpenRecord": true
+        "RequiresOpenRecord": true,
+        "Entity": "MJ: Users",
+        "RecordID": "{{Context.User.ID}}"
       }
     },
     "primaryKey": {
@@ -39,7 +41,7 @@
             "Anchor": {
               "Strategy": "FormSection",
               "Entity": "{{Context.Record.EntityName}}",
-              "SectionKey": "Details"
+              "SectionKey": "*"
             },
             "Placement": "Top",
             "Mode": "Guide",

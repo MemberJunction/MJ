@@ -38,7 +38,11 @@ import type {
     TourResolvedAnchorInfo,
 } from './host-contracts';
 import { ResolveLocalizedStepCopy, ResolveLocalizedTourCopy } from './localization';
-import { BaseTourAnchorResolver, InterpolateAnchorTemplate } from './plugins/base-anchor-resolver';
+import {
+    BaseTourAnchorResolver,
+    InterpolateAnchorTemplate,
+    InterpolateContextTemplate,
+} from './plugins/base-anchor-resolver';
 import { BaseTourCompletionCheck, type TourCompletionResult } from './plugins/base-completion-check';
 import { BaseTourDirector } from './plugins/base-director';
 import { BaseTourDriver } from './plugins/base-driver';
@@ -1598,20 +1602,31 @@ export class TourSession {
 
     private async refreshConditionContext(): Promise<void> {
         const location: TourLocation = this._host.GetCurrentLocation?.() ?? {};
+        const principal = this._host.Principal;
+        const existingUser =
+            typeof this._conditionContext['user'] === 'object' && this._conditionContext['user'] !== null
+                ? (this._conditionContext['user'] as Record<string, unknown>)
+                : {};
+        const userBag =
+            principal.Kind === 'MJUser'
+                ? { ...existingUser, ID: principal.UserId, UserId: principal.UserId, Roles: principal.Roles }
+                : existingUser;
+        const recordBag = {
+            ...(typeof this._conditionContext['record'] === 'object' && this._conditionContext['record'] !== null
+                ? (this._conditionContext['record'] as Record<string, unknown>)
+                : {}),
+            EntityName: location.EntityName,
+            RecordId: location.RecordId,
+        };
         const bag: Record<string, unknown> = {
             ...this._conditionContext,
             location,
-            principal: this._host.Principal,
-            roles: this._host.Principal.Kind === 'MJUser' ? this._host.Principal.Roles : [],
+            principal,
+            user: userBag,
+            roles: principal.Kind === 'MJUser' ? principal.Roles : [],
             choices: { ...this._choices },
             completedSteps: [...this._completedStepKeys],
-            record: {
-                ...(typeof this._conditionContext['record'] === 'object' && this._conditionContext['record'] !== null
-                    ? (this._conditionContext['record'] as Record<string, unknown>)
-                    : {}),
-                EntityName: location.EntityName,
-                RecordId: location.RecordId,
-            },
+            record: recordBag,
         };
 
         const builder: TourContextBuilder = {
@@ -1697,6 +1712,8 @@ export class TourSession {
     ): TourStepView {
         const progress = this.computePathProgress(step.StepKey);
         const copy = ResolveLocalizedStepCopy(step, this._locale);
+        const interpolatedTitle = this.interpolateStepCopy(copy.Title);
+        const interpolatedBody = copy.Body != null ? this.interpolateStepCopy(copy.Body) : copy.Body;
         const interpolatedAnchor = step.Anchor
             ? InterpolateAnchorTemplate(step.Anchor, this._conditionContext)
             : null;
@@ -1710,8 +1727,8 @@ export class TourSession {
             StepType: step.StepType,
             DriverClass: step.DriverClass ?? null,
             RendererClass: step.RendererClass ?? null,
-            Title: copy.Title,
-            Body: copy.Body,
+            Title: interpolatedTitle,
+            Body: interpolatedBody,
             Placement: step.Placement ?? 'auto',
             Mode: step.Mode ?? 'Guide',
             IsOptional: Boolean(step.IsOptional),
@@ -1760,6 +1777,17 @@ export class TourSession {
         };
     }
 
+    private interpolateStepCopy(text: string): string {
+        if (!text || !text.includes('{{')) {
+            return text;
+        }
+        let result = InterpolateContextTemplate(text, this._conditionContext);
+        while (result.includes('  ')) {
+            result = result.replaceAll('  ', ' ');
+        }
+        return result.trim();
+    }
+
     private async navigateToStartLocationIfNeeded(initialStepKey: string): Promise<void> {
         if (!this._host.Navigate) {
             return;
@@ -1784,11 +1812,21 @@ export class TourSession {
         const targetNavItem = startLoc?.NavItemKey;
         const targetDriver = startLoc?.DriverClass;
         const targetEntity = startLoc?.EntityName;
+        const rawTargetRecordId = startLoc?.RecordId;
+        const targetRecordId = rawTargetRecordId
+            ? InterpolateContextTemplate(rawTargetRecordId, this._conditionContext).trim() || undefined
+            : undefined;
         if (!targetAppId && !targetAppName && !targetNavItem && !targetDriver && !targetEntity) {
             return;
         }
 
         const current = this._host.GetCurrentLocation?.();
+        if (startLoc?.RequireOpenRecord && current?.RecordId) {
+            const requiredEntity = startLoc.RequiresEntity?.trim().toLowerCase();
+            if (!requiredEntity || current.EntityName?.trim().toLowerCase() === requiredEntity) {
+                return;
+            }
+        }
         if (current) {
             const appMatches =
                 (!targetAppName && !targetAppId) ||
@@ -1804,7 +1842,8 @@ export class TourSession {
                 !targetEntity ||
                 (Boolean(current.EntityName) &&
                     current.EntityName!.trim().toLowerCase() === targetEntity.trim().toLowerCase());
-            if (appMatches && navMatches && driverMatches && entityMatches) {
+            const recordMatches = !targetRecordId || current.RecordId === targetRecordId;
+            if (appMatches && navMatches && driverMatches && entityMatches && recordMatches) {
                 return;
             }
         } else if (!startLoc) {
@@ -1818,7 +1857,9 @@ export class TourSession {
             NavItemKey: targetNavItem,
             DriverClass: targetDriver,
             EntityName: targetEntity,
+            RecordId: targetRecordId,
         });
+        await this.refreshConditionContext();
     }
 
     private async runTransition<T>(fn: () => Promise<T>, fallback: T): Promise<T> {

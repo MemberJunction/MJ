@@ -569,4 +569,74 @@ describe('Eligibility Policies & Triggers', () => {
             }),
         ).toBeNull();
     });
+
+    it('TourTriggerCoordinator deduplicates Beacon triggers per session without consuming Offer budget', () => {
+        const host = new MockTourHost({ InitialLocation: { ApplicationName: 'Home' } });
+        const beaconTour = makeOfferableTour({
+            TourKey: 'core.home',
+            Triggers: [
+                {
+                    TriggerType: 'FirstVisit',
+                    Delivery: 'Beacon',
+                    Status: 'Active',
+                    Configuration: { Application: 'Home' },
+                },
+            ],
+        });
+        const offerTour = makeOfferableTour({
+            TourKey: 'core.welcome',
+            Priority: 50,
+            Triggers: [
+                {
+                    TriggerType: 'FirstVisit',
+                    Delivery: 'Offer',
+                    Status: 'Active',
+                    Configuration: { Application: 'Home' },
+                },
+            ],
+        });
+        const prefs = {
+            OffersEnabled: true,
+            PreferredGuideMode: 'Visual' as const,
+            ShowBeacons: true,
+        };
+
+        const coordinator = new TourTriggerCoordinator({ MaxOffersPerSession: 1 });
+        const first = coordinator.EvaluateForContext({
+            Tours: [beaconTour],
+            Host: host,
+            Location: { ApplicationName: 'Home' },
+            Principal: host.Principal,
+            Runs: [],
+            Preferences: prefs,
+        });
+        expect(first?.Tour.TourKey).toBe('core.home');
+        expect(first?.Delivery).toBe('Beacon');
+
+        coordinator.RecordOfferShown('core.home', new Date(), 'Beacon');
+
+        // Same beacon tour does not fire repeatedly on subsequent emissions
+        expect(
+            coordinator.EvaluateForContext({
+                Tours: [beaconTour],
+                Host: host,
+                Location: { ApplicationName: 'Home' },
+                Principal: host.Principal,
+                Runs: [],
+                Preferences: prefs,
+            }),
+        ).toBeNull();
+
+        // Showing a Beacon did not exhaust the Offer/Auto session budget
+        const offerMatch = coordinator.EvaluateForContext({
+            Tours: [beaconTour, offerTour],
+            Host: host,
+            Location: { ApplicationName: 'Home' },
+            Principal: host.Principal,
+            Runs: [],
+            Preferences: prefs,
+        });
+        expect(offerMatch?.Tour.TourKey).toBe('core.welcome');
+        expect(offerMatch?.Delivery).toBe('Offer');
+    });
 });

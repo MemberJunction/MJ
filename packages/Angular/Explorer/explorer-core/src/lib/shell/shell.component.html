@@ -177,22 +177,6 @@
           }
         </div>
       }
-      <!-- Active Guided Tour quick status pill (only while a tour is in progress; full launcher lives in User Menu) -->
-      @if (ActiveTourView && ActiveTourView.Status === 'In Progress') {
-        <button
-          type="button"
-          class="icon-btn tours-launcher-btn is-active-tour desktop-only"
-          data-mj-tour-control="true"
-          aria-label="Active Tour Controls"
-          title="Active Tour Controls"
-          [attr.aria-expanded]="ToursMenuOpen"
-          aria-haspopup="dialog"
-          (click)="ToggleToursMenu($event)">
-          <i class="fa-solid fa-route" aria-hidden="true"></i>
-          <span class="tours-active-dot" aria-hidden="true"></span>
-        </button>
-      }
-
       @if (ShowNotifications) {
         <div class="notification-wrap">
           <button type="button"
@@ -338,7 +322,7 @@
             @if (ActiveTourView && ActiveTourView.Status === 'In Progress') {
               <div class="tours-active-banner">
                 <div class="tours-active-meta">
-                  <span class="tours-active-status">{{ ActiveTourView.IsPaused ? 'Paused' : ActiveTourView.Status }}</span>
+                  <span class="tours-active-status">{{ ActiveTourView.Status }}</span>
                   <strong class="tours-active-name">{{ ActiveTourView.TourName }}</strong>
                   @if (ActiveTourView.CurrentStep) {
                     <span class="tours-active-step">
@@ -347,15 +331,6 @@
                   }
                 </div>
                 <div class="tours-active-controls">
-                  @if (ActiveTourView.IsPaused) {
-                    <button type="button" mjButton variant="primary" size="sm" (click)="ResumeLauncherTour()">
-                      <i class="fa-solid fa-play" aria-hidden="true"></i> Resume
-                    </button>
-                  } @else {
-                    <button type="button" mjButton variant="secondary" size="sm" (click)="PauseLauncherTour()">
-                      <i class="fa-solid fa-pause" aria-hidden="true"></i> Pause
-                    </button>
-                  }
                   <button type="button" mjButton variant="flat" size="sm" (click)="StopLauncherTour()">
                     Stop
                   </button>
@@ -629,12 +604,10 @@
             <span>Search</span>
           </button>
         }
-        @if (UseOmnibar && ShowSearchBar) {
-          <button class="mobile-nav-action" title="Tours & Learning Paths" (click)="OpenToursFromMenu(); CloseMobileNav()">
-            <i class="fa-solid fa-route"></i>
-            <span>Tours &amp; Learning Paths</span>
-          </button>
-        }
+        <button class="mobile-nav-action" title="Tours & Learning Paths" (click)="OpenToursFromMenu(); CloseMobileNav()">
+          <i class="fa-solid fa-route"></i>
+          <span>Tours &amp; Learning Paths</span>
+        </button>
         @if (ShowNotifications) {
           <button class="mobile-nav-action" title="Notifications" (click)="OnMobileNavNotificationsClick()">
             <i class="fa-solid fa-bell"></i>

@@ -903,4 +903,73 @@ describe('TourSession', () => {
         await session2.Start();
         expect(hostOnChat.NavigateCalls).toEqual([]);
     });
+
+    it('interpolates {{Context.Record.EntityName}} in step Title/Body and honors RequireOpenRecord fallback record without leaving an open record', async () => {
+        const recordTour: TourDefinition = {
+            TourKey: 'core.records',
+            Name: 'Working with a Record',
+            Status: 'Active',
+            StartLocation: {
+                RequireOpenRecord: true,
+                EntityName: 'MJ: Users',
+                RecordId: '{{Context.User.ID}}',
+            },
+            Steps: [
+                {
+                    StepKey: 'record-section',
+                    Sequence: 1,
+                    StepType: 'Spotlight',
+                    Title: 'Exploring {{Context.Record.EntityName}}',
+                    Body: 'Sections tailored to the active {{Context.Record.EntityName}} schema.',
+                    Anchor: {
+                        Strategy: 'FormSection',
+                        Entity: '{{Context.Record.EntityName}}',
+                        SectionKey: '*',
+                    },
+                },
+            ],
+            Paths: [],
+        };
+
+        // Case 1: Record already open — stay on it and interpolate its EntityName into Title, Body, and Anchor
+        const hostWithRecord = new MockTourHost({
+            InitialLocation: { EntityName: 'AI Agents', RecordId: 'agent-1' },
+        });
+        const sessionOnOpen = new TourSession({
+            Tour: recordTour,
+            Host: hostWithRecord,
+            ProgressStore: new MemoryProgressStore(),
+        });
+        sessionOnOpen.AttachDirector('Visual');
+        await sessionOnOpen.Start();
+
+        expect(hostWithRecord.NavigateCalls).toEqual([]);
+        expect(sessionOnOpen.SessionView.CurrentStep?.Title).toBe('Exploring AI Agents');
+        expect(sessionOnOpen.SessionView.CurrentStep?.Body).toBe(
+            'Sections tailored to the active AI Agents schema.',
+        );
+        expect(sessionOnOpen.SessionView.CurrentStep?.Anchor?.Entity).toBe('AI Agents');
+
+        // Case 2: No record open — navigate to fallback MJ: Users record for the current user
+        const hostNoRecord = new MockTourHost({
+            InitialLocation: { ApplicationName: 'Home' },
+        });
+        const sessionFallback = new TourSession({
+            Tour: recordTour,
+            Host: hostNoRecord,
+            ProgressStore: new MemoryProgressStore(),
+        });
+        sessionFallback.AttachDirector('Visual');
+        await sessionFallback.Start();
+
+        expect(hostNoRecord.NavigateCalls).toEqual([
+            expect.objectContaining({
+                EntityName: 'MJ: Users',
+                RecordId: 'user-1',
+            }),
+        ]);
+        expect(sessionFallback.SessionView.CurrentStep?.Body).toBe(
+            'Sections tailored to the active MJ: Users schema.',
+        );
+    });
 });

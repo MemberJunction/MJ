@@ -232,6 +232,7 @@ export class OverlayTourPresenterComponent
   private stopAutoUpdate: (() => void) | null = null;
   private stopPointerAutoUpdate: (() => void) | null = null;
   private pendingMount = false;
+  private isDestroyed = false;
   private readonly inertManager = new SiblingInertManager();
   private readonly focusManager = new TourFocusManager();
 
@@ -274,6 +275,7 @@ export class OverlayTourPresenterComponent
   }
 
   public ngOnDestroy(): void {
+    this.isDestroyed = true;
     this.teardownStep();
   }
 
@@ -314,8 +316,8 @@ export class OverlayTourPresenterComponent
     const rendererKey = ResolveTourStepRendererKey(step);
     await EnsureStepRendererLoaded(rendererKey);
 
-    // Guard against step changing while lazy chunk loaded
-    if (this.Session?.CurrentStep?.StepKey !== step.StepKey || !this.stepHost) {
+    // Guard against component destroy or step changing while lazy chunk loaded
+    if (this.isDestroyed || this.Session?.CurrentStep?.StepKey !== step.StepKey || !this.stepHost) {
       return;
     }
 
@@ -514,15 +516,22 @@ export class OverlayTourPresenterComponent
         targets.push(extra);
       }
     }
+    const vw = typeof window !== 'undefined' ? window.innerWidth : this.viewportWidth();
+    const vh = typeof window !== 'undefined' ? window.innerHeight : this.viewportHeight();
+    const edgeMargin = 3;
     const rects: SpotlightCutoutRect[] = targets
       .filter((el) => typeof el.getBoundingClientRect === 'function')
       .map((el) => {
         const r = el.getBoundingClientRect();
+        const x = Math.max(edgeMargin, Math.min(vw - edgeMargin, r.left - padding));
+        const y = Math.max(edgeMargin, Math.min(vh - edgeMargin, r.top - padding));
+        const right = Math.max(x, Math.min(vw - edgeMargin, r.right + padding));
+        const bottom = Math.max(y, Math.min(vh - edgeMargin, r.bottom + padding));
         return {
-          X: Math.max(0, r.left - padding),
-          Y: Math.max(0, r.top - padding),
-          Width: Math.max(0, r.width + padding * 2),
-          Height: Math.max(0, r.height + padding * 2),
+          X: x,
+          Y: y,
+          Width: Math.max(0, right - x),
+          Height: Math.max(0, bottom - y),
           Radius: 10,
         };
       });

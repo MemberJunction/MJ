@@ -539,15 +539,22 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-block-size: 24px;
-  min-inline-size: 24px;
-  padding: 4px;
+  min-block-size: 32px;
+  min-inline-size: 32px;
+  padding: 6px;
   border: 1px solid transparent;
   border-radius: var(--mj-radius-sm, 6px);
   background: transparent;
   color: var(--mj-text-muted);
   cursor: pointer;
   flex-shrink: 0;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  :where(.mjt-close-btn) {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
 }
 
 :where(.mjt-close-btn:hover:not(:disabled)) {

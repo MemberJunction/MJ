@@ -303,8 +303,10 @@ function mapRawStartLocation(raw: Record<string, unknown> | null): ITourStartLoc
     NavItemKey: readOptionalString(raw, 'NavItemKey') ?? readOptionalString(raw, 'NavItem'),
     DriverClass: readOptionalString(raw, 'DriverClass'),
     EntityName: readOptionalString(raw, 'EntityName') ?? readOptionalString(raw, 'Entity'),
+    RecordId: readOptionalString(raw, 'RecordId') ?? readOptionalString(raw, 'RecordID'),
     RequireOpenRecord:
       readOptionalBoolean(raw, 'RequireOpenRecord') ?? readOptionalBoolean(raw, 'RequiresOpenRecord'),
+    RequiresEntity: readOptionalString(raw, 'RequiresEntity'),
     UrlPattern: readOptionalString(raw, 'UrlPattern') ?? readOptionalString(raw, 'Url'),
   };
 }

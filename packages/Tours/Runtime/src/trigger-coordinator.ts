@@ -69,6 +69,7 @@ export class TourTriggerCoordinator {
     private _offersShownCount = 0;
     private _lastOfferShownAtMs: number | null = null;
     private readonly _dismissedTourKeys = new Set<string>();
+    private readonly _shownBeaconTourKeys = new Set<string>();
 
     constructor(options: TourTriggerCoordinatorOptions = {}) {
         this._maxOffersPerSession = options.MaxOffersPerSession ?? DEFAULT_MAX_OFFERS_PER_SESSION;
@@ -144,8 +145,10 @@ export class TourTriggerCoordinator {
                     continue;
                 }
 
-                if (match.Delivery === 'Beacon' && !args.Preferences.ShowBeacons) {
-                    continue;
+                if (match.Delivery === 'Beacon') {
+                    if (!args.Preferences.ShowBeacons || this._shownBeaconTourKeys.has(tour.TourKey)) {
+                        continue;
+                    }
                 }
 
                 if (
@@ -178,7 +181,11 @@ export class TourTriggerCoordinator {
         return null;
     }
 
-    public RecordOfferShown(_tourKey: string, now?: Date): void {
+    public RecordOfferShown(tourKey: string, now?: Date, delivery?: TourTriggerDelivery): void {
+        if (delivery === 'Beacon') {
+            this._shownBeaconTourKeys.add(tourKey);
+            return;
+        }
         this._offersShownCount++;
         this._lastOfferShownAtMs = (now ?? new Date()).getTime();
     }
@@ -191,5 +198,6 @@ export class TourTriggerCoordinator {
         this._offersShownCount = 0;
         this._lastOfferShownAtMs = null;
         this._dismissedTourKeys.clear();
+        this._shownBeaconTourKeys.clear();
     }
 }

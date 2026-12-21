@@ -4937,8 +4937,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.ToursMenuOpen &&
       !target?.closest?.('.user-menu') &&
       !target?.closest?.('.user-context-menu') &&
-      !target?.closest?.('.tours-launcher-popover') &&
-      !target?.closest?.('.tours-launcher-btn')
+      !target?.closest?.('.tours-launcher-popover')
     ) {
       this.ToursMenuOpen = false;
       changed = true;
@@ -5074,18 +5073,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.ExpandedLearningPathIds.add(key);
     }
     this.cdr.markForCheck();
-  }
-
-  public ResumeLauncherTour(): void {
-    this.ToursMenuOpen = false;
-    this.cdr.markForCheck();
-    void this.tourHost?.ResumeActiveTour();
-  }
-
-  public PauseLauncherTour(): void {
-    this.ToursMenuOpen = false;
-    this.cdr.markForCheck();
-    void this.tourHost?.PauseActiveTour();
   }
 
   public StopLauncherTour(): void {

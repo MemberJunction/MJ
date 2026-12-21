@@ -1322,23 +1322,6 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
 .tours-launcher-wrap {
     position: relative;
 }
-.tours-launcher-btn {
-    position: relative;
-}
-.tours-launcher-btn.is-active-tour {
-    color: var(--mj-brand-primary);
-    background: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
-}
-.tours-active-dot {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    width: 8px;
-    height: 8px;
-    border-radius: var(--mj-radius-full);
-    background: var(--mj-status-success);
-    border: 2px solid var(--mj-bg-surface);
-}
 .tours-launcher-popover {
     position: absolute;
     top: calc(100% + 8px);

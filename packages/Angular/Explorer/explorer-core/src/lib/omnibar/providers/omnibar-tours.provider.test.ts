@@ -77,8 +77,56 @@ describe('OmnibarToursProvider', () => {
         const results = await provider.GetSuggestions({
             Query: 'lists',
             MaxResults: 10,
-            TriggerChar: '?',
+            ContextUser: null,
+            Provider: null,
         });
         expect(results.map((r) => r.id)).toEqual(['tour:core.welcome']);
+    });
+
+    it('uses a readable "Learning Path" type label on learning path suggestions', async () => {
+        mocks.isReady = false;
+        const provider = new OmnibarToursProvider();
+        const stubTourHost: Pick<ExplorerTourHost, 'GetEligibleTours' | 'GetLearningPathSummaries'> = {
+            GetEligibleTours: vi.fn(async () => []),
+            GetLearningPathSummaries: vi.fn(async () => [
+                {
+                    Path: {
+                        ID: 'lp-1',
+                        PathKey: 'core.essentials',
+                        Name: 'MJ Essentials',
+                        Description: 'Core onboarding.',
+                        Status: 'Active' as const,
+                        Tours: [],
+                    },
+                    TotalCount: 6,
+                    CompletedCount: 1,
+                    RequiredTotalCount: 4,
+                    RequiredCompletedCount: 1,
+                    PercentComplete: 17,
+                    NextTourKey: 'core.home',
+                    NextTourName: 'Make Home Yours',
+                    Tours: [],
+                },
+            ]),
+        };
+        provider.Attach({ TourHost: stubTourHost as ExplorerTourHost });
+
+        const emptyState = await provider.EmptyStateSuggestions({
+            Query: '',
+            MaxResults: 10,
+            ContextUser: null,
+            Provider: null,
+        });
+        expect(emptyState).toHaveLength(1);
+        expect(emptyState[0].type).toBe('Learning Path');
+
+        const searched = await provider.GetSuggestions({
+            Query: 'essentials',
+            MaxResults: 10,
+            ContextUser: null,
+            Provider: null,
+        });
+        expect(searched).toHaveLength(1);
+        expect(searched[0].type).toBe('Learning Path');
     });
 });

@@ -158,9 +158,10 @@ describe('OverlayTourPresenterComponent', () => {
     const choiceFixture = TestBed.createComponent(OverlayTourPresenterComponent);
     choiceFixture.componentRef.setInput('Session', makeSession(choiceStep));
     choiceFixture.detectChanges();
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    choiceFixture.detectChanges();
-    expect(choiceFixture.nativeElement.querySelectorAll('.mjt-choice-option').length).toBe(2);
+    await vi.waitFor(() => {
+      choiceFixture.detectChanges();
+      expect(choiceFixture.nativeElement.querySelectorAll('.mjt-choice-option').length).toBe(2);
+    });
     choiceFixture.destroy();
 
     const askStep = makeStep('AskAgent', 'center', {
@@ -170,9 +171,10 @@ describe('OverlayTourPresenterComponent', () => {
     const askFixture = TestBed.createComponent(OverlayTourPresenterComponent);
     askFixture.componentRef.setInput('Session', makeSession(askStep));
     askFixture.detectChanges();
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    askFixture.detectChanges();
-    expect(askFixture.nativeElement.querySelector('.mjt-agent-input')).not.toBeNull();
+    await vi.waitFor(() => {
+      askFixture.detectChanges();
+      expect(askFixture.nativeElement.querySelector('.mjt-agent-input')).not.toBeNull();
+    });
     askFixture.destroy();
   });
 

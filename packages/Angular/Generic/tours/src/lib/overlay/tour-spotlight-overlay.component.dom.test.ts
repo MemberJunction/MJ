@@ -77,4 +77,20 @@ describe('TourSpotlightOverlayComponent', () => {
     expect(halo.classList.contains('mjt-spotlight-halo--guide')).toBe(true);
     expect(ring.classList.contains('mjt-spotlight-ring--guide')).toBe(true);
   });
+
+  it('clamps full-width mobile cutouts inside the viewport so halo borders are never clipped', () => {
+    const fixture = TestBed.createComponent(TourSpotlightOverlayComponent);
+    fixture.componentRef.setInput('Visible', true);
+    fixture.componentRef.setInput('ViewportWidth', 390);
+    fixture.componentRef.setInput('ViewportHeight', 844);
+    fixture.componentRef.setInput('Cutouts', [{ X: -4, Y: 100, Width: 406, Height: 48, Radius: 10 }]);
+    fixture.detectChanges();
+
+    const halo = fixture.nativeElement.querySelector('rect.mjt-spotlight-halo') as SVGRectElement;
+    const ring = fixture.nativeElement.querySelector('rect.mjt-spotlight-ring') as SVGRectElement;
+    expect(Number(ring.getAttribute('x'))).toBe(2);
+    expect(Number(ring.getAttribute('x')) + Number(ring.getAttribute('width'))).toBeLessThanOrEqual(388);
+    expect(Number(halo.getAttribute('x'))).toBeGreaterThanOrEqual(0);
+    expect(Number(halo.getAttribute('x')) + Number(halo.getAttribute('width'))).toBeLessThanOrEqual(390);
+  });
 });

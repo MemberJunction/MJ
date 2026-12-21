@@ -1327,9 +1327,11 @@ export class TourEngine
             NavItemKey: readOptionalString(record, 'NavItemKey') ?? readOptionalString(record, 'NavItem'),
             DriverClass: readOptionalString(record, 'DriverClass'),
             EntityName: readOptionalString(record, 'EntityName') ?? readOptionalString(record, 'Entity'),
+            RecordId: readOptionalString(record, 'RecordId') ?? readOptionalString(record, 'RecordID'),
             RequireOpenRecord:
                 readOptionalBoolean(record, 'RequireOpenRecord') ??
                 readOptionalBoolean(record, 'RequiresOpenRecord'),
+            RequiresEntity: readOptionalString(record, 'RequiresEntity'),
             UrlPattern: readOptionalString(record, 'UrlPattern') ?? readOptionalString(record, 'Url'),
         };
     }

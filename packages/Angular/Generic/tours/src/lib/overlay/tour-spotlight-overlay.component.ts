@@ -28,7 +28,7 @@ export interface SpotlightCutoutRect {
           aria-hidden="true"
         >
           <path class="mjt-spotlight-path" [attr.d]="MaskPath" />
-          @for (hole of Cutouts; track $index) {
+          @for (hole of ClampedCutouts; track $index) {
             <rect
               class="mjt-spotlight-halo"
               [class.mjt-spotlight-halo--guide]="GuideTone"
@@ -62,8 +62,27 @@ export class TourSpotlightOverlayComponent {
   @Input() public ViewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
   @Input() public ViewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720;
 
+  protected get ClampedCutouts(): ReadonlyArray<SpotlightCutoutRect> {
+    const pad = 2;
+    const vw = this.ViewportWidth;
+    const vh = this.ViewportHeight;
+    return this.Cutouts.map((c) => {
+      const x = Math.max(pad, Math.min(vw - pad, c.X));
+      const y = Math.max(pad, Math.min(vh - pad, c.Y));
+      const right = Math.max(x, Math.min(vw - pad, c.X + c.Width));
+      const bottom = Math.max(y, Math.min(vh - pad, c.Y + c.Height));
+      return {
+        X: x,
+        Y: y,
+        Width: Math.max(0, right - x),
+        Height: Math.max(0, bottom - y),
+        Radius: c.Radius,
+      };
+    });
+  }
+
   protected get MaskPath(): string {
-    return BuildSpotlightEvenOddPath(this.ViewportWidth, this.ViewportHeight, this.Cutouts);
+    return BuildSpotlightEvenOddPath(this.ViewportWidth, this.ViewportHeight, this.ClampedCutouts);
   }
 }
 
@@ -82,10 +101,10 @@ export function BuildSpotlightEvenOddPath(
   }
 
   const holes = cutouts.map((c) => {
-    const x = Math.max(0, c.X);
-    const y = Math.max(0, c.Y);
-    const w = Math.max(0, c.Width);
-    const h = Math.max(0, c.Height);
+    const x = Math.max(0, Math.min(vw, c.X));
+    const y = Math.max(0, Math.min(vh, c.Y));
+    const w = Math.max(0, Math.min(vw - x, c.Width));
+    const h = Math.max(0, Math.min(vh - y, c.Height));
     const r = Math.min(c.Radius ?? 10, w / 2, h / 2);
     return (
       `M${x + r},${y} ` +
