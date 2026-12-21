@@ -5,7 +5,8 @@ import {
     EntitySaveOptions,
     GetSystemUserLookup,
     IMetadataProvider,
-    LogError
+    LogError,
+    UserInfo
 } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -27,10 +28,30 @@ const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 const OWNER_ONLY_RATING_FIELDS = ['UserRating', 'UserFeedback'];
 
 /**
- * The fields the permission check decides on: which row is written (`ID`), its conversation, and the owner's rating.
- * A transaction variable sets its field at submit, after the check has run, so none of these may take its value from one.
+ * The fields of a person's (`Role='User'`) message that say who wrote it and what it says: its author, its role, its
+ * text, its attachment, its media type and where it sits in a thread. Only its author may change them, except
+ * `Role`, which no one may change. Other fields (pinning, hiding, bookkeeping the server writes) keep the
+ * conversation-level rules.
  */
-const VARIABLE_GATED_FIELDS = ['ID', 'ConversationID', ...OWNER_ONLY_RATING_FIELDS];
+const AUTHORED_FIELDS = ['UserID', 'Role', 'Message', 'ArtifactID', 'ArtifactVersionID', 'MediaType', 'ParentID'];
+
+/**
+ * The fields the access rule, which holds for everyone, decides on: which row is written (`ID`), its conversation, and
+ * the owner's rating. A transaction variable sets its field at submit, after the check has run, so none of these may
+ * take its value from one.
+ */
+const ACCESS_GATED_FIELDS = ['ID', 'ConversationID', ...OWNER_ONLY_RATING_FIELDS];
+
+/** {@link ACCESS_GATED_FIELDS} plus the fields the authorship rules decide on, which the system user skips. */
+const GATED_FIELDS = [...ACCESS_GATED_FIELDS, ...AUTHORED_FIELDS];
+
+/**
+ * Whether a `Role` value is a person's message. Compared the way validation and the database's CHECK constraint
+ * compare it (trimmed, any case), so `'user'` or `'User '`, which both store, are held to the same rules.
+ */
+function isPersonRole(role: string | null | undefined): boolean {
+    return role != null && role.trim().toLowerCase() === 'user';
+}
 
 /**
  * Server-side defense-in-depth for conversation sharing. The Angular chat UI
@@ -47,6 +68,17 @@ const VARIABLE_GATED_FIELDS = ['ID', 'ConversationID', ...OWNER_ONLY_RATING_FIEL
  * owner-only — even users with `Edit`-level grants on the conversation are
  * blocked from changing them, because the storage is a single value per
  * message (it represents the owner's evaluation, not per-grantee opinions).
+ *
+ * **Who a message is from.** For a `Role='User'` message, the owner and grantees alike:
+ *  - post only as themselves: a new message naming another person's `UserID` is refused, and a grantee's message
+ *    with no `UserID` gets the grantee's (an empty one reads as the conversation's owner). The owner's stays empty,
+ *    since it already means them;
+ *  - change who wrote it and what it says ({@link AUTHORED_FIELDS}) only when they wrote it, and never its role;
+ *  - delete it only when they wrote it, or own the conversation.
+ *
+ * The system user is exempt from these authorship rules, since server code writes on people's behalf, but it still
+ * needs to own the conversation or hold a grant on it, as before. Agent replies (`Role='AI'`/`'Error'`) keep the
+ * conversation-level rules.
  * MJ's permissions engine has no native primitive for per-field row-conditional
  * write rules, so this gate lives here rather than in `MJ: Entity Permissions`.
  *
@@ -58,10 +90,15 @@ const VARIABLE_GATED_FIELDS = ['ID', 'ConversationID', ...OWNER_ONLY_RATING_FIEL
 @RegisterClass(BaseEntity, 'MJ: Conversation Details')
 export class MJConversationDetailEntityExtended extends MJConversationDetailEntity {
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const callerUserID = this.UserID; // the check may fill in a grantee's; a save that fails keeps the caller's
         if (!(await this.currentUserMayWrite('save'))) {
             return false;
         }
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (!saved) {
+            this.UserID = callerUserID;
+        }
+        return saved;
     }
 
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
@@ -85,9 +122,10 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             // No user context on a server save = system operation; allow.
             return true;
         }
-        if (operation === 'save' && this.fieldSetByTransactionVariable(VARIABLE_GATED_FIELDS)) {
+        const isSystemUser = await this.isSystemUser(provider, user);
+        if (operation === 'save' && this.fieldSetByTransactionVariable(isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS)) {
             // A transaction variable sets its field after this check has passed, at submit, so the message would be
-            // checked as one row or conversation and saved as another.
+            // checked as one row, author or conversation and saved as another.
             this.RecordDenied('A conversation message cannot take its values from a transaction variable.', resultType);
             return false;
         }
@@ -110,13 +148,13 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
                     this.RecordDenied('You do not have access to this conversation.', resultType);
                     return false;
                 }
-                return true;
+                return this.authorshipAllows(operation, user, false, isSystemUser, resultType);
             }
 
             const isOwner =
                 !!conversation.UserID && UUIDsEqual(conversation.UserID, user.ID);
             if (isOwner) {
-                return true;
+                return this.authorshipAllows(operation, user, true, isSystemUser, resultType);
             }
 
             // Non-owners are *never* allowed to touch the rating fields, even
@@ -146,7 +184,7 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
                 return false;
             }
             if (grant.PermissionLevel === 'Edit' || grant.PermissionLevel === 'Owner') {
-                return true;
+                return this.authorshipAllows(operation, user, false, isSystemUser, resultType);
             }
 
             // Only View — block writes.
@@ -162,6 +200,114 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             this.RecordDenied('Unable to verify conversation permissions.', resultType);
             return false;
         }
+    }
+
+    /**
+     * Applies the rules for people's messages (see the class doc) once the user may write to the conversation, and
+     * records the refusal when they break one. The system user skips them.
+     */
+    private authorshipAllows(
+        operation: 'save' | 'delete',
+        user: UserInfo,
+        isOwner: boolean,
+        isSystemUser: boolean,
+        resultType: 'create' | 'update' | 'delete'
+    ): boolean {
+        if (isSystemUser) {
+            return true;
+        }
+        const refusal =
+            operation === 'delete'
+                ? this.deleteRefusal(user, isOwner)
+                : this.IsSaved
+                  ? this.changeRefusal(user, isOwner)
+                  : this.postRefusal(user, isOwner);
+        if (refusal) {
+            this.RecordDenied(refusal, resultType);
+            return false;
+        }
+        return true;
+    }
+
+    /** A new person's message names its author as the poster, or names no one (filled in for a grantee). */
+    private postRefusal(user: UserInfo, isOwner: boolean): string | null {
+        if (!isPersonRole(this.Role)) {
+            return null;
+        }
+        if (!this.UserID) {
+            // An empty UserID reads as the conversation's owner. A grantee's message gets the grantee's ID; the
+            // owner's stays empty.
+            if (!isOwner) {
+                this.UserID = user.ID;
+            }
+            return null;
+        }
+        return UUIDsEqual(this.UserID, user.ID) ? null : 'You can post a message only as yourself.';
+    }
+
+    /**
+     * An existing person's message: only its author changes who wrote it and what it says, and no one its role (to or
+     * from `User`). A message with no `UserID` is the owner's.
+     */
+    private changeRefusal(user: UserInfo, isOwner: boolean): string | null {
+        const wasPerson = isPersonRole(this.originalFieldText('Role'));
+        if (this.isFieldDirty('Role') && (wasPerson || isPersonRole(this.Role))) {
+            return "A message's role cannot be changed.";
+        }
+        if (!wasPerson) {
+            return null;
+        }
+        const changed = AUTHORED_FIELDS.filter((name) => this.isFieldDirty(name));
+        if (changed.length === 0) {
+            return null;
+        }
+        const author = this.originalFieldText('UserID') ?? (isOwner ? user.ID : null);
+        if (!author || !UUIDsEqual(author, user.ID)) {
+            return 'Only the person who wrote this message can change it.';
+        }
+        if (changed.includes('UserID') && !(this.UserID && UUIDsEqual(this.UserID, user.ID))) {
+            return 'You can post a message only as yourself.';
+        }
+        return null;
+    }
+
+    /** A person's message is deleted by its author or by the conversation's owner (whose it is with no `UserID`). */
+    private deleteRefusal(user: UserInfo, isOwner: boolean): string | null {
+        if (!isPersonRole(this.Role) || isOwner) {
+            return null;
+        }
+        return this.UserID && UUIDsEqual(this.UserID, user.ID)
+            ? null
+            : "Only the message's author or the conversation's owner can delete it.";
+    }
+
+    /**
+     * Whether `user` is the MJ system user. When the lookup fails, logs it and answers false, so the stricter rules
+     * apply.
+     */
+    private async isSystemUser(provider: IMetadataProvider, user: UserInfo): Promise<boolean> {
+        try {
+            const lookup = GetSystemUserLookup();
+            const systemUser = lookup ? await lookup(provider) : null;
+            return !!systemUser && UUIDsEqual(systemUser.ID, user.ID);
+        } catch (error) {
+            LogError(
+                `MJConversationDetailEntityExtended: system user lookup failed: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            return false;
+        }
+    }
+
+    private isFieldDirty(name: string): boolean {
+        return !!this.GetFieldByName(name)?.Dirty;
+    }
+
+    /** A field's value as loaded, before this save's changes; `null` when it was empty or is not text. */
+    private originalFieldText(name: string): string | null {
+        const original: unknown = this.GetFieldByName(name)?.OldValue;
+        return typeof original === 'string' && original.length > 0 ? original : null;
     }
 
     /** Whether the conversation exists, read as the system user; false when there is no system user to ask. */
