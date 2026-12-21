@@ -106,6 +106,7 @@ export type MJEmptyStateAlign = 'center' | 'start';
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      justify-content: safe center;
       text-align: center;
       box-sizing: border-box;
       padding: var(--mj-empty-state-padding, var(--_mj-empty-state-padding));

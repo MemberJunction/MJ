@@ -83,7 +83,7 @@ graph TD
 
 ### Communication Dashboard
 - Monitor, logs, providers, runs, and template management for entity communications
-- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md), in six tabs:
+- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications](../../../../guides/COMMUNICATIONS_GUIDE.md), in six tabs:
   - **Gate Simulator**: run the compliance gate for a sender, recipient, preference and message class without sending
   - **Senders & Permissions**: `MJ: Communication Senders` and who may send as each
   - **Regimes & Jurisdictions**: enable or disable compliance regimes and review their rules and jurisdictions
@@ -306,3 +306,9 @@ cd packages/Angular/Explorer/dashboards && npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Dashboard Best Practices](../../../../guides/DASHBOARD_BEST_PRACTICES.md)
+- [Home App & Dashboards Guide](../../../../guides/HOME_APP_AND_DASHBOARDS_GUIDE.md)
+- [Agent-Aware UI Guide](../../../../guides/AGENT_AWARE_UI_GUIDE.md)

@@ -98,9 +98,11 @@
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding-right: 12px;
   min-width: 0;
   flex: 1 1 auto;
+  flex-wrap: wrap;
 }
 
 .toolbar-right {
@@ -115,9 +117,11 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 0 8px;
   color: var(--mj-text-secondary);
   font-size: 13px;
   white-space: nowrap;
+  flex-shrink: 0;
   flex-shrink: 0;
 }
 
@@ -198,6 +202,29 @@
   cursor: not-allowed;
 }
 
+.toolbar-button.toolbar-btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mj-text-secondary);
+  padding: 5px 8px;
+  min-block-size: 28px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.toolbar-button.toolbar-btn-quiet:hover:not(:disabled) {
+  background: var(--mj-bg-surface-sunken);
+  border-color: transparent;
+  color: var(--mj-text-primary);
+}
+
+.toolbar-button.toolbar-btn-active,
+.toolbar-button.toolbar-btn-quiet.toolbar-btn-active {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 32%, transparent);
+  color: var(--mj-brand-primary);
+}
+
 .toolbar-button i {
   font-size: 13px;
   flex-shrink: 0;
@@ -216,6 +243,77 @@
 .selection-count {
   font-weight: 500;
   white-space: nowrap;
+}
+
+/* ========================================
+   Row Density Segmented Control (Grid Toolbar)
+   ======================================== */
+
+.grid-density-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 7px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.grid-density-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  min-block-size: 24px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.grid-density-btn:hover:not(.active) {
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-surface-hover);
+}
+
+.grid-density-btn.active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  border-color: var(--mj-border-subtle);
+  box-shadow: var(--mj-shadow-xs);
+  font-weight: 600;
+}
+
+.grid-density-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.density-label-compact {
+  display: none;
+}
+
+@container grid-toolbar (max-width: 860px) {
+  .density-label-full {
+    display: none;
+  }
+
+  .density-label-compact {
+    display: inline;
+  }
+
+  .grid-density-btn {
+    padding: 4px 7px;
+    min-inline-size: 24px;
+  }
 }
 
 /* ========================================
@@ -548,6 +646,12 @@
   .toolbar-button .button-text,
   .excel-menu-caret {
     display: none;
+  }
+
+  .grid-density-btn {
+    padding: 3px 6px;
+    min-inline-size: 22px;
+    font-size: 11px;
   }
 }
 
@@ -1640,4 +1744,175 @@
 
 .mj-grid-concurrency-banner .concurrency-message {
   flex: 1;
+}
+
+/* ========================================
+   Conditional Formatting Cells
+   ======================================== */
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap {
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.15s ease;
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-brand {
+  --mj-cf-tone-color: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-success {
+  --mj-cf-tone-color: var(--mj-status-success);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-warning {
+  --mj-cf-tone-color: var(--mj-status-warning);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-error {
+  --mj-cf-tone-color: var(--mj-status-error);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-info {
+  --mj-cf-tone-color: var(--mj-status-info);
+}
+
+/* Badge pill */
+:host ::ng-deep .mj-cf-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid transparent;
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-brand {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-success {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border-color: var(--mj-status-success-border);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-warning {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-color: var(--mj-status-warning-border);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-error {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+  border-color: var(--mj-status-error-border);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-info {
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border-color: var(--mj-status-info-border);
+}
+
+/* Inline Progress Bar */
+:host ::ng-deep .mj-cf-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+:host ::ng-deep .mj-cf-progress-track {
+  flex: 1 1 auto;
+  height: 7px;
+  min-width: 44px;
+  border-radius: 999px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+:host ::ng-deep .mj-cf-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+  background: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-brand {
+  background: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-success {
+  background: var(--mj-status-success);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-warning {
+  background: var(--mj-status-warning);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-error {
+  background: var(--mj-status-error);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-info {
+  background: var(--mj-status-info);
+}
+
+:host ::ng-deep .mj-cf-progress-val {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--mj-text-primary);
+}
+
+/* Inline Sparkline */
+:host ::ng-deep .mj-cf-sparkline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-brand polyline {
+  stroke: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-success polyline {
+  stroke: var(--mj-status-success);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-warning polyline {
+  stroke: var(--mj-status-warning);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-error polyline {
+  stroke: var(--mj-status-error);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-info polyline {
+  stroke: var(--mj-status-info);
+}
+
+:host ::ng-deep .mj-cf-sparkline-val {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--mj-text-secondary);
 }

@@ -1,9 +1,11 @@
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { EntityInfo } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
+import { GRID_DENSITY_ROW_HEIGHT, type GridDensityMode } from '@memberjunction/viewing-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
 import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
@@ -78,7 +80,68 @@ type Fx = ReturnType<typeof render>;
 
 afterEach(() => vi.restoreAllMocks());
 
+@Component({
+  standalone: false,
+  template: '<mj-entity-data-grid (AfterRowDoubleClick)="opened.push(1)" /><mj-entity-data-grid (AfterRowDoubleClick)="opened.push(2)" />'
+})
+class TwoGridDashboard {
+  public readonly opened: number[] = [];
+}
+
+describe('Grid agent discovery', () => {
+  it('addresses only the requested grid on a dashboard with no agent declarations', async () => {
+    vi.spyOn(EntityDataGridComponent.prototype, 'Refresh').mockResolvedValue(undefined);
+    const fixture = renderComponentFixture(TwoGridDashboard, {
+      imports: CHILDREN,
+      declarations: [TwoGridDashboard, EntityDataGridComponent],
+      providers: [{ provide: ExportService, useValue: {} }]
+    });
+    const grids = fixture.debugElement.queryAll(node => node.providerTokens.includes(EntityDataGridComponent));
+    expect(grids).toHaveLength(2);
+    for (const child of grids) {
+      const grid = child.injector.get(EntityDataGridComponent);
+      Object.defineProperty(grid, 'CurrentGridUser', { value: null });
+      Object.defineProperty(grid, '_entityInfo', { value: ANIMALS });
+      const [data] = grid['buildGridRows']([{ Name: 'Private name' }], 0);
+      Object.defineProperty(grid, 'gridApi', { value: {
+        isDestroyed: () => false, getEditingCells: () => [], getDisplayedRowCount: () => 1,
+        getDisplayedRowAtIndex: () => ({ data }), getAllDisplayedColumns: () => []
+      } });
+    }
+    const directory = fixture.debugElement.injector.get(AgentComponentDirectory);
+    const entries = (await directory.Dispatch({ operation: 'describe' })).Data?.Components;
+    if (!Array.isArray(entries)) throw new Error('Expected a directory');
+    expect(entries).toMatchObject([{ Type: 'grid' }, { Type: 'grid' }]);
+    expect(entries[0].ID).not.toEqual(entries[1].ID);
+    const result = await directory.Dispatch({
+      operation: 'execute', component: String(entries[1].ID), action: 'openRow', parameters: { row: 1 }
+    });
+    expect(result.Success).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('Private name');
+    expect(fixture.componentInstance.opened).toEqual([2]);
+  });
+});
+
 describe('EntityDataGridComponent (DOM)', () => {
+  it('only materializes the selection for an open bulk editor', () => {
+    const f = render();
+    const grid = f.componentInstance;
+    const read = vi.spyOn(grid, 'SelectedRowDataForBulk', 'get').mockReturnValue([{ ID: 'one' }]);
+    f.detectChanges();
+    expect(read).not.toHaveBeenCalled();
+    grid.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(read).toHaveBeenCalled();
+    grid.OnBulkEditCancelled();
+    read.mockClear();
+    f.detectChanges();
+    expect(read).not.toHaveBeenCalled();
+    read.mockReturnValue([{ ID: 'replacement' }]);
+    grid.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(read).toHaveBeenCalled();
+  });
+
   // Pinned because a broken template expression still type-checks and would pass a presence check.
   it('names the entity in the empty-state title once metadata is set', () => {
     const named = { DisplayNamePlural: 'Accounts' } as unknown as EntityInfo;
@@ -353,5 +416,51 @@ describe('EntityDataGridComponent (DOM) — Unified Export & Open in Excel toolb
     expect(newBtn?.getAttribute('aria-label')).toBe('Create new record');
     const secondaryBtns = f.nativeElement.querySelectorAll('.toolbar-btn-secondary');
     expect(secondaryBtns.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('hides the row density selector in the grid toolbar by default', () => {
+    const hidden = render({ ShowToolbar: true });
+    expect(query(hidden, '[data-testid="grid-density-selector"]')).toBeNull();
+  });
+
+  it('renders the row density selector in the grid toolbar when ShowDensitySelector is true', () => {
+    const shown = render({ ShowToolbar: true, ShowDensitySelector: true, Density: 'comfortable' });
+    const selector = query(shown, '.mj-grid-toolbar [data-testid="grid-density-selector"]');
+    expect(selector).not.toBeNull();
+    expect(shown.nativeElement.querySelectorAll('[data-testid="grid-density-selector"] [data-density]').length).toBe(3);
+    expect(query(shown, '[data-density="comfortable"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(query(shown, '[data-density="compact"]')?.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('updates Density, RowHeight, and emits DensityChange when a grid toolbar density button is clicked', () => {
+    const f = render({ ShowToolbar: true, ShowDensitySelector: true, Density: 'comfortable' });
+    const comp = f.componentInstance;
+    const densityChanges = capture<GridDensityMode>(comp.DensityChange);
+    const setGridOption = vi.fn();
+    const resetRowHeights = vi.fn();
+    (comp as unknown as { gridApi: { setGridOption: typeof setGridOption; resetRowHeights: typeof resetRowHeights } }).gridApi = {
+      setGridOption,
+      resetRowHeights,
+    };
+
+    const compactBtn = query(f, '[data-testid="grid-density-selector"] [data-density="compact"]') as HTMLButtonElement;
+    compactBtn.click();
+    f.detectChanges();
+
+    expect(comp.Density).toBe('compact');
+    expect(comp.RowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.compact);
+    expect(densityChanges).toEqual(['compact']);
+    expect(setGridOption).toHaveBeenCalledWith('rowHeight', GRID_DENSITY_ROW_HEIGHT.compact);
+    expect(resetRowHeights).toHaveBeenCalledTimes(1);
+    expect(compactBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const spaciousBtn = query(f, '[data-testid="grid-density-selector"] [data-density="spacious"]') as HTMLButtonElement;
+    spaciousBtn.click();
+    f.detectChanges();
+
+    expect(comp.Density).toBe('spacious');
+    expect(comp.RowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.spacious);
+    expect(densityChanges).toEqual(['compact', 'spacious']);
+    expect(spaciousBtn.getAttribute('aria-pressed')).toBe('true');
   });
 });

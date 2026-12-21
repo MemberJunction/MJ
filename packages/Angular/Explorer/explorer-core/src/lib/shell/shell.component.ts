@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Type, inject, isDevMode } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Output, EventEmitter, Type, inject, isDevMode } from '@angular/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject } from 'rxjs';
@@ -13,18 +13,22 @@ import {
   WorkspaceTab,
   AppAccessResult,
   NavItem,
-  NOTETAKER_APPLICATION_ID
+  NOTETAKER_APPLICATION_ID,
+  MEET_APPLICATION_ID,
+  MeetActiveSessionService
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
+import { ScheduleChatWarmup } from './chat-warmup';
 import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
 import { MJAuthBase } from '@memberjunction/ng-auth-services';
-import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJNotificationService, OSNotificationService } from '@memberjunction/ng-notifications';
+import { NavigateToOSNotificationDeepLink } from '../user-notifications/notification-action.helpers';
 import { UserAvatarService } from '@memberjunction/ng-user-avatar';
 import { UserSharingCenterDialogService } from './services/user-sharing-center-dialog.service';
 import { AboutDialogService } from './services/about-dialog.service';
@@ -59,6 +63,13 @@ import { AppShellContext, BaseAppShellRegion } from './app-shell-region';
 import { ResolveAppShellLayout } from './app-shell-layout-resolver';
 import { AppShellNavState } from './app-shell-nav-state';
 import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shell-region-a11y';
+/** Cancelable event emitted when the user clicks the shell header logo button. */
+export interface LogoClickedEvent {
+  Cancel: boolean;
+  AppId: string | null;
+  OriginalEvent: MouseEvent | Event;
+}
+
 /**
  * Main shell component for the new Explorer UX.
  *
@@ -76,12 +87,47 @@ import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shel
 })
 export class ShellComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewInit {
   private subscriptions: Subscription[] = [];
+  private chatWarmup?: Subscription;
   private urlBasedNavigation = false; // Track if we're loading from a URL
   /** Newest workspace configuration emission — see the staleness guard in the Configuration subscription */
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
+  /** Emitted synchronously when the header logo button is clicked; set `Cancel = true` to suppress default home navigation. */
+  @Output() public readonly LogoClicked = new EventEmitter<LogoClickedEvent>();
+
   ActiveApp: BaseApplication | null = null;
+
+  /** Accessible label for the header logo button. */
+  public get LogoAriaLabel(): string {
+    return this.ActiveApp?.Name ? `${this.ActiveApp.Name} Home` : 'MemberJunction Home';
+  }
+
+  /**
+   * Handles header logo click/keyboard activation. Emits cancelable {@link LogoClicked}, and
+   * otherwise opens the active application's default nav item via `NavigationService.OpenNavItem`
+   * with target kind `'logo'` so `BeforeNavigate$` emits once.
+   */
+  public async OnLogoClick(event: MouseEvent | Event): Promise<void> {
+    const app = this.ActiveApp;
+    const payload: LogoClickedEvent = {
+      Cancel: false,
+      AppId: app?.ID ?? null,
+      OriginalEvent: event,
+    };
+    this.LogoClicked.emit(payload);
+    if (payload.Cancel || !app) {
+      return;
+    }
+
+    const navItems = await app.GetNavItems();
+    const defaultNavItem = navItems.find(item => item.isDefault) ?? navItems[0];
+    if (!defaultNavItem) {
+      return;
+    }
+
+    this.navigationService.OpenNavItem(app.ID, defaultNavItem, app.GetColor(), undefined, 'logo');
+  }
 
   /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
   public get IsViewingNotetakerStudioTab(): boolean {
@@ -112,6 +158,121 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
+
+  /** Optional singleton tracking an active live Meet LiveKit call across Explorer navigation. */
+  private readonly meetActiveSession = inject(MeetActiveSessionService, { optional: true });
+
+  /** True when the user is currently viewing the active MJ Meet call workspace tab. */
+  public get IsViewingMeetCallTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const activeCall = this.meetActiveSession?.Current;
+    const targetAppId = MEET_APPLICATION_ID;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab && activeCall) {
+        const driverMatches = activeTab.configuration?.['driverClass'] === activeCall.SourceDriverClass;
+        if (driverMatches) {
+          return true;
+        }
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, targetAppId));
+  }
+
+  /** Latest value of {@link MeetActiveSessionService.ImmersiveModeActive$}. */
+  private meetImmersiveModeActive = false;
+  /** Memo for {@link ChromeFlags} while immersive: the narrowed copy of one base flags object. */
+  private immersiveChromeFlagsMemo: { Base: ShellChromeFlags; Narrowed: ShellChromeFlags } | null = null;
+
+  /**
+   * True while a live MJ Meet call is on screen in immersive mode: the call host asked for it AND the user is viewing the
+   * call's tab. The shell then collapses its header and workspace tab strip and narrows `ChromeFlags.chatOverlay` so the
+   * floating chat FAB stays out of the call. Minimizing to the picture-in-picture or switching tabs restores all three
+   * while the call itself stays alive.
+   */
+  public get IsMeetImmersiveMode(): boolean {
+    return Boolean(this.meetImmersiveModeActive && this.IsViewingMeetCallTab && this.IsViewingMeetCallSourceTab);
+  }
+
+  /**
+   * True when the active tab is the very tab hosting the call: same driver class and, when the call names one, the same
+   * nav item, or exactly the tab the call registered (`SourceTabId`) — so the Meet app's Library tab never collapses
+   * the chrome for a call running in the Meetings tab.
+   */
+  public get IsViewingMeetCallSourceTab(): boolean {
+    const activeCall = this.meetActiveSession?.Current;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (!activeCall || !config?.activeTabId || !Array.isArray(config.tabs)) {
+      return false;
+    }
+    if (activeCall.SourceTabId) {
+      return config.activeTabId === activeCall.SourceTabId;
+    }
+    const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+    if (!activeTab || activeTab.configuration?.['driverClass'] !== activeCall.SourceDriverClass) {
+      return false;
+    }
+    const navItem = activeTab.configuration?.['navItemName'];
+    return !activeCall.SourceNavItemName || !navItem || navItem === activeCall.SourceNavItemName;
+  }
+
+  /** Follows the Meet call host's immersive-mode flag and repaints the shell (and explorer-app above it) on change. */
+  private subscribeMeetImmersiveMode(): void {
+    const session = this.meetActiveSession;
+    if (!session) {
+      return;
+    }
+    this.subscriptions.push(
+      session.ImmersiveModeActive$.subscribe((active) => {
+        this.meetImmersiveModeActive = active;
+        this.cdr.markForCheck();
+      }),
+    );
+  }
+
+  /**
+   * The tab hosting the active call, most specific match first: the exact tab the call registered (`SourceTabId`),
+   * then a tab with the call's driver class (and nav item, when both carry one), then any non-record Meet tab.
+   */
+  private findMeetCallTab(): WorkspaceTab | undefined {
+    const activeCall = this.meetActiveSession?.Current;
+    const tabs = (this.workspaceManager?.GetConfiguration?.()?.tabs ?? []).filter((t) => !IsRecordsRegionTab(t.configuration));
+    const byId = activeCall?.SourceTabId ? tabs.find((t) => t.id === activeCall.SourceTabId) : undefined;
+    if (byId) {
+      return byId;
+    }
+    const byDriver = activeCall?.SourceDriverClass
+      ? tabs.filter((t) => t.configuration?.['driverClass'] === activeCall.SourceDriverClass)
+      : [];
+    const navItem = activeCall?.SourceNavItemName;
+    return (
+      byDriver.find((t) => !navItem || t.configuration?.['navItemName'] === navItem) ??
+      byDriver[0] ??
+      tabs.find((t) => UUIDsEqual(t.applicationId, MEET_APPLICATION_ID))
+    );
+  }
+
+  /** Switches directly back to the tab hosting the currently active MJ Meet call. */
+  public async OnReturnToMeetCall(): Promise<void> {
+    const existingTab = this.findMeetCallTab();
+    if (existingTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
+        await this.appManager.SetActiveApp(existingTab.applicationId);
+      }
+      this.workspaceManager.SetActiveTab(existingTab.id);
+      // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
+      await this.meetActiveSession?.ReturnToCall();
+      return;
+    }
+    await this.OnAppSwitch(MEET_APPLICATION_ID);
   }
 
   /** @deprecated Use {@link ActiveApp}. */
@@ -523,6 +684,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
           chatOverlay: engine.GetBoolean('Shell.ChatOverlay.Enabled', true),
+          activity: true,
+          mobileNavActions: true,
+          tabStrip: true,
+          appConfigure: true,
+          shiftClickOpensNewTab: true,
           // Resolved (and pushed to collaborators) in resolveRecordOpenStyle()
           // during initializeShell — NEVER as a getter side effect; getters
           // run at change detection's whim and startup correctness must not
@@ -566,12 +732,33 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * memo, and a consumer writing to it would poison the shell's own chrome.
    */
   public get ChromeFlags(): Readonly<ShellChromeFlags> {
-      return this.chromeFlags;
+      const base = this.chromeFlags;
+      return this.IsMeetImmersiveMode ? this.narrowChromeForMeetImmersive(base) : base;
+  }
+
+  /**
+   * The chrome for an on-screen immersive Meet call: the floating chat FAB (`chatOverlay`) is suppressed. Memoized per
+   * base flags object so repeated change-detection reads return the same reference.
+   */
+  private narrowChromeForMeetImmersive(base: ShellChromeFlags): ShellChromeFlags {
+      if (!base.chatOverlay) {
+          return base;
+      }
+      if (this.immersiveChromeFlagsMemo?.Base !== base) {
+          this.immersiveChromeFlagsMemo = { Base: base, Narrowed: { ...base, chatOverlay: false } };
+      }
+      return this.immersiveChromeFlagsMemo.Narrowed;
+  }
+
+  /** Invalidates cached chrome flags and keeps `NavigationService.ShiftClickOpensNewTab` in sync. */
+  private invalidateChromeFlags(): void {
+      this._chromeFlags = null;
+      this.syncShiftClickOpensNewTab();
   }
 
   /** The policy's answer may have changed: forget the cached flags and repaint. */
   private onChromePolicyChanged(): void {
-      this._chromeFlags = null;
+      this.invalidateChromeFlags();
       if (this.userMenu) {
           this.userMenu.UpdateContext({
               showAdminMenuItems: this.ShowAdminMenuItems
@@ -579,6 +766,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.refreshMenuElements();
       }
       this.cdr.markForCheck();
+  }
+
+  /** Pushes the resolved `shiftClickOpensNewTab` chrome flag onto `NavigationService`. */
+  private syncShiftClickOpensNewTab(): void {
+      if (this.navigationService) {
+          this.navigationService.ShiftClickOpensNewTab = this.chromeFlags.shiftClickOpensNewTab;
+      }
   }
 
   /** The record-open style resolved at startup ('records' until resolved) */
@@ -672,6 +866,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
       return this.chromeFlags.appNav;
+  }
+  /** Chrome-policy gate for the global Activity indicator in the header. */
+  get ShowActivity(): boolean {
+      return this.chromeFlags.activity;
+  }
+  /** Chrome-policy gate for the mobile navigation drawer footer action buttons. */
+  get ShowMobileNavActions(): boolean {
+      return this.chromeFlags.mobileNavActions;
+  }
+  /** Chrome-policy gate for the main workspace tab strip. */
+  get ShowTabStrip(): boolean {
+      return this.chromeFlags.tabStrip;
+  }
+  /** Chrome-policy gate for the "Configure…" button inside the app switcher launcher. */
+  get ShowAppConfigure(): boolean {
+      return this.chromeFlags.appConfigure;
   }
   get ShowSearchPreview(): boolean {
       return this.chromeFlags.searchPreview;
@@ -909,6 +1119,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
   private readonly sharedService = inject(SharedService, { optional: true });
   private readonly lazyModuleRegistry = inject(LazyModuleRegistry, { optional: true });
+  private readonly osNotificationService = inject(OSNotificationService, { optional: true });
   public DiagnosticDialogOpen = false;
 
   constructor(
@@ -1001,6 +1212,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   async ngOnInit(): Promise<void> {
+    this.subscribeMeetImmersiveMode();
     try {
       this.diagnosticsService?.Initialize();
       this.subscribeRouteBreadcrumbs();
@@ -1082,6 +1294,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // wiping saved main layouts on every boot and potentially hiding the
     // main region permanently. This MUST happen here, awaited, first.
     this.resolveRecordOpenStyle();
+    this.syncShiftClickOpensNewTab();
 
     // Get current user
     const md = this.ProviderToUse;
@@ -1156,13 +1369,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       })
     );
 
-    // Subscribe to unread notification count changes
+    // Subscribe to unread notification count changes and sync OS app/dock badge
     this.subscriptions.push(
       MJNotificationService.UnreadCount$.subscribe(count => {
         this.UnreadNotificationCount = count;
+        void this.osNotificationService?.SetBadgeCount(count);
         this.cdr.detectChanges();
       })
     );
+
+    // Route OS notification click deep links through Explorer's NavigationService
+    if (this.osNotificationService) {
+      this.subscriptions.push(
+        this.osNotificationService.Click$.subscribe((event) => {
+          if (!this.sharedService) {
+            return;
+          }
+          void NavigateToOSNotificationDeepLink(event, {
+            SharedService: this.sharedService,
+            NavigationService: this.navigationService,
+            AppManager: this.appManager,
+            Provider: this.ProviderToUse,
+          });
+        })
+      );
+    }
 
     // Subscribe to active app changes
     this.subscriptions.push(
@@ -1203,6 +1434,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Use combineLatest to wait for loading to complete before deciding there are no apps
     this.subscriptions.push(
       combineLatest([this.appManager.Applications, this.appManager.Loading]).subscribe(async ([apps, isLoading]) => {
+        this.chatWarmup?.unsubscribe();
         // Don't make decisions while still loading - wait for load to complete
         if (isLoading) {
           return;
@@ -1234,9 +1466,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             provider: this.ProviderToUse,
             sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
           });
-          this._chromeFlags = null;
+          this.invalidateChromeFlags();
           this.cdr.detectChanges();
         }
+
+        // Replacing the app list cancels pending work, including asynchronous menu resolution.
+        this.chatWarmup = ScheduleChatWarmup(apps, md, () =>
+          this.ProviderToUse === md && !this.authBase.GetSessionScope()?.restrictedToApplicationId
+        );
 
         // App-locked session (e.g. magic-link): ignore whatever app the URL names
         // (including a pasted /app/home) and keep the user on their scoped app.
@@ -3129,6 +3366,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   ngOnDestroy(): void {
+    this.chatWarmup?.unsubscribe();
     this.stopLoadingAnimation();
     this.subscriptions.forEach(sub => sub.unsubscribe());
     this.layoutManager.Destroy();
@@ -3252,10 +3490,21 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       CanShowAppSwitcher: canShowAppSwitcher,
       CanShowNavBarApps: canShowNavBarApps,
       UnreadNotificationCount: this.UnreadNotificationCount,
-      NavigateToNavItem: (item, forceNewTab = false) => this.OnNavItemClick({ item, shiftKey: forceNewTab }),
+      NavigateToNavItem: (item, forceNewTab = false) => this.navigateToNavItem(item, forceNewTab),
       SwitchToApp: appId => (canSwitchApps ? this.OnAppSwitch(appId) : Promise.resolve()),
       OpenSearch: () => this.OnHeaderSearchClick(),
-      OpenNotifications: () => { if (flags.notifications) { this.showNotifications(); } },
+      OpenNotifications: () => {
+        if (!flags.notifications) {
+          return;
+        }
+        if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+          Kind: 'user-menu',
+          Label: 'notifications'
+        })) {
+          return;
+        }
+        this.showNotifications();
+      },
       GetUserMenuElements: () => this.GetVisibleUserMenuElements(),
       InvokeUserMenuItem: itemId => this.OnUserMenuItemClick(itemId),
       SignOut: () => this.OnLogout(),
@@ -3266,6 +3515,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Handle app switch from app switcher
    */
   async OnAppSwitch(appId: string): Promise<void> {
+    const app = this.appManager.GetAppById(appId);
+    if (!app) {
+      // Get app info from all system apps to show the name
+      const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
+      const appName = systemApp?.Name || 'this application';
+
+      // Show "Add Application?" dialog
+      if (this.AppAccessDialog) {
+        this.AppAccessDialog.show({
+          type: 'not_installed',
+          appName: appName,
+          appId: appId
+        });
+      }
+      return;
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'nav-item',
+      AppId: appId,
+      Label: app.Name,
+    })) {
+      return;
+    }
+
     // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
     // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
     if (!this.Loading && typeof document !== 'undefined') {
@@ -3283,28 +3557,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.cdr.detectChanges();
 
     try {
-
-      const app = this.appManager.GetAppById(appId);
-      if (!app) {
-        // Get app info from all system apps to show the name
-        const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
-        const appName = systemApp?.Name || 'this application';
-
-        // Clear loading indicator before showing dialog
-        this.LoadingAppId = null;
-        this.cdr.detectChanges();
-
-        // Show "Add Application?" dialog
-        if (this.AppAccessDialog) {
-          this.AppAccessDialog.show({
-            type: 'not_installed',
-            appName: appName,
-            appId: appId
-          });
-        }
-        return;
-      }
-
       await this.appManager.SetActiveApp(appId);
 
       // Get the default nav item for this app (if any)
@@ -3333,8 +3585,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             this.router.navigateByUrl(resourceUrl);
           }
         } else {
-          // No tab for default nav item - create one via NavigationService
-          this.navigationService.OpenNavItem(appId, defaultNavItem, app.GetColor());
+          // No tab for default nav item - create one via NavigationService without re-emitting BeforeNavigate$
+          this.navigationService.OpenNavItem(appId, defaultNavItem, app.GetColor(), { skipBeforeNavigate: true });
         }
       } else {
         // App has existing tabs but no default nav item - activate the first one
@@ -3394,8 +3646,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Handle Nav Bar app icon click (single click switches to app)
    */
   OnNavBarAppClick(app: BaseApplication, event: MouseEvent): void {
-    // If shift key is held, force new tab
-    if (event.shiftKey) {
+    // If shift key is held and shift-click new-tab is allowed, force new tab
+    if (event.shiftKey && this.chromeFlags.shiftClickOpensNewTab) {
       this.openNavBarAppInNewTab(app);
     } else {
       this.OnAppSwitch(app.ID);
@@ -3424,6 +3676,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Open a nav bar app's default content in a new tab
    */
   private async openNavBarAppInNewTab(app: BaseApplication): Promise<void> {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'nav-item',
+      AppId: app.ID,
+      Label: app.Name
+    })) {
+      return;
+    }
     // Create the default tab for this app with forceNewTab
     const tabRequest = await app.CreateDefaultTab();
     if (tabRequest) {
@@ -3435,6 +3694,24 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       // Open in new tab by adding to workspace
       this.workspaceManager.OpenTab(tabRequest, app.GetColor());
     }
+  }
+
+  /**
+   * Opens a nav item from a shell region, passing explicit `forceNewTab` directly
+   * so it is not suppressed when `shiftClickOpensNewTab` is false.
+   */
+  private navigateToNavItem(item: NavItem, forceNewTab: boolean): void {
+    if (!this.ActiveApp) {
+      return;
+    }
+
+    this.CloseMobileNav();
+    this.navigationService.OpenNavItem(
+      this.ActiveApp.ID,
+      item,
+      this.ActiveApp.GetColor(),
+      { forceNewTab }
+    );
   }
 
   /**
@@ -3452,12 +3729,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // nav item is the most common way the drawer closes on a phone.
     this.CloseMobileNav();
 
-    // Use NavigationService with forceNewTab option if shift was pressed
+    // Use NavigationService with forceNewTab option if shift was pressed and enabled by chrome policy
     this.navigationService.OpenNavItem(
       this.ActiveApp.ID,
       item,
       this.ActiveApp.GetColor(),
-      { forceNewTab: shiftKey }
+      { forceNewTab: shiftKey && this.chromeFlags.shiftClickOpensNewTab }
     );
   }
 
@@ -3713,6 +3990,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (targetItem && (targetItem.adminOnly || targetItem.developerOnly)) {
         return;
       }
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'user-menu',
+      Label: itemId
+    })) {
+      return;
     }
 
     const result = await this.userMenu.HandleItemClick(itemId);
@@ -4095,6 +4379,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   async OnLogout(): Promise<void> {
     this.UserMenuVisible = false;
+    // Global sign-out: the only place a Meet session is cleared without its owner's token.
+    this.meetActiveSession?.ForceClearSession();
     this.authBase.logout();
     localStorage.removeItem('auth');
     localStorage.removeItem('claims');
@@ -4500,6 +4786,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
   /** Open the full Notifications tab from the popover footer. */
   OnNotificationPopoverViewAll(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'user-menu',
+      Label: 'notifications'
+    })) {
+      return;
+    }
     this.CloseNotificationsPopover();
     this.showNotifications();
   }
@@ -4535,6 +4827,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     if (changed) {
       this.cdr.detectChanges();
     }
+  }
+
+  /** Handle the Search action button in the mobile navigation drawer. */
+  public OnMobileNavSearchClick(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'mobile-nav',
+      Label: 'search'
+    })) {
+      return;
+    }
+    this.ToggleSearch();
+    this.CloseMobileNav();
+  }
+
+  /** Handle the Notifications action button in the mobile navigation drawer. */
+  public OnMobileNavNotificationsClick(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'mobile-nav',
+      Label: 'notifications'
+    })) {
+      return;
+    }
+    this.showNotifications();
+    this.CloseMobileNav();
   }
 
   showNotifications(): void {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
@@ -4735,7 +5051,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       provider: this.getProviderSafe(),
       sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
     });
-    this._chromeFlags = null;
+    this.invalidateChromeFlags();
     if (this.userMenu) {
       this.userMenu.UpdateContext({
         showAdminMenuItems: this.ShowAdminMenuItems,
@@ -4769,7 +5085,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         provider: this.getProviderSafe(),
         sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
       });
-      this._chromeFlags = null;
+      this.invalidateChromeFlags();
 
       const updatedApps = this.appManager.GetAllApps();
       if (updatedApps.length === 0) {

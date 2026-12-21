@@ -1,5 +1,13 @@
 # @memberjunction/standards
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 83a7e6a: Add framework-agnostic public edge DTOs, hardened `PublicEdgeGuard` security controls (fail-closed CORS, `frame-ancestors` CSP, trusted proxy IP/geo extraction, atomic Redis Lua ZSET sliding-window rate limiter with in-memory fallback, hardened Turnstile and signed-timestamp honeypot verification, scoped `Anonymous`-only session tokens), and MagicLink `anonymous-embed` invite domain enforcement and lifecycle methods.
+
+## 6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ## 6.3.0-edge.3

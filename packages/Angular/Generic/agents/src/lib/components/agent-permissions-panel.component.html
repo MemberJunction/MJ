@@ -1,23 +1,65 @@
 <div class="ap-panel" [class.ap-loading]="IsLoading">
 
-  <!-- Open-to-everyone banner (when no permissions are set) -->
-  @if (!IsLoading && Rows.length === 0) {
-    <div class="ap-open-banner">
-      <div class="ap-open-banner-icon">
-        <i class="fa-solid fa-lock-open"></i>
+  <!-- Access banner: states what the agent's own permission rows (or their absence) mean -->
+  @if (!IsLoading) {
+    @if (LoadError) {
+      <div class="ap-banner ap-banner-error" role="alert">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Access couldn't be determined</h4>
+          <p>{{ LoadError }}</p>
+          <p class="ap-banner-hint">
+            Who can view or run this agent is unknown until its permissions load. Close and reopen this panel to retry.
+          </p>
+        </div>
       </div>
-      <div class="ap-open-banner-content">
-        <h4>Open to Everyone</h4>
-        <p>
-          No permission records are configured. All users can
-          <strong>view</strong> and <strong>run</strong> this agent.
-          Only the owner can edit or delete it.
-        </p>
-        <p class="ap-open-banner-hint">
-          Add a permission below to restrict access to specific users or roles.
-        </p>
+    } @else if (DefaultAccess === 'public') {
+      <div class="ap-banner ap-open-banner">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-lock-open" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Open to Everyone</h4>
+          <p>
+            No permission records are configured. All users can
+            <strong>view</strong> and <strong>run</strong> this agent.
+            Only the owner can edit or delete it.
+          </p>
+          <p class="ap-banner-hint">
+            Add a permission below to restrict access to specific users or roles.
+          </p>
+        </div>
       </div>
-    </div>
+    } @else if (DefaultAccess === 'owner-only') {
+      <div class="ap-banner ap-banner-private">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-user-lock" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Private — only the owner</h4>
+          <p>
+            No permission records are configured, and this agent is built on another agent, so only its owner{{ OwnerName ? ' (' + OwnerName + ')' : '' }}
+            can <strong>view</strong>, <strong>run</strong>, <strong>edit</strong> or <strong>delete</strong> it.
+          </p>
+          <p class="ap-banner-hint">
+            Add a permission below to share it with specific users or roles.
+          </p>
+        </div>
+      </div>
+    }
+    @if (!LoadError && AncestorNotice) {
+      <div class="ap-banner ap-banner-ancestor">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-sitemap" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Limited by the agents it's built on</h4>
+          <p>{{ AncestorNotice }}</p>
+        </div>
+      </div>
+    }
   }
 
   <!-- Owner badge -->

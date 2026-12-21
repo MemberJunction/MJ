@@ -1,3 +1,4 @@
+import type { AgentRunLifecycleOutcome } from '../base-agent-types';
 /**
  * @fileoverview Default pluggable implementation of {@link BaseAgentRunSetupHelper}.
  *
@@ -21,7 +22,8 @@ import {
     type MJAIAgentEntityExtended,
     type SecondaryScopeValue,
 } from '@memberjunction/ai-core-plus';
-import { ActionEngineServer } from '@memberjunction/actions';
+import { AgentTimeCeilingSeconds, ObjectiveProgressDeadline, ObjectiveProgressForAgent } from '../limits/ObjectiveProgress';
+import { ActionEngineServer, RunWithObjectiveProgressGuard } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -52,6 +54,7 @@ import { BaseAgentRunSetupHelper } from './BaseAgentRunSetupHelper';
 export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
     private readonly _init = new AgentRunInitializationHelper();
     private readonly _finalization = new AgentRunFinalizationHelper();
+    private readonly _earlyFinalizedRuns = new WeakSet<AgentRunContext>();
 
     /**
      * Resets all mutable per-run state fields at the start of `ExecuteRun` so sequential
@@ -178,6 +181,25 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.ResolvedUserPolicy = policyResolution.policy;
         ctx.ActiveLimitsResolution = ctx.Hooks.ResolveFullRunLimits(params);
         ctx.ActiveBudgets = ctx.ActiveLimitsResolution.Limits.Budgets;
+        const policyError = policyResolution.status === 'error' ? policyResolution.errorMessage ?? 'policy lookup failed' : undefined;
+        const policy = ObjectiveProgressForAgent(params.agent?.ID);
+        if (!policy) return this.executeGuardedRun<C, R>(ctx, params, false, policyError);
+        // The ordinary activity watchdog is suspended for external actions. This independent
+        // receipt window is not, and can only be renewed by a trusted class action.
+        const controller = new AbortController();
+        const upstream = params.cancellationToken;
+        params.cancellationToken = upstream ? AbortSignal.any([upstream, controller.signal]) : controller.signal;
+        try {
+            const window = { InactivityTimeoutMs: Math.min(policy.InactivityTimeoutMs, ctx.ActiveLimitsResolution.Limits.Liveness.InactivityTimeoutMs) };
+            return await RunWithObjectiveProgressGuard(window, controller, () => this.executeGuardedRun<C, R>(ctx, params, true, policyError));
+        } finally {
+            params.cancellationToken = upstream;
+        }
+    }
+
+    private async executeGuardedRun<C, R>(
+        ctx: AgentRunContext, params: ExecuteAgentParams<C>, objectiveProgress: boolean, policyError?: string
+    ): Promise<ExecuteAgentResult<R>> {
         ctx.Hooks.EnsureTreeBudget(params);
 
         params = this.WithRunDataTrustApplied(ctx, params);
@@ -188,43 +210,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
         const treeBudget = ctx.Hooks.EnsureTreeBudget(params);
 
-        // Clamp MaxTimePerRun across the full BaseAgentID ancestor chain so derived instances
-        // cannot loosen an ancestor's finite MaxTimePerRun ceiling via null or larger values.
-        const ancestorEffectiveMaxTimeSec = (() => {
-            const agent = params.agent;
-            if (!agent) return undefined;
-            const candidates: number[] = [];
-            if (typeof agent.MaxTimePerRun === 'number' && agent.MaxTimePerRun > 0) {
-                candidates.push(agent.MaxTimePerRun);
-            }
-            try {
-                if (agent.BaseAgentID && typeof AIEngine.Instance?.GetAgentByID === 'function') {
-                    let curId: string | null | undefined = agent.BaseAgentID;
-                    const seen = new Set<string>([agent.ID.toLowerCase()]);
-                    while (curId) {
-                        const key = curId.toLowerCase();
-                        if (seen.has(key)) break;
-                        seen.add(key);
-                        const anc = AIEngine.Instance.GetAgentByID(curId);
-                        if (!anc) break;
-                        if (typeof anc.MaxTimePerRun === 'number' && anc.MaxTimePerRun > 0) {
-                            candidates.push(anc.MaxTimePerRun);
-                        }
-                        curId = anc.BaseAgentID;
-                    }
-                }
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                const isUnconfigured = !AIEngine.Instance?.Loaded || /not configured|Config\(\)/i.test(msg);
-                if (!isUnconfigured) {
-                    ctx.Hooks.LogError(
-                        `ExecuteRun: failed walking BaseAgentID ancestor MaxTimePerRun for '${agent.Name ?? agent.ID}': ${msg}`,
-                        { agent, category: 'AgentLimits' }
-                    );
-                }
-            }
-            return candidates.length > 0 ? Math.min(...candidates) : undefined;
-        })();
+        const ancestorEffectiveMaxTimeSec = AgentTimeCeilingSeconds(ctx, params.agent);
         const configuredMaxTimeMs =
             ancestorEffectiveMaxTimeSec !== undefined ? ancestorEffectiveMaxTimeSec * 1000 : undefined;
         const wallClockProvenance = ctx.ActiveLimitsResolution?.Provenance['Budgets.PerRun.MaxWallClockMs'];
@@ -249,8 +235,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             (livenessConfig?.Enabled === false
                 ? ctx.DefaultAgentTimeoutMS
                 : (livenessConfig?.OuterMaxWallClockMs ?? ctx.DefaultAgentTimeoutMS));
-        const outerCeilingMs =
-            workflowRemainingMs !== undefined
+        const outerCeilingMs = objectiveProgress
+            ? ObjectiveProgressDeadline(ctx.ActiveLimitsResolution, explicitResolvedMaxWallClockMs, params.maxExecutionTimeMs,
+                configuredMaxTimeMs, subclassDefaultTimeoutMs, workflowRemainingMs === undefined ? undefined : Math.max(1, workflowRemainingMs))
+            : workflowRemainingMs !== undefined
                 ? Math.min(baseOuterCeilingMs, Math.max(1, workflowRemainingMs))
                 : baseOuterCeilingMs;
         const upstreamToken = params.cancellationToken;
@@ -286,7 +274,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         }
         const livenessWatchdog = new AgentLivenessWatchdog({
             AgentName: params.agent.Name ?? 'Agent',
-            Enabled: livenessConfig?.Enabled ?? true,
+            // The independent receipt guard replaces activity-based liveness for these runs.
+            Enabled: objectiveProgress ? false : livenessConfig?.Enabled ?? true,
             InactivityTimeoutMs: livenessConfig?.InactivityTimeoutMs,
             OuterMaxWallClockMs: outerCeilingMs,
             StreamChunkTouchThrottleMs: livenessConfig?.StreamChunkTouchThrottleMs,
@@ -299,8 +288,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.RunAbortController = timeoutController;
 
         try {
-            if (policyResolution.status === 'error') {
-                throw new Error(`Fail-closed: unable to verify user agent policy (${policyResolution.errorMessage})`);
+            if (policyError !== undefined) {
+                throw new Error(`Fail-closed: unable to verify user agent policy (${policyError})`);
             }
             const preRunTreeBudgetCheck = ctx.Hooks.CheckTreeBudgetLimit(params);
             if (preRunTreeBudgetCheck.exceeded) {
@@ -660,7 +649,23 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.Hooks.LogStatus(`✅ Finalizing execution for agent '${params.agent.Name}'`, true, params);
             const finalPayload = executionResult.finalStep.newPayload || executionResult.finalStep.previousPayload;
 
-            return await ctx.Hooks.FinalizeAgentRun<R>(executionResult.finalStep, finalPayload, params.contextUser);
+            let stepToFinalize = executionResult.finalStep;
+            if (executionResult.finalStep.step === 'Chat' && !ctx.AwaitingWorkflowTaskID) {
+                this._earlyFinalizedRuns.add(ctx);
+                try {
+                    await ctx.Hooks.FinalizeRun('awaiting_feedback');
+                } catch (finalizeErr) {
+                    stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr) };
+                }
+                if (ctx.AgentRun?.Status === 'Failed') {
+                    stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: ctx.AgentRun.ErrorMessage || executionResult.finalStep.errorMessage || 'Sandbox hibernation checkpoint failed' };
+                }
+            }
+            const finalResult = await ctx.Hooks.FinalizeAgentRun<R>(stepToFinalize, finalPayload, params.contextUser);
+            if (finalResult.success && ctx.AgentRun?.Status === 'AwaitingFeedback') {
+                await ctx.Hooks.OnPausePersistenceConfirmed?.();
+            }
+            return finalResult;
         } catch (error) {
             const errMsg = error instanceof Error ? error.message : String(error);
             if (params.cancellationToken?.aborted || errMsg === 'Cancelled during execution') {
@@ -733,7 +738,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 category: 'ArtifactPresenceExit',
             });
         }
-        await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx));
+        if (!this._earlyFinalizedRuns.delete(ctx)) { await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx)); }
         await this._finalization.ReleaseTreePersistence(ctx);
         this.ClearRunBoundState(ctx);
     }
@@ -768,17 +773,19 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
     public override async FinalizeRun(
         _ctx: AgentRunContext,
-        _outcome: 'success' | 'failure' | 'cancelled'
+        _outcome: AgentRunLifecycleOutcome
     ): Promise<void> {
         // Intentionally empty — subclasses override as needed.
     }
 
-    public override DeriveRunOutcome(ctx: AgentRunContext): 'success' | 'failure' | 'cancelled' {
+    public override DeriveRunOutcome(ctx: AgentRunContext): AgentRunLifecycleOutcome {
         switch (ctx.AgentRun?.Status) {
             case 'Cancelled':
                 return 'cancelled';
             case 'Failed':
                 return 'failure';
+            case 'AwaitingFeedback':
+                return 'awaiting_feedback';
             default:
                 return 'success';
         }
@@ -935,6 +942,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             Seeds: opts?.seeds?.map((s) => ({ EntityName: s.entityName, RecordID: s.recordId, EntityID: s.entityId })),
             MaxDepth: opts?.maxDepth, MaxNodes: opts?.maxNodes,
             IncludeProposed: opts?.includeProposed, AsOfDate: opts?.asOfDate,
+            AutoParseAsOfDate: opts?.autoParseAsOfDate, AsOfDateParseOptions: opts?.asOfDateParseOptions,
+            ClarifiedTerms: opts?.clarifiedTerms, StickyClarifiedTerms: opts?.stickyClarifiedTerms,
             IncludeSynonymsInPrompt: opts?.includeSynonymsInPrompt,
             RecordRetrievedTelemetry: opts?.recordRetrievedTelemetry,
             EmitGapAlerts: opts?.emitGapAlerts,

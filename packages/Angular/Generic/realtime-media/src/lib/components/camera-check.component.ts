@@ -73,9 +73,9 @@ export interface MediaCameraCheckChoices {
         @if (ShowDeviceSelection && Microphones.length > 0) {
           <label class="check__field">
             <span><i class="fa-solid fa-microphone" aria-hidden="true"></i> Microphone</span>
-            <select [ngModel]="SelectedMicrophoneID" (ngModelChange)="Select('microphone', $event)">
+            <select #micSelect [value]="EffectiveMicrophoneID ?? ''" (change)="Select('microphone', micSelect.value)">
               @for (d of Microphones; track d.DeviceID) {
-                <option [value]="d.DeviceID">{{ d.Label || 'Microphone' }}</option>
+                <option [value]="d.DeviceID" [selected]="d.DeviceID === EffectiveMicrophoneID">{{ d.Label || 'Microphone' }}</option>
               }
             </select>
           </label>
@@ -83,9 +83,9 @@ export interface MediaCameraCheckChoices {
         @if (ShowDeviceSelection && Cameras.length > 0) {
           <label class="check__field">
             <span><i class="fa-solid fa-video" aria-hidden="true"></i> Camera</span>
-            <select [ngModel]="SelectedCameraID" (ngModelChange)="Select('camera', $event)">
+            <select #camSelect [value]="EffectiveCameraID ?? ''" (change)="Select('camera', camSelect.value)">
               @for (d of Cameras; track d.DeviceID) {
-                <option [value]="d.DeviceID">{{ d.Label || 'Camera' }}</option>
+                <option [value]="d.DeviceID" [selected]="d.DeviceID === EffectiveCameraID">{{ d.Label || 'Camera' }}</option>
               }
             </select>
           </label>
@@ -147,6 +147,19 @@ export class CameraCheckComponent implements AfterViewInit, OnDestroy {
   @Input() public SelectedMicrophoneID: string | null = null;
   /** The selected camera's device id. */
   @Input() public SelectedCameraID: string | null = null;
+
+  /**
+   * The microphone the dropdown shows: the selected one, else the first enumerated device (the one the browser uses by
+   * default), so the `<select>` never renders blank before the user picks.
+   */
+  public get EffectiveMicrophoneID(): string | null {
+    return this.SelectedMicrophoneID ?? this.Microphones[0]?.DeviceID ?? null;
+  }
+
+  /** The camera the dropdown shows: the selected one, else the first enumerated device, so the `<select>` is never blank. */
+  public get EffectiveCameraID(): string | null {
+    return this.SelectedCameraID ?? this.Cameras[0]?.DeviceID ?? null;
+  }
 
   /** The name the field starts with. */
   @Input()

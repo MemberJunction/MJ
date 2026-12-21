@@ -9,7 +9,9 @@
  * and supports `--url`, `--preview`, and `--capture-screenshot`.
  */
 
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue, RuntimeValue } from '@memberjunction/interactive-component-types';
@@ -20,11 +22,15 @@ import {
 import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
 import {
     NodeFsDesktopStateStore,
+    type DesktopMediaAccessStatus,
+    type DesktopMediaPermissionKind,
     type DesktopPlatform,
     type DisplayBounds,
     type ElectronAppEventName,
     type ElectronAppEventPayload,
     type ElectronAppHost,
+    type ElectronApplicationMenuHost,
+    type ElectronApplicationMenuItem,
     type ElectronAppPathName,
     type ElectronAutoUpdaterCheckResult,
     type ElectronAutoUpdaterEventName,
@@ -33,7 +39,10 @@ import {
     type ElectronBrowserWindow,
     type ElectronBrowserWindowFactory,
     type ElectronBrowserWindowOptions,
+    type ElectronDesktopCapturerHost,
     type ElectronDisplay,
+    type ElectronDisplayMediaGrant,
+    type ElectronDisplayMediaRequestDetails,
     type ElectronGlobalShortcutHost,
     type ElectronIpcMainHost,
     type ElectronNotificationFactory,
@@ -45,31 +54,76 @@ import {
     type ElectronRelaunchOptions,
     type ElectronSafeStorageHost,
     type ElectronScreenHost,
+    type ElectronSessionPermissionRequest,
+    type ElectronSessionPermissionsHost,
     type ElectronShellExternalHost,
+    type ElectronSystemPreferencesHost,
     type ElectronTrayHost,
     type ElectronTrayMenuItem,
     type ElectronWindowEventName,
+    type RawDesktopCaptureSource,
 } from '../contracts/electron-host.js';
 import {
     ALLOWED_SHELL_ORIGINS,
+    BuildAllowedShellOrigins,
+    BuildPreloadAdditionalArguments,
     DesktopSecurityError,
+    NormalizeShellOrigin,
     ValidateIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
+import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
+import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
+import {
+    CreateControlConsentLaunchBinding,
+    DesktopStandaloneConsentController,
+} from './desktop-standalone-consent.js';
+import {
+    CreateDisplayPickerLaunchBinding,
+    DesktopStandaloneScreenPickerController,
+    IsBundledDesktopShellTarget,
+} from './desktop-standalone-screen-picker.js';
+import { GraphQLDesktopControlAuditSink } from '../control/desktop-control-audit-sink.js';
+import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
+import { DesktopHostControlBackend } from '../control/desktop-host-control-backend.js';
+import { CreatePlatformDesktopInputBackend } from '../control/native-input-backends.js';
 import { RegisterDesktopIpcHandlers, type DesktopIpcRouterHandle } from './ipc-router.js';
 import {
+    APP_LIBS_HOST,
     APP_PROTOCOL_SCHEME,
+    APP_SHELL_HOST,
     CreateUiPrimitivesAssetEntries,
     DESKTOP_ASSET_BASE_URL,
     LocalAssetProtocolHandler,
 } from './local-asset-protocol.js';
-import { DesktopDeepLinkRouter, DesktopNotificationManager } from './notifications-and-deeplinks.js';
+import {
+    ResolveDesktopRuntimeBrandBundle,
+    type ResolvedDesktopBrandBundle,
+} from './desktop-brand-config.js';
+import { FetchDesktopClientVersionPolicy } from './desktop-runtime-policy.js';
+import {
+    DesktopDeepLinkRouter,
+    DesktopNotificationManager,
+    ExtractMjDeepLinkFromArgv,
+} from './notifications-and-deeplinks.js';
 import { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
 
 const ELECTRON_MODULE_SPECIFIER = 'electron';
 const ELECTRON_UPDATER_SPECIFIER = 'electron-updater';
 
-/** Default `app://` URL loaded when `--preview` or no `--url` argument is passed. */
+/** Default `app://` URL loading the bundled native Angular desktop renderer. */
+export const DEFAULT_DESKTOP_SHELL_URL = 'app://mj-shell/index.html';
+
+/** Delay before packaged Electron shells trigger their initial non-blocking background update check. */
+export const DEFAULT_AUTO_UPDATE_STARTUP_DELAY_MS = 15_000; // 15s post-boot grace period before background auto-update probe
+
+/** Default render settle time before `--capture-screenshot` calls `webContents.capturePage()`. */
+export const DEFAULT_SCREENSHOT_SETTLE_MS = 1_500; // Allow bundled Angular renderer to finish initial paint before capturePage()
+
+/** Offline fallback `app://` URL loaded when the configured MJAPI server is unreachable. */
+export const DEFAULT_OFFLINE_SHELL_URL = 'app://mj-shell/offline.html';
+
+/** Legacy preview `app://` URL loaded only when `--preview` is explicitly passed. */
 export const DEFAULT_PREVIEW_SHELL_URL = 'app://mj-shell/desktop-preview.html';
 
 /** Parsed CLI launch options controlling Electron shell startup and smoke capture. */
@@ -79,10 +133,14 @@ export interface DesktopLaunchOptions {
     readonly CaptureScreenshotPath?: string;
 }
 
-/** Minimal raw Electron `nativeImage` result returned by `webContents.capturePage()`. */
+/** Minimal raw Electron `nativeImage` result returned by `webContents.capturePage()` or `createFromPath()`. */
 export interface RawElectronNativeImage {
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
     toPNG(): Uint8Array;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    setTemplateImage?(option: boolean): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    isEmpty?(): boolean;
 }
 
 /** Minimal raw Electron `webContents` surface used for IPC sends and screenshots. */
@@ -94,9 +152,13 @@ export interface RawElectronWebContents {
     // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
     getURL?(): string;
     // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    reload?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    toggleDevTools?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
     setWindowOpenHandler?(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
-    on?(event: string, listener: (event: { preventDefault(): void }, url: string) => void): void;
+    on?(event: string, listener: (...args: RuntimeValue[]) => void): void;
 }
 
 /** Minimal raw Electron `BrowserWindow` instance surface. */
@@ -127,6 +189,20 @@ export interface RawElectronBrowserWindow {
     setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     setAlwaysOnTop(flag: boolean, level?: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setVisibleOnAllWorkspaces?(visible: boolean, options?: { visibleOnFullScreen?: boolean }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setIgnoreMouseEvents?(ignore: boolean, options?: { forward?: boolean }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    minimize?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    maximize?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    unmaximize?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isMaximized?(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isFullScreen?(): boolean;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     on(event: string, listener: () => void): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
@@ -186,6 +262,8 @@ export interface RawElectronScreen {
     getPrimaryDisplay(): RawElectronDisplay;
     // case-violation-ok-legacy-back-compat: mirrors Electron screen API
     getDisplayMatching(rect: { x: number; y: number; width: number; height: number }): RawElectronDisplay;
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    getCursorScreenPoint?(): { x: number; y: number };
 }
 
 /** Minimal raw Electron `protocol` surface. */
@@ -242,12 +320,18 @@ export interface RawElectronTray {
 export interface RawElectronMenu {
     // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
     buildFromTemplate(template: readonly object[]): object;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
+    setApplicationMenu?(menu: object | null): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
+    getApplicationMenu?(): object | null;
 }
 
 /** Minimal raw Electron `nativeImage` static surface. */
 export interface RawElectronNativeImageStatic {
     // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
-    createEmpty(): object;
+    createEmpty(): RawElectronNativeImage | object;
+    // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
+    createFromPath?(filePath: string): RawElectronNativeImage;
 }
 
 /** Minimal raw Electron `Notification` instance surface. */
@@ -298,6 +382,100 @@ export interface RawElectronShell {
     openExternal(url: string): Promise<void>;
 }
 
+/** Minimal raw Electron `desktopCapturer` source entry. */
+export interface RawElectronDesktopCapturerSource {
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly id: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly name: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly display_id?: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly thumbnail?: { toDataURL?(): string };
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly appIcon?: { toDataURL?(): string } | null;
+}
+
+/** Minimal raw Electron `desktopCapturer` module surface. */
+export interface RawElectronDesktopCapturer {
+    // case-violation-ok-legacy-back-compat: mirrors Electron desktopCapturer API
+    getSources(options: {
+        types: readonly ('screen' | 'window')[];
+        thumbnailSize?: { width: number; height: number };
+        fetchWindowIcons?: boolean;
+    }): Promise<readonly RawElectronDesktopCapturerSource[]>;
+}
+
+/** Minimal raw Electron `systemPreferences` module surface. */
+export interface RawElectronSystemPreferences {
+    // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
+    getMediaAccessStatus?(mediaType: DesktopMediaPermissionKind): string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
+    askForMediaAccess?(mediaType: 'microphone' | 'camera'): Promise<boolean>;
+    // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
+    isTrustedAccessibilityClient?(prompt: boolean): boolean;
+}
+
+/** Minimal raw Electron `Session` instance surface. */
+export interface RawElectronSessionInstance {
+    // case-violation-ok-legacy-back-compat: mirrors Electron Session API
+    setPermissionRequestHandler?(
+        handler:
+            | ((
+                  webContents: { getURL?(): string; readonly mainFrame?: object | null } | null,
+                  permission: string,
+                  callback: (granted: boolean) => void,
+                  details?: {
+                      securityOrigin?: string;
+                      requestingUrl?: string;
+                      isMainFrame?: boolean;
+                      mediaTypes?: readonly ('video' | 'audio')[];
+                  }
+              ) => void)
+            | null
+    ): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Session API
+    setPermissionCheckHandler?(
+        handler:
+            | ((
+                  webContents: { getURL?(): string; readonly mainFrame?: object | null } | null,
+                  permission: string,
+                  requestingOrigin: string,
+                  details?: {
+                      securityOrigin?: string;
+                      requestingUrl?: string;
+                      isMainFrame?: boolean;
+                  }
+              ) => boolean)
+            | null
+    ): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Session API
+    setDisplayMediaRequestHandler?(
+        handler:
+            | ((
+                  request: {
+                      frame?: {
+                          origin?: string;
+                          url?: string;
+                          parent?: object | null;
+                          top?: object | null;
+                      } | null;
+                      securityOrigin?: string;
+                      videoRequested?: boolean;
+                      audioRequested?: boolean;
+                  },
+                  callback: (streams: { video?: object; audio?: string }) => void
+              ) => void)
+            | null
+    ): void;
+}
+
+/** Minimal raw Electron `session` module surface. */
+export interface RawElectronSessionModule {
+    // case-violation-ok-legacy-back-compat: mirrors Electron session API
+    readonly defaultSession?: RawElectronSessionInstance;
+}
+
 /** Complete typed surface of the dynamically loaded `electron` module. */
 export interface RawElectronMainModule {
     readonly App: RawElectronApp;
@@ -312,12 +490,28 @@ export interface RawElectronMainModule {
     readonly Notification: RawElectronNotificationConstructor;
     readonly IpcMain: RawElectronIpcMain;
     readonly Shell: RawElectronShell;
+    readonly DesktopCapturer?: RawElectronDesktopCapturer;
+    readonly SystemPreferences?: RawElectronSystemPreferences;
+    readonly Session?: RawElectronSessionModule;
 }
 
 /** Minimal raw `electron-updater` `autoUpdater` surface. */
 export interface RawElectronAutoUpdater {
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
-    checkForUpdates(): Promise<{ updateInfo?: { version?: string } } | null>;
+    autoDownload?: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    autoInstallOnAppQuit?: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    channel?: string | null;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    allowDowngrade?: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    setFeedURL?(options: { provider: 'generic'; url: string; channel?: string } | string): void;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    checkForUpdates(): Promise<{
+        isUpdateAvailable?: boolean;
+        updateInfo?: { version?: string; releaseNotesUrl?: string };
+    } | null>;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     downloadUpdate(): Promise<readonly string[] | void>;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
@@ -337,10 +531,14 @@ export interface ElectronHostAdapterBundle {
     readonly SafeStorageHost: ElectronSafeStorageHost;
     readonly GlobalShortcutHost: ElectronGlobalShortcutHost;
     readonly TrayHost: ElectronTrayHost;
+    readonly MenuHost: ElectronApplicationMenuHost;
     readonly NotificationFactory: ElectronNotificationFactory;
     readonly IpcMainHost: ElectronIpcMainHost;
     readonly ShellExternalHost: ElectronShellExternalHost;
     readonly AutoUpdaterHost: ElectronAutoUpdaterHost;
+    readonly DesktopCapturerHost: ElectronDesktopCapturerHost;
+    readonly SystemPreferencesHost: ElectronSystemPreferencesHost;
+    readonly SessionPermissionsHost: ElectronSessionPermissionsHost;
     CaptureWindowScreenshot(window: ElectronBrowserWindow): Promise<Uint8Array>;
 }
 
@@ -349,8 +547,19 @@ export interface DesktopElectronBootstrapOptions {
     readonly Argv?: readonly string[];
     readonly ElectronModule?: RawElectronMainModule;
     readonly AutoUpdaterModule?: RawElectronAutoUpdater;
+    readonly UpdateFeedUrl?: string;
+    readonly UpdateChannel?: string;
+    readonly AutoCheckUpdatesDelayMs?: number;
     readonly PreloadScriptPath?: string;
+    readonly RendererDistDir?: string;
+    readonly BrandConfigPath?: string;
     readonly PreviewHtmlPath?: string;
+    readonly PreviewScriptPath?: string;
+    readonly OfflineHtmlPath?: string;
+    readonly OfflineScriptPath?: string;
+    readonly ScreenPickerHtmlPath?: string;
+    readonly ScreenPickerScriptPath?: string;
+    readonly ScreenPickerPreloadScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
     readonly UserDataDir?: string;
 }
@@ -362,7 +571,10 @@ export interface DesktopElectronBootstrapResult {
     readonly AssetProtocol: LocalAssetProtocolHandler;
     readonly AppShell: DesktopAppShell;
     readonly IpcRouter: DesktopIpcRouterHandle;
+    readonly ControlManager: DesktopControlHostManager;
+    readonly ControlBackend: DesktopHostControlBackend;
     readonly ScreenshotWrittenPath?: string;
+    readonly SecondaryInstanceExited?: boolean;
     Dispose(): void;
 }
 
@@ -390,10 +602,15 @@ export function ParseDesktopLaunchArgs(argv: readonly string[]): DesktopLaunchOp
         }
     }
 
-    const previewMode = previewFlag || !rawUrl || rawUrl.trim().length === 0;
-    const targetUrl = previewMode
-        ? DEFAULT_PREVIEW_SHELL_URL
-        : validateAllowedShellTargetUrl(rawUrl as string);
+    const previewMode = previewFlag;
+    let targetUrl: string;
+    if (previewMode) {
+        targetUrl = DEFAULT_PREVIEW_SHELL_URL;
+    } else if (rawUrl && rawUrl.trim().length > 0) {
+        targetUrl = validateAllowedShellTargetUrl(rawUrl);
+    } else {
+        targetUrl = DEFAULT_DESKTOP_SHELL_URL;
+    }
 
     const normalizedScreenshot = screenshotPath?.trim();
     if (screenshotPath !== undefined && (!normalizedScreenshot || normalizedScreenshot.length === 0)) {
@@ -413,23 +630,42 @@ export function BuildElectronHostAdapters(
     options: {
         readonly AllowedIpcOrigins?: ReadonlySet<string>;
         readonly AutoUpdaterModule?: RawElectronAutoUpdater;
+        readonly UpdateFeedUrl?: string;
+        readonly UpdateChannel?: string;
     } = {}
 ): ElectronHostAdapterBundle {
     const windowMap = new WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow>();
+    const webContentsWindowIds = new WeakMap<object, number>();
     const allowedOrigins = options.AllowedIpcOrigins ?? ALLOWED_SHELL_ORIGINS;
 
     return {
         AppHost: CreateElectronAppHost(electronMod.App),
-        WindowFactory: CreateElectronBrowserWindowFactory(electronMod.BrowserWindow, windowMap, allowedOrigins),
+        WindowFactory: CreateElectronBrowserWindowFactory(
+            electronMod.BrowserWindow,
+            windowMap,
+            allowedOrigins,
+            webContentsWindowIds
+        ),
         ScreenHost: CreateElectronScreenHost(electronMod.Screen),
         ProtocolHost: CreateElectronProtocolHost(electronMod.Protocol),
         SafeStorageHost: CreateElectronSafeStorageHost(electronMod.SafeStorage),
         GlobalShortcutHost: CreateElectronGlobalShortcutHost(electronMod.GlobalShortcut),
         TrayHost: CreateElectronTrayHost(electronMod.Tray, electronMod.Menu, electronMod.NativeImage),
+        MenuHost: CreateElectronApplicationMenuHost(electronMod.Menu),
         NotificationFactory: CreateElectronNotificationFactory(electronMod.Notification),
-        IpcMainHost: CreateElectronIpcMainHost(electronMod.IpcMain, allowedOrigins),
+        IpcMainHost: CreateElectronIpcMainHost(
+            electronMod.IpcMain,
+            allowedOrigins,
+            (sender) => resolveSenderWindowId(sender, webContentsWindowIds, electronMod.BrowserWindow)
+        ),
         ShellExternalHost: CreateElectronShellExternalHost(electronMod.Shell),
-        AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule),
+        AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule, {
+            FeedUrl: options.UpdateFeedUrl,
+            Channel: options.UpdateChannel,
+        }),
+        DesktopCapturerHost: CreateElectronDesktopCapturerHost(electronMod.DesktopCapturer),
+        SystemPreferencesHost: CreateElectronSystemPreferencesHost(electronMod.SystemPreferences),
+        SessionPermissionsHost: CreateElectronSessionPermissionsHost(electronMod.Session),
         CaptureWindowScreenshot: async (win: ElectronBrowserWindow): Promise<Uint8Array> => {
             const rawWin = windowMap.get(win);
             if (!rawWin) {
@@ -473,12 +709,18 @@ export function CreateElectronAppHost(rawApp: RawElectronApp): ElectronAppHost {
 export function CreateElectronBrowserWindowFactory(
     BrowserWindowCtor: RawElectronBrowserWindowConstructor,
     windowMap: WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow> = new WeakMap(),
-    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS,
+    webContentsWindowIds: WeakMap<object, number> = new WeakMap()
 ): ElectronBrowserWindowFactory {
     return {
         CreateWindow: (options: ElectronBrowserWindowOptions): ElectronBrowserWindow => {
-            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options));
-            hardenWebContentsNavigation(rawWin.webContents, allowedOrigins);
+            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options, allowedOrigins));
+            if (options.AlwaysOnTop && options.AlwaysOnTopLevel) {
+                rawWin.setAlwaysOnTop(true, options.AlwaysOnTopLevel);
+                rawWin.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+            }
+            webContentsWindowIds.set(rawWin.webContents, rawWin.id);
+            hardenWebContentsNavigation(rawWin, allowedOrigins);
             const wrapped = wrapRawBrowserWindow(rawWin);
             windowMap.set(wrapped, rawWin);
             return wrapped;
@@ -500,6 +742,10 @@ export function CreateElectronScreenHost(rawScreen: RawElectronScreen): Electron
                     height: Math.max(1, Math.round(bounds.Height)),
                 })
             ),
+        GetCursorScreenPoint: () => {
+            const pt = rawScreen.getCursorScreenPoint?.();
+            return pt ? { X: pt.x, Y: pt.y } : undefined;
+        },
     };
 }
 
@@ -551,11 +797,18 @@ export function CreateElectronGlobalShortcutHost(
     };
 }
 
-/** Wraps Electron's `Tray` and `Menu` behind {@link ElectronTrayHost}. */
+/** Resolves the platform-appropriate tray PNG asset path (`trayTemplate.png` on macOS, `tray-icon.png` on Windows/Linux). */
+export function ResolveDefaultTrayIconPath(platform: DesktopPlatform = resolveNodePlatform()): string {
+    const fileName = platform === 'darwin' ? 'trayTemplate.png' : 'tray-icon.png';
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../assets/tray', fileName);
+}
+
+/** Wraps Electron's `Tray` and `Menu` behind {@link ElectronTrayHost} using real generated PNG tray icons. */
 export function CreateElectronTrayHost(
     TrayCtor?: new (icon: string | object) => RawElectronTray,
     MenuStatic?: RawElectronMenu,
-    NativeImageStatic?: RawElectronNativeImageStatic
+    NativeImageStatic?: RawElectronNativeImageStatic,
+    trayIconPath?: string
 ): ElectronTrayHost {
     let rawTray: RawElectronTray | null = null;
     const ensureTray = (): RawElectronTray | null => {
@@ -563,7 +816,7 @@ export function CreateElectronTrayHost(
             return rawTray;
         }
         try {
-            const icon = NativeImageStatic ? NativeImageStatic.createEmpty() : '';
+            const icon = createPlatformTrayIcon(NativeImageStatic, trayIconPath);
             rawTray = new TrayCtor(icon);
         } catch {
             rawTray = null;
@@ -613,6 +866,58 @@ export function CreateElectronTrayHost(
     };
 }
 
+/** Wraps Electron's `Menu.setApplicationMenu` behind {@link ElectronApplicationMenuHost}. */
+export function CreateElectronApplicationMenuHost(
+    MenuStatic?: RawElectronMenu
+): ElectronApplicationMenuHost {
+    let installedLabels: string[] = [];
+    return {
+        SetApplicationMenu: (template: readonly ElectronApplicationMenuItem[]) => {
+            installedLabels = template
+                .map((item) => item.Label)
+                .filter((label): label is string => typeof label === 'string' && label.length > 0);
+            if (!MenuStatic || !MenuStatic.setApplicationMenu) {
+                return;
+            }
+            const rawTemplate = template.map(mapApplicationMenuItem);
+            const builtMenu = MenuStatic.buildFromTemplate(rawTemplate);
+            MenuStatic.setApplicationMenu(builtMenu);
+        },
+        GetApplicationMenuLabels: () => [...installedLabels],
+    };
+}
+
+function createPlatformTrayIcon(
+    NativeImageStatic?: RawElectronNativeImageStatic,
+    explicitPath?: string
+): string | object {
+    const platform = resolveNodePlatform();
+    const candidatePath = explicitPath ?? ResolveDefaultTrayIconPath(platform);
+    if (NativeImageStatic?.createFromPath && existsSync(candidatePath)) {
+        const img = NativeImageStatic.createFromPath(candidatePath);
+        if (!img.isEmpty?.()) {
+            if (platform === 'darwin') {
+                img.setTemplateImage?.(true);
+            }
+            return img;
+        }
+    }
+    return NativeImageStatic ? NativeImageStatic.createEmpty() : '';
+}
+
+function mapApplicationMenuItem(item: ElectronApplicationMenuItem): object {
+    return {
+        ...(item.Id ? { id: item.Id } : {}),
+        ...(item.Label ? { label: item.Label } : {}),
+        ...(item.Role ? { role: item.Role } : {}),
+        ...(item.Accelerator ? { accelerator: item.Accelerator } : {}),
+        ...(item.Type ? { type: item.Type } : {}),
+        ...(item.Enabled !== undefined ? { enabled: item.Enabled } : {}),
+        ...(item.OnClick ? { click: item.OnClick } : {}),
+        ...(item.Submenu ? { submenu: item.Submenu.map(mapApplicationMenuItem) } : {}),
+    };
+}
+
 /** Wraps Electron's `Notification` constructor behind {@link ElectronNotificationFactory}. */
 export function CreateElectronNotificationFactory(
     NotificationCtor: RawElectronNotificationConstructor
@@ -656,14 +961,16 @@ export function CreateElectronNotificationFactory(
  */
 export function CreateElectronIpcMainHost(
     rawIpcMain: RawElectronIpcMain,
-    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS,
+    resolveWindowId?: (sender: object | undefined) => number | undefined
 ): ElectronIpcMainHost {
     return {
         Handle: (channel, listener) => {
             const validated = ValidateIpcChannel(channel);
             rawIpcMain.handle(validated, async (event, payload) => {
                 assertTrustedSenderFrame(event, allowedOrigins);
-                return listener(payload);
+                const senderWindowId = resolveWindowId?.(event.sender);
+                return listener(payload, senderWindowId !== undefined ? { SenderWindowId: senderWindowId } : undefined);
             });
         },
         RemoveHandler: (channel) => {
@@ -691,8 +998,247 @@ export function CreateElectronShellExternalHost(rawShell: RawElectronShell): Ele
     };
 }
 
+/** Wraps Electron's `desktopCapturer` behind {@link ElectronDesktopCapturerHost}. */
+export function CreateElectronDesktopCapturerHost(
+    rawCapturer?: RawElectronDesktopCapturer
+): ElectronDesktopCapturerHost {
+    return {
+        GetSources: async (options): Promise<readonly RawDesktopCaptureSource[]> => {
+            if (!rawCapturer) {
+                return [];
+            }
+            const sources = await rawCapturer.getSources({
+                types: options.Types,
+                ...(options.ThumbnailSize
+                    ? { thumbnailSize: { width: options.ThumbnailSize.Width, height: options.ThumbnailSize.Height } }
+                    : {}),
+                fetchWindowIcons: options.FetchWindowIcons ?? true,
+            });
+            return sources.map((src) => ({
+                Id: src.id,
+                Name: src.name,
+                ...(src.display_id ? { DisplayId: src.display_id } : {}),
+                ThumbnailDataUrl: src.thumbnail?.toDataURL?.() ?? '',
+                ...(src.appIcon?.toDataURL ? { AppIconDataUrl: src.appIcon.toDataURL() } : {}),
+                RawSourceHandle: src,
+            }));
+        },
+    };
+}
+
+/** Wraps Electron's `systemPreferences` media access APIs behind {@link ElectronSystemPreferencesHost}. */
+export function CreateElectronSystemPreferencesHost(
+    rawSysPrefs?: RawElectronSystemPreferences,
+    platform: DesktopPlatform = resolveNodePlatform()
+): ElectronSystemPreferencesHost {
+    return {
+        GetMediaAccessStatus: (kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus => {
+            if (platform !== 'darwin') {
+                return 'granted';
+            }
+            if (!rawSysPrefs?.getMediaAccessStatus) {
+                return 'unknown';
+            }
+            const status = rawSysPrefs.getMediaAccessStatus(kind);
+            if (
+                status === 'not-determined' ||
+                status === 'granted' ||
+                status === 'denied' ||
+                status === 'restricted' ||
+                status === 'unknown'
+            ) {
+                return status;
+            }
+            return 'unknown';
+        },
+        AskForMediaAccess: async (kind: 'microphone' | 'camera'): Promise<boolean> => {
+            if (platform !== 'darwin') {
+                return true;
+            }
+            if (!rawSysPrefs?.askForMediaAccess) {
+                return false;
+            }
+            return rawSysPrefs.askForMediaAccess(kind);
+        },
+        IsTrustedAccessibilityClient: (prompt: boolean): boolean => {
+            if (platform !== 'darwin') {
+                return true;
+            }
+            if (!rawSysPrefs?.isTrustedAccessibilityClient) {
+                return false;
+            }
+            return rawSysPrefs.isTrustedAccessibilityClient(prompt) === true;
+        },
+    };
+}
+
+/** Wraps Electron's `session.defaultSession` media permission & display-media handlers. */
+export function CreateElectronSessionPermissionsHost(
+    rawSessionModule?: RawElectronSessionModule
+): ElectronSessionPermissionsHost {
+    const resolveSession = (): RawElectronSessionInstance | undefined => rawSessionModule?.defaultSession;
+    return {
+        SetPermissionRequestHandler: (handler) => {
+            const sess = resolveSession();
+            if (!sess?.setPermissionRequestHandler) {
+                return;
+            }
+            if (!handler) {
+                sess.setPermissionRequestHandler(null);
+                return;
+            }
+            sess.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+                if (!details || details.isMainFrame === false) {
+                    callback(false);
+                    return;
+                }
+                const origin = resolvePermissionRequestOrigin(details);
+                if (!origin) {
+                    callback(false);
+                    return;
+                }
+                const req: ElectronSessionPermissionRequest = {
+                    Origin: origin,
+                    Permission: permission,
+                    IsMainFrame: true,
+                    ...(details.mediaTypes ? { MediaTypes: details.mediaTypes } : {}),
+                };
+                void Promise.resolve(handler(req))
+                    .then((granted) => callback(Boolean(granted)))
+                    .catch(() => callback(false));
+            });
+        },
+        SetPermissionCheckHandler: (handler) => {
+            const sess = resolveSession();
+            if (!sess?.setPermissionCheckHandler) {
+                return;
+            }
+            if (!handler) {
+                sess.setPermissionCheckHandler(null);
+                return;
+            }
+            sess.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
+                if (details?.isMainFrame === false) {
+                    return false;
+                }
+                const origin = resolvePermissionCheckOrigin(requestingOrigin, details);
+                if (!origin) {
+                    return false;
+                }
+                try {
+                    return Boolean(handler({ Origin: origin, Permission: permission, IsMainFrame: true }));
+                } catch {
+                    return false;
+                }
+            });
+        },
+        SetDisplayMediaRequestHandler: (handler) => {
+            const sess = resolveSession();
+            if (!sess?.setDisplayMediaRequestHandler) {
+                return;
+            }
+            if (!handler) {
+                sess.setDisplayMediaRequestHandler(null);
+                return;
+            }
+            sess.setDisplayMediaRequestHandler((rawReq, callback) => {
+                const frame = rawReq?.frame;
+                if (!frame || frame.parent != null || (frame.top !== undefined && frame.top !== frame)) {
+                    callback({});
+                    return;
+                }
+                const origin = resolveDisplayMediaFrameOrigin(frame);
+                if (!origin) {
+                    callback({});
+                    return;
+                }
+                const details: ElectronDisplayMediaRequestDetails = {
+                    Origin: origin,
+                    IsMainFrame: true,
+                    VideoRequested: rawReq?.videoRequested !== false,
+                    AudioRequested: Boolean(rawReq?.audioRequested),
+                };
+                const respond = (grant: ElectronDisplayMediaGrant): void => {
+                    callback({
+                        ...(grant.Video ? { video: grant.Video } : {}),
+                        ...(grant.Audio ? { audio: grant.Audio } : {}),
+                    });
+                };
+                void Promise.resolve(handler(details, respond)).catch(() => callback({}));
+            });
+        },
+    };
+}
+
+function resolvePermissionRequestOrigin(details: {
+    securityOrigin?: string;
+    requestingUrl?: string;
+    isMainFrame?: boolean;
+}): string {
+    if (details.isMainFrame === false) {
+        return '';
+    }
+    if (typeof details.securityOrigin === 'string') {
+        const trimmed = details.securityOrigin.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    if (typeof details.requestingUrl === 'string') {
+        const trimmed = details.requestingUrl.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    return '';
+}
+
+function resolvePermissionCheckOrigin(
+    requestingOrigin: string,
+    details?: { securityOrigin?: string; requestingUrl?: string; isMainFrame?: boolean }
+): string {
+    if (details?.isMainFrame === false) {
+        return '';
+    }
+    if (typeof details?.securityOrigin === 'string') {
+        const secOrigin = details.securityOrigin.trim();
+        if (!secOrigin || secOrigin.toLowerCase() === 'null') {
+            return '';
+        }
+    }
+    const reqOrigin = typeof requestingOrigin === 'string' ? requestingOrigin.trim() : '';
+    if (reqOrigin) {
+        return reqOrigin.toLowerCase() === 'null' ? '' : reqOrigin;
+    }
+    if (typeof details?.securityOrigin === 'string') {
+        return details.securityOrigin.trim();
+    }
+    if (typeof details?.requestingUrl === 'string') {
+        const reqUrl = details.requestingUrl.trim();
+        return reqUrl.toLowerCase() === 'null' ? '' : reqUrl;
+    }
+    return '';
+}
+
+function resolveDisplayMediaFrameOrigin(frame: { origin?: string; url?: string }): string {
+    if (typeof frame.origin === 'string') {
+        const trimmed = frame.origin.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    if (typeof frame.url === 'string') {
+        const trimmed = frame.url.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    return '';
+}
+
+/** Options configuring {@link CreateElectronAutoUpdaterHost} feed overrides. */
+export interface ElectronAutoUpdaterHostOptions {
+    readonly FeedUrl?: string;
+    readonly Channel?: string;
+}
+
 /** Wraps optional `electron-updater` behind {@link ElectronAutoUpdaterHost} with a safe no-op fallback. */
-export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdater): ElectronAutoUpdaterHost {
+export function CreateElectronAutoUpdaterHost(
+    rawUpdater?: RawElectronAutoUpdater,
+    options: ElectronAutoUpdaterHostOptions = {}
+): ElectronAutoUpdaterHost {
     if (!rawUpdater) {
         return {
             CheckForUpdates: async (): Promise<ElectronAutoUpdaterCheckResult | null> => ({ UpdateAvailable: false }),
@@ -701,11 +1247,23 @@ export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdate
             On: (): (() => void) => () => undefined,
         };
     }
+
+    configureRawAutoUpdater(rawUpdater, options);
+
     return {
         CheckForUpdates: async () => {
             const result = await rawUpdater.checkForUpdates();
             const version = result?.updateInfo?.version;
-            return { UpdateAvailable: Boolean(version), ...(version ? { Version: version } : {}) };
+            const releaseNotesUrl = result?.updateInfo?.releaseNotesUrl;
+            const updateAvailable =
+                typeof result?.isUpdateAvailable === 'boolean' ? result.isUpdateAvailable : Boolean(version);
+            return {
+                UpdateAvailable: updateAvailable,
+                ...(version ? { Version: version } : {}),
+                ...(typeof releaseNotesUrl === 'string' && releaseNotesUrl.trim().length > 0
+                    ? { ReleaseNotesUrl: releaseNotesUrl.trim() }
+                    : {}),
+            };
         },
         DownloadUpdate: async () => {
             await rawUpdater.downloadUpdate();
@@ -722,29 +1280,171 @@ export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdate
     };
 }
 
+function configureRawAutoUpdater(
+    rawUpdater: RawElectronAutoUpdater,
+    options: ElectronAutoUpdaterHostOptions
+): void {
+    // Let ElectronUpdateHostAdapter orchestrate DownloadUpdate() deterministically so state transitions never double-download.
+    if ('autoDownload' in rawUpdater) {
+        rawUpdater.autoDownload = false;
+    }
+    if ('autoInstallOnAppQuit' in rawUpdater) {
+        rawUpdater.autoInstallOnAppQuit = true;
+    }
+    const feedUrl = options.FeedUrl?.trim();
+    const channel = options.Channel?.trim();
+    if (feedUrl && feedUrl.length > 0 && typeof rawUpdater.setFeedURL === 'function') {
+        rawUpdater.setFeedURL({
+            provider: 'generic',
+            url: feedUrl,
+            ...(channel ? { channel } : {}),
+        });
+    } else if (channel && channel.length > 0) {
+        rawUpdater.channel = channel;
+        // electron-updater's `set channel` setter flips `allowDowngrade = true` as a side effect;
+        // reset `allowDowngrade = false` immediately to prevent unintended version downgrades.
+        rawUpdater.allowDowngrade = false;
+    }
+}
+
 /**
- * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`,
- * `primitives.css`, and bundled `desktop-preview.html`) with SHA-384 SRI digests.
+ * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`, `primitives.css`,
+ * compiled Angular desktop renderer in `dist/renderer/`, `offline.html`, `offline.js`,
+ * `screen-picker.html`, `screen-picker.js`, and legacy `--preview` files) with SHA-384 SRI digests.
  */
 export async function CreateDefaultLocalAssetProtocolHandler(options: {
+    readonly RendererDistDir?: string;
     readonly PreviewHtmlPath?: string;
+    readonly PreviewScriptPath?: string;
+    readonly OfflineHtmlPath?: string;
+    readonly OfflineScriptPath?: string;
+    readonly ScreenPickerHtmlPath?: string;
+    readonly ScreenPickerScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
+    readonly BrandConfigPath?: string;
 } = {}): Promise<LocalAssetProtocolHandler> {
     const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
     const uiEntries = await CreateUiPrimitivesAssetEntries(options.UiPrimitivesStylesDir);
     for (const entry of uiEntries) {
-        handler.RegisterAsset(entry);
+        handler.RegisterAsset({ ...entry, Host: APP_LIBS_HOST });
         const mirroredPath = entry.RelativePath === 'ui/tokens.css'
             ? 'UI/primitives-core/styles/tokens.css'
             : 'UI/primitives-core/styles/primitives.css';
-        handler.RegisterAsset({ ...entry, RelativePath: mirroredPath });
+        handler.RegisterAsset({ ...entry, RelativePath: mirroredPath, Host: APP_SHELL_HOST });
     }
 
     const previewPath = options.PreviewHtmlPath ?? resolveDefaultPreviewHtmlPath();
     const previewHtml = await readFile(previewPath, 'utf8');
-    await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8');
-    await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8');
+    await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
+
+    const previewScriptPath = options.PreviewScriptPath ?? resolveDefaultPreviewScriptPath();
+    const previewScript = await readFile(previewScriptPath, 'utf8');
+    await handler.RegisterTextAsset(
+        'desktop-preview.js',
+        previewScript,
+        'application/javascript; charset=utf-8',
+        'sha384',
+        APP_SHELL_HOST
+    );
+
+    const offlineHtmlPath = options.OfflineHtmlPath ?? resolveDefaultOfflineHtmlPath();
+    if (existsSync(offlineHtmlPath)) {
+        const offlineHtml = await readFile(offlineHtmlPath, 'utf8');
+        await handler.RegisterTextAsset('offline.html', offlineHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
+    }
+    const offlineScriptPath = options.OfflineScriptPath ?? resolveDefaultOfflineScriptPath();
+    if (existsSync(offlineScriptPath)) {
+        const offlineScript = await readFile(offlineScriptPath, 'utf8');
+        await handler.RegisterTextAsset(
+            'offline.js',
+            offlineScript,
+            'application/javascript; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
+
+    const rendererDistDir = options.RendererDistDir ?? ResolveDefaultRendererDistDir();
+    let baseShellIndexHtml = previewHtml;
+    if (existsSync(resolve(rendererDistDir, 'index.html'))) {
+        await handler.RegisterDirectoryAssets(rendererDistDir, { Host: APP_SHELL_HOST });
+        baseShellIndexHtml = await readFile(resolve(rendererDistDir, 'index.html'), 'utf8');
+    } else {
+        // Fallback only when compiled Angular renderer dist/renderer/ has not been built yet (e.g., unit-only CI).
+        await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
+    }
+
+    // Register after the renderer directory so a stale dist copy cannot replace the picker page.
+    await registerScreenPickerAssets(handler, options.ScreenPickerHtmlPath, options.ScreenPickerScriptPath);
+
+    await registerCompanionSurfaceHtmlDocuments(handler, baseShellIndexHtml);
+
+    // Expose strictly sanitized, zero-secret runtime brand fallback & OpenApp L3 manifest over app://mj-shell
+    const brandBundle = ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: options.BrandConfigPath });
+    await handler.RegisterTextAsset(
+        'brand-config.json',
+        `${JSON.stringify(brandBundle.RuntimeConfig, null, 2)}\n`,
+        'application/json; charset=utf-8',
+        'sha384',
+        APP_SHELL_HOST
+    );
+    await handler.RegisterTextAsset(
+        'open-apps-manifest.json',
+        `${JSON.stringify(brandBundle.OpenAppsManifest, null, 2)}\n`,
+        'application/json; charset=utf-8',
+        'sha384',
+        APP_SHELL_HOST
+    );
+
     return handler;
+}
+
+const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
+    readonly FileName: string;
+    readonly SurfaceName:
+        | 'quick-summon'
+        | 'tray'
+        | 'mini-bar'
+        | 'widget'
+        | 'control-border'
+        | 'control-hud'
+        | 'control-consent';
+    readonly Title: string;
+}> = [
+    { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', Title: 'MemberJunction Quick Summon' },
+    { FileName: 'tray.html', SurfaceName: 'tray', Title: 'MemberJunction Companion' },
+    { FileName: 'mini-bar.html', SurfaceName: 'mini-bar', Title: 'MemberJunction Realtime Mini-Bar' },
+    { FileName: 'widget.html', SurfaceName: 'widget', Title: 'MemberJunction Desktop Widget' },
+    { FileName: 'control-border.html', SurfaceName: 'control-border', Title: 'MemberJunction Desktop Control Indicator' },
+    { FileName: 'control-hud.html', SurfaceName: 'control-hud', Title: 'MemberJunction Desktop Control HUD' },
+    { FileName: 'control-consent.html', SurfaceName: 'control-consent', Title: 'Desktop Control Request' },
+];
+
+async function registerCompanionSurfaceHtmlDocuments(
+    handler: LocalAssetProtocolHandler,
+    baseIndexHtml: string
+): Promise<void> {
+    for (const surface of COMPANION_SURFACE_DOCUMENTS) {
+        const surfaceHtml = injectDesktopSurfaceMeta(baseIndexHtml, surface.SurfaceName, surface.Title);
+        await handler.RegisterTextAsset(
+            surface.FileName,
+            surfaceHtml,
+            'text/html; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
+}
+
+function injectDesktopSurfaceMeta(baseHtml: string, surfaceName: string, title: string): string {
+    const metaTag = `<meta name="mj-desktop-surface" content="${surfaceName}" />`;
+    const withTitle = /<title>[\s\S]*?<\/title>/i.test(baseHtml)
+        ? baseHtml.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
+        : baseHtml;
+    if (/<\/head>/i.test(withTitle)) {
+        return withTitle.replace(/<\/head>/i, () => `  ${metaTag}\n</head>`);
+    }
+    return `${metaTag}\n${withTitle}`;
 }
 
 /**
@@ -755,9 +1455,11 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
 export async function StartDesktopElectronApp(
     options: DesktopElectronBootstrapOptions = {}
 ): Promise<DesktopElectronBootstrapResult> {
-    const launchOptions = ParseDesktopLaunchArgs(options.Argv ?? process.argv.slice(2));
-    const electronMod = options.ElectronModule ?? (await loadElectronMainModule());
-    const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
+    const rawArgv = options.Argv ?? process.argv.slice(1);
+    const launchOptions = ParseDesktopLaunchArgs(rawArgv);
+    // Load Electron and register privileged `app://` scheme BEFORE any async I/O (such as
+    // loading `electron-updater`) so `registerSchemesAsPrivileged` always runs prior to `app.ready`.
+    const electronMod = options.ElectronModule ?? loadElectronMainModuleSync();
 
     electronMod.Protocol.registerSchemesAsPrivileged?.([
         {
@@ -772,22 +1474,59 @@ export async function StartDesktopElectronApp(
         },
     ]);
 
-    const allowedIpcOrigins = buildAllowedIpcOrigins(launchOptions.TargetUrl);
+    const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
+
+    const allowedIpcOrigins = BuildAllowedShellOrigins(launchOptions.TargetUrl);
+    const brandBundle = ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: options.BrandConfigPath });
+    const updateFeedUrl =
+        options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL ?? brandBundle.UpdateDefaults.FeedUrl;
+    const updateChannel =
+        options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL ?? brandBundle.UpdateDefaults.Channel;
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: allowedIpcOrigins,
         AutoUpdaterModule: autoUpdaterMod,
+        UpdateFeedUrl: updateFeedUrl,
+        UpdateChannel: updateChannel,
     });
+
+    if (!launchOptions.CaptureScreenshotPath) {
+        const gotLock = adapters.AppHost.RequestSingleInstanceLock
+            ? adapters.AppHost.RequestSingleInstanceLock()
+            : true;
+        if (!gotLock) {
+            adapters.AppHost.Quit();
+            return createSecondaryInstanceExitResult(launchOptions, adapters, options, allowedIpcOrigins, brandBundle);
+        }
+    }
+
     const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
+        RendererDistDir: options.RendererDistDir,
         PreviewHtmlPath: options.PreviewHtmlPath,
+        PreviewScriptPath: options.PreviewScriptPath,
+        OfflineHtmlPath: options.OfflineHtmlPath,
+        OfflineScriptPath: options.OfflineScriptPath,
+        ScreenPickerHtmlPath: options.ScreenPickerHtmlPath,
+        ScreenPickerScriptPath: options.ScreenPickerScriptPath,
         UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
+        BrandConfigPath: options.BrandConfigPath,
     });
 
     const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
     const stateStore = new NodeFsDesktopStateStore(userDataDir);
-    const preloadPath = options.PreloadScriptPath ?? resolveDefaultPreloadScriptPath();
-    const shell = wireDesktopShell(adapters, assetProtocol, stateStore, preloadPath, launchOptions.TargetUrl);
+    const preloadPath = options.PreloadScriptPath ?? ResolveDefaultPreloadScriptPath();
+    const shell = wireDesktopShell(
+        adapters,
+        assetProtocol,
+        stateStore,
+        preloadPath,
+        launchOptions.TargetUrl,
+        allowedIpcOrigins,
+        brandBundle,
+        { ScreenPickerPreloadScriptPath: options.ScreenPickerPreloadScriptPath }
+    );
 
-    await shell.AppShell.Start();
+    // Register IPC handlers BEFORE AppShell.Start() creates & loads BrowserWindows so renderer
+    // startup IPC calls (e.g., Companion.UpdateSummary, Updates.GetSnapshot) never race registration.
     const ipcRouter = RegisterDesktopIpcHandlers({
         IpcMain: adapters.IpcMainHost,
         AppShell: shell.AppShell,
@@ -797,20 +1536,59 @@ export async function StartDesktopElectronApp(
         DeepLinkRouter: shell.DeepLinkRouter,
         TrayController: shell.TrayController,
         PinnedWidgetsManager: shell.PinnedWidgetsManager,
+        MiniBarController: shell.MiniBarController,
+        MediaPermissionsManager: shell.MediaPermissionsManager,
+        ControlManager: shell.ControlManager,
+        GetConsentWindow: () => shell.GetConsentWindow(),
+        DesktopControlEnabled: brandBundle.RuntimeConfig.capabilities.desktopControlEnabled,
     });
     shell.SetRouterHandle(ipcRouter);
+    await shell.AppShell.Start();
+
+    // Route any cold-start branded deep link passed via OS argv (Windows / Linux protocol launches).
+    const activeProtocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
+    const startupDeepLink = ExtractMjDeepLinkFromArgv(rawArgv, [activeProtocolScheme]);
+    if (startupDeepLink) {
+        await shell.DeepLinkRouter.HandleIncomingUrl(startupDeepLink);
+    }
 
     let screenshotWrittenPath: string | undefined;
+    let updateStartupTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearUpdateTimer = (): void => {
+        if (updateStartupTimer !== null) {
+            clearTimeout(updateStartupTimer);
+            updateStartupTimer = null;
+        }
+    };
+
     if (launchOptions.CaptureScreenshotPath && shell.AppShell.MainWindow) {
+        if (options.ElectronModule === undefined) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, DEFAULT_SCREENSHOT_SETTLE_MS));
+        }
         await mkdir(dirname(launchOptions.CaptureScreenshotPath), { recursive: true });
         const pngBytes = await adapters.CaptureWindowScreenshot(shell.AppShell.MainWindow);
         await writeFile(launchOptions.CaptureScreenshotPath, pngBytes);
         screenshotWrittenPath = launchOptions.CaptureScreenshotPath;
+        shell.DisposeDisplayPicker();
         ipcRouter.Dispose();
+        shell.ControlManager.Dispose();
         shell.AppShell.Dispose();
         adapters.AppHost.Quit();
     } else {
-        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell);
+        if (adapters.AppHost.IsPackaged() && process.env.MJ_DESKTOP_DISABLE_AUTO_UPDATE !== '1') {
+            const delayMs = options.AutoCheckUpdatesDelayMs ?? DEFAULT_AUTO_UPDATE_STARTUP_DELAY_MS;
+            updateStartupTimer = setTimeout(() => {
+                updateStartupTimer = null;
+                void shell.UpdateAdapter.CheckForUpdates();
+            }, Math.max(0, delayMs));
+            if (typeof updateStartupTimer.unref === 'function') {
+                updateStartupTimer.unref();
+            }
+        }
+        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell, shell.ControlManager, () => {
+            clearUpdateTimer();
+            shell.DisposeDisplayPicker();
+        });
     }
 
     return {
@@ -819,11 +1597,80 @@ export async function StartDesktopElectronApp(
         AssetProtocol: assetProtocol,
         AppShell: shell.AppShell,
         IpcRouter: ipcRouter,
+        ControlManager: shell.ControlManager,
+        ControlBackend: shell.ControlBackend,
         ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
         Dispose: () => {
+            clearUpdateTimer();
+            shell.DisposeDisplayPicker();
             ipcRouter.Dispose();
+            shell.ControlManager.Dispose();
             shell.AppShell.Dispose();
         },
+    };
+}
+
+function createSecondaryInstanceExitResult(
+    launchOptions: DesktopLaunchOptions,
+    adapters: ElectronHostAdapterBundle,
+    options: DesktopElectronBootstrapOptions,
+    allowedIpcOrigins: ReadonlySet<string>,
+    brandBundle: ResolvedDesktopBrandBundle
+): DesktopElectronBootstrapResult {
+    const assetProtocol = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
+    const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
+    const stateStore = new NodeFsDesktopStateStore(userDataDir);
+    const preloadPath = options.PreloadScriptPath ?? ResolveDefaultPreloadScriptPath();
+    const shell = wireDesktopShell(
+        adapters,
+        assetProtocol,
+        stateStore,
+        preloadPath,
+        launchOptions.TargetUrl,
+        allowedIpcOrigins,
+        brandBundle,
+        { ScreenPickerPreloadScriptPath: options.ScreenPickerPreloadScriptPath }
+    );
+    const noopRouter = createNoopIpcRouterHandle();
+    return {
+        LaunchOptions: launchOptions,
+        Adapters: adapters,
+        AssetProtocol: assetProtocol,
+        AppShell: shell.AppShell,
+        IpcRouter: noopRouter,
+        ControlManager: shell.ControlManager,
+        ControlBackend: shell.ControlBackend,
+        SecondaryInstanceExited: true,
+        Dispose: () => {
+            shell.DisposeDisplayPicker();
+            shell.ControlManager.Dispose();
+            shell.AppShell.Dispose();
+        },
+    };
+}
+
+function createNoopIpcRouterHandle(): DesktopIpcRouterHandle {
+    const noop = (): void => undefined;
+    return {
+        RegisteredChannels: Object.freeze([]),
+        InvokeChannels: Object.freeze([]),
+        EventChannels: Object.freeze([]),
+        IsDisposed: () => true,
+        InvokeChannel: async () => undefined,
+        EmitAuthSessionChanged: noop,
+        EmitUpdateSnapshot: noop,
+        EmitNotificationAction: noop,
+        EmitDeepLinkReceived: noop,
+        EmitNotetakerStateChanged: noop,
+        EmitDisplayPickerRequested: noop,
+        EmitDisplayPickerDismissed: noop,
+        EmitMiniBarStateChanged: noop,
+        EmitMiniBarAction: noop,
+        EmitCompanionStateChanged: noop,
+        EmitControlStateChanged: noop,
+        EmitControlConsentRequested: noop,
+        EmitControlAuditEntry: noop,
+        Dispose: noop,
     };
 }
 
@@ -832,7 +1679,12 @@ function wireDesktopShell(
     assetProtocol: LocalAssetProtocolHandler,
     stateStore: NodeFsDesktopStateStore,
     preloadPath: string,
-    targetUrl: string
+    targetUrl: string,
+    allowedOrigins: ReadonlySet<string>,
+    brandBundle: ResolvedDesktopBrandBundle,
+    shellOptions: {
+        readonly ScreenPickerPreloadScriptPath?: string;
+    } = {}
 ): {
     AppShell: DesktopAppShell;
     AuthAdapter: KeychainAuthAdapter;
@@ -841,11 +1693,161 @@ function wireDesktopShell(
     DeepLinkRouter: DesktopDeepLinkRouter;
     TrayController: DesktopTrayController;
     PinnedWidgetsManager: PinnedDesktopWidgetsManager;
+    MiniBarController: DesktopRealtimeMiniBarController;
+    MediaPermissionsManager: DesktopMediaPermissionsManager;
+    ControlManager: DesktopControlHostManager;
+    ControlBackend: DesktopHostControlBackend;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
+    GetConsentWindow: () => ElectronBrowserWindow | null;
+    DisposeDisplayPicker: () => void;
 } {
-    const authAdapter = new KeychainAuthAdapter({ SafeStorage: adapters.SafeStorageHost, StateStore: stateStore });
+    const protocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
+    const desktopControlEnabled = brandBundle.RuntimeConfig.capabilities.desktopControlEnabled;
+    const authAdapter = new KeychainAuthAdapter({
+        SafeStorage: adapters.SafeStorageHost,
+        StateStore: stateStore,
+        ProtocolScheme: protocolScheme,
+    });
     let shellRef: DesktopAppShell | null = null;
     let routerRef: DesktopIpcRouterHandle | null = null;
+    let lastMiniBarScreenShare = false;
+
+    const platform = adapters.AppHost.GetPlatform();
+    const controlInputBackend = CreatePlatformDesktopInputBackend({
+        Platform: platform,
+        SystemPreferencesHost: adapters.SystemPreferencesHost,
+        ScreenHost: adapters.ScreenHost,
+    });
+    const controlAuditSink = new GraphQLDesktopControlAuditSink({
+        AuthAdapter: authAdapter,
+    });
+    const bundledShell = IsBundledDesktopShellTarget(targetUrl);
+    let controlManagerRef: DesktopControlHostManager | null = null;
+    const standaloneConsent = bundledShell
+        ? null
+        : new DesktopStandaloneConsentController({
+              WindowFactory: adapters.WindowFactory,
+              ScreenHost: adapters.ScreenHost,
+              PreloadScriptPath: preloadPath,
+              DenyPending: (requestId, leaseId) => {
+                  void controlManagerRef?.RespondToConsentRequest(requestId, false, { ExpectedLeaseId: leaseId });
+              },
+          });
+    const controlConsentBinding = CreateControlConsentLaunchBinding({
+        TargetUrl: targetUrl,
+        EmitRequested: (lease) => routerRef?.EmitControlConsentRequested(lease),
+        StandaloneConsent: standaloneConsent,
+    });
+    const controlManager = new DesktopControlHostManager({
+        Platform: platform,
+        InputBackend: controlInputBackend,
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        GlobalShortcutHost: adapters.GlobalShortcutHost,
+        StateStore: stateStore,
+        AuditSink: controlAuditSink,
+        ManagedPolicy: desktopControlEnabled
+            ? null
+            : {
+                  AllowDesktopControl: false,
+                  LockedSupportPermissionCeiling: 'Disabled',
+              },
+        PreloadScriptPath: preloadPath,
+        OnStateChanged: (snapshot) => {
+            controlConsentBinding.SyncState(snapshot);
+            routerRef?.EmitControlStateChanged(snapshot);
+            if (miniBarController.CurrentState.Active) {
+                void miniBarController.UpdateState({
+                    DesktopControlActive: desktopControlEnabled && snapshot.ActiveLease?.Status === 'active',
+                });
+            }
+        },
+        OnConsentRequested: (lease) => controlConsentBinding.HandleRequested(lease),
+        OnAuditEntry: (entry) => routerRef?.EmitControlAuditEntry(entry),
+    });
+    controlManagerRef = controlManager;
+    const controlBackend = new DesktopHostControlBackend({
+        ControlManager: controlManager,
+        ScreenHost: adapters.ScreenHost,
+    });
+
+    let mediaPermissionsManager: DesktopMediaPermissionsManager | null = null;
+    const standalonePicker = bundledShell
+        ? null
+        : new DesktopStandaloneScreenPickerController({
+              WindowFactory: adapters.WindowFactory,
+              ScreenHost: adapters.ScreenHost,
+              PreloadScriptPath:
+                  shellOptions.ScreenPickerPreloadScriptPath ?? ResolveDefaultScreenPickerPreloadScriptPath(),
+              CancelSelection: (requestId, reason) =>
+                  mediaPermissionsManager?.CancelDisplaySelection(requestId, reason) ?? false,
+          });
+    const displayPickerBinding = CreateDisplayPickerLaunchBinding({
+        TargetUrl: targetUrl,
+        EmitRequested: (request) => routerRef?.EmitDisplayPickerRequested(request),
+        EmitDismissed: (event) => routerRef?.EmitDisplayPickerDismissed(event),
+        StandalonePicker: standalonePicker,
+    });
+    mediaPermissionsManager = new DesktopMediaPermissionsManager({
+        Platform: platform,
+        AllowedOrigins: allowedOrigins,
+        SessionPermissionsHost: adapters.SessionPermissionsHost,
+        DesktopCapturerHost: adapters.DesktopCapturerHost,
+        SystemPreferencesHost: adapters.SystemPreferencesHost,
+        ShellExternalHost: adapters.ShellExternalHost,
+        OnDisplayPickerRequested: (request) => displayPickerBinding.HandleRequested(request),
+        OnDisplayPickerDismissed: (event) => displayPickerBinding.HandleDismissed(event),
+        OnDisplaySourceSelected: (rawSource) => {
+            if (!rawSource.Id.startsWith('screen:') || !rawSource.DisplayId) {
+                controlManager.SetSharedDisplayBounds(null);
+                return;
+            }
+            const matched = adapters.ScreenHost.GetAllDisplays().find((d) => String(d.Id) === String(rawSource.DisplayId));
+            controlManager.SetSharedDisplayBounds(matched?.Bounds ?? null);
+        },
+    });
+
+    const miniBarController = new DesktopRealtimeMiniBarController({
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        PreloadScriptPath: preloadPath,
+        DesktopControlEnabled: desktopControlEnabled,
+        OnStateChanged: (state) => {
+            routerRef?.EmitMiniBarStateChanged(state);
+            const nextScreenShare = state.Active && state.ScreenShareEnabled;
+            if (nextScreenShare !== lastMiniBarScreenShare) {
+                lastMiniBarScreenShare = nextScreenShare;
+                void controlManager.SetScreenShareActive(nextScreenShare);
+            }
+        },
+        OnAction: async (action) => {
+            if (action === 'toggle-screen-share') {
+                await shellRef?.EnsureMainWindow();
+            } else if (action === 'toggle-desktop-control') {
+                if (!desktopControlEnabled) {
+                    return;
+                }
+                const snap = controlManager.GetStateSnapshot();
+                if (snap.ActiveLease) {
+                    await controlManager.EmergencyStop('user-stop');
+                } else {
+                    const currentBar = miniBarController.CurrentState;
+                    await controlManager.RequestControlLease({
+                        RequestId: `minibar-ctrl-${Date.now()}`,
+                        SessionId: currentBar.RoomName ?? 'desktop-realtime-session',
+                        RequesterName: currentBar.AgentName ?? 'MemberJunction Agent',
+                        RequesterKind: 'agent',
+                        RequestedLevel: 'ActWithApproval',
+                        Reason: 'Requested from Realtime Mini-Bar desktop control toggle.',
+                    });
+                }
+            }
+            routerRef?.EmitMiniBarAction(action);
+        },
+        OnExpandMainWindow: async () => {
+            await shellRef?.NavigateMain({ Route: 'chat', VoiceSessionActive: true });
+        },
+    });
 
     const notificationManager = new DesktopNotificationManager({
         NotificationFactory: adapters.NotificationFactory,
@@ -862,7 +1864,16 @@ function wireDesktopShell(
     const deepLinkRouter = new DesktopDeepLinkRouter({
         AppHost: adapters.AppHost,
         ShellExternalHost: adapters.ShellExternalHost,
+        ProtocolScheme: protocolScheme,
         OnRoute: async (link) => {
+            if (link.Kind === 'auth') {
+                await handleAuthCallbackDeepLink(authAdapter, link, routerRef, controlManager);
+                return;
+            }
+            if (link.Kind === 'dashboard' && link.TearOff) {
+                await shellRef?.HandleDeepLink(link);
+                return;
+            }
             routerRef?.EmitDeepLinkReceived(link.RawUrl);
             await shellRef?.HandleDeepLink(link);
         },
@@ -873,6 +1884,9 @@ function wireDesktopShell(
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
         OnOpenMainShell: () => void shellRef?.EnsureMainWindow(),
+        OnQuickSummon: () => void shellRef?.ToggleQuickSummon(false),
+        OnStartVoiceCall: () => void shellRef?.StartVoiceCall(),
+        OnQuitApp: () => shellRef?.QuitApp(),
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
     });
     const pinnedWidgetsManager = new PinnedDesktopWidgetsManager({
@@ -886,6 +1900,27 @@ function wireDesktopShell(
         AutoUpdater: adapters.AutoUpdaterHost,
         AppHost: adapters.AppHost,
         StateStore: stateStore,
+        ResolvePolicy: async () => {
+            const storedSession = await authAdapter.GetSession().catch(() => null);
+            const allowSwitching = brandBundle.RuntimeConfig.api.allowServerSwitching !== false;
+            const activeCompanionServerUrl = allowSwitching
+                ? miniBarController.CompanionSummary.ServerUrl?.trim()
+                : undefined;
+            const serverUrl = allowSwitching
+                ? activeCompanionServerUrl || storedSession?.ServerUrl || brandBundle.RuntimeConfig.api.defaultServerUrl
+                : brandBundle.RuntimeConfig.api.defaultServerUrl;
+            const policy = await FetchDesktopClientVersionPolicy(serverUrl, {
+                Platform: platform,
+                AppSlug: brandBundle.RuntimeConfig.slug,
+                CurrentVersion: adapters.AppHost.GetVersion(),
+            });
+            return {
+                ...(policy?.minSupportedVersion ? { MinSupportedClientVersion: policy.minSupportedVersion } : {}),
+                ...(policy?.releaseNotesUrl || policy?.updateUrl
+                    ? { ReleaseNotesUrl: policy.releaseNotesUrl ?? policy.updateUrl ?? undefined }
+                    : {}),
+            };
+        },
         WorkspaceStateProvider: {
             CaptureWorkspaceSnapshot: (): DesktopWorkspaceSnapshot => shellRef!.CaptureWorkspaceSnapshot(),
             RestoreWorkspaceSnapshot: (snap) => shellRef!.RestoreWorkspaceSnapshot(snap),
@@ -905,8 +1940,12 @@ function wireDesktopShell(
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgetsManager,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
+        MenuHost: adapters.MenuHost,
         PreloadScriptPath: preloadPath,
         MainShellUrl: targetUrl,
+        OnOpenExternalUrl: (url) => deepLinkRouter.OpenExternalSafeUrl(url),
     });
     shellRef = appShell;
 
@@ -918,8 +1957,17 @@ function wireDesktopShell(
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgetsManager,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
+        ControlManager: controlManager,
+        ControlBackend: controlBackend,
         SetRouterHandle: (handle) => {
             routerRef = handle;
+        },
+        GetConsentWindow: () => standaloneConsent?.Window ?? null,
+        DisposeDisplayPicker: () => {
+            controlConsentBinding.Dispose();
+            displayPickerBinding.Dispose();
         },
     };
 }
@@ -927,7 +1975,9 @@ function wireDesktopShell(
 function wireAppLifecycleCleanup(
     appHost: ElectronAppHost,
     ipcRouter: DesktopIpcRouterHandle,
-    appShell: DesktopAppShell
+    appShell: DesktopAppShell,
+    controlManager?: DesktopControlHostManager,
+    onDisposeExtra?: () => void
 ): void {
     appHost.On('window-all-closed', () => {
         if (appHost.GetPlatform() !== 'darwin') {
@@ -935,38 +1985,27 @@ function wireAppLifecycleCleanup(
         }
     });
     appHost.On('will-quit', () => {
+        onDisposeExtra?.();
         ipcRouter.Dispose();
+        controlManager?.Dispose();
         appShell.Dispose();
     });
 }
 
 function validateAllowedShellTargetUrl(rawUrl: string): string {
-    let parsed: URL;
-    try {
-        parsed = new URL(rawUrl.trim());
-    } catch {
-        throw new DesktopSecurityError(`Invalid --url value "${rawUrl}".`);
-    }
-    const isLoopbackHttp =
-        parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-    if (parsed.protocol !== 'app:' && parsed.protocol !== 'https:' && !isLoopbackHttp) {
-        throw new DesktopSecurityError(`Disallowed --url protocol "${parsed.protocol}"; expected app://, https://, or loopback http://.`);
-    }
-    return parsed.toString();
+    // Validates protocol (`app://`, `https://`, or loopback `http://`) via the shared origin policy.
+    NormalizeShellOrigin(rawUrl);
+    return new URL(rawUrl.trim()).toString();
 }
 
-function buildAllowedIpcOrigins(targetUrl: string): ReadonlySet<string> {
-    const origins = new Set(ALLOWED_SHELL_ORIGINS);
-    const parsed = new URL(targetUrl);
-    if (parsed.protocol === 'app:') {
-        origins.add(`app://${parsed.host.toLowerCase()}`);
-    } else if (parsed.origin && parsed.origin !== 'null') {
-        origins.add(parsed.origin.toLowerCase());
-    }
-    return origins;
-}
-
-function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object {
+function mapBrowserWindowOptions(
+    options: ElectronBrowserWindowOptions,
+    allowedOrigins: ReadonlySet<string>
+): object {
+    const mergedAdditionalArgs = mergePreloadAdditionalArguments(
+        options.WebPreferences.AdditionalArguments,
+        BuildPreloadAdditionalArguments(allowedOrigins)
+    );
     return {
         title: options.Title,
         width: options.Width,
@@ -977,10 +2016,15 @@ function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object 
         ...(options.MinHeight !== undefined ? { minHeight: options.MinHeight } : {}),
         frame: options.Frame ?? false,
         ...(options.TitleBarStyle ? { titleBarStyle: options.TitleBarStyle } : {}),
+        ...(options.TrafficLightPosition
+            ? { trafficLightPosition: { x: options.TrafficLightPosition.X, y: options.TrafficLightPosition.Y } }
+            : {}),
         transparent: options.Transparent ?? false,
         alwaysOnTop: options.AlwaysOnTop ?? false,
         skipTaskbar: options.SkipTaskbar ?? false,
         resizable: options.Resizable ?? true,
+        ...(options.Focusable !== undefined ? { focusable: options.Focusable } : {}),
+        ...(options.HasShadow !== undefined ? { hasShadow: options.HasShadow } : {}),
         show: options.Show ?? true,
         webPreferences: {
             contextIsolation: options.WebPreferences.ContextIsolation,
@@ -989,26 +2033,61 @@ function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object 
             webSecurity: options.WebPreferences.WebSecurity,
             allowRunningInsecureContent: options.WebPreferences.AllowRunningInsecureContent,
             ...(options.WebPreferences.Preload ? { preload: options.WebPreferences.Preload } : {}),
+            ...(mergedAdditionalArgs.length > 0 ? { additionalArguments: mergedAdditionalArgs } : {}),
         },
     };
 }
 
+function mergePreloadAdditionalArguments(
+    explicitArgs: readonly string[] | undefined,
+    originArgs: readonly string[]
+): string[] {
+    const combined: string[] = [];
+    const seen = new Set<string>();
+    for (const arg of [...(explicitArgs ?? []), ...originArgs]) {
+        if (!seen.has(arg)) {
+            seen.add(arg);
+            combined.push(arg);
+        }
+    }
+    return combined;
+}
+
 function hardenWebContentsNavigation(
-    webContents: RawElectronWebContents,
+    rawWin: RawElectronBrowserWindow,
     allowedOrigins: ReadonlySet<string>
 ): void {
+    const webContents = rawWin.webContents;
     webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
-    webContents.on?.('will-navigate', (event, targetUrl) => {
+    webContents.on?.('will-navigate', (eventRaw: RuntimeValue, targetUrlRaw: RuntimeValue) => {
+        const targetUrl = typeof targetUrlRaw === 'string' ? targetUrlRaw : '';
         try {
-            const parsed = new URL(targetUrl);
-            const origin = parsed.protocol === 'app:' ? `app://${parsed.host.toLowerCase()}` : parsed.origin.toLowerCase();
+            const origin = NormalizeShellOrigin(targetUrl);
             if (!allowedOrigins.has(origin)) {
-                event.preventDefault();
+                invokePreventDefault(eventRaw);
             }
         } catch {
-            event.preventDefault();
+            invokePreventDefault(eventRaw);
         }
     });
+    webContents.on?.('did-fail-load', (_eventRaw: RuntimeValue, errorCodeRaw: RuntimeValue, _desc: RuntimeValue, validatedUrlRaw: RuntimeValue, isMainFrameRaw: RuntimeValue) => {
+        const isMainFrame = isMainFrameRaw !== false;
+        const errorCode = typeof errorCodeRaw === 'number' ? errorCodeRaw : 0;
+        const validatedUrl = typeof validatedUrlRaw === 'string' ? validatedUrlRaw : '';
+        // ERR_ABORTED (-3) is triggered by normal redirects/cancellations; ignore it.
+        if (isMainFrame && errorCode !== -3 && !validatedUrl.startsWith('app://mj-shell/offline.html')) {
+            void rawWin.loadURL(DEFAULT_OFFLINE_SHELL_URL);
+        }
+    });
+}
+
+function invokePreventDefault(eventRaw: RuntimeValue): void {
+    if (typeof eventRaw === 'object' && eventRaw !== null) {
+        const preventDefault = Reflect.get(eventRaw, 'preventDefault');
+        if (typeof preventDefault === 'function') {
+            Reflect.apply(preventDefault, eventRaw, []);
+        }
+    }
 }
 
 function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowserWindow {
@@ -1034,11 +2113,25 @@ function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowser
                 height: Math.max(1, Math.round(bounds.Height)),
             }),
         SetAlwaysOnTop: (flag, level) => rawWin.setAlwaysOnTop(flag, level),
+        SetIgnoreMouseEvents: rawWin.setIgnoreMouseEvents
+            ? (ignore, opts) =>
+                  rawWin.setIgnoreMouseEvents!(
+                      ignore,
+                      opts?.Forward !== undefined ? { forward: opts.Forward } : undefined
+                  )
+            : undefined,
         Send: (channel: string, payload: JsonValue) => rawWin.webContents.send(channel, payload),
         On: (event: ElectronWindowEventName, listener: () => void) => {
             rawWin.on(event, listener);
             return () => rawWin.removeListener?.(event, listener);
         },
+        Minimize: rawWin.minimize ? () => rawWin.minimize!() : undefined,
+        Maximize: rawWin.maximize ? () => rawWin.maximize!() : undefined,
+        Unmaximize: rawWin.unmaximize ? () => rawWin.unmaximize!() : undefined,
+        IsMaximized: rawWin.isMaximized ? () => rawWin.isMaximized!() : undefined,
+        IsFullScreen: rawWin.isFullScreen ? () => rawWin.isFullScreen!() : undefined,
+        Reload: rawWin.webContents.reload ? () => rawWin.webContents.reload!() : undefined,
+        ToggleDevTools: rawWin.webContents.toggleDevTools ? () => rawWin.webContents.toggleDevTools!() : undefined,
     };
 }
 
@@ -1057,6 +2150,51 @@ function assertTrustedSenderFrame(
     const origin = (senderFrame.origin ?? '').trim().toLowerCase();
     if (!origin || origin === 'null' || !allowedOrigins.has(origin)) {
         throw new DesktopSecurityError(`Rejected IPC message from untrusted senderFrame origin "${senderFrame.origin ?? ''}".`);
+    }
+}
+
+function resolveSenderWindowId(
+    sender: object | undefined,
+    webContentsWindowIds: WeakMap<object, number>,
+    BrowserWindowCtor: RawElectronBrowserWindowConstructor
+): number | undefined {
+    if (!sender) {
+        return undefined;
+    }
+    const mapped = webContentsWindowIds.get(sender);
+    if (mapped !== undefined) {
+        return mapped;
+    }
+    const fromWebContents = Reflect.get(BrowserWindowCtor, 'fromWebContents');
+    if (typeof fromWebContents === 'function') {
+        const win = Reflect.apply(fromWebContents, BrowserWindowCtor, [sender]) as RawElectronBrowserWindow | null;
+        if (win && typeof win.id === 'number') {
+            return win.id;
+        }
+    }
+    return undefined;
+}
+
+async function handleAuthCallbackDeepLink(
+    authAdapter: KeychainAuthAdapter,
+    link: { readonly Code?: string; readonly State?: string; readonly Error?: string; readonly ErrorDescription?: string },
+    routerRef: DesktopIpcRouterHandle | null,
+    controlManager?: DesktopControlHostManager
+): Promise<void> {
+    try {
+        const session = await authAdapter.HandleAuthCallback(link);
+        routerRef?.EmitAuthSessionChanged({
+            Authenticated: true,
+            ServerUrl: session.ServerUrl,
+            Provider: session.Provider,
+        });
+        void controlManager?.FlushPendingAuditEntries();
+    } catch (err) {
+        const message = err instanceof Error ? err.message : 'OAuth PKCE sign-in failed.';
+        routerRef?.EmitAuthSessionChanged({
+            Authenticated: false,
+            Error: message,
+        });
     }
 }
 
@@ -1114,12 +2252,28 @@ function mapRawUpdaterPayload(rawPayload?: object): ElectronAutoUpdaterEventPayl
         return undefined;
     }
     const version = Reflect.get(rawPayload, 'version');
+    const releaseNotesUrl = Reflect.get(rawPayload, 'releaseNotesUrl');
     const percent = Reflect.get(rawPayload, 'percent');
+    const bytesPerSecond = Reflect.get(rawPayload, 'bytesPerSecond');
+    const transferred = Reflect.get(rawPayload, 'transferred');
+    const total = Reflect.get(rawPayload, 'total');
     const message = Reflect.get(rawPayload, 'message');
+    const code = Reflect.get(rawPayload, 'code');
     return {
         ...(typeof version === 'string' ? { Version: version } : {}),
-        ...(typeof percent === 'number' ? { Progress: { Percent: percent } } : {}),
+        ...(typeof releaseNotesUrl === 'string' ? { ReleaseNotesUrl: releaseNotesUrl } : {}),
+        ...(typeof percent === 'number'
+            ? {
+                  Progress: {
+                      Percent: percent,
+                      ...(typeof bytesPerSecond === 'number' ? { BytesPerSecond: bytesPerSecond } : {}),
+                      ...(typeof transferred === 'number' ? { TransferredBytes: transferred } : {}),
+                      ...(typeof total === 'number' ? { TotalBytes: total } : {}),
+                  },
+              }
+            : {}),
         ...(typeof message === 'string' ? { ErrorMessage: message } : {}),
+        ...(typeof code === 'string' ? { ErrorCode: code } : {}),
     };
 }
 
@@ -1130,18 +2284,79 @@ function resolveNodePlatform(): DesktopPlatform {
     return 'linux';
 }
 
-function resolveDefaultPreloadScriptPath(): string {
-    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.js');
+/** Resolves the default self-contained CommonJS preload bundle path (`dist/preload/electron-preload.cjs`). */
+export function ResolveDefaultPreloadScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.cjs');
+}
+
+/** Resolves the narrow screen-picker preload (`dist/preload/screen-picker-preload.cjs`). */
+export function ResolveDefaultScreenPickerPreloadScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/screen-picker-preload.cjs');
+}
+
+/** Resolves the default compiled Angular desktop renderer output directory (`dist/renderer`). */
+export function ResolveDefaultRendererDistDir(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../renderer');
 }
 
 function resolveDefaultPreviewHtmlPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.html');
 }
 
-async function loadElectronMainModule(): Promise<RawElectronMainModule> {
-    // dynamic-import: 'electron' is provided exclusively by the Electron binary at runtime
-    // and intentionally omitted from package.json so headless CI installs stay lean.
-    const raw: RuntimeValue = await import(ELECTRON_MODULE_SPECIFIER);
+function resolveDefaultPreviewScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.js');
+}
+
+function resolveDefaultOfflineHtmlPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/offline.html');
+}
+
+function resolveDefaultOfflineScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/offline.js');
+}
+
+function resolveDefaultScreenPickerHtmlPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/screen-picker.html');
+}
+
+function resolveDefaultScreenPickerScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/screen-picker.js');
+}
+
+async function registerScreenPickerAssets(
+    handler: LocalAssetProtocolHandler,
+    htmlPath: string | undefined,
+    scriptPath: string | undefined
+): Promise<void> {
+    const resolvedHtml = htmlPath ?? resolveDefaultScreenPickerHtmlPath();
+    if (existsSync(resolvedHtml)) {
+        const screenPickerHtml = await readFile(resolvedHtml, 'utf8');
+        await handler.RegisterTextAsset(
+            'screen-picker.html',
+            screenPickerHtml,
+            'text/html; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
+    const resolvedScript = scriptPath ?? resolveDefaultScreenPickerScriptPath();
+    if (existsSync(resolvedScript)) {
+        const screenPickerScript = await readFile(resolvedScript, 'utf8');
+        await handler.RegisterTextAsset(
+            'screen-picker.js',
+            screenPickerScript,
+            'application/javascript; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
+}
+
+function loadElectronMainModuleSync(): RawElectronMainModule {
+    // Electron exposes its main-process built-in module synchronously via CommonJS `require('electron')`.
+    // Loading synchronously guarantees `protocol.registerSchemesAsPrivileged` runs before `app.ready`.
+    const req = createRequire(import.meta.url);
+    const raw: RuntimeValue = req(ELECTRON_MODULE_SPECIFIER) as RuntimeValue;
     if (typeof raw !== 'object' || raw === null) {
         throw new Error('Failed to load Electron main-process module.');
     }
@@ -1158,6 +2373,9 @@ async function loadElectronMainModule(): Promise<RawElectronMainModule> {
         Notification: expectConstructorProperty<RawElectronNotificationConstructor>(raw, 'Notification'),
         IpcMain: expectObjectProperty<RawElectronIpcMain>(raw, 'ipcMain'),
         Shell: expectObjectProperty<RawElectronShell>(raw, 'shell'),
+        DesktopCapturer: optionalObjectProperty<RawElectronDesktopCapturer>(raw, 'desktopCapturer'),
+        SystemPreferences: optionalObjectProperty<RawElectronSystemPreferences>(raw, 'systemPreferences'),
+        Session: optionalObjectProperty<RawElectronSessionModule>(raw, 'session'),
     };
 }
 
@@ -1166,9 +2384,16 @@ async function tryLoadOptionalAutoUpdater(): Promise<RawElectronAutoUpdater | un
         // dynamic-import: 'electron-updater' is an optional desktop runtime dependency loaded only when packaged.
         const raw: RuntimeValue = await import(ELECTRON_UPDATER_SPECIFIER);
         if (typeof raw === 'object' && raw !== null) {
-            const updater = Reflect.get(raw, 'autoUpdater');
-            if (typeof updater === 'object' && updater !== null) {
-                return updater as RawElectronAutoUpdater;
+            const direct = Reflect.get(raw, 'autoUpdater');
+            if (typeof direct === 'object' && direct !== null) {
+                return direct as RawElectronAutoUpdater;
+            }
+            const defaultExport = Reflect.get(raw, 'default');
+            if (typeof defaultExport === 'object' && defaultExport !== null) {
+                const nested = Reflect.get(defaultExport, 'autoUpdater');
+                if (typeof nested === 'object' && nested !== null) {
+                    return nested as RawElectronAutoUpdater;
+                }
             }
         }
         return undefined;
@@ -1206,17 +2431,82 @@ function optionalConstructorProperty<T extends abstract new (...args: never[]) =
     return typeof val === 'function' ? (val as T) : undefined;
 }
 
-function isExecutedAsElectronMainEntry(): boolean {
-    if (typeof process === 'undefined' || !process.argv[1]) {
+/**
+ * Detects whether this module was launched directly as the Electron main entry point,
+ * resilient to prepended Chromium / Playwright inspector flags (`--inspect=0`,
+ * `--remote-debugging-port=0`, etc.), symlinks, package-directory invocations, and
+ * packaged `.app`/`.exe`/`AppImage` `app.asar` launches where `process.argv` carries no script path.
+ */
+export function IsExecutedAsElectronMainEntry(
+    argv: readonly string[] = typeof process !== 'undefined' ? process.argv : [],
+    moduleUrl: string = import.meta.url,
+    versions: Readonly<Record<string, string | undefined>> | undefined =
+        typeof process !== 'undefined' ? process.versions : undefined,
+    isDefaultApp: boolean | undefined = typeof process !== 'undefined'
+        ? Boolean(Reflect.get(process, 'defaultApp'))
+        : undefined
+): boolean {
+    if (!versions || typeof versions !== 'object' || !('electron' in versions) || !versions.electron) {
         return false;
     }
-    const versions = process.versions;
-    if (typeof versions !== 'object' || versions === null || !('electron' in versions)) {
+    if (argv.length < 1) {
         return false;
     }
-    return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+    const entryFile = canonicalizePath(fileURLToPath(moduleUrl));
+
+    // Packaged Electron apps load `package.json`'s `"main"` inside `app.asar` directly without
+    // passing a script path in `process.argv` (and `process.defaultApp` is false/undefined).
+    if (!isDefaultApp && isPackagedAsarMainEntry(entryFile)) {
+        return true;
+    }
+
+    let sawPositionalArg = false;
+    for (let i = 1; i < argv.length; i++) {
+        const candidate = argv[i];
+        if (!candidate || candidate.startsWith('-')) {
+            continue;
+        }
+        sawPositionalArg = true;
+        if (matchesElectronMainEntry(candidate, entryFile)) {
+            return true;
+        }
+    }
+
+    // Packaged Electron binary invoked directly (or with only `--flags`) has no positional script arg.
+    if (!isDefaultApp && !sawPositionalArg && argv.length >= 1) {
+        return true;
+    }
+
+    return false;
 }
 
-if (isExecutedAsElectronMainEntry()) {
-    void StartDesktopElectronApp();
+function isPackagedAsarMainEntry(entryFile: string): boolean {
+    const normalized = entryFile.replace(/\\/g, '/').toLowerCase();
+    return normalized.includes('/app.asar/') || normalized.includes('/app.asar.unpacked/');
+}
+
+function matchesElectronMainEntry(candidate: string, entryFile: string): boolean {
+    if (canonicalizePath(candidate) === entryFile) {
+        return true;
+    }
+    const asPackageMain = canonicalizePath(resolve(candidate, 'dist', 'main', 'electron-main.js'));
+    return asPackageMain === entryFile;
+}
+
+function canonicalizePath(filePath: string): string {
+    const resolved = resolve(filePath);
+    try {
+        return realpathSync(resolved);
+    } catch {
+        return resolved;
+    }
+}
+
+if (IsExecutedAsElectronMainEntry()) {
+    void StartDesktopElectronApp().catch((err: RuntimeValue) => {
+        console.error('[DesktopApp] Fatal Electron startup error:', err);
+        if (typeof process !== 'undefined') {
+            process.exit(1);
+        }
+    });
 }

@@ -187,7 +187,7 @@ export function IsSQLServerTransactionControlSQL(query: string): boolean {
 }
 
 /**
- * Builds the parameterized `EXEC sys.sp_set_session_context` prefix for all 8 canonical `mj.*`
+ * Builds the parameterized `EXEC sys.sp_set_session_context` prefix for all 11 canonical `mj.*`
  * session keys. Every key is explicitly overwritten (`@read_only = 0`), passing `NULL` when
  * absent so pooled SQL Server connections never leak identity across consecutive borrowers.
  */
@@ -264,7 +264,7 @@ export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLSer
 }
 
 /**
- * Binds the 8 `@__mj_rls_*` `NVARCHAR(4000)` parameters onto `request` and prepends the
+ * Binds the 11 `@__mj_rls_*` `NVARCHAR(4000)` parameters onto `request` and prepends the
  * `EXEC sys.sp_set_session_context` prefix to `processedQuery` in the SAME batch (zero extra
  * network round-trips).
  *
@@ -313,7 +313,7 @@ export function ApplySQLServerSessionStamp(
  * - `'tx-control'` on a strict savepoint/transaction statement: leaves active transaction keys intact.
  * - `'ddl-or-non-tx'` on true batch-first DDL (`CREATE VIEW`, etc.): skips prefix (cannot read rows).
  * - Everything else (including any skipped `SELECT` or DML): STILL stamps `EMPTY_RLS_SESSION_STAMP`
- *   so all 8 `SESSION_CONTEXT` keys are explicitly cleared and prior pooled identity can NEVER leak!
+ *   so all 11 `SESSION_CONTEXT` keys are explicitly cleared and prior pooled identity can NEVER leak!
  */
 export function ApplySQLServerSessionStampForSkipMode(
   request: sql.Request,

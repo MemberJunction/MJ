@@ -1,0 +1,544 @@
+{
+  "TestId": "16F72BD0-54B7-4215-8880-B64FF1AB46CB",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "972445d7",
+  "RecordedAt": "2026-12-14T00:05:47.686Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on Data Explorer -> MJ: AI Agents. First, open the View Type dropdown ([48] Grid View) as the only action of this step, then verify it renders cleanly above the grid toolbar without clipping.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Grid View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1188,
+            "YMin": 122,
+            "XMax": 1270,
+            "YMax": 154
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The View Type dropdown is open and renders cleanly above the grid toolbar without clipping. Now click [55] Chart to switch to Chart view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Chart",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[7]",
+          "BoundingBox": {
+            "XMin": 1091,
+            "YMin": 349,
+            "XMax": 1265,
+            "YMax": 380
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "Chart view is active and shows 'AI Agents by Status' (low-cardinality default grouping, not Name). Now click 'Chart Studio' ([55]) to open Chart Configuration and switch the chart type to Pie.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Chart studio settings",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[1]/div[2]/button[4]",
+          "BoundingBox": {
+            "XMin": 1135,
+            "YMin": 224,
+            "XMax": 1268,
+            "YMax": 257
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "Chart Configuration is open. Click [65] Pie to switch the chart type to Pie, then click [58] Close Chart Configuration so the Pie chart and its numbered legend items are clearly visible.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pie",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/aside[1]/div[2]/mj-chart-view-prop-sheet[1]/div[1]/div[1]/div[1]/button[7]",
+          "Scope": "complementary:Chart Configuration",
+          "BoundingBox": {
+            "XMin": 957,
+            "YMin": 455,
+            "XMax": 1052,
+            "YMax": 500
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "Chart Configuration is open. Click [65] Pie to switch the chart type to Pie, then click [58] Close Chart Configuration so the Pie chart and its numbered legend items are clearly visible.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close Chart Configuration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/aside[1]/div[1]/button[1]",
+          "Scope": "complementary:Chart Configuration",
+          "BoundingBox": {
+            "XMin": 1231,
+            "YMin": 287,
+            "XMax": 1255,
+            "YMax": 311
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Pie chart is now visible with numbered legend items. Click [57] 'Active: 66 (96%)' to open the interactive grid drill-down panel.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Active: 66 (96%)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[2]/button[1]",
+          "Scope": "list:Chart legend",
+          "BoundingBox": {
+            "XMin": 1047,
+            "YMin": 282,
+            "XMax": 1260,
+            "YMax": 308
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The interactive grid drill-down panel is open. Click [62] 'Open as Grid Filter' to apply the drill-down as a grid filter.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open as Grid Filter",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-chart-view-renderer[1]/div[1]/div[2]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-drilldown-tabs-pane[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1045,
+            "YMin": 538,
+            "XMax": 1220,
+            "YMax": 571
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "Open as Grid Filter applied the Status = Active filter and switched to Grid View. Now open the View Type dropdown ([48]) as the only action of this step so we can switch to Pivot view on the next step",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Grid View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1188,
+            "YMin": 122,
+            "XMax": 1270,
+            "YMax": 154
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The View Type dropdown is open. Click [56] Pivot to switch to Pivot view and confirm low-cardinality grouping renders cleanly.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Pivot",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-type-switcher[1]/div[1]/div[1]/button[8]",
+          "BoundingBox": {
+            "XMin": 1091,
+            "YMin": 380,
+            "XMax": 1265,
+            "YMax": 411
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "Pivot view renders cleanly with low-cardinality grouping (Status). Now use the Just Ask bar ([50]) to switch to Kanban grouped by Status.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "type",
+        "Text": "switch to Kanban grouped by Status",
+        "PressEnter": true,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Just Ask — filter, sort, columns, or view type",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-ai-filter-bar[1]/div[1]/form[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 325,
+            "YMin": 178,
+            "XMax": 1172,
+            "YMax": 205
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "Just Ask switched to Kanban view grouped by Status. Now click [51] 'Recent prompts and suggestions' to open the popover and verify the prompt is recorded.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Recent prompts and suggestions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-ai-filter-bar[1]/div[1]/form[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1076,
+            "YMin": 180,
+            "XMax": 1100,
+            "YMax": 204
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The 'Recent prompts and suggestions' popover is open and shows 'switch to Kanban grouped by Status' recorded under RECENT FOR AI AGENTS. Click [51] 'Recent prompts and suggestions' to close the popove",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Recent prompts and suggestions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-ai-filter-bar[1]/div[1]/form[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1076,
+            "YMin": 180,
+            "XMax": 1100,
+            "YMax": 204
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The 'Recent prompts and suggestions' popover is open and shows 'switch to Kanban grouped by Status' recorded under RECENT FOR AI AGENTS. Click [51] 'Recent prompts and suggestions' to close the popove",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Infographic Agent\nSY\nSystem",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-kanban-view-renderer[1]/div[1]/div[2]/mj-kanban-board[1]/div[1]/div[1]/div[1]/div[2]/div[1]",
+          "Scope": "region:Kanban board",
+          "BoundingBox": {
+            "XMin": 311,
+            "YMin": 440,
+            "XMax": 603,
+            "YMax": 539
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The popover closed and the Record Inspector Drawer opened for Infographic Agent, showing section-grouped fields (Agent Identity & Presentation). Next: click Quick Edit.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Quick Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/div[2]/div[1]/div[1]/button[1]",
+          "Scope": "tabpanel:Summary and quick edit",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 402,
+            "XMax": 995,
+            "YMax": 435
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "Quick Edit is active. Hover over [90] (the Name field) to reveal the field comment icon.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}",
+      "Action": {
+        "Method": "hover",
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/div[2]/div[1]/div[2]/section[1]/div[1]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "Scope": "tabpanel:Summary and quick edit",
+          "BoundingBox": {
+            "XMin": 1100,
+            "YMin": 501,
+            "XMax": 1253,
+            "YMax": 528
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "Hovering over the Name field revealed [90] 'Add note on Name' (the field comment icon). Click [90] to confirm it opens.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add note on Name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/div[2]/div[1]/div[2]/section[1]/div[1]/div[1]/mj-form-field[1]/div[1]/div[1]/span[1]/button[1]",
+          "Scope": "tabpanel:Summary and quick edit",
+          "BoundingBox": {
+            "XMin": 935,
+            "YMin": 503,
+            "XMax": 955,
+            "YMax": 523
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The field comment popover for Name opened successfully. Now reload the page with the record ID in the URL to confirm drawer restoration.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The page reloaded and the Record Inspector Drawer for Infographic Agent was restored. Next, close the drawer and open View Studio ('Configure view settings').",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close inspector",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/header[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 1240,
+            "YMin": 231,
+            "XMax": 1266,
+            "YMax": 257
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The Record Inspector Drawer is now closed. Next, click [45] 'Configure view settings (columns, filters, sorting)' to open View Studio.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure view settings (columns, filters, sorting)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 440,
+            "YMin": 122,
+            "XMax": 472,
+            "YMax": 154
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "View Studio is open. Next, click the numbered 'Save as New Named View' tab button ([58]) to switch to the named view creation mode.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Create a new named view with filters, base view, and sharing options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[1]/div[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 205,
+            "YMin": 78,
+            "XMax": 393,
+            "YMax": 102
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The 'Save as New Named View' tab is active. Now click the 'Sharing' tab ([68]) in the left nav to confirm sharing controls render cleanly.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Sharing",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 308,
+            "XMax": 209,
+            "YMax": 345
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

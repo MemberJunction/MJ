@@ -1,3 +1,5 @@
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     BuildBlockIdentityBinding,
     DocumentBlockColumn,
@@ -27,9 +29,30 @@ export interface SlideDeckPptxExportOptions {
     /**
      * Optional set of server-verified block/region IDs (`block.BlockID`, `region.RegionID`, or
      * `${slide.SlideID}:${region.RegionID}`) whose `FrozenSnapshot` was already authenticated via
-     * server verification or guest-share provenance (browser contexts cannot hold the server HMAC secret).
+     * host+payload server verification or guest-share provenance.
      */
     VerifiedBlockIds?: ReadonlySet<string>;
+    /**
+     * Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`)
+     * authenticated on the server. When provided alongside `HostArtifactID`, authorizes only
+     * snapshots whose exact current payload + host binding match a verified key.
+     */
+    VerifiedSnapshotKeys?: ReadonlySet<string>;
+    /** Optional host artifact ID used to validate `VerifiedSnapshotKeys` and `Binding.ArtifactID`. */
+    HostArtifactID?: string | null;
+    /**
+     * Viewer user context used to project entity-backed frozen block snapshots through
+     * field-level security before rendering PPTX tables, native charts, or summary text.
+     */
+    ContextUser?: UserInfo | null;
+    /** Optional metadata provider used for viewer-scoped FLS projection (defaults to `Metadata.Provider`). */
+    Provider?: IMetadataProvider | null;
+    /**
+     * Optional set of block IDs that were freshly frozen from live viewer-scoped results during
+     * export where offline synthetic callers may not supply an `IMetadataProvider`. When `ContextUser`
+     * or `Provider` is supplied, FLS projection still runs on every entity-backed snapshot.
+     */
+    PreProjectedBlockIds?: ReadonlySet<string>;
 }
 
 interface CustomPptxMetaSlide {
@@ -731,20 +754,81 @@ export function ExportDeckToPptxBytesInternal(
 
             if (region.Kind === 'mj-block' || block) {
                 const verifiedIds = options?.VerifiedBlockIds;
-                const isPreVerified = Boolean(
-                    block?.FrozenSnapshot &&
+                const verifiedKeys = options?.VerifiedSnapshotKeys;
+                const hostArtifactId = (options?.HostArtifactID ?? '').trim() || undefined;
+                const rawSnap = block?.FrozenSnapshot;
+                const hasValidSnapshotEnvelope = Boolean(
+                    rawSnap &&
+                        rawSnap.SecurityWarningAcknowledged === true &&
+                        typeof rawSnap.FrozenByUserID === 'string' &&
+                        rawSnap.FrozenByUserID.trim().length > 0 &&
+                        Array.isArray(rawSnap.Columns) &&
+                        Array.isArray(rawSnap.Rows) &&
+                        (!hostArtifactId ||
+                            !rawSnap.Binding?.ArtifactID ||
+                            UUIDsEqual(hostArtifactId, rawSnap.Binding.ArtifactID))
+                );
+                const currentSnapshotKey =
+                    block && rawSnap && hostArtifactId
+                        ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
+                        : '';
+                const isPreVerifiedByKey = Boolean(
+                    hasValidSnapshotEnvelope &&
+                        verifiedKeys &&
+                        currentSnapshotKey &&
+                        verifiedKeys.has(currentSnapshotKey)
+                );
+                // When host-bound VerifiedSnapshotKeys are supplied, the exact canonical snapshot
+                // key is strictly authoritative — never allow a bare BlockID or cross-slide RegionID
+                // in VerifiedBlockIds to verify a different/modified snapshot payload.
+                const useStrictKeyVerification = Boolean(verifiedKeys && hostArtifactId && rawSnap);
+                const isPreVerifiedById = Boolean(
+                    !useStrictKeyVerification &&
+                        hasValidSnapshotEnvelope &&
                         verifiedIds &&
+                        block &&
                         ((block.BlockID && verifiedIds.has(block.BlockID)) ||
-                            (region.RegionID && verifiedIds.has(region.RegionID)) ||
                             (slide.SlideID && region.RegionID && verifiedIds.has(`${slide.SlideID}:${region.RegionID}`)))
                 );
-                const snapValidation = block?.FrozenSnapshot
+                const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
+                const snapValidation = rawSnap
                     ? isPreVerified
                         ? { Valid: true, SnapshotVerified: true }
-                        : ValidateFrozenBlockSnapshot(block.FrozenSnapshot, undefined, BuildBlockIdentityBinding(block))
+                        : ValidateFrozenBlockSnapshot(
+                              rawSnap,
+                              undefined,
+                              BuildBlockIdentityBinding(block!, hostArtifactId)
+                          )
                     : { Valid: false, SnapshotVerified: false, ErrorMessage: 'FrozenSnapshot missing.' };
                 const canRenderFrozenData = Boolean(block && snapValidation.Valid);
-                const chartData = block && canRenderFrozenData ? tryExtractChartDataFromSnapshot(block, region.Label) : null;
+                const skipOfflineLiveProjection = Boolean(
+                    block &&
+                        options?.PreProjectedBlockIds?.has(block.BlockID) &&
+                        !options?.ContextUser &&
+                        !options?.Provider
+                );
+                let projectedBlock: DocumentBlockSpec | undefined = block;
+                let flsBlocked = false;
+                if (canRenderFrozenData && block?.FrozenSnapshot && !skipOfflineLiveProjection) {
+                    const flsProjection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                        block,
+                        options?.ContextUser ?? null,
+                        options?.Provider
+                    );
+                    if (!flsProjection.Allowed || !flsProjection.Snapshot) {
+                        flsBlocked = true;
+                        projectedBlock = undefined;
+                    } else {
+                        projectedBlock = {
+                            ...block,
+                            FrozenSnapshot: flsProjection.Snapshot
+                        };
+                    }
+                }
+                const chartData =
+                    projectedBlock && canRenderFrozenData && !flsBlocked
+                        ? tryExtractChartDataFromSnapshot(projectedBlock, region.Label)
+                        : null;
                 if (chartData) {
                     chartCounter++;
                     const chartFileName = `ppt/charts/chart${chartCounter}.xml`;
@@ -772,7 +856,7 @@ export function ExportDeckToPptxBytesInternal(
                     );
                     return;
                 }
-                const snap = canRenderFrozenData ? block?.FrozenSnapshot : undefined;
+                const snap = canRenderFrozenData && !flsBlocked ? projectedBlock?.FrozenSnapshot : undefined;
                 if (snap && Array.isArray(snap.Columns) && snap.Columns.length > 0 && Array.isArray(snap.Rows)) {
                     const headers = snap.Columns.map((c) => c.DisplayName || c.Name);
                     const tableRows = snap.Rows.map((row) =>
@@ -800,9 +884,11 @@ export function ExportDeckToPptxBytesInternal(
                     return;
                 }
                 const fallbackBlockText = block
-                    ? block.FrozenSnapshot && !snapValidation.Valid
-                        ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot unverified]`
-                        : `${block.Title || region.Label}\n[${block.Kind} • ${block.Mode}]`
+                    ? flsBlocked
+                        ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot restricted]`
+                        : block.FrozenSnapshot && !snapValidation.Valid
+                          ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot unverified]`
+                          : `${block.Title || region.Label}\n[${block.Kind} • ${block.Mode}]`
                     : region.MarkdownContent || region.Label;
                 shapeXmlParts.push(
                     buildTextShapeXml({

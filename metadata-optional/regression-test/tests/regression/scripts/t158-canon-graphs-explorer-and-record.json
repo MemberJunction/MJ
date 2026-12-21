@@ -10,15 +10,12 @@
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
       "Instruction": "The 'MJ: Graphs' grid is loaded with 4 rows, including 'MJ Schema', 'CWRS Wildlife Rescue Canon', and 'MJ Canon'. I will click the 'MJ Canon' row to open its preview.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -38,12 +35,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs"
       }
     },
     {
       "Instruction": "The 'MJ Canon' row is selected and the preview panel is open on the right. I will click 'Open Full Record' (index 89) to open the full Graph detail form.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -63,17 +60,17 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]

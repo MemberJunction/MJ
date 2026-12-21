@@ -4,7 +4,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
 /**
- * Explorer resource wrapper for the Communications V2 Compliance & Admin Dashboard.
+ * Explorer resource wrapper for the Communications Compliance & Admin Dashboard.
  */
 @RegisterClass(BaseResourceComponent, 'CommunicationComplianceAdminResource')
 @Component({

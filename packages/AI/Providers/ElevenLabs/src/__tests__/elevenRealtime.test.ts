@@ -10,55 +10,12 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     };
 });
 
-// Mock @memberjunction/ai — the driver subclasses the OpenAI provider's OpenAIRealtime, and
-// importing `@memberjunction/ai-openai` evaluates that package's whole index, so every base class
-// its modules EXTEND at module-evaluation time must exist here. Mirrors the xAI driver's spec.
-vi.mock('@memberjunction/ai', async () => {
-    const { BaseModel } = await import('../../../../Core/src/generic/baseModel');
-    const baseRealtime = await import('../../../../Core/src/generic/baseRealtime');
-    const realtimeMemory = await import('../../../../Core/src/generic/realtimeConversationMemory');
-    const realtimeConnectionSetup = await import('../../../../Core/src/generic/realtimeConnectionSetup');
-    class BaseLLM extends BaseModel {}
-    class BaseEmbeddings extends BaseModel {}
-    class BaseAudioGenerator extends BaseModel {}
-    class BaseTextToSpeech extends BaseModel {}
-    class BaseSpeechToText extends BaseModel {}
-    class BaseImageGenerator extends BaseModel {}
-    class BaseDecision extends BaseModel {}
-    class BaseSystemOneDecision extends BaseDecision {}
-    class ErrorAnalyzer {
-        public static analyzeError(): Record<string, never> {
-            return {};
-        }
-    }
-    const RealtimeDiagLog = () => { /* no-op in tests */ };
-    // Pure, dependency-free helpers — the REAL implementations, so this spec asserts shipped behavior.
-    const { IsTranscriptContinuation } = await import('../../../../Core/src/generic/transcriptContinuation');
-    const { ResolveResponseDoneUsage, MapRealtimeUsageModalityDetail } = await import('../../../../Core/src/generic/realtimeUsage');
-    const { NormalizeTurnDetectionSettings } = await import('../../../../Core/src/generic/turnDetectionSettings');
-    const { RealtimeDroppedInputReporter } = await import('../../../../Core/src/generic/realtimeDroppedInputReporter');
-    return {
-        BaseModel,
-        ...baseRealtime,
-        ...realtimeMemory,
-        ...realtimeConnectionSetup,
-        BaseLLM,
-        BaseEmbeddings,
-        BaseAudioGenerator,
-        BaseTextToSpeech,
-        BaseSpeechToText,
-        BaseImageGenerator,
-        BaseDecision,
-        BaseSystemOneDecision,
-        ErrorAnalyzer,
-        RealtimeDiagLog,
-        IsTranscriptContinuation,
-        ResolveResponseDoneUsage,
-        MapRealtimeUsageModalityDetail,
-        NormalizeTurnDetectionSettings,
-        RealtimeDroppedInputReporter,
-    };
-});
+// The OpenAI provider and its live protocol extend AI base classes at import time.
+// Keep that inheritance chain intact and silence only the diagnostic side effect.
+vi.mock('@memberjunction/ai', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/ai')>(),
+    RealtimeDiagLog: vi.fn(),
+}));
 
 // The SDK socket: never touches the network; records what it was opened with.
 const webSocketCtor = vi.fn();

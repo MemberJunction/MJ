@@ -2340,10 +2340,13 @@ about twenty packages. It therefore has its own wiring into this architecture.
 
 | Trigger | What happens |
 |---|---|
-| A `MJ: Users` or `MJ: User Roles` row is saved or deleted **in this process** | The cache hears the `BaseEntity` event, reloads (bursts are collected into one read), and writes `__MJ_UserCache_Stamp__` to the shared store |
-| Another process wrote that stamp | Each server hears the notice, waits a short random delay, and reloads |
-| A tool cleared the **RunView** category of the shared cache (`mj sync push`, `mj codegen`, `mj migrate`, and `mj cache clear` without `--category`) | That clear reaches the same subscription, so servers reload. A clear scoped to another category alone (`--category DatasetCache`) does **not** — nothing about users lives there |
-| Anything else — raw SQL, another application, a restore | `RefreshIfChangedInDatabase()` compares two row counts and the newest `__mj_UpdatedAt` with the database and reloads only when they differ. MJAPI runs it on `cacheSettings.userCacheCheckIntervalSeconds` (default 300; 0 disables) |
+| A `MJ: Users` or `MJ: User Roles` row is saved or deleted **in this process** | The cache hears the `BaseEntity` event and, after collecting a burst, reloads **only the users it names** (`RefreshUsers`, one `ID IN (…)` read). It sends their IDs to the other servers on the Redis channel `mj-user-cache-users-changed` (`{"Source": <process>, "UserIDs": [...]}`). A change that cannot be named (a role moved between users, no usable ID) or more than 200 users reloads everyone instead |
+| Another server sent user IDs on `mj-user-cache-users-changed` | Each server waits a short random delay and reloads those users. It never re-announces another server's change |
+| Another process wrote `__MJ_UserCache_Stamp__` | Each server runs the delta check below, which reloads only the users whose rows changed. Servers on an earlier release write only the stamp, so this is how their changes arrive |
+| A tool cleared the **RunView** category of the shared cache (`mj sync push`, `mj codegen`, `mj migrate`, and `mj cache clear` without `--category`) | That clear reaches the same subscription, so servers reload. A clear scoped to another category alone (`--category DatasetCache`) does **not**, because nothing about users lives there |
+| Anything else: raw SQL, another application, a restore | `RefreshIfChangedInDatabase()` compares two row counts and the newest `__mj_UpdatedAt` with the database. When they differ, it reloads the users whose user or role rows changed since its last check (looking back an extra 15 s for transactions that committed late). It reloads everyone when the changed rows name no user, or when the counts still disagree afterwards (a deleted row). MJAPI runs it on `cacheSettings.userCacheCheckIntervalSeconds` (default 300; 0 disables) |
+
+**Delivery and rolling upgrades.** MJAPI gives the cache the two-tier store (`TwoTierCacheStorageProvider`), which passes the channel calls straight to the Redis provider. A per-user message counts as delivered only when a server other than the sender received it. While Redis is unreachable it reaches nobody, so the cache writes the stamp instead. `cacheSettings.userCacheLegacyStampNotice` (default `true`) also writes the stamp after every delivered message, so servers on an earlier release, which listen only to the stamp, still reload during a rolling upgrade. Set it to `false` once every server runs a release that has the per-user channel.
 
 The stamp lives in the `default` category, which MJAPI publishes as a key-only notice, so a user
 change costs one small message per server rather than a payload.
@@ -2629,10 +2632,12 @@ mechanisms available (`BaseEngine` property configs, a `LocalCacheManager` chang
 periodic staleness check). A cache with none of those is stale from the first write on any other
 server, and no amount of testing in one process will show it.
 
-## Further Reading
-
+## Related Guides & Package References
 - [`packages/MJCore/README.md`](../packages/MJCore/readme.md) — Core framework overview
 - [`packages/RedisProvider/README.md`](../packages/RedisProvider/README.md) — Redis provider setup
 - [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side data provider
 - [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server configuration
 - [`guides/DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md) — Dashboard patterns including engine caching
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Multi-replica cache invalidation and broadcast adapters
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — Keeping engines warm and avoiding idle DB wake-ups
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How invalidation events travel between server and client

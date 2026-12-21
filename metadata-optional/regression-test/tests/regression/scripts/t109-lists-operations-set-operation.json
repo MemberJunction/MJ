@@ -1,0 +1,309 @@
+{
+  "TestId": "E5B0D8B0-1FD9-4F2F-98D8-8521D29CC888",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "48df628f",
+  "RecordedAt": "2026-12-21T09:32:27.587Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown next to the logo to select Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and Data Explorer is visible as element [11]. I will click it to open Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Account: Computer Use",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "BoundingBox": {
+            "XMin": 1228,
+            "YMin": 12,
+            "XMax": 1264,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "We are in Data Explorer. To find the 'Lists' tab, I will click the 'More navigation items' button ('... More 2') in the top navigation bar.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 616,
+            "YMin": 13,
+            "XMax": 733,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The More navigation dropdown is open and 'Lists' is visible as element [7]. I will click it to open the Lists tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search everything...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 11,
+            "XMax": 1002,
+            "YMax": 49
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "We are on the Lists Hub page. I will click 'Set Operations' (element [16]) in the left navigation rail to open the List Operations page.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Visualize overlaps and compose Union, Intersection, or Difference lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/nav[1]/div[2]/div[2]/button[2]",
+          "Scope": "navigation:Lists navigation",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 272,
+            "XMax": 239,
+            "YMax": 301
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    },
+    {
+      "Instruction": "We are on the Set Operations page. I will click the 'Search lists to add...' box (element [19]) in the 'Selected Operands' panel to open the dropdown of lists.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search lists to add...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[3]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 320,
+            "YMin": 333,
+            "XMax": 524,
+            "YMax": 350
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    },
+    {
+      "Instruction": "The dropdown of lists is open and 'Key Employees' is visible as element [22]. I will click it to add it as the first operand.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search views to add...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[4]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 322,
+            "YMin": 603,
+            "XMax": 524,
+            "YMax": 620
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    },
+    {
+      "Instruction": "Key Employees is added (1/4) and the Venn diagram shows a circle with 5 items. Next, I will click the 'Search lists to add...' box (element [21]) to open the dropdown and select 'New Hires'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search lists to add...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 320,
+            "YMin": 392,
+            "XMax": 524,
+            "YMax": 409
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    },
+    {
+      "Instruction": "The dropdown is open and 'New Hires' is visible as element [24]. I will click it to add it as the second operand.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Union All",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[6]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 283,
+            "YMin": 635,
+            "XMax": 537,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    },
+    {
+      "Instruction": "Both Key Employees and New Hires are added (2/4) and the Venn diagram shows two overlapping circles. Now I will click 'Union All' (element [24]) to run the union operation and check the Results panel.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Union All",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[6]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 283,
+            "YMin": 635,
+            "XMax": 537,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    },
+    {
+      "Instruction": "The Results panel now shows 'Union (All Records)' with '8 records'. Now I will click 'Intersection' (element [25]) to verify the intersection results.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Intersection",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[6]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 283,
+            "YMin": 674,
+            "XMax": 537,
+            "YMax": 708
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=operations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

@@ -212,6 +212,40 @@ export class ExplorerStateService {
   }
 
   /**
+   * Atomically selects an entity and a saved view in a single state transition so
+   * subscribers and URL query-param synchronization never observe an intermediate
+   * `selectedViewId: null` state that could echo back and drop the user into Default Grid.
+   */
+  SelectEntityAndView(entityName: string, viewId: string | null, smartFilterPrompt?: string): void {
+    const currentState = this.state$.value;
+    const entityCache = { ...currentState.entityCache };
+
+    if (currentState.selectedEntityName && currentState.smartFilterPrompt) {
+      entityCache[currentState.selectedEntityName] = {
+        filterText: currentState.smartFilterPrompt,
+        lastAccessed: Date.now()
+      };
+    }
+
+    this.evictOldCacheEntries(entityCache);
+
+    this.UpdateState({
+      selectedEntityName: entityName,
+      selectedViewId: viewId,
+      viewModified: false,
+      smartFilterPrompt: smartFilterPrompt ?? '',
+      selectedRecordId: null,
+      detailPanelOpen: false,
+      entityCache
+    });
+  }
+
+  /** @deprecated Use {@link SelectEntityAndView}. */
+  selectEntityAndView(entityName: string, viewId: string | null, smartFilterPrompt?: string): void {
+    return this.SelectEntityAndView(entityName, viewId, smartFilterPrompt);
+  }
+
+  /**
    * Evict oldest cache entries if over limit (LRU eviction)
    */
   private evictOldCacheEntries(cache: Record<string, EntityCacheEntry>): void {
@@ -711,13 +745,11 @@ export class ExplorerStateService {
    * Toggle an application group's expanded/collapsed state
    */
   ToggleAppGroupExpanded(appId: string): void {
-    const expanded = [...this.state$.value.expandedAppGroups];
-    const index = expanded.indexOf(appId);
-    if (index >= 0) {
-      expanded.splice(index, 1);
-    } else {
-      expanded.push(appId);
-    }
+    const current = this.state$.value.expandedAppGroups;
+    const isCurrentlyExpanded = current.some(id => UUIDsEqual(id, appId));
+    const expanded = isCurrentlyExpanded
+      ? current.filter(id => !UUIDsEqual(id, appId))
+      : [...current, appId];
     this.UpdateState({ expandedAppGroups: expanded });
   }
 

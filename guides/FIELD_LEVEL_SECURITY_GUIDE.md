@@ -80,6 +80,11 @@ feature whose purpose is confidentiality cannot ship with a role that quietly re
 Administering FLS never requires reading the secured *values*; the admin UI edits permission
 rows, not the data.
 
+Administering it is Owner-only: only an Owner may turn `EnableFieldLevelSecurity` on or off or
+create, change or delete a field permission (see the [Unified Permissions Guide §5.3](UNIFIED_PERMISSIONS_GUIDE.md#53-who-may-change-access-records--owners-only)).
+That is about who configures field security, not who it applies to — an Owner's own reads are
+filtered by the rules like anyone else's.
+
 That includes the **MJ system user** — the account the server runs its own work as. It is not
 special-cased anywhere in the permission evaluation. Its access comes from ordinary permission
 rows, like everyone else's: it holds the standard roles (UI, Developer, Integration), and
@@ -1180,3 +1185,14 @@ appears in what your feature produces:
   checks the entity's field-security flag and again after its teardown turns the flag off, so one
   bundle's teardown is never read as a configured entity by the next. IT134's REST checks call the
   origin-absolute `/api/v1`, where MJAPI mounts REST whatever `MJAPI_BASE_PATH` is.
+
+---
+
+## Related Guides & Package References
+
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Entity-level permissions, authorizations, and RLS
+- [Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md) — Database-enforced row filtering complementing FLS
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — FLS enforcement under 'View As User...' sessions
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — Output projection across GraphQL, REST, MCP, and A2A
+- [`../.claude/rules/field-security.md`](../.claude/rules/field-security.md) — Engineering checklist for FLS-safe code
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Field permission metadata on `EntityFieldInfo`

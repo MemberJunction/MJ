@@ -8,12 +8,26 @@ import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
 import {
+  EvaluateImpersonationActorActive,
   EvaluateTargetImpersonationEligibility,
   ParseImpersonationKeyLabel,
   RunWithImpersonationSession,
   StampImpersonationSession,
 } from './auth/impersonationGuard.js';
+import {
+  BuildImpersonationPolicyActor,
+  EvaluateImpersonationTargetPolicy,
+  ResolveImpersonationScopeModeByPolicy,
+  ResolveImpersonationTargetPolicy,
+} from './auth/impersonationTargetPolicy.js';
+import { ResolveUserImpersonationConfig } from './userImpersonationConfigUnits.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
+import {
+  InspectPublicGuestMeetingGraphQLBody,
+  IsMarkedPublicGuestMeetingRequest,
+  MarkPublicGuestMeetingRequest,
+  NormalizeGraphQLRoutePath,
+} from './auth/publicGuestMeetingGate.js';
 import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
@@ -35,7 +49,7 @@ import { StartupLogger } from './logging/StartupLogger.js';
 import { DataSourceInfo, ProviderInfo, UserPayload } from './types.js';
 import type { MagicLinkScopeEntry } from './auth/magicLink/types.js';
 import { ReadRequestOrigin } from './requestOrigin.js';
-import { GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
+import { FindReadOnlyDataSource, GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
 import { RunWithRequestSessionId, StampProviderOriginSessionId } from './requestSessionContext.js';
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
@@ -526,6 +540,79 @@ export const GetUserPayload = async (
             throw new AuthenticationError('Impersonated target user is no longer eligible for impersonation');
           }
 
+          // Evaluate host-registered eligibility policy and scopeMode ceiling on every request.
+          const impConfig = ResolveUserImpersonationConfig();
+          const { policy: targetPolicy, isCustomPolicy } = ResolveImpersonationTargetPolicy();
+          let effectiveScopeMode = impConfig.scopeMode;
+          let actorForCeiling: ReturnType<typeof CloneUserForSessionContext> | undefined;
+
+          let cachedActor = parsedImpersonation.actorUserId
+            ? UserCache.Instance.UserByID(parsedImpersonation.actorUserId)
+            : undefined;
+          // Always re-verify the impersonating operator still holds User Impersonation authorization
+          // (and direct ActAs write auth when readOnly is false) on every v1 impersonated request.
+          if (parsedImpersonation.format === 'v1') {
+            const actorStatus = EvaluateImpersonationActorActive(
+              parsedImpersonation.actorUserId ? cachedActor : undefined,
+              parsedImpersonation.readOnly,
+              md,
+              { requireConfiguredAuthorizations: true }
+            );
+            if (!actorStatus.allowed) {
+              throw new AuthenticationError(actorStatus.reason ?? 'Impersonating operator is not authorized');
+            }
+          }
+
+          if (isCustomPolicy || impConfig.scopeMode === 'targetWithinActor') {
+            if (!parsedImpersonation.actorUserId) {
+              throw new AuthenticationError(
+                'Impersonation key lacks actor identity required by policy or scopeMode'
+              );
+            }
+            if (!cachedActor || cachedActor.IsActive === false) {
+              throw new AuthenticationError(
+                'Impersonating operator account is missing or inactive'
+              );
+            }
+            const clonedActor = CloneUserForSessionContext(cachedActor);
+            if (isCustomPolicy) {
+              const policyActor = BuildImpersonationPolicyActor(clonedActor);
+              const policyTarget = {
+                ID: userRecord.ID,
+                Email: userRecord.Email ?? null,
+                Name: userRecord.Name ?? null,
+                Type: userRecord.Type ?? null,
+                RoleNames: targetRoleNames,
+                RoleIDs: targetRoleIds,
+              };
+              const policyContext = {
+                Provider: readOnlyDataSource,
+                PrivilegedUser: systemUser,
+              };
+              const policyDecision = await EvaluateImpersonationTargetPolicy(
+                targetPolicy,
+                policyActor,
+                policyTarget,
+                policyContext
+              );
+              if (!policyDecision.allowed) {
+                throw new AuthenticationError(
+                  'Impersonated target user is no longer permitted by the configured target policy'
+                );
+              }
+              effectiveScopeMode = await ResolveImpersonationScopeModeByPolicy(
+                targetPolicy,
+                policyActor,
+                policyTarget,
+                impConfig.scopeMode,
+                policyContext
+              );
+            }
+            if (effectiveScopeMode === 'targetWithinActor') {
+              actorForCeiling = clonedActor;
+            }
+          }
+
           impersonationSession = StampImpersonationSession(userRecord, {
             apiKeyId: validationResult.APIKeyId,
             mode: parsedImpersonation.mode,
@@ -533,6 +620,8 @@ export const GetUserPayload = async (
             actorUserId: parsedImpersonation.actorUserId,
             targetUserId: userRecord.ID,
             expiresAtMs: apiKeyExpiresAtMs,
+            scopeMode: effectiveScopeMode,
+            ...(actorForCeiling ? { actorUser: actorForCeiling } : {}),
           });
         }
 
@@ -876,9 +965,50 @@ function extractAuthInputs(req: IncomingMessage): {
  *
  * Register OAuth callback routes BEFORE this middleware so they remain unauthenticated.
  */
+/**
+ * Resolves whether an unauthenticated Express request targets the public guest meeting GraphQL
+ * subset (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`,
+ * `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`) without presenting any auth headers.
+ */
+async function tryAllowAnonymousGuestMeetingGraphQL(
+  req: Request,
+  res: Response,
+  normalizedGraphqlPath: string,
+): Promise<boolean> {
+  if (req.method !== 'POST') {
+    return false;
+  }
+  const expressReq = req as e.Request;
+  if (NormalizeGraphQLRoutePath(expressReq.path || expressReq.url) !== normalizedGraphqlPath) {
+    return false;
+  }
+  const contentTypeRaw = req.headers?.['content-type'];
+  const contentType = typeof contentTypeRaw === 'string' ? contentTypeRaw.toLowerCase() : '';
+  if (expressReq.body === undefined) {
+    if (!contentType.includes('application/json') || typeof (expressReq as { on?: unknown }).on !== 'function') {
+      return false;
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        e.json({ limit: '50mb' })(expressReq, res, (err?: unknown) => (err ? reject(err) : resolve()));
+      });
+    } catch {
+      return false;
+    }
+  }
+  const enabled = configInfo?.magicLink?.meetingGuestSharing?.enabled ?? true;
+  if (!InspectPublicGuestMeetingGraphQLBody(expressReq.body, Boolean(enabled))) {
+    return false;
+  }
+  MarkPublicGuestMeetingRequest(expressReq);
+  return true;
+}
+
 export function CreateUnifiedAuthMiddleware(
-  dataSources: DataSourceInfo[]
+  dataSources: DataSourceInfo[],
+  options?: { graphqlRootPath?: string }
 ): RequestHandler {
+  const normalizedGraphqlPath = NormalizeGraphQLRoutePath(options?.graphqlRootPath ?? '/');
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // Skip CORS preflight requests — OPTIONS requests never carry credentials
     // and must pass through to the downstream cors() middleware to get proper headers.
@@ -890,6 +1020,16 @@ export function CreateUnifiedAuthMiddleware(
     try {
       const { bearerToken, sessionId, requestDomain, systemApiKey, userApiKey, requestContext, timeZone } =
         extractAuthInputs(req);
+
+      // Allow strictly unauthenticated requests ONLY for the 5 AST-verified public guest meeting operations.
+      // Any caller supplying a bearer token, session ID, or API key is ALWAYS verified normally so invalid
+      // credentials are never downgraded to an anonymous session.
+      if (!bearerToken && !sessionId && !systemApiKey && !userApiKey) {
+        if (await tryAllowAnonymousGuestMeetingGraphQL(req, res, normalizedGraphqlPath)) {
+          next();
+          return;
+        }
+      }
 
       const userPayload = await GetUserPayload(
         bearerToken,
@@ -1007,9 +1147,22 @@ export const ContextFunction =
 
       // Auth already happened in the unified auth middleware — just read the result
       const expressReq = req as e.Request;
-      const userPayload = expressReq.userPayload;
+      let userPayload = expressReq.userPayload;
       if (!userPayload) {
-        throw new AuthenticationError('No user payload — auth middleware may not have run');
+        const guestEnabled = Boolean(configInfo?.magicLink?.meetingGuestSharing?.enabled ?? true);
+        if (
+          IsMarkedPublicGuestMeetingRequest(expressReq) &&
+          InspectPublicGuestMeetingGraphQLBody(reqAny.body, guestEnabled)
+        ) {
+          userPayload = {
+            email: '',
+            userRecord: undefined,
+            sessionId: `public-guest-meeting-${uuidv4()}`,
+            isAnonymousGuestMeeting: true,
+          };
+        } else {
+          throw new AuthenticationError('No user payload — auth middleware may not have run');
+        }
       }
 
       if (Metadata.Provider.Entities.length === 0 ) { // global-provider-ok: diagnostic warning about global provider state
@@ -1209,7 +1362,7 @@ function tryBuildLazySqlServerProviders(
 
   let readOnlyPool: sql.ConnectionPool | null = null;
   try {
-    readOnlyPool = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+    readOnlyPool = FindReadOnlyDataSource(dataSources);
   } catch {
     readOnlyPool = null;
   }
@@ -1413,7 +1566,7 @@ async function tryCreateReadOnlyProvider(
   dataSources: DataSourceInfo[]
 ): Promise<DatabaseProviderBase | null> {
   try {
-    const readOnlyDataSource = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+    const readOnlyDataSource = FindReadOnlyDataSource(dataSources);
     if (readOnlyDataSource) {
       const roProvider = new SQLServerDataProvider();
       const rConfig = new SQLServerProviderConfigData(readOnlyDataSource, mj_core_schema, 0, undefined, undefined, false);

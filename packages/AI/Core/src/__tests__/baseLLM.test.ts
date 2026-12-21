@@ -468,6 +468,34 @@ describe('BaseLLM', () => {
             expect(exclusive.promptTokens).toBe(300);
             expect(exclusive.cacheReadTokens).toBe(1200);
             expect(exclusive.cacheWriteTokens).toBe(400);
+            expect(exclusive.thinkingTokens).toBeUndefined();
+            expect(exclusive.totalTokens).toBe(450);
+
+            // Thinking tokens are a subset of completionTokens and must NOT alter totalTokens or default to 0
+            const withThinking = buildUsage({
+                rawPromptTokens: 1000,
+                completionTokens: 500,
+                cacheReadTokens: 200,
+                thinkingTokens: 320,
+            });
+            expect(withThinking.thinkingTokens).toBe(320);
+            expect(withThinking.completionTokens).toBe(500);
+            expect(withThinking.totalTokens).toBe(1300);
+
+            const withZeroThinking = buildUsage({
+                rawPromptTokens: 100,
+                completionTokens: 50,
+                thinkingTokens: 0,
+            });
+            expect(withZeroThinking.thinkingTokens).toBe(0);
+            expect(withZeroThinking.totalTokens).toBe(150);
+
+            const withNegativeThinking = buildUsage({
+                rawPromptTokens: 100,
+                completionTokens: 50,
+                thinkingTokens: -5,
+            });
+            expect(withNegativeThinking.thinkingTokens).toBe(0);
             expect(exclusive.totalInputTokens).toBe(1900);
         });
 
@@ -633,5 +661,51 @@ describe('BaseLLM — trailing volatile-state seam', () => {
         expect(split!.head[0]).toBe(h1);
         expect(llm.Split([h1, h2])).toBeNull();
         expect(llm.Split([volatile])).toBeNull();
+    });
+});
+
+describe('BaseLLM — driver capability flags and keyless construction', () => {
+    class KeylessOptInLLM extends TestLLM {
+        public static override readonly RequiresAPIKey: boolean = false;
+        public static override readonly RequiresExplicitVendorOptIn: boolean = true;
+    }
+
+    class KeylessChildLLM extends KeylessOptInLLM {}
+
+    it('defaults RequiresAPIKey to true and RequiresExplicitVendorOptIn to false', () => {
+        expect(BaseLLM.RequiresAPIKey).toBe(true);
+        expect(BaseLLM.RequiresExplicitVendorOptIn).toBe(false);
+        const standard = new TestLLM('sk-test');
+        expect(standard.RequiresAPIKey).toBe(true);
+        expect(standard.RequiresExplicitVendorOptIn).toBe(false);
+    });
+
+    it('exposes subclass overrides via both static properties and instance getters', () => {
+        expect(KeylessOptInLLM.RequiresAPIKey).toBe(false);
+        expect(KeylessOptInLLM.RequiresExplicitVendorOptIn).toBe(true);
+        const keyless = new KeylessOptInLLM('');
+        expect(keyless.RequiresAPIKey).toBe(false);
+        expect(keyless.RequiresExplicitVendorOptIn).toBe(true);
+
+        const child = new KeylessChildLLM('');
+        expect(child.RequiresAPIKey).toBe(false);
+        expect(child.RequiresExplicitVendorOptIn).toBe(true);
+    });
+
+    it('suppresses empty API key console.warn for keyless subclasses while preserving it for standard drivers', () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            new KeylessOptInLLM('');
+            new KeylessChildLLM('   ');
+            expect(warnSpy).not.toHaveBeenCalled();
+
+            new TestLLM('');
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+            expect(warnSpy).toHaveBeenCalledWith(
+                'BaseModel: API key is empty, this might cause issues with model execution'
+            );
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

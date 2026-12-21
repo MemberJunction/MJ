@@ -144,6 +144,7 @@ describe('AiFilterBarComponent (DOM)', () => {
             UserExplanation: 'Added Description, hid ID, and switched view to Kanban grouped by Stage.',
             ViewTypeName: 'Kanban',
             GroupByField: 'Stage',
+            ViewTypeConfigJson: '{"groupByField":"Stage","swimlaneField":"Owner","wipLimits":{"Active":3}}',
             OrderBy: 'Amount DESC',
             AddColumns: ['Description'],
             RemoveColumns: ['ID'],
@@ -172,6 +173,7 @@ describe('AiFilterBarComponent (DOM)', () => {
       expect(emitted[0].HasWhereClauseChange).toBe(false);
       expect(emitted[0].ViewTypeName).toBe('Kanban');
       expect(emitted[0].GroupByField).toBe('Stage');
+      expect(emitted[0].ViewTypeConfigJson).toBe('{"groupByField":"Stage","swimlaneField":"Owner","wipLimits":{"Active":3}}');
       expect(emitted[0].OrderBy).toBe('Amount DESC');
       expect(emitted[0].AddColumns).toEqual(['Description']);
       expect(emitted[0].RemoveColumns).toEqual(['ID']);

@@ -1,0 +1,332 @@
+<div class="pbe-root">
+  <!-- Palette: one group per block category -->
+  <aside class="pbe-palette" aria-label="Block palette" data-testid="pbe-palette">
+    <h3 class="pbe-section-title"><i class="fa-solid fa-shapes" aria-hidden="true"></i> Add a block</h3>
+    @for (group of Palette; track group.Category) {
+      <div class="pbe-palette-group" [attr.data-category]="group.Category">
+        <div class="pbe-palette-group-label">{{ group.Label }}</div>
+        @for (option of group.Blocks; track option.Type) {
+          <button type="button" mjButton Variant="flat" Size="sm" FullWidth
+            class="pbe-palette-item"
+            [disabled]="Readonly"
+            [attr.title]="option.Description"
+            [attr.data-block-type]="option.Type"
+            data-testid="pbe-palette-item"
+            (click)="AddBlock(option.Type)">
+            <i [class]="option.Icon || 'fa-solid fa-plus'" aria-hidden="true"></i>
+            <span>{{ option.DisplayName }}</span>
+          </button>
+        }
+      </div>
+    }
+  </aside>
+
+  <div class="pbe-main">
+    <!-- Block list -->
+    <section class="pbe-card" aria-label="Page blocks">
+      <h3 class="pbe-section-title"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> Blocks ({{ Blocks.length }})</h3>
+      @if (Blocks.length === 0) {
+        <p class="pbe-muted" data-testid="pbe-no-blocks">No blocks yet. Add one from the palette.</p>
+      }
+      <ol class="pbe-block-list">
+        @for (block of Blocks; track block.ID; let i = $index, first = $first, last = $last) {
+          <li class="pbe-block-row"
+            [class.pbe-block-row--selected]="IsSelectedBlock(block)"
+            [class.pbe-block-row--error]="BlockHasErrors(block)"
+            [attr.data-block-id]="block.ID"
+            data-testid="pbe-block-row">
+            <button type="button" mjButton Variant="flat" Size="sm" class="pbe-block-select"
+              [attr.aria-pressed]="IsSelectedBlock(block)"
+              data-testid="pbe-block-select"
+              (click)="SelectBlock(block.ID)">
+              <span class="pbe-block-name">{{ BlockDisplayName(block) }}</span>
+              <span class="pbe-block-id">{{ block.ID }}</span>
+            </button>
+            <div class="pbe-block-actions">
+              <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Move block up"
+                [disabled]="Readonly || first" data-testid="pbe-block-up" (click)="MoveBlock(block.ID, -1)">
+                <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+              </button>
+              <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Move block down"
+                [disabled]="Readonly || last" data-testid="pbe-block-down" (click)="MoveBlock(block.ID, 1)">
+                <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+              </button>
+              <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Remove block"
+                [disabled]="Readonly" data-testid="pbe-block-remove" (click)="RemoveBlock(block.ID)">
+                <i class="fa-solid fa-trash" aria-hidden="true"></i>
+              </button>
+            </div>
+          </li>
+        }
+      </ol>
+    </section>
+
+    <!-- Prop inspector for the selected block -->
+    @if (SelectedBlock; as block) {
+      <section class="pbe-card" aria-label="Block properties" data-testid="pbe-props">
+        <h3 class="pbe-section-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {{ BlockDisplayName(block) }} properties</h3>
+        <div class="pbe-widget-config-host" [hidden]="!HasCustomConfigDriver" data-testid="pbe-widget-config-host">
+          <ng-container #widgetConfigHost></ng-container>
+        </div>
+        @if (!HasCustomConfigDriver) {
+        @if (!SelectedDefinition) {
+          <p class="pbe-muted">Block type "{{ block.Type }}" is not registered, so its props cannot be edited.</p>
+        }
+        @for (field of SelectedFields; track field.Key) {
+          <div class="pbe-field" [attr.data-prop]="field.Key">
+            <label class="pbe-label" [attr.for]="'pbe-' + block.ID + '-' + field.Key">
+              {{ field.Label }}@if (field.Required) {<span class="pbe-required" aria-hidden="true"> *</span>}
+            </label>
+            @switch (field.Kind) {
+              @case ('boolean') {
+                <input type="checkbox" class="mj-checkbox" [id]="'pbe-' + block.ID + '-' + field.Key" #cb
+                  [checked]="AsBoolean(field.Value)" [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (change)="OnBooleanPropChange(field.Key, cb.checked)" />
+              }
+              @case ('number') {
+                <input type="number" class="mj-input" [id]="'pbe-' + block.ID + '-' + field.Key" #num
+                  [value]="AsText(field.Value)" [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (input)="OnNumberPropInput(field.Key, num.value)" />
+              }
+              @case ('enum') {
+                <select class="mj-input" [id]="'pbe-' + block.ID + '-' + field.Key" #sel [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (change)="OnTextPropInput(field.Key, sel.value)">
+                  <option value="" [selected]="AsText(field.Value) === ''">(default)</option>
+                  @for (option of field.EnumValues; track option) {
+                    <option [value]="option" [selected]="AsText(field.Value) === option">{{ option }}</option>
+                  }
+                </select>
+              }
+              @case ('text') {
+                <textarea class="mj-textarea" rows="3" [id]="'pbe-' + block.ID + '-' + field.Key" #ta
+                  [value]="AsText(field.Value)" [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (input)="OnTextPropInput(field.Key, ta.value)"></textarea>
+              }
+              @case ('html') {
+                <textarea class="mj-textarea pbe-code" rows="6" [id]="'pbe-' + block.ID + '-' + field.Key" #html
+                  [value]="AsText(field.Value)" [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (input)="OnTextPropInput(field.Key, html.value)"></textarea>
+              }
+              @case ('string-list') {
+                <div class="pbe-list" data-testid="pbe-string-list">
+                  @for (item of AsStringList(field.Value); track $index; let idx = $index) {
+                    <div class="pbe-list-row">
+                      <input type="text" class="mj-input" #li [value]="item" [disabled]="Readonly"
+                        [attr.aria-label]="field.Label + ' item ' + (idx + 1)"
+                        (input)="OnStringListItemInput(field.Key, idx, li.value)" />
+                      <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Remove item"
+                        [disabled]="Readonly" (click)="RemoveStringListItem(field.Key, idx)">
+                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                  }
+                  <button type="button" mjButton Variant="outline" Size="sm" [disabled]="Readonly"
+                    data-testid="pbe-list-add" (click)="AddStringListItem(field.Key)">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i> Add item
+                  </button>
+                </div>
+              }
+              @case ('object-list') {
+                <div class="pbe-list" data-testid="pbe-object-list">
+                  @for (item of AsObjectList(field.Value); track $index; let idx = $index) {
+                    <div class="pbe-object-row">
+                      @for (sub of field.Items; track sub.Key) {
+                        <div class="pbe-subfield">
+                          <span class="pbe-sublabel">{{ sub.Label }}</span>
+                          @switch (sub.Kind) {
+                            @case ('boolean') {
+                              <input type="checkbox" class="mj-checkbox" #scb [checked]="AsBoolean(ItemValue(item, sub))"
+                                [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (change)="OnObjectListItemInput(field.Key, idx, sub.Key, scb.checked)" />
+                            }
+                            @case ('number') {
+                              <input type="number" class="mj-input" #snum [value]="AsText(ItemValue(item, sub))"
+                                [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (input)="OnObjectListItemNumber(field.Key, idx, sub.Key, snum.value)" />
+                            }
+                            @case ('enum') {
+                              <select class="mj-input" #ssel [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (change)="OnObjectListItemInput(field.Key, idx, sub.Key, ssel.value || undefined)">
+                                <option value="" [selected]="AsText(ItemValue(item, sub)) === ''">(default)</option>
+                                @for (option of sub.EnumValues; track option) {
+                                  <option [value]="option" [selected]="AsText(ItemValue(item, sub)) === option">{{ option }}</option>
+                                }
+                              </select>
+                            }
+                            @case ('json') {
+                              <textarea class="mj-textarea pbe-code" rows="2" #sjson [value]="AsJson(ItemValue(item, sub))"
+                                [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (change)="OnObjectListItemJson(field.Key, idx, sub.Key, sjson.value)"></textarea>
+                            }
+                            @case ('string-list') {
+                              <textarea class="mj-textarea pbe-code" rows="2" #slist [value]="AsJson(ItemValue(item, sub))"
+                                [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (change)="OnObjectListItemJson(field.Key, idx, sub.Key, slist.value)"></textarea>
+                            }
+                            @case ('object-list') {
+                              <textarea class="mj-textarea pbe-code" rows="2" #solist [value]="AsJson(ItemValue(item, sub))"
+                                [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (change)="OnObjectListItemJson(field.Key, idx, sub.Key, solist.value)"></textarea>
+                            }
+                            @default {
+                              <input type="text" class="mj-input" #stxt [value]="AsText(ItemValue(item, sub))"
+                                [disabled]="Readonly" [attr.aria-label]="sub.Label"
+                                (input)="OnObjectListItemInput(field.Key, idx, sub.Key, stxt.value === '' ? undefined : stxt.value)" />
+                            }
+                          }
+                        </div>
+                      }
+                      <button type="button" mjButton Variant="outline" Size="sm" [disabled]="Readonly"
+                        (click)="RemoveObjectListItem(field.Key, idx)">
+                        <i class="fa-solid fa-trash" aria-hidden="true"></i> Remove
+                      </button>
+                    </div>
+                  }
+                  <button type="button" mjButton Variant="outline" Size="sm" [disabled]="Readonly"
+                    data-testid="pbe-list-add" (click)="AddObjectListItem(field.Key)">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i> Add {{ field.Label }}
+                  </button>
+                </div>
+              }
+              @case ('json') {
+                <textarea class="mj-textarea pbe-code" rows="4" [id]="'pbe-' + block.ID + '-' + field.Key" #json
+                  [value]="AsJson(field.Value)" [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (change)="OnJsonPropChange(field.Key, json.value)"></textarea>
+                @if (JsonErrorFor(block.ID + '.' + field.Key); as jsonError) {
+                  <p class="pbe-error-text" role="alert">{{ jsonError }}</p>
+                }
+              }
+              @default {
+                <input [type]="field.Kind === 'string' ? 'text' : 'url'" class="mj-input"
+                  [id]="'pbe-' + block.ID + '-' + field.Key" #txt
+                  [value]="AsText(field.Value)" [disabled]="Readonly"
+                  data-testid="pbe-prop-input" (input)="OnTextPropInput(field.Key, txt.value)" />
+              }
+            }
+            @if (field.Description) {
+              <p class="pbe-help">{{ field.Description }}</p>
+            }
+          </div>
+        }
+        }
+      </section>
+    }
+
+    <!-- Split-test variant overrides -->
+    <section class="pbe-card" aria-label="Variant overrides" data-testid="pbe-variants">
+      <h3 class="pbe-section-title"><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Split-test variants</h3>
+      <div class="pbe-variant-keys">
+        @for (key of VariantKeys; track key) {
+          <button type="button" mjButton Variant="outline" Size="sm" [Toggleable]="true"
+            [Selected]="key === SelectedVariantKey" data-testid="pbe-variant-key"
+            (click)="SelectVariant(key === SelectedVariantKey ? null : key)">{{ key }}</button>
+        }
+        @if (VariantKeys.length === 0) {
+          <span class="pbe-muted">No variants. Every visitor sees the control layout.</span>
+        }
+      </div>
+      <div class="pbe-inline-form">
+        <input type="text" class="mj-input" #vk placeholder="New variant key (e.g. B)" aria-label="New variant key"
+          [value]="NewVariantKey" [disabled]="Readonly" [attr.maxlength]="MaxVariantKeyLength" data-testid="pbe-variant-new-key"
+          (input)="OnNewVariantKeyInput(vk.value)" (keydown.enter)="AddVariant()" />
+        <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="Readonly"
+          data-testid="pbe-variant-add" (click)="AddVariant()">
+          <i class="fa-solid fa-plus" aria-hidden="true"></i> Add variant
+        </button>
+      </div>
+      @if (VariantError) {
+        <p class="pbe-error-text" role="alert" data-testid="pbe-variant-error">{{ VariantError }}</p>
+      }
+      @if (SelectedVariantKey && SelectedVariant; as variant) {
+        <div class="pbe-variant-editor" data-testid="pbe-variant-editor">
+          <div class="pbe-field">
+            <label class="pbe-label" for="pbe-variant-title">Title override</label>
+            <input id="pbe-variant-title" type="text" class="mj-input" #vt [value]="variant.Title ?? ''" [disabled]="Readonly"
+              data-testid="pbe-variant-title" (input)="OnVariantTextInput('Title', vt.value)" />
+          </div>
+          <div class="pbe-field">
+            <label class="pbe-label" for="pbe-variant-meta">Meta description override</label>
+            <textarea id="pbe-variant-meta" class="mj-textarea" rows="2" #vm [value]="variant.MetaDescription ?? ''"
+              [disabled]="Readonly" (input)="OnVariantTextInput('MetaDescription', vm.value)"></textarea>
+          </div>
+          @if (SelectedBlock; as block) {
+            <div class="pbe-field">
+              <label class="pbe-checkbox-label">
+                <input type="checkbox" class="mj-checkbox" #vh [checked]="IsBlockHiddenInVariant(block.ID)" [disabled]="Readonly"
+                  data-testid="pbe-variant-hide-block" (change)="OnVariantBlockHiddenChange(block.ID, vh.checked)" />
+                Hide "{{ block.ID }}" in variant {{ SelectedVariantKey }}
+              </label>
+            </div>
+            <div class="pbe-field">
+              <label class="pbe-label" for="pbe-variant-overrides">Prop overrides for "{{ block.ID }}" (JSON object)</label>
+              <textarea id="pbe-variant-overrides" class="mj-textarea pbe-code" rows="3" #vo
+                [value]="VariantOverrideJson(block.ID)" [disabled]="Readonly"
+                data-testid="pbe-variant-overrides" (change)="OnVariantOverrideJsonChange(block.ID, vo.value)"></textarea>
+              @if (JsonErrorFor('variant.' + SelectedVariantKey + '.' + block.ID); as overrideError) {
+                <p class="pbe-error-text" role="alert">{{ overrideError }}</p>
+              }
+            </div>
+          } @else {
+            <p class="pbe-muted">Select a block to hide it or override its props in this variant.</p>
+          }
+          <button type="button" mjButton Variant="danger" Size="sm" [disabled]="Readonly"
+            data-testid="pbe-variant-remove" (click)="RemoveVariant(SelectedVariantKey)">
+            <i class="fa-solid fa-trash" aria-hidden="true"></i> Remove variant {{ SelectedVariantKey }}
+          </button>
+        </div>
+      }
+    </section>
+
+    <!-- Live validation -->
+    <section class="pbe-card" aria-label="Validation" data-testid="pbe-diagnostics">
+      <h3 class="pbe-section-title">
+        <i class="fa-solid fa-clipboard-check" aria-hidden="true"></i> Validation
+        <span class="pbe-count" [class.pbe-count--error]="ErrorCount > 0" data-testid="pbe-error-count">{{ ErrorCount }} errors</span>
+        <span class="pbe-count" [class.pbe-count--warning]="WarningCount > 0">{{ WarningCount }} warnings</span>
+      </h3>
+      @if (Diagnostics.length === 0) {
+        <p class="pbe-ok" data-testid="pbe-diagnostics-clean"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> The page spec is valid.</p>
+      }
+      <ul class="pbe-diagnostic-list" aria-live="polite">
+        @for (d of Diagnostics; track $index) {
+          <li class="pbe-diagnostic" [class.pbe-diagnostic--error]="d.Severity === 'error'"
+            [class.pbe-diagnostic--warning]="d.Severity === 'warning'"
+            [attr.data-code]="d.Code" data-testid="pbe-diagnostic">
+            <i [class]="d.Severity === 'error' ? 'fa-solid fa-circle-xmark' : 'fa-solid fa-triangle-exclamation'" aria-hidden="true"></i>
+            <span class="pbe-diagnostic-path">{{ d.Path }}</span>
+            <span class="pbe-diagnostic-message">{{ d.Message }}</span>
+          </li>
+        }
+      </ul>
+    </section>
+
+    <!-- WCAG contrast audit -->
+    @if (Contrast; as contrast) {
+      <section class="pbe-card" aria-label="Brand contrast audit" data-testid="pbe-contrast">
+        <h3 class="pbe-section-title">
+          <i class="fa-solid fa-circle-half-stroke" aria-hidden="true"></i> WCAG contrast
+          <span class="pbe-count" [class.pbe-count--ok]="contrast.PassesAA" [class.pbe-count--error]="!contrast.PassesAA"
+            data-testid="pbe-contrast-status">{{ contrast.PassesAA ? 'Passes AA' : 'Fails AA' }}</span>
+        </h3>
+        <table class="pbe-contrast-table">
+          <thead><tr><th scope="col">Pair</th><th scope="col">Ratio</th><th scope="col">Needs</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            @for (check of contrast.Checks; track check.Pair) {
+              <tr [class.pbe-contrast-fail]="!check.Passes" data-testid="pbe-contrast-check">
+                <td>{{ check.Pair }}</td>
+                <td>{{ check.RatioDisplay }}:1</td>
+                <td>{{ check.Required }}:1</td>
+                <td>{{ check.Passes ? 'Pass' : 'Fail' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+        @for (warning of contrast.Warnings; track $index) {
+          <p class="pbe-warning-text" data-testid="pbe-contrast-warning">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ warning }}
+          </p>
+        }
+      </section>
+    }
+  </div>
+</div>

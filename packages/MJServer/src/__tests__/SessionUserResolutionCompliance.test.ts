@@ -12,7 +12,7 @@
  * Deliberate, documented exemptions (non-session-user lookups):
  * - `generic/ResolverBase.ts`: owns `GetUserFromPayload`, which prefers `userPayload.userRecord` and
  *   only falls back to `UserCache` when a caller omits `userRecord`.
- * - `resolvers/EntityPermissionResolver.ts`: `@RequireSystemUser` admin query that inspects an
+ * - `resolvers/EntityPermissionResolver.ts`: system-user / scoped-API-key query that inspects an
  *   explicit target `UserEmail` argument (not the calling session user).
  * - `resolvers/UserImpersonationResolver.ts`: cross-checks a target user's cached roles against the
  *   live DB role list during `MJStartUserImpersonation` (not the calling session user).

@@ -1,0 +1,51 @@
+[
+  {
+    "_comments": [
+      "Disables caching on MJ: Meeting Chat Messages so strict DM/participant RLS is never bypassed via shared entity cache, and binds AttachmentsJSON and ReactionsJSON JSONType metadata."
+    ],
+    "fields": {
+      "Name": "MJ: Meeting Chat Messages",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IMeetingChatAttachment",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMeetingChatAttachment.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Chat Messages&Name=AttachmentsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-13T00:54:57.925Z",
+            "checksum": "3a91cec0460452f5d1c43bd4154172bfdf8eaeab5f0abb4503d4b68e3f688722"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "IMeetingChatReaction",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMeetingChatReaction.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Chat Messages&Name=ReactionsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-13T00:54:57.941Z",
+            "checksum": "11a66a8938195e4129d824aab3b2350fce845b97e8af78cfe7592146fd66cf6c"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meeting Chat Messages"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T00:54:57.878Z",
+      "checksum": "c7776f94316e7bd4e0fa911c4d00651d7fdea50f3d749becc5208c6b26eca9f9"
+    }
+  }
+]

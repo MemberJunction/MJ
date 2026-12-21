@@ -10,6 +10,7 @@ import {
   EntityInfo,
   EntitySaveOptions,
   UserInfo,
+  WellKnownUserSource,
   type IEntityDataProvider,
   type IMetadataProvider,
 } from '@memberjunction/core';
@@ -38,6 +39,7 @@ class FakePromptRun {
   public TokensUsed?: number;
   public TokensCacheRead?: number;
   public TokensCacheWrite?: number;
+  public TokensThinking?: number | null;
   public Cost?: number;
   public TotalCost?: number;
   public TokensPromptRollup?: number;
@@ -45,6 +47,7 @@ class FakePromptRun {
   public TokensUsedRollup?: number;
   public TokensCacheReadRollup?: number;
   public TokensCacheWriteRollup?: number;
+  public TokensThinkingRollup?: number | null;
   public Success?: boolean;
   public Result?: string;
   public LatestResult: { CompleteMessage: string } | null = null;
@@ -180,6 +183,31 @@ describe('BaseModelRunner run record lifecycle', () => {
     await runner.WaitForPendingPromptRunSaves();
   });
 
+  it('CreateRunRecord writes the run as the system user and attributes it to the context user (MJ#7634)', async () => {
+    // A UI/Developer/Integration user may INSERT a standalone prompt run but the read filter hides it
+    // (D50), so a save made as that user cannot read its row back and fails. The run is the platform's
+    // own log: it is written as the system user, and UserID still names who ran the prompt.
+    const runner = new TestModelRunner();
+    const fakeProvider = createFakeProvider();
+    const contextUser = new UserInfo(undefined, { ID: 'ui-user-1', Name: 'UI User', UserRoles: [] });
+    const systemUser = new UserInfo(undefined, { ID: 'system-user-1', Name: 'System', UserRoles: [] });
+    const getSystemUser = vi.spyOn(WellKnownUserSource.prototype, 'GetSystemUser').mockResolvedValue(systemUser);
+    try {
+      const run = await runner.invokeCreateRunRecord(
+        createMockPrompt(),
+        createMockModel(),
+        { prompt: createMockPrompt(), provider: fakeProvider, contextUser },
+        new Date()
+      );
+      await runner.WaitForPendingPromptRunSaves();
+
+      expect(fakeProvider.GetEntityObject).toHaveBeenCalledWith('MJ: AI Prompt Runs', systemUser);
+      expect(run.UserID).toBe('ui-user-1');
+    } finally {
+      getSystemUser.mockRestore();
+    }
+  });
+
   it('CreateRunRecord: the fields applyRequestFields sets are on the row the INSERT saves', async () => {
     const runner = new TestModelRunner();
     const fakeProvider = createFakeProvider();
@@ -237,6 +265,7 @@ describe('BaseModelRunner run record lifecycle', () => {
       promptRun.TokensUsed = 325;
       promptRun.TokensCacheRead = 40;
       promptRun.TokensCacheWrite = 10;
+      promptRun.TokensThinking = 55;
       promptRun.Cost = 0.0015;
     });
 
@@ -262,7 +291,39 @@ describe('BaseModelRunner run record lifecycle', () => {
     expect(fakeRun.TokensUsedRollup).toBe(325);
     expect(fakeRun.TokensCacheReadRollup).toBe(40);
     expect(fakeRun.TokensCacheWriteRollup).toBe(10);
+    expect(fakeRun.TokensThinkingRollup).toBe(55);
     expect(fakeRun.TotalCost).toBe(0.0015);
+  });
+
+  it('FinalizeRunRecord preserves null vs explicit 0 on TokensThinkingRollup without altering TokensUsed or TotalCost', async () => {
+    const runner = new TestModelRunner();
+    const nullRun = new FakePromptRun() as unknown as MJAIPromptRunEntityExtended;
+    await runner.invokeFinalizeRunRecord(nullRun, true, new Date(), 100, (promptRun) => {
+      promptRun.TokensPrompt = 100;
+      promptRun.TokensCompletion = 50;
+      promptRun.TokensUsed = 150;
+      promptRun.TokensThinking = null;
+      promptRun.Cost = 0.01;
+    });
+    await runner.WaitForPendingPromptRunSaves();
+    expect(nullRun.TokensThinkingRollup).toBeNull();
+    expect(nullRun.TokensCompletion).toBe(50);
+    expect(nullRun.TokensUsed).toBe(150);
+    expect(nullRun.TotalCost).toBe(0.01);
+
+    const zeroRun = new FakePromptRun() as unknown as MJAIPromptRunEntityExtended;
+    await runner.invokeFinalizeRunRecord(zeroRun, true, new Date(), 100, (promptRun) => {
+      promptRun.TokensPrompt = 100;
+      promptRun.TokensCompletion = 50;
+      promptRun.TokensUsed = 150;
+      promptRun.TokensThinking = 0;
+      promptRun.Cost = 0.01;
+    });
+    await runner.WaitForPendingPromptRunSaves();
+    expect(zeroRun.TokensThinkingRollup).toBe(0);
+    expect(zeroRun.TokensCompletion).toBe(50);
+    expect(zeroRun.TokensUsed).toBe(150);
+    expect(zeroRun.TotalCost).toBe(0.01);
   });
 
   it('FinalizeRunRecord with success=false ends the row Failed, without the callback setting it', async () => {
@@ -578,11 +639,13 @@ describe('BaseModelRunner run record lifecycle', () => {
           { ID: 'f-24', Name: 'TokensUsed', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 24 },
           { ID: 'f-25', Name: 'TokensCacheRead', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 25 },
           { ID: 'f-26', Name: 'TokensCacheWrite', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 26 },
+          { ID: 'f-26b', Name: 'TokensThinking', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 26 },
           { ID: 'f-27', Name: 'TokensPromptRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 27 },
           { ID: 'f-28', Name: 'TokensCompletionRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 28 },
           { ID: 'f-29', Name: 'TokensUsedRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 29 },
           { ID: 'f-30', Name: 'TokensCacheReadRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 30 },
           { ID: 'f-31', Name: 'TokensCacheWriteRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 31 },
+          { ID: 'f-31b', Name: 'TokensThinkingRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 31 },
           { ID: 'f-32', Name: 'Cost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 32 },
           { ID: 'f-33', Name: 'DescendantCost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 33 },
           { ID: 'f-34', Name: 'TotalCost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 34 },

@@ -1,10 +1,11 @@
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJCompanyIntegrationEntity, MJIntegrationObjectEntity, MJIntegrationObjectFieldEntity } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { ComputeContentHash } from './ContentHash.js';
+import type { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
 import { SerializeKeyValue } from './KeySerialization.js';
-import { PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE } from './StreamingDiscovery.js';
+import { MarkSyntheticKeyColumn, PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE, SyntheticKeyColumnOf } from './StreamingDiscovery.js';
 import {
     BaseIntegrationConnector,
     type ExternalObjectSchema,
@@ -140,6 +141,45 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         headers: Record<string, string>,
         body?: unknown
     ): Promise<RESTResponse>;
+
+    private runRecorder: ConnectorRunRecorder | null = null;
+    private lastFailedRequest: string | null = null;
+
+    /**
+     * Records every later HTTP call of this connector in the given recorder.
+     * A call is counted as a retry when the same method and URL failed immediately before it.
+     * A call that throws is recorded with status 0.
+     */
+    public AttachRunRecorder(recorder: ConnectorRunRecorder): void {
+        if (!this.runRecorder) this.recordTransportCalls();
+        this.runRecorder = recorder;
+    }
+
+    /** Replaces MakeHTTPRequest on this instance with a version that reports each call. */
+    private recordTransportCalls(): void {
+        const send = this.MakeHTTPRequest.bind(this);
+        this.MakeHTTPRequest = async (auth, url, method, headers, body) => {
+            const request = `${method} ${url}`;
+            const isRetry = this.lastFailedRequest === request;
+            const startedAt = Date.now();
+            let status = 0;
+            let retryAfterSeen = false;
+            try {
+                const response = await send(auth, url, method, headers, body);
+                status = response.Status;
+                retryAfterSeen = response.Headers?.['retry-after'] !== undefined;
+                return response;
+            } finally {
+                this.lastFailedRequest = status === 0 || status >= 400 ? request : null;
+                this.runRecorder?.RecordHTTPCall({
+                    Status: status,
+                    DurationMs: Date.now() - startedAt,
+                    IsRetry: isRetry,
+                    RetryAfterSeen: retryAfterSeen,
+                });
+            }
+        };
+    }
 
     /**
      * Extract the data array from the vendor-specific response envelope.
@@ -1012,9 +1052,14 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         if (declared) return declared.Name;
         // (2) discovery via fetch: let the value-statistic classifier pick the key from the fetched rows.
         try {
-            const fields = await this.DiscoverFieldsViaStream(records.map(r => r.Fields), { ReadOnly: true });
+            const fields = await this.DiscoverFieldsViaStream(
+                records.map(r => r.Fields),
+                { Pk: this.DiscoveryPkOptions(parentObj.Name), ReadOnly: true },
+            );
             const classified = fields.find(f => f.IsPrimaryKey);
-            if (classified) return classified.Name;
+            // A column the engine filled with a content hash cannot address a parent at the source.
+            const isSynthetic = classified != null && records.some(r => SyntheticKeyColumnOf(r.Fields) === classified.Name);
+            if (classified && !isSynthetic) return classified.Name;
         } catch { /* classifier abstains on a thin/ambiguous sample → adjourn */ }
         // No name is ever assumed. If neither declared metadata nor the value-statistic classifier over the
         // fetched rows yields a key, the parent is genuinely keyless → adjourn (its child is caught on the
@@ -1126,7 +1171,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         }
         // No hot/cold parent filter at inner levels: it is written for the outermost parent's entity,
         // and every inner level is already reached only through a parent that passed it.
-        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters);
+        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters, undefined, ctx);
 
         for (const parentID of parentIDs) {
             const nextPath = this.substituteTemplateVars(path, res.templateVar, parentID);
@@ -1341,11 +1386,16 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         const pkField = parentFields.find(f => f.IsPrimaryKey);
         const pkFieldName = pkField ? pkField.Name : 'ID';
 
-        // Query the parent object's corresponding MJ entity for synced records
+        // Query the parent object's corresponding MJ entity for synced records, scoped to this connection
         const rv = new RunView();
+        const escapedParentName = parentObj.Name.replace(/'/g, "''");
+        const companyIntegrationID = ctx?.CompanyIntegration?.ID;
+        const entityMapFilter = companyIntegrationID
+            ? `CompanyIntegrationID='${companyIntegrationID.replace(/'/g, "''")}' AND ExternalObjectName='${escapedParentName}' AND SyncEnabled=1`
+            : `ExternalObjectName='${escapedParentName}' AND SyncEnabled=1`;
         const entityMapResult = await rv.RunView<{ EntityID: string; Entity: string }>({
             EntityName: 'MJ: Company Integration Entity Maps',
-            ExtraFilter: `ExternalObjectName='${parentObj.Name}' AND SyncEnabled=1`,
+            ExtraFilter: entityMapFilter,
             Fields: ['EntityID', 'Entity'],
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -1357,9 +1407,22 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         }
 
         const entityName = entityMapResult.Results[0].Entity;
-        // Constrain to the rows satisfying every prior-layer FK (AND) plus any hot/cold parent filter.
-        // Bare identifiers → the PG provider auto-quotes them; values are single-quote-escaped.
+        // Constrain to the rows satisfying every prior-layer FK (AND) plus any hot/cold parent filter,
+        // and isolate by __mj_integration_InstanceCode on shared multi-instance tables.
         const clauses: string[] = [];
+        const instanceCode = ctx?.CompanyIntegration?.InstanceCode?.trim();
+        if (instanceCode) {
+            const metaProvider =
+                (ctx?.CompanyIntegration?.ProviderToUse as unknown as IMetadataProvider | undefined) ??
+                IntegrationEngineBase.Instance.ProviderToUse;
+            const parentEntityInfo = metaProvider?.EntityByName?.(entityName);
+            const hasInstanceCol = parentEntityInfo?.Fields.some(
+                f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+            );
+            if (hasInstanceCol) {
+                clauses.push(`__mj_integration_InstanceCode='${instanceCode.replace(/'/g, "''")}'`);
+            }
+        }
         if (filters && filters.length > 0) {
             clauses.push(...filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`));
         }
@@ -1735,6 +1798,10 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         let fields = raw;
         if (!allPkPresent && pkFieldNames.length === 1 && (raw[pkFieldNames[0]] == null || SerializeKeyValue(raw[pkFieldNames[0]]).length === 0)) {
             fields = { ...raw, [pkFieldNames[0]]: resolvedID };
+            // The source did not send this value. Discovery samples these same records, and with no
+            // declared key the column is the fallback `ID`, which a source can also own. The mark
+            // lets the key pick tell the two apart: it must not choose this column over a source one.
+            MarkSyntheticKeyColumn(fields, pkFieldNames[0]);
         }
         return {
             ExternalID: resolvedID,

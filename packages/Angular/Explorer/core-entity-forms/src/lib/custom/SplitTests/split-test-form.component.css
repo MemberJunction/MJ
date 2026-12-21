@@ -1,0 +1,5 @@
+/* Lead "Analytics & Results" panel: the <mj-split-test-analytics> widget owns its own styling. */
+.st-form-analytics {
+  padding: var(--mj-space-2) 0;
+  min-width: 0;
+}

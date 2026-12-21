@@ -199,6 +199,7 @@
           </div>
         }
       </div>
+      <ng-container *ngTemplateOutlet="inlineFieldSuggestionTpl"></ng-container>
     </div>
   }
 
@@ -695,6 +696,7 @@
           </div>
         </div>
       }
+      <ng-container *ngTemplateOutlet="inlineFieldSuggestionTpl"></ng-container>
     </div>
   }
 }
@@ -782,5 +784,61 @@
         <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
       </button>
     }
+  }
+</ng-template>
+
+<!-- Shared template for sleek inline WYSIWYG pending MJ: Field Suggestions preview -->
+<ng-template #inlineFieldSuggestionTpl>
+  @if (CanCommentOnField && PrimaryPendingSuggestion) {
+    <div
+      class="mj-forms-field__inline-suggestion"
+      [class.mj-forms-field__inline-suggestion--full]="!ShowLabel"
+      role="status"
+      aria-label="Pending field suggestion">
+      <i class="fa-solid fa-wand-magic-sparkles mj-forms-field__inline-suggestion-icon" aria-hidden="true"></i>
+      <span class="mj-forms-field__inline-suggestion-diff">
+        <span class="mj-forms-field__inline-suggestion-current">{{ InlineSuggestionCurrentDisplay }}</span>
+        <i class="fa-solid fa-arrow-right mj-forms-field__inline-suggestion-arrow" aria-hidden="true"></i>
+        <span class="mj-forms-field__inline-suggestion-proposed">{{ InlineSuggestionProposedDisplay }}</span>
+      </span>
+
+      @if (InlineSuggestionConfidenceLabel) {
+        <span class="mj-forms-field__inline-suggestion-confidence">{{ InlineSuggestionConfidenceLabel }}</span>
+      }
+
+      @if (InlineSuggestionAdditionalCount > 0) {
+        <span class="mj-forms-field__inline-suggestion-more">+{{ InlineSuggestionAdditionalCount }} more</span>
+      }
+
+      <span class="mj-forms-field__inline-suggestion-actions">
+        @if (CanQuickActOnInlineSuggestion) {
+          <button
+            type="button"
+            class="mj-forms-field__inline-suggestion-icon-btn mj-forms-field__inline-suggestion-icon-btn--accept"
+            title="Accept suggested value"
+            aria-label="Accept suggested value"
+            [disabled]="InlineSuggestionAction !== null"
+            (click)="OnQuickAcceptInlineSuggestion($event)">
+            <i [class]="InlineSuggestionAction === 'accept' ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-check'" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="mj-forms-field__inline-suggestion-icon-btn mj-forms-field__inline-suggestion-icon-btn--reject"
+            title="Reject suggested value"
+            aria-label="Reject suggested value"
+            [disabled]="InlineSuggestionAction !== null"
+            (click)="OnQuickRejectInlineSuggestion($event)">
+            <i [class]="InlineSuggestionAction === 'reject' ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-xmark'" aria-hidden="true"></i>
+          </button>
+        }
+        <button
+          type="button"
+          class="mj-forms-field__inline-suggestion-review-btn"
+          title="Review field suggestion details and evidence"
+          (click)="OnReviewInlineSuggestion($event)">
+          Review
+        </button>
+      </span>
+    </div>
   }
 </ng-template>

@@ -1566,13 +1566,14 @@ export abstract class CodeGenDatabaseProvider {
             // the other key columns are still caller-supplied and must stay in the list.
             const isCallerSuppliedPK = ef.IsPrimaryKey && !ef.AutoIncrement && !excludePrimaryKey;
             const isEnabledUserAuditField =
-                ef.IsSpecialUserAuditField && !ef.IsVirtual && this.IsUserAuditTrackingEnabledForEntity(entity);
+                ef.IsSpecialUserAuditField && !ef.IsVirtual && !ef.IsComputed && this.IsUserAuditTrackingEnabledForEntity(entity);
             if (ef.IsSpecialUserAuditField && !isEnabledUserAuditField) {
                 continue;
             }
             if (
                 (excludePrimaryKey && ef.IsPrimaryKey) ||
                 ef.IsVirtual ||
+                ef.IsComputed ||
                 (!ef.AllowUpdateAPI && !isCallerSuppliedPK && !isEnabledUserAuditField) ||
                 ef.AutoIncrement
             ) {
@@ -1666,6 +1667,7 @@ export abstract class CodeGenDatabaseProvider {
             if (
                 ef.IsPrimaryKey ||
                 ef.IsVirtual ||
+                ef.IsComputed ||
                 !ef.AllowUpdateAPI ||
                 ef.AutoIncrement ||
                 ef.IsSpecialDateField ||
@@ -2183,8 +2185,9 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: returns empty string (no fix needed).
      *
      * @param mjCoreSchema The MJ core schema name.
+     * @param excludeSchemas Optional schemas excluded from this CodeGen run.
      */
-    abstract getFixVirtualFieldNullabilitySQL(mjCoreSchema: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+    abstract getFixVirtualFieldNullabilitySQL(mjCoreSchema: string, excludeSchemas?: string[]): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns DDL that creates/replaces the platform's metadata-management

@@ -238,6 +238,7 @@ export class AgentRunInitializationHelper {
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${currentRunId}'`,
+                    Fields: ['LastRunID'],
                     ResultType: 'simple',
                 },
                 contextUser
@@ -363,12 +364,22 @@ export class AgentRunInitializationHelper {
 
         let modifiedParams = params;
         let preloadedLastRun: { LastRunID?: string | null } | null | undefined;
-        if (params.lastRunId && params.autoPopulateLastRunPayload) {
+        let inheritedSubstrateCheckpoint: Record<string, unknown> | undefined;
+        if (params.lastRunId) {
             const rv = new RunView();
-            const lastRunResult = await rv.RunView<{ LastRunID?: string | null; FinalPayload?: string | null }>(
+            const loadPayload = Boolean(params.autoPopulateLastRunPayload && !params.payload);
+            const lastRunResult = await rv.RunView<{
+                LastRunID?: string | null;
+                Status?: string | null;
+                FinalPayload?: string | null;
+                Data?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${params.lastRunId}'`,
+                    // Load LastRunID (chain validation), Status (restrict checkpoint inheritance to
+                    // AwaitingFeedback runs), and Data; include FinalPayload when needed.
+                    Fields: loadPayload ? ['LastRunID', 'Status', 'FinalPayload', 'Data'] : ['LastRunID', 'Status', 'Data'],
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -380,18 +391,37 @@ export class AgentRunInitializationHelper {
             }
             if (lastRunResult.Success && lastRunResult.Results.length > 0) {
                 const lastRun = lastRunResult.Results[0];
-                if (lastRun.FinalPayload) {
+                if (loadPayload && lastRun.FinalPayload) {
                     try {
-                        const lastPayload = JSON.parse(lastRun.FinalPayload);
-                        if (!params.payload) {
-                            modifiedParams = {
-                                ...params,
-                                payload: lastPayload,
-                            };
-                        }
+                        modifiedParams = {
+                            ...params,
+                            payload: JSON.parse(lastRun.FinalPayload),
+                        };
                     } catch (e) {
                         ctx.Hooks.LogError(`Failed to parse FinalPayload from last run: ${e}`, {
                             category: 'LastRunPayload',
+                            metadata: { lastRunId: params.lastRunId },
+                        });
+                    }
+                }
+                // Inherit durable sandbox checkpoint ONLY from predecessor runs actually paused in AwaitingFeedback.
+                if (lastRun.Status === 'AwaitingFeedback' && lastRun.Data) {
+                    try {
+                        const parsedLastData = JSON.parse(lastRun.Data) as Record<string, unknown>;
+                        const candidate = parsedLastData['__substrateCheckpoint'];
+                        if (
+                            candidate &&
+                            typeof candidate === 'object' &&
+                            !Array.isArray(candidate) &&
+                            typeof (candidate as Record<string, unknown>)['Atespace'] === 'string' &&
+                            typeof (candidate as Record<string, unknown>)['ActorName'] === 'string' &&
+                            typeof (candidate as Record<string, unknown>)['TagName'] === 'string'
+                        ) {
+                            inheritedSubstrateCheckpoint = candidate as Record<string, unknown>;
+                        }
+                    } catch (e) {
+                        ctx.Hooks.LogError(`Failed to parse Data from last run for checkpoint carry-forward: ${e}`, {
+                            category: 'LastRunData',
                             metadata: { lastRunId: params.lastRunId },
                         });
                     }
@@ -493,8 +523,15 @@ export class AgentRunInitializationHelper {
         if (params.override?.vendorId) {
             agentRun.OverrideVendorID = params.override.vendorId;
         }
-        if (params.data) {
-            const sanitized = StringifyForPersistence(params.data, 'data');
+        if (params.data || inheritedSubstrateCheckpoint) {
+            // Strip any caller-supplied __substrateCheckpoint so unverified callers cannot inject
+            // or spoof sandbox resume metadata; only a verified AwaitingFeedback predecessor may populate it.
+            const mergedData: Record<string, unknown> = { ...(params.data ?? {}) };
+            delete mergedData['__substrateCheckpoint'];
+            if (inheritedSubstrateCheckpoint) {
+                mergedData['__substrateCheckpoint'] = inheritedSubstrateCheckpoint;
+            }
+            const sanitized = StringifyForPersistence(mergedData, 'data');
             agentRun.Data = sanitized.JSON;
             ctx.Hooks.WarnAboutDroppedValues('Data', sanitized.DroppedPaths, params);
         }

@@ -121,6 +121,22 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
     public PersistStepMedia?: boolean;
 
     /**
+     * When `true`, forces `PersistStepMedia = false`, sets `OmitResultAndMessagesInRunLog = true`
+     * on every controller, judge, and heal prompt call, and omits raw media from Action outputs (G7/G18).
+     */
+    public PrivateMode?: boolean;
+
+    /**
+     * When `true`, instructs `AIPromptRunner` to redact messages and outputs in `MJ: AI Prompt Runs` (G18).
+     */
+    public OmitResultAndMessagesInRunLog?: boolean;
+
+    /**
+     * When `true`, omits `FinalScreenshot` from Action output parameters (G7).
+     */
+    public OmitMediaInOutput?: boolean;
+
+    /**
      * Per-test controller generation overrides threaded into the
      * controller `AIPromptParams` — `temperature` (rides `additionalParameters`)
      * and `effortLevel` (1–100). The determinism knobs for pinned regression
@@ -135,6 +151,8 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
      * is not a candidate. Absent means `'Any'`.
      */
     public CredentialScope?: AICredentialScope;
+    /** Generation overrides of the judge prompt: `temperature` and `effortLevel` (1–100). */
+    public JudgeGeneration?: { temperature?: number; effortLevel?: number };
 }
 
 // ─── MJ Domain Auth Binding ──────────────────────────────────

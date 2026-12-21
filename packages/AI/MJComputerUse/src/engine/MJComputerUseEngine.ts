@@ -148,6 +148,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private apiKeyResolver: AIAPIKeyResolver | undefined;
     private credentialScope: AICredentialScope | undefined;
     private lastPromptRunId: string | undefined;
+    private activePrivateMode = false;
+    private activeOmitRunLog = false;
     private lastJudgePromptRunId: string | undefined;
     /** Prompt runs executed during the active Run()/Replay() invocation, for total cost aggregation. */
     private executedPromptRuns: PromptRunCostEntry[] = [];
@@ -178,6 +180,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
 
     /** Per-test controller generation overrides, populated in Run(). */
     private controllerGeneration?: { temperature?: number; effortLevel?: number };
+    private judgeGeneration?: { temperature?: number; effortLevel?: number };
 
     constructor() {
         super();
@@ -234,11 +237,17 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * Then delegates to super.Run() which handles the full execution loop.
      */
     public override async Run(params: MJRunComputerUseParams): Promise<ComputerUseResult> {
+        this.activePrivateMode = params.PrivateMode === true;
+        this.activeOmitRunLog = params.OmitResultAndMessagesInRunLog === true || this.activePrivateMode;
+        if (this.activePrivateMode) {
+            params.PersistStepMedia = false;
+        }
         this.contextUser = params.ContextUser;
         this.agentRunId = params.AgentRunId;
         this.executedPromptRuns = [];
         this.CaptureRunCredentials(params);
         this.controllerGeneration = params.ControllerGeneration;   // per-test determinism knobs
+        this.judgeGeneration = params.JudgeGeneration;
         this.lastPromptRunId = undefined;
         this.lastJudgePromptRunId = undefined;
 
@@ -415,7 +424,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 diagnostics: request.Diagnostics,
                 validationCriteria: request.ValidationCriteria,
                 applicationContext: request.ApplicationContext,
-            }, request.Signal);
+            }, request.Signal, this.judgeGeneration);
 
             if (!result.success) {
                 const response = new JudgePromptResponse();
@@ -542,7 +551,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         // into the very SQL Server serving the app under test (a direct
         // contributor to second-half render degradation). Default preserves the
         // prior always-persist behavior for other consumers.
-        if (params.PersistStepMedia !== false && step.Screenshot && this.lastPromptRunId && this.contextUser) {
+        if (params.PersistStepMedia !== false && !params.PrivateMode && step.Screenshot && this.lastPromptRunId && this.contextUser) {
             this.persistStepMedia(step, params.BrowserConfig?.ViewportHeight, params.BrowserConfig?.ViewportWidth).catch(err => {
                 LogError(`Failed to persist step ${step.StepNumber} media: ${err instanceof Error ? err.message : String(err)}`);
             });
@@ -725,6 +734,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const conversationMessages = this.buildScreenshotMessages(currentScreenshot, screenshotHistory);
 
         const params = this.BuildPromptParams(promptEntity, templateData);
+        if (this.activeOmitRunLog) {
+            params.OmitResultAndMessagesInRunLog = true;
+        }
         // Cancellation: let engine.Stop() abort an in-flight LLM call so a
         // cancelled run releases its worker slot in seconds instead of at step end.
         if (signal) {

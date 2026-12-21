@@ -1008,6 +1008,8 @@ export class AIPromptRunner extends BaseModelRunner {
     let totalCompletionTokens = 0;
     let totalCacheReadTokens = 0;
     let totalCacheWriteTokens = 0;
+    let totalThinkingTokens = 0;
+    let hasThinkingTokens = false;
     let totalCost = 0;
     let hasCost = false;
 
@@ -1020,6 +1022,10 @@ export class AIPromptRunner extends BaseModelRunner {
         // cache usage is the sum, not the selected result's alone (which feeds the non-rollup field).
         totalCacheReadTokens += usage.cacheReadTokens || 0;
         totalCacheWriteTokens += usage.cacheWriteTokens || 0;
+        if (typeof usage.thinkingTokens === 'number') {
+          totalThinkingTokens += usage.thinkingTokens;
+          hasThinkingTokens = true;
+        }
         if (usage.cost !== undefined) {
           totalCost += usage.cost;
           hasCost = true;
@@ -1074,6 +1080,7 @@ export class AIPromptRunner extends BaseModelRunner {
         // prices the full input including cached tokens rather than dropping them.
         consolidatedPromptRun.TokensCacheRead = selectedResultUsage.cacheReadTokens ?? 0;
         consolidatedPromptRun.TokensCacheWrite = selectedResultUsage.cacheWriteTokens ?? 0;
+        consolidatedPromptRun.TokensThinking = selectedResultUsage.thinkingTokens ?? null;
         // NOTE (§5.1): On the parent, do NOT assign Cost from the selected arm. Leave Cost = null.
         // TotalCost is maintained by server-side TriggerParentCostRollup.
         if (selectedResultUsage.costCurrency !== undefined) {
@@ -1092,6 +1099,7 @@ export class AIPromptRunner extends BaseModelRunner {
       consolidatedPromptRun.TokensUsedRollup = totalPromptTokens + totalCompletionTokens;
       consolidatedPromptRun.TokensCacheReadRollup = totalCacheReadTokens;
       consolidatedPromptRun.TokensCacheWriteRollup = totalCacheWriteTokens;
+      consolidatedPromptRun.TokensThinkingRollup = hasThinkingTokens ? totalThinkingTokens : null;
       if (hasCost) {
         consolidatedPromptRun.DescendantCost = totalCost;
         consolidatedPromptRun.TotalCost = totalCost;
@@ -2554,18 +2562,26 @@ export class AIPromptRunner extends BaseModelRunner {
         params
       );
 
+      const driverCapabilities = this.GetDriverCapabilities(driverClass);
+
       // No key under a scope that rules out the environment must not reach a driver: the OpenAI and
       // Anthropic SDKs read OPENAI_API_KEY / ANTHROPIC_API_KEY themselves when handed none. Selection
       // and failover already skip unkeyed candidates; parallel tasks are planned without the scope.
-      if (!apiKey?.trim() && !CredentialScopeAllows(params.CredentialScope, 'Environment')) {
+      // Keyless local/CLI drivers (RequiresAPIKey === false) rely on host environment logins/binaries
+      // and are always blocked when Environment scope is disallowed, even if a runtime/platform key exists.
+      if ((!driverCapabilities.RequiresAPIKey || !apiKey?.trim()) && !CredentialScopeAllows(params.CredentialScope, 'Environment')) {
         throw new Error(
           `No credentials found for driver class '${driverClass}': the credential scope is ${params.CredentialScope}, ` +
-          `and this run carries no API key for it.`
+          `and ${!driverCapabilities.RequiresAPIKey ? 'keyless host-environment drivers require Environment credential scope' : 'this run carries no API key for it'}.`
         );
       }
 
       // Create LLM instance with vendor-specific driver class
-      llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
+      const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
+      const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
+      llm = openAICompatibleConfig
+        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey, openAICompatibleConfig)
+        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey);
 
       // Prepare chat parameters
       chatParams = new ChatParams();
@@ -3606,6 +3622,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
+      thinkingTokens: number | null;
     };
   }> {
     const validationAttempts: ValidationAttempt[] = [];
@@ -3616,6 +3633,8 @@ export class AIPromptRunner extends BaseModelRunner {
     let cumulativePromptTokens = 0;
     let cumulativeCompletionTokens = 0;
     let cumulativeCost = 0;
+    // Null-preserving sum: stays null while all attempts leave thinkingTokens unreported.
+    let cumulativeThinkingTokens: number | null = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -3674,6 +3693,7 @@ export class AIPromptRunner extends BaseModelRunner {
               promptTokens: cumulativePromptTokens,
               completionTokens: cumulativeCompletionTokens,
               totalCost: cumulativeCost,
+              thinkingTokens: cumulativeThinkingTokens,
             },
           };
         }
@@ -3683,6 +3703,10 @@ export class AIPromptRunner extends BaseModelRunner {
           cumulativePromptTokens += modelResult.data.usage.promptTokens || 0;
           cumulativeCompletionTokens += modelResult.data.usage.completionTokens || 0;
           cumulativeCost += modelResult.data.usage.cost || 0;
+          const attemptThinking = modelResult.data.usage.thinkingTokens;
+          if (typeof attemptThinking === 'number' && Number.isFinite(attemptThinking)) {
+            cumulativeThinkingTokens = (cumulativeThinkingTokens ?? 0) + attemptThinking;
+          }
         }
 
         // Empty model output (zero visible text and zero tool calls) is a failed LLM completion,
@@ -3722,6 +3746,7 @@ export class AIPromptRunner extends BaseModelRunner {
               promptTokens: cumulativePromptTokens,
               completionTokens: cumulativeCompletionTokens,
               totalCost: cumulativeCost,
+              thinkingTokens: cumulativeThinkingTokens,
             },
           };
         }
@@ -3758,6 +3783,7 @@ export class AIPromptRunner extends BaseModelRunner {
               promptTokens: cumulativePromptTokens,
               completionTokens: cumulativeCompletionTokens,
               totalCost: cumulativeCost,
+              thinkingTokens: cumulativeThinkingTokens,
             },
           };
         }
@@ -3786,6 +3812,7 @@ export class AIPromptRunner extends BaseModelRunner {
               promptTokens: cumulativePromptTokens,
               completionTokens: cumulativeCompletionTokens,
               totalCost: cumulativeCost,
+              thinkingTokens: cumulativeThinkingTokens,
             },
           };
         }
@@ -4900,6 +4927,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
+      thinkingTokens: number | null;
     }
   ): Promise<void> {
     // A chat run succeeds only if the model call succeeded AND its output did not fail validation.
@@ -4947,6 +4975,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
+      thinkingTokens: number | null;
     }
   ): void {
     // Determine what to save as the result
@@ -4998,6 +5027,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptRun.TokensCompletion = cumulativeTokens.completionTokens;
       promptRun.TokensUsed = cumulativeTokens.promptTokens + cumulativeTokens.completionTokens;
       promptRun.Cost = cumulativeTokens.totalCost;
+      promptRun.TokensThinking = cumulativeTokens.thinkingTokens;
       
       // Cost currency from the last model result
       if (modelResult.data?.usage?.costCurrency !== undefined) {
@@ -5008,6 +5038,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptRun.TokensUsed = modelResult.data.usage.totalTokens;
       promptRun.TokensPrompt = modelResult.data.usage.promptTokens;
       promptRun.TokensCompletion = modelResult.data.usage.completionTokens;
+      promptRun.TokensThinking = modelResult.data.usage.thinkingTokens ?? null;
       
       // Save cost information if available
       if (modelResult.data.usage.cost !== undefined) {

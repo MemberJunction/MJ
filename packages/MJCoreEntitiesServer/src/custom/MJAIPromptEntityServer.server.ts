@@ -96,7 +96,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
         rootCategory.UserID = this.ContextCurrentUser.ID;
 
         // save the category
-        if (rootCategory.Save()) {
+        if (await rootCategory.Save()) {
             MJAIPromptEntityServer.RootTemplateCategoryID = rootCategory.ID;
             return MJAIPromptEntityServer.RootTemplateCategoryID;
         }

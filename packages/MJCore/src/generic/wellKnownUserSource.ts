@@ -97,4 +97,17 @@ export class WellKnownUserSource {
     public async GetSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
         return null;
     }
+
+    /**
+     * The identity to write the platform's own records as: the system user, or `caller` when this
+     * process has none (a browser, a database with no system row).
+     *
+     * For records the server produces about what happened (usage stamps, access logs, provenance),
+     * whose save must not depend on what the triggering user may edit. Name that user in a column
+     * (`UserID`) when it matters who acted. Never use it to read or write on the caller's behalf:
+     * that would bypass the caller's permissions.
+     */
+    public async GetSystemUserOr<T extends UserInfo | undefined>(provider: IMetadataProvider, caller: T): Promise<UserInfo | T> {
+        return (await this.GetSystemUser(provider)) ?? caller;
+    }
 }

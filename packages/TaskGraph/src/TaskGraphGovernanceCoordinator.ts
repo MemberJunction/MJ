@@ -42,7 +42,6 @@ import {
     ExtractLimitsDiagnosticsFromRunData,
     ExtractRunawayCheckpointFromAgentRun,
     ExtractRunawayCheckpointFromRunData,
-    ResolveAgentRunLimits,
     type BudgetBreachDetail,
     type BudgetCostEvent,
     type BudgetEnforcementResult,
@@ -62,6 +61,7 @@ import {
     type WorkflowLimitsMetadataInput,
 } from '@memberjunction/ai-core-plus';
 import {
+    ResolveProgressAwareLimits,
     ApplyBudgetExtensionToBudgets,
     BudgetEnforcementGuard,
     ComputeActiveWallClockOverlapMs,
@@ -198,6 +198,8 @@ interface PendingGraphPauseContext {
 }
 
 interface GraphGovernanceState {
+    /** Authoritative parent column, independent of caller-provided metadata. */
+    ParentAgentID: string | null;
     GraphID: string;
     GovernanceEnabled: boolean;
     LimitsOverride?: MJLimitsOverride;
@@ -1562,7 +1564,8 @@ export class TaskGraphGovernanceCoordinator {
             effectiveUserId,
             input.ContextUser,
         );
-        const baseBudgets = ResolveAgentRunLimits({
+        const progressAgent = UUIDsEqual(parentRow.AgentID, agentEntity?.ID) ? agentEntity?.ID : undefined;
+        const baseBudgets = ResolveProgressAwareLimits(progressAgent, {
             Agent: agentEntity,
             WorkflowMetadata: meta.workflowMetadata ?? null,
             UserPolicy: userPolicyEntity,
@@ -1928,7 +1931,8 @@ export class TaskGraphGovernanceCoordinator {
 
     private resolveStateLimits(state: GraphGovernanceState, provider?: IMetadataProvider): MJLimitsConfig {
         const scopedProvider = provider ?? state.LastProvider ?? null;
-        return ResolveAgentRunLimits({
+        const progressAgent = UUIDsEqual(state.ParentAgentID, state.AgentEntity?.ID) ? state.AgentEntity?.ID : undefined;
+        return ResolveProgressAwareLimits(progressAgent, {
             Agent: state.AgentEntity,
             WorkflowMetadata: state.WorkflowMetadata,
             UserPolicy: state.UserPolicyEntity,
@@ -2113,6 +2117,7 @@ export class TaskGraphGovernanceCoordinator {
         const enabled = !graphDisabled && (!dispatcherDisabled || graphExplicitlyEnabled);
 
         const created: GraphGovernanceState = {
+            ParentAgentID: parent?.AgentID ?? null,
             GraphID: graphID,
             GovernanceEnabled: enabled,
             LimitsOverride: effectiveLimitsOverride,
@@ -2187,6 +2192,7 @@ export class TaskGraphGovernanceCoordinator {
         meta: TaskGraphParentMetadata | null,
         parent: MJTaskEntity | null,
     ): void {
+        if (parent) existing.ParentAgentID = parent.AgentID;
         if (meta) {
             if (meta.governanceEnabled === false) {
                 existing.GovernanceEnabled = false;

@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { renderComponentFixture, query, queryAll, text, capture, createFakeProvider, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
@@ -94,5 +95,22 @@ describe('APIKeyListComponent (DOM)', () => {
     const created = capture(fixture.componentInstance.CreateRequested);
     (query(fixture, '.stub-empty-action') as HTMLElement).click();
     expect(created.length).toBe(1);
+  });
+
+  it('marks the view for check when LoadKeys completes in zoneless mode', async () => {
+    const provider = createFakeProvider({ runViewResults: rowsFor([key({ ID: 'k1', Label: 'Prod Key' })]) });
+    const fixture = renderComponentFixture(APIKeyListComponent, {
+      imports: [CommonModule, FormsModule, StubLoadingComponent, StubEmptyStateComponent, MJBadgeComponent],
+      declarations: [APIKeyListComponent],
+      inputs: { Provider: provider, Filter: 'all' },
+    });
+    const cdrProto = Object.getPrototypeOf(fixture.changeDetectorRef) as ChangeDetectorRef;
+    const markForCheckSpy = vi.spyOn(cdrProto, 'markForCheck');
+
+    await fixture.componentInstance.LoadKeys();
+
+    expect(fixture.componentInstance.IsLoading).toBe(false);
+    expect(markForCheckSpy).toHaveBeenCalled();
+    markForCheckSpy.mockRestore();
   });
 });

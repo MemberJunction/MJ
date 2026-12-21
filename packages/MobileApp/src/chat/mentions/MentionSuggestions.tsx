@@ -5,7 +5,8 @@ import {
     MentionAutocomplete,
     type MentionSuggestion,
 } from '@memberjunction/conversations-runtime';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 import type { MentionTriggerChar } from './trigger';
 
 /**
@@ -53,6 +54,8 @@ export function MentionSuggestions({
     OnSelect: (suggestion: MentionSuggestion) => void;
     OnResults?: (suggestions: MentionSuggestion[]) => void;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [ready, setReady] = useState(MentionAutocomplete.Instance.IsInitialized);
 
     // The engine caches per session; initializing is a no-op once warm, so this is safe to call on
@@ -151,7 +154,7 @@ export function MentionSuggestions({
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     sheet: {
         maxHeight: 260,
         marginHorizontal: 12,

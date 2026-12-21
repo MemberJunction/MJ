@@ -23,7 +23,8 @@ import { SmartFilterPreviewRegistry } from '@memberjunction/core-entities-server
 import { AgentUserPolicyEngine, type OpenResourceCommand, TypedActionPolicyGuard } from '@memberjunction/ai-core-plus';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeBuiltInViewTypeName } from '@memberjunction/viewing-core';
 import {
     BuildViewNavigationOutputs,
     CheckWhereClauseForDeniedFields,
@@ -95,7 +96,9 @@ export type UserViewOutputParamValue =
     | null
     | OpenResourceCommand
     | UserViewDraftSpec
-    | UserViewListItemDTO[];
+    | UserViewListItemDTO[]
+    | Record<string, unknown>
+    | readonly unknown[];
 
 /**
  * Shared base class for `Create User View`, `Update User View`, and `List User Views` actions.
@@ -416,7 +419,7 @@ export abstract class BaseUserViewAction extends BaseAction {
         viewTypeName: string | undefined,
         viewTypeId: string | undefined,
         defaultModeFallback?: string
-    ): Promise<{ viewType: ResolvedViewTypeInfo } | { error: ActionResultSimple }> {
+    ): Promise<{ viewType: ResolvedViewTypeInfo; viewTypeNameById: UUIDMap<string> } | { error: ActionResultSimple }> {
         const rv = this.ResolveRunView(params);
         const queryResult = await rv.RunView<MJViewTypeEntity>(
             {
@@ -428,6 +431,12 @@ export abstract class BaseUserViewAction extends BaseAction {
             contextUser
         );
         const rows = queryResult.Success && Array.isArray(queryResult.Results) ? queryResult.Results : [];
+        const viewTypeNameById = new UUIDMap<string>();
+        for (const row of rows) {
+            if (row.ID && row.Name) {
+                viewTypeNameById.Set(row.ID, row.Name);
+            }
+        }
 
         if (viewTypeId) {
             const byId = rows.find((r) => UUIDsEqual(r.ID, viewTypeId));
@@ -441,16 +450,18 @@ export abstract class BaseUserViewAction extends BaseAction {
                     },
                 };
             }
-            return { viewType: { ID: byId.ID, Name: byId.Name } };
+            return { viewType: { ID: byId.ID, Name: byId.Name }, viewTypeNameById };
         }
 
         if (viewTypeName) {
             const needle = viewTypeName.trim().toLowerCase();
+            const canonicalAlias = NormalizeBuiltInViewTypeName(viewTypeName)?.toLowerCase();
             const byName = rows.find(
                 (r) =>
                     r.Name?.trim().toLowerCase() === needle ||
                     r.DisplayName?.trim().toLowerCase() === needle ||
-                    r.DriverClass?.trim().toLowerCase() === needle
+                    r.DriverClass?.trim().toLowerCase() === needle ||
+                    (canonicalAlias !== undefined && r.Name?.trim().toLowerCase() === canonicalAlias)
             );
             if (!byName) {
                 const available = rows.map((r) => r.Name).join(', ');
@@ -463,14 +474,19 @@ export abstract class BaseUserViewAction extends BaseAction {
                     },
                 };
             }
-            return { viewType: { ID: byName.ID, Name: byName.Name } };
+            return { viewType: { ID: byName.ID, Name: byName.Name }, viewTypeNameById };
         }
 
         if (defaultModeFallback) {
             const modeNeedle = defaultModeFallback.trim().toLowerCase();
-            const byMode = rows.find((r) => r.Name?.trim().toLowerCase() === modeNeedle);
+            const canonicalMode = NormalizeBuiltInViewTypeName(defaultModeFallback)?.toLowerCase();
+            const byMode = rows.find(
+                (r) =>
+                    r.Name?.trim().toLowerCase() === modeNeedle ||
+                    (canonicalMode !== undefined && r.Name?.trim().toLowerCase() === canonicalMode)
+            );
             if (byMode) {
-                return { viewType: { ID: byMode.ID, Name: byMode.Name } };
+                return { viewType: { ID: byMode.ID, Name: byMode.Name }, viewTypeNameById };
             }
         }
 
@@ -480,6 +496,7 @@ export abstract class BaseUserViewAction extends BaseAction {
                 ID: gridRow?.ID ?? null,
                 Name: gridRow?.Name ?? 'Grid',
             },
+            viewTypeNameById,
         };
     }
 

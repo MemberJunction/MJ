@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { Component, Input } from '@angular/core';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { BaseEntity, EntityInfo, RunView } from '@memberjunction/core';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
@@ -48,6 +48,8 @@ class ToolbarStub {
     @Input() ShowEmptyFields = false;
     @Input() WidthMode = '';
     @Input() HasCustomSectionOrder = false;
+    @Input() HideEmptySections = true;
+    @Input() HideableEmptyCount = 0;
     @Input() Variants: unknown;
     @Input() CurrentVariantID: unknown;
     @Input() FormModeSwitch: FormModeSwitch | null = null;
@@ -55,6 +57,8 @@ class ToolbarStub {
     @Input() ItemOverrides: unknown;
     @Input() FormComponent: unknown;
     @Input() ChromeLayout = 'accordion';
+    @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+    @Output() ResetViewRequested = new EventEmitter<void>();
 }
 @Component({ standalone: true, selector: 'mj-section-manager', template: '' })
 class SectionManagerStub {

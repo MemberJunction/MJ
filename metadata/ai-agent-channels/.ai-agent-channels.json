@@ -194,6 +194,29 @@
   },
   {
     "fields": {
+      "Name": "LocalBrowser",
+      "Description": "Drives and coaches across the user's real browser tabs from the MemberJunction Browser Extension Side Panel (chrome.sidePanel). Supports Dual-Mode execution ('content-script' default with shared INTERACTIVITYPROBE DOM grounding and Shadow-DOM Coach-Mark Spotlights; optional 'debugger-cdp' and 'auto' escalation), multi-app entity context braiding, and model-blind secret vault capture. Opt-in per agent or app (DefaultAvailability 'opt-in', MaxExposure 'pixels').",
+      "ServerPluginClass": "ClientOnlyChannelServer",
+      "ClientPluginClass": "LocalBrowserChannel",
+      "TransportType": "PubSub",
+      "IsActive": true,
+      "UIConfig": {
+        "DisplayName": "Local Browser",
+        "GroupName": "Browser",
+        "Icon": "fa-solid fa-compass",
+        "Color": "--mj-brand-primary"
+      }
+    },
+    "primaryKey": {
+      "ID": "8D4B7A21-5E19-4C8A-9B32-6F1C9E04D872"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:17.074Z",
+      "checksum": "ae5d2f860e83687cfd2c355bc2951f66b9cf1ca67a9c47abed51c06d3b50a6ff"
+    }
+  },
+  {
+    "fields": {
       "Name": "ArtifactWorkspace",
       "Description": "Multi-instance collaborative workspace channel for Docs (Markdown Document), Slides (Presentation), Sheets (Excel Spreadsheet), and Whiteboards during realtime sessions. Automatically opens delegated or newly created collaborative artifacts beside the call and exposes structural navigation and tab management verbs (open, focus, navigate_to_anchor, set_view_mode, show_version, refresh, close).",
       "ServerPluginClass": "ArtifactWorkspaceChannelServer",

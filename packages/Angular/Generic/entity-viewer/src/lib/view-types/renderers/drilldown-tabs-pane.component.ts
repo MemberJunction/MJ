@@ -7,8 +7,11 @@ import {
   ViewEncapsulation,
 } from '@angular/core';
 import { EntityInfo, RunViewParams } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
+import { ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
+import { ViewRelatedRecordNavigation } from '../view-type.contracts';
 import { HydratedDrilldownTab, PersistedDrilldownTab } from './drilldown-tabs.helper';
 
 /**
@@ -111,7 +114,8 @@ import { HydratedDrilldownTab, PersistedDrilldownTab } from './drilldown-tabs.he
             [SelectionMode]="'none'"
             [Height]="'auto'"
             (AfterRowClick)="RowClicked.emit($event)"
-            (AfterRowDoubleClick)="RowDoubleClicked.emit($event)">
+            (AfterRowDoubleClick)="RowDoubleClicked.emit($event)"
+            (ForeignKeyClick)="OnForeignKeyClick($event)">
           </mj-entity-data-grid>
         }
       </div>
@@ -259,8 +263,8 @@ export class DrilldownTabsPaneComponent extends BaseAngularComponent {
   /** RunViewParams passed to the inner `<mj-entity-data-grid>`. */
   @Input() GridParams: RunViewParams | null = null;
 
-  /** Prefix for semantic `data-testid` attributes (`'chart'` or `'pivot'`). */
-  @Input() TestIdPrefix: 'chart' | 'pivot' = 'chart';
+  /** Prefix for semantic `data-testid` attributes (`'chart'`, `'pivot'`, `'tag-cloud'`, `'map'`, or `'cluster'`). */
+  @Input() TestIdPrefix: 'chart' | 'pivot' | 'tag-cloud' | 'map' | 'cluster' = 'chart';
 
   /** Emitted when the user activates a tab. */
   @Output() TabSelected = new EventEmitter<string>();
@@ -279,6 +283,34 @@ export class DrilldownTabsPaneComponent extends BaseAngularComponent {
 
   /** Forwarded from `<mj-entity-data-grid>` row double-click (opens full record). */
   @Output() RowDoubleClicked = new EventEmitter<AfterRowDoubleClickEventArgs>();
+
+  /**
+   * Forwarded from `<mj-entity-data-grid>` foreign-key cell click — a NAVIGATION request to open the
+   * related record. Hosting renderers re-emit it as `OpenRelatedRecordRequested` so the outer app
+   * (EntityViewer → ViewPart / ViewWorkspace) routes it, exactly like the Grid view renderer does.
+   */
+  @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+
+  /**
+   * Maps the grid's {@link ForeignKeyClickEvent} onto a {@link ViewRelatedRecordNavigation},
+   * resolving the target entity name from the event or, failing that, from the related entity ID
+   * against this component's provider. Unresolvable entities are ignored.
+   */
+  public OnForeignKeyClick(event: ForeignKeyClickEvent): void {
+    const entityName = event.relatedEntityName ?? this.resolveEntityNameById(event.relatedEntityId);
+    if (!entityName || !event.recordId) {
+      return;
+    }
+    this.OpenRelatedRecordRequested.emit({ entityName, recordKey: event.recordId });
+  }
+
+  private resolveEntityNameById(entityId: string): string | null {
+    if (!entityId) {
+      return null;
+    }
+    const match = this.ProviderToUse.Entities.find((e) => UUIDsEqual(e.ID, entityId));
+    return match ? match.Name : null;
+  }
 
   /** Resolves the currently active hydrated tab (falling back to the first open tab). */
   public get EffectiveActiveTab(): HydratedDrilldownTab | null {

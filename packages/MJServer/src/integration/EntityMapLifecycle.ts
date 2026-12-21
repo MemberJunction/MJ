@@ -263,7 +263,20 @@ export function selectFieldsToMap<T extends SelectableSourceField>(
 /** One existing field map, reduced to what the reconciliation decision needs. */
 export interface ExistingFieldMapRead {
     SourceFieldName: string | null;
+    DestinationFieldName?: string | null;
     Status: string | null;
+    IsKeyField?: boolean | null;
+}
+
+/**
+ * Re-key context for {@link DecideFieldMapReconcile}.
+ * Pass only when {@link DecideRekeyed} is true so user-chosen match keys on non-rekeyed maps are preserved.
+ */
+export interface FieldMapRekeySync {
+    /** Key field names the table was previously built with (demoted if not in NewKeyFields). */
+    PreviousKeyFields: readonly string[];
+    /** Key field names declared by the updated catalog (promoted when active). */
+    NewKeyFields: readonly string[];
 }
 
 /** What a refresh should do to one entity map's field maps. Names are the SOURCE field names. */
@@ -274,6 +287,8 @@ export interface FieldMapReconcilePlan {
     Enable: string[];
     /** Field maps whose source field is no longer in the resolution → disable (never delete). */
     Disable: string[];
+    /** Existing field maps whose IsKeyField flag disagrees with the current primary key set. */
+    UpdateKeyFlags: Array<{ SourceFieldName: string; IsKeyField: boolean }>;
 }
 
 /**
@@ -305,15 +320,17 @@ export function DecideFieldMapReconcile(
     // Defaults to the CONTRACT (everything.txt): a refresh's new columns arrive disabled and
     // the user turns them on. An omitted argument must not silently adopt.
     autoEnableNewColumns = false,
+    rekeySync?: FieldMapRekeySync,
 ): FieldMapReconcilePlan {
-    const plan: FieldMapReconcilePlan = { Create: [], Enable: [], Disable: [] };
+    const plan: FieldMapReconcilePlan = { Create: [], Enable: [], Disable: [], UpdateKeyFlags: [] };
     const existingByLower = new Map(
         existing.map(fm => [(fm.SourceFieldName ?? '').toLowerCase(), fm] as const)
     );
     const activeLower = new Set(activeFieldNames.map(n => n.toLowerCase()));
 
     for (const name of activeFieldNames) {
-        const found = existingByLower.get(name.toLowerCase());
+        const lower = name.toLowerCase();
+        const found = existingByLower.get(lower);
         if (!found) {
             plan.Create.push({
                 SourceFieldName: name,
@@ -329,6 +346,26 @@ export function DecideFieldMapReconcile(
             plan.Disable.push(name);
         }
     }
+    if (rekeySync) {
+        const prevKeyLower = new Set(rekeySync.PreviousKeyFields.map(n => n.toLowerCase()));
+        const newKeyLower = new Set(rekeySync.NewKeyFields.map(n => n.toLowerCase()));
+        for (const fm of existing) {
+            const sourceName = fm.SourceFieldName ?? '';
+            const sourceLower = sourceName.toLowerCase();
+            const destLower = (fm.DestinationFieldName ?? '').toLowerCase();
+            const isNewKey = activeLower.has(sourceLower) && (
+                newKeyLower.has(sourceLower) || (destLower.length > 0 && newKeyLower.has(destLower))
+            );
+            const wasPrevKey = prevKeyLower.has(sourceLower) || (destLower.length > 0 && prevKeyLower.has(destLower));
+            if (isNewKey) {
+                if (!fm.IsKeyField) {
+                    plan.UpdateKeyFlags.push({ SourceFieldName: sourceName, IsKeyField: true });
+                }
+            } else if (wasPrevKey && Boolean(fm.IsKeyField)) {
+                plan.UpdateKeyFlags.push({ SourceFieldName: sourceName, IsKeyField: false });
+            }
+        }
+    }
     return plan;
 }
 
@@ -338,8 +375,9 @@ export function decideFieldMapReconcile(
     existing: readonly ExistingFieldMapRead[],
     mapEnabled: boolean,
     autoEnableNewColumns = false,
+    rekeySync?: FieldMapRekeySync,
 ): FieldMapReconcilePlan {
-    return DecideFieldMapReconcile(activeFieldNames, existing, mapEnabled, autoEnableNewColumns);
+    return DecideFieldMapReconcile(activeFieldNames, existing, mapEnabled, autoEnableNewColumns, rekeySync);
 }
 
 // ── Re-keying: when a connector upgrade changes what identifies a row ────────────────────────
@@ -379,9 +417,11 @@ export interface KeyCandidateField {
  * its order is not the order `ToExternalRecord` joins in, and comparing against it would miss a
  * reorder and could invent one.
  */
+const INSTANCE_CODE_COLUMN = '__mj_integration_InstanceCode';
+
 export function IdentityKeyFields(fields: ReadonlyArray<KeyCandidateField>): string[] {
     return fields
-        .filter(f => f.IsPrimaryKey === true)
+        .filter(f => f.IsPrimaryKey === true && f.Name.toLowerCase() !== INSTANCE_CODE_COLUMN.toLowerCase())
         .slice()
         .sort((a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0))
         .map(f => f.Name);
@@ -476,6 +516,7 @@ export async function ClearRekeyedObjectData(
     contextUser: UserInfo,
     provider: DatabaseProviderBase,
     chunkSize = REKEY_CLEAR_CHUNK,
+    instanceCode?: string | null,
 ): Promise<string[]> {
     const cleared: string[] = [];
     if (targets.length === 0) return cleared;
@@ -492,11 +533,21 @@ export async function ClearRekeyedObjectData(
     const literal = (value: string) => d.QuoteStringLiteral(value);
 
     for (const t of targets) {
-        const key = t.EntityID ? provider.EntityByID(t.EntityID)?.PrimaryKeys ?? [] : [];
+        const entityInfo = t.EntityID ? provider.EntityByID(t.EntityID) : undefined;
+        const key = entityInfo?.PrimaryKeys ?? [];
         if (!t.SchemaName || !t.BaseTable || key.length === 0) {
             LogError(`[EntityMapLifecycle] Skipping re-key clear for ${t.ExternalObjectName}: no resolved table or key`);
             continue;
         }
+        const trimmedInstanceCode = instanceCode?.trim() || null;
+        const hasInstanceCol =
+            trimmedInstanceCode !== null &&
+            (entityInfo?.Fields?.some(
+                f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+            ) ?? false);
+        const instancePredicate = hasInstanceCol
+            ? ` AND ${d.QuoteIdentifier(INSTANCE_CODE_COLUMN)}=${literal(trimmedInstanceCode!)}`
+            : '';
         const table = `${d.QuoteIdentifier(t.SchemaName)}.${d.QuoteIdentifier(t.BaseTable)}`;
         const scope = `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}' AND EntityID='${EscapeSQLString(t.EntityID)}'`;
         const mapScope = `${d.QuoteIdentifier('CompanyIntegrationID')}=${literal(companyIntegrationID)} ` +
@@ -529,9 +580,10 @@ export async function ClearRekeyedObjectData(
                         : matched
                             .map(m => `(${key.map((k, i) => `${d.QuoteIdentifier(k.Name)}=${literal(m.Values[i])}`).join(' AND ')})`)
                             .join(' OR ');
+                    const deleteWhere = instancePredicate ? `(${rows})${instancePredicate}` : rows;
                     await provider.BeginTransaction();
                     try {
-                        await provider.ExecuteSQL(`DELETE FROM ${table} WHERE ${rows}`, undefined, undefined, contextUser);
+                        await provider.ExecuteSQL(`DELETE FROM ${table} WHERE ${deleteWhere}`, undefined, undefined, contextUser);
                         await provider.ExecuteSQL(
                             `DELETE FROM ${recordMaps} WHERE ${mapScope} AND ${d.QuoteIdentifier('ID')} IN (${matched.map(m => literal(m.MapID)).join(',')})`,
                             undefined, undefined, contextUser
@@ -550,6 +602,13 @@ export async function ClearRekeyedObjectData(
                     `whose id does not name one row of its ${key.length}-column key; those rows were kept`
                 );
                 continue;
+            }
+            // Delete all remaining rows owned by this instance so no stale-PK or archived rows survive a re-key.
+            if (hasInstanceCol && trimmedInstanceCode) {
+                await provider.ExecuteSQL(
+                    `DELETE FROM ${table} WHERE ${d.QuoteIdentifier(INSTANCE_CODE_COLUMN)}=${literal(trimmedInstanceCode)}`,
+                    undefined, undefined, contextUser
+                );
             }
             cleared.push(t.ExternalObjectName);
         } catch (err) {

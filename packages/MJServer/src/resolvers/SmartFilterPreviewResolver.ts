@@ -74,6 +74,9 @@ export class SmartFilterPreviewResult {
 
     @Field(() => String, { nullable: true })
     GroupByField?: string;
+
+    @Field(() => String, { nullable: true })
+    ViewTypeConfigJson?: string;
 }
 
 /**
@@ -205,7 +208,12 @@ export class SmartFilterPreviewResolver extends ResolverBase {
             currentViewState
         );
 
-        const validated = ValidateJustAskViewMutationResult(rawGenerated, entityInfo, user);
+        const validated = ValidateJustAskViewMutationResult(
+            rawGenerated,
+            entityInfo,
+            user,
+            currentViewState?.CurrentViewType
+        );
 
         if (validated.WhereClause.length > 0) {
             this.screenGeneratedWhereClause(validated.WhereClause, entityInfo, provider, user);
@@ -241,6 +249,7 @@ export class SmartFilterPreviewResolver extends ResolverBase {
             ...(validated.RemoveColumns ? { RemoveColumns: validated.RemoveColumns } : {}),
             ...(validated.ViewTypeName ? { ViewTypeName: validated.ViewTypeName } : {}),
             ...(validated.GroupByField ? { GroupByField: validated.GroupByField } : {}),
+            ...(validated.ViewTypeConfigJson ? { ViewTypeConfigJson: validated.ViewTypeConfigJson } : {}),
         };
     }
 

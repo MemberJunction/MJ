@@ -64,6 +64,41 @@
     white-space: nowrap;
 }
 
+.mj-chart-legend-item-muted {
+    opacity: 0.45;
+    text-decoration: line-through;
+}
+
+.mj-chart-legend-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px;
+    border: none;
+    border-radius: var(--mj-radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.mj-chart-legend-btn:hover {
+    background: var(--mj-bg-surface-hover);
+}
+
+.mj-chart-legend-btn:focus-visible {
+    outline: 2px solid var(--mj-focus-ring-color);
+    outline-offset: 1px;
+}
+
+.mj-chart-legend-btn-muted {
+    opacity: 0.45;
+    text-decoration: line-through;
+}
+
 .mj-chart-legend-more {
     color: color-mix(in srgb, var(--mj-chart-legend-color, var(--mj-text-secondary)) 80%, transparent);
 }
@@ -73,6 +108,10 @@
     width: 10px;
     height: 10px;
     border-radius: 2px;
+}
+
+.mj-chart-swatch-line {
+    border-radius: 999px;
 }
 
 .mj-chart-sr-only {

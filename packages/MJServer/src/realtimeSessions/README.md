@@ -52,8 +52,9 @@ Every verification result carries a machine-readable `ErrorCode` (`invalid_email
 `code_expired`, `session_not_found`, `session_closed`, `verification_unavailable`, …).
 
 The routes are only mounted, and the operations only act, when `realtime.identityVerification.enabled` is true
-**and** a `communicationProvider` is configured **and** an `hmacSecret` of at least 16 characters is set. Without the
-secret the feature reports itself unavailable (fail closed) and logs why at startup.
+**and** at least one of `communicationProvider` (email) or `smsCommunicationProvider` (SMS) is configured
+**and** an `hmacSecret` of at least 16 characters is set. Without the secret (or a provider for the requested
+channel) operations fail closed with `verification_unavailable`.
 
 The browser-side transport for the three operations and the subscription is `GraphQLRealtimeSessionClient` in
 `@memberjunction/graphql-dataprovider`.
@@ -99,9 +100,11 @@ person is held to are fixed server-side and cannot be chosen later.
 | `unverifiedMaxSeconds` | none | Absolute session cap until verified. Applies to **any** principal. |
 | `verifiedMaxSeconds` | none | Cap after verification, measured from session start. Only ever *extends*. |
 
-Server-wide limits (`realtime.identityVerification.rateLimits`, in memory, per instance; `0` disables):
-`perIpSends`, `perEmailDomainSends`, `perEmailSends` over `sendWindowMs`; `perSessionCodeAttempts` over
-`codeAttemptWindowMs`; `redeemPerIp` over `redeemWindowMs`.
+Server-wide limits (`realtime.identityVerification.rateLimits`, in memory, per instance):
+- Send and code-attempt limits (`0` disables): `perIpSends`, `perEmailDomainSends`, `perEmailSends` over
+  `sendWindowMs`; `perSessionCodeAttempts` over `codeAttemptWindowMs`.
+- Public `/realtime/verify` route limiter (required positive integers; `0` is rejected at config load):
+  `redeemPerIp` (minimum `1`, default `30`) over `redeemWindowMs` (`1`–`2_147_483_647` ms, default `60_000`).
 
 Other settings: `communicationProvider`, `fromAddress`, `publicBaseUrl` (defaults like magic links),
 `contextUserForVerification` (the service principal; falls back to the system user), and:
@@ -144,7 +147,9 @@ Other settings: `communicationProvider`, `fromAddress`, `publicBaseUrl` (default
   Keep read access to that entity restricted to administrators.
 
 - Rate limiters are per process. Across replicas the in-memory limits are best-effort; per-session send and
-  attempt counts are persisted and exact.
+  attempt counts are persisted and exact. Behind a reverse proxy or load balancer, configure Express
+  `trust proxy` appropriately (see `guides/PUBLIC_FACING_ARCHITECTURE_GUIDE.md`) so per-IP limiters key on
+  the client address rather than the proxy's address.
 - Single-use redemption is serialised per session in one process. Across replicas it is best-effort (there
   is no compare-and-swap on a JSON column without a schema change).
 - The session janitor enforces `maxSessionDeadlineIso`; it closes with its normal `Janitor` reason (there
@@ -165,17 +170,91 @@ if (!result.Success) { /* result.ErrorMessage — Publish never throws */ }
 Add new event types by extending `RealtimeSessionEventPayloadMap` (declaration merging) in
 `@memberjunction/ai-core-plus`; clients must ignore types they do not know.
 
+## Mounting a custom verify-link router from an app
+
+Server extensions and Open Apps that need a dedicated verify-link mount can import `CreateVerifyLinkRouter`
+and `EscapeHtml` from `@memberjunction/server/realtime-sessions` (config-free) and mount the router **before**
+authentication middleware (place `cors()` ahead of it if `OPTIONS` preflight should be answered by CORS):
+
+```ts
+import { CreateVerifyLinkRouter, EscapeHtml } from '@memberjunction/server/realtime-sessions';
+
+app.use(
+    '/app/verify',
+    CreateVerifyLinkRouter({
+        ActionPath: '/app/verify',
+        RedeemLink: (token, clientIp) => myVerifier.RedeemLink(token, clientIp),
+        Pages: {
+            BuildConfirmHtml: (token, actionPath) =>
+                `<form method="POST" action="${EscapeHtml(actionPath)}"><input type="hidden" name="token" value="${EscapeHtml(token)}"><button type="submit">Confirm</button></form>`,
+        },
+    }),
+);
+```
+
+## Host Wiring: Store-Backed & SMS Verification
+
+Applications that need **SMS verification**, **multi-replica atomic compare-and-swap**, **persistent cross-channel
+lockout**, or **session-optional (e.g. phone/IVR) verification** configure a {@link VerificationChallengeStore}
+and mandatory `AuthorizeScope` callback on the single process-wide `RealtimeSessionVerificationService.Instance`
+once at server startup (before accepting traffic):
+
+```ts
+import { RealtimeSessionVerificationService } from '@memberjunction/server';
+
+RealtimeSessionVerificationService.Instance.ConfigureChallengeStore({
+    ChallengeStore: myDurableSqlChallengeStore,
+    AuthorizeScope: async (scopeKey, caller) => myAppCanAccessScope(scopeKey, caller.ContextUser),
+});
+```
+
+- **One workflow, one lock map, one `/realtime/verify` mount:** Once configured, the shipped `/realtime/verify`
+  router handles both session-bound email links (`mj_rv_<32hex>_<64hex>`) and store-backed opaque links
+  (`mj_rv_<64hex>`, rendered with channel-neutral confirmation/error copy), and bound-session updates share the
+  same per-session lock as the built-in email flow. Calling `ConfigureChallengeStore` a second time with a
+  non-null config throws rather than swapping stores underneath live challenges.
+  - **Multi-replica retry semantics:** On a bound-session recovery retry after a fault between `Config` persistence
+    and `MarkChallengeSessionApplied`, event publishing is at-least-once and `MJ: Audit Logs` deduplication holds
+    **per process** (two replicas handling the same retry concurrently can each write an audit row).
+  - **In-flight superseding:** A completion already under way for a challenge that is superseded mid-flight still
+    verifies the session, since the caller already presented a valid code/link for that challenge.
+  - **Caller-supplied `MaxCodeAttempts`:** `SubmitChallengeCode` reads optional `MaxCodeAttempts` from the caller
+    (clamped to the policy bounds `[1, 20]`, defaulting to the resolved policy's `maxCodeAttempts`).
+- **SMS configuration:** Set `realtime.identityVerification.smsCommunicationProvider` (e.g. `'Twilio'`) and
+  optionally `smsFromNumber`. `RuntimeVerificationPorts.SendSms` calls
+  `CommunicationEngine.SendSingleMessage(smsCommunicationProvider, 'SMS', message)`, so the configured provider
+  **must** have a message type named exactly `'SMS'`. SMS-only deployments do not need `communicationProvider`;
+  any email operation on an SMS-only server (and any SMS operation on an email-only server) fails closed with
+  `verification_unavailable` before reserving or consuming quota.
+- **What SMS verification proves — and does not prove:**
+  - SMS verification proves possession of the phone number at the moment of verification only. It **never** proves
+    or confirms an email address (`VerifiedEmail` is always `''` on SMS events and records).
+  - `VerifiedPhoneLast4` (`***1234`) is a display mask only and is **not** an identity key — never use last-four
+    digits to match or link a caller to a person/contact record.
+  - Because the SMS transport sends to the E.164 phone number through `CommunicationEngine`, the full phone number
+    is written to the `To` column of `MJ: Communication Logs` (with `ContainsSecrets: true` in `send` mode keeping
+    the code and link out of the logged body). Restrict read access on `MJ: Communication Logs` accordingly.
+- **Auditing session-less verifications:** When `AgentSessionID` is supplied on `RequestChallengeVerification`,
+  completion writes the `MJ: Audit Logs` entry and publishes `identity.verified` on that session. When
+  `AgentSessionID` is omitted (session-less), the workflow logs a server status line and the calling application
+  owns its own audit record.
+- **Store conformance testing:** `@memberjunction/server/realtime-sessions` exports both
+  `InMemoryVerificationChallengeStore` and the runner-neutral `RunVerificationChallengeStoreConformanceSuite`
+  helper so host applications can verify custom SQL Server / PostgreSQL stores against every contract invariant.
+
 ## Where things are
 
 | File | Role |
 |---|---|
 | `sessionAccess.ts`, `subscriptionAuthorization.ts` | The authorization decision and its subscription/event gates (pure, decorator-free). |
 | `RealtimeSessionEventService.ts` | Publisher + cross-instance fan-out hook. |
-| `verificationPolicy.ts`, `verificationCore.ts` | Policy resolution; token/code/state/hash/expiry logic (pure). |
-| `verificationWorkflow.ts` | The operations, written against injected ports. |
+| `verificationPolicy.ts`, `verificationCore.ts` | Policy resolution (`ParseEmailAddress`, `ParsePhoneDestination`, `ValidatePublicBaseUrl`, `ValidateVerifyLinkPath`); token/code/state/HMAC-destination/expiry/redaction logic (pure). |
+| `verificationChallengeStore.ts` | Tenant-neutral, time-window-bounded pluggable challenge & lockout storage port (`VerificationChallengeStore`). |
+| `inMemoryChallengeStore.ts` | Exported reference `InMemoryVerificationChallengeStore` and runner-neutral `RunVerificationChallengeStoreConformanceSuite`. |
+| `verificationWorkflow.ts` | Email + SMS verification orchestration against injected ports (`SessionConfig` default or pluggable `ChallengeStore`). |
 | `SessionVerificationPortsBase.ts` | Config-free production ports (session IO, trusted writes, publish, audit). |
-| `RealtimeSessionVerificationService.ts` | Binds the ports to server configuration; process singleton. |
-| `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The public routes and their pages. |
+| `RealtimeSessionVerificationService.ts` | Binds the ports to server configuration; process singleton with `ConfigureChallengeStore`. |
+| `verifyLinkRouter.ts`, `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The config-free verify-link router factory, its `/realtime/verify` wrapper, and the leak-free HTML pages. |
 | `sessionConfigStamps.ts` | What session start stamps (policy snapshot, unverified cap, inherited identity). |
 | `core.ts` | The configuration-free surface, published as `@memberjunction/server/realtime-sessions`. |
 

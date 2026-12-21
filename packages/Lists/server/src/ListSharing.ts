@@ -16,7 +16,7 @@ import {
   MJUserEntity,
   ResourceTypeEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { EmitListAuditLog, type ListAuditLogEntry } from './listAuditLog';
 import type {
   AcceptInvitationResult,
@@ -428,7 +428,7 @@ export class ListSharing {
       const list = await md.GetEntityObject<MJListEntity>('MJ: Lists', this.contextUser);
       const loaded = await list.Load(listId);
       if (!loaded) return null;
-      if (list.UserID === this.contextUser.ID) return 'Owner';
+      if (UUIDsEqual(list.UserID, this.contextUser.ID)) return 'Owner';
 
       const resourceTypeId = await this.getListResourceTypeId();
       const rv = this.runView();
@@ -470,15 +470,15 @@ export class ListSharing {
       Fields: ['ID', 'Name'],
       ResultType: 'simple',
     }, this.contextUser);
-    const nameById = new Map<string, string>();
+    const nameById = new UUIDMap<string>();
     if (listLookup.Success && listLookup.Results) {
       for (const row of listLookup.Results) {
-        nameById.set(String(row.ID), String(row.Name));
+        nameById.Set(String(row.ID), String(row.Name));
       }
     }
     return result.Results.map((p) => ({
       ListID: p.ResourceRecordID,
-      ListName: nameById.get(p.ResourceRecordID) ?? '(unknown list)',
+      ListName: nameById.Get(p.ResourceRecordID) ?? '(unknown list)',
       PermissionLevel: (p.PermissionLevel ?? 'View') as SharePermissionLevel,
       SharedByUserID: p.SharedByUserID,
       SharedAt: p.__mj_CreatedAt,

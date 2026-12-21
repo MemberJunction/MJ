@@ -15,6 +15,7 @@ import type {
 } from './interfaces.js';
 import {
     DDLGenerator,
+    OrderSoftPrimaryKeyIndexColumns,
     STANDARD_COLUMN_DESCRIPTIONS,
     ValidateIdentifier,
     type StandardIntegrationColumnName,
@@ -93,10 +94,19 @@ export class SchemaEvolution {
                         );
                         continue;
                     }
+                    const typeWidens = this.isWideningTypeChange(existingCol.SqlType, col.TargetSqlType, existingFamily);
+                    const nullabilityChanged = existingCol.IsNullable !== col.IsNullable;
+                    if (!typeWidens && !nullabilityChanged) {
+                        // Monotonic (widen-only) type evolution: never narrow a column type on an existing table.
+                        warnings.push(
+                            `Column '${col.TargetColumnName}' narrowed from ${existingCol.SqlType} to ${col.TargetSqlType} — skipped to preserve widen-only evolution`
+                        );
+                        continue;
+                    }
                     modified.push({
                         ColumnName: col.TargetColumnName,
                         OldType: existingCol.SqlType,
-                        NewType: col.TargetSqlType,
+                        NewType: typeWidens ? col.TargetSqlType : existingCol.SqlType,
                         OldNullable: existingCol.IsNullable,
                         NewNullable: col.IsNullable,
                     });
@@ -119,24 +129,85 @@ export class SchemaEvolution {
         // engine's writes to a missing column silently no-op (hasField guard).
         added.push(...this.ensureStandardColumns(existing, platform));
 
-        const addedIndexes = this.computeAddedIndexes(source, targetConfig, existing, modified);
+        // Enforce dialect row-size and column-count budgets on ALTER TABLE additions so shared-table
+        // evolution across multiple instances cannot push a table over SQL Server's ~8060-byte limit.
+        const { kept: cappedAdded, deferred: deferredColumns } = this.capAddedColumnsForRowSize(added, existing, targetConfig, platform, warnings);
+
+        const addedIndexes = this.computeAddedIndexes(source, targetConfig, existing, modified, platform);
+        const droppedIndexes = this.computeDroppedIndexesForRekey(targetConfig, existing, platform);
 
         return {
-            AddedColumns: added,
+            AddedColumns: cappedAdded,
             ModifiedColumns: modified,
             RemovedColumns: removed,
             Warnings: warnings,
             AddedIndexes: addedIndexes,
+            ...(droppedIndexes.length > 0 ? { DroppedIndexes: droppedIndexes } : {}),
+            DeferredColumns: deferredColumns.length > 0 ? deferredColumns : undefined,
         };
+    }
+
+    /**
+     * Returns true when existing and target primary key sets differ (case-insensitive, order-insensitive).
+     */
+    private hasPrimaryKeyChanged(targetConfig: TargetTableConfig, existing: ExistingTableInfo): boolean {
+        if (!existing.PrimaryKeyFields || existing.PrimaryKeyFields.length === 0) return false;
+        const existingSet = new Set(existing.PrimaryKeyFields.map(c => c.toLowerCase()));
+        const targetSet = new Set((targetConfig.PrimaryKeyFields ?? []).map(c => c.toLowerCase()));
+        if (existingSet.size !== targetSet.size) return true;
+        for (const col of existingSet) {
+            if (!targetSet.has(col)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Converts a table identifier to snake_case matching PostgreSQLCodeGenProvider.
+     */
+    private toPostgresSnakeCase(name: string): string {
+        return name
+            .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+            .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+            .toLowerCase()
+            .replace(/__+/g, '_');
+    }
+
+    /**
+     * Returns the builder PK index and CodeGen soft-PK index names to drop when a table's primary key changes.
+     */
+    private computeDroppedIndexesForRekey(
+        targetConfig: TargetTableConfig,
+        existing: ExistingTableInfo,
+        platform: DatabasePlatform
+    ): string[] {
+        if (!this.hasPrimaryKeyChanged(targetConfig, existing)) return [];
+        const pkIndex = `IX_${targetConfig.SchemaName}_${targetConfig.TableName}_PK`;
+        if (platform === 'postgresql') {
+            const softPkIndex = `idx_auto_mj_softpk_${this.toPostgresSnakeCase(targetConfig.TableName)}`;
+            return [pkIndex.slice(0, 63), softPkIndex.slice(0, 63)];
+        }
+        const softPkIndex = `IDX_AUTO_MJ_SOFTPK_${targetConfig.TableName}`;
+        return [pkIndex.slice(0, 128), softPkIndex.slice(0, 128)];
     }
 
     private computeAddedIndexes(
         source: SourceObjectInfo,
         targetConfig: TargetTableConfig,
         existing: ExistingTableInfo,
-        modified: ColumnModification[]
+        modified: ColumnModification[],
+        platform: DatabasePlatform
     ): Array<{ IndexName: string; Columns: string[] }> {
         const existingIndexSet = new Set((existing.Indexes ?? []).map(i => i.toLowerCase()));
+        if (this.hasPrimaryKeyChanged(targetConfig, existing)) {
+            existingIndexSet.delete(`ix_${targetConfig.SchemaName}_${targetConfig.TableName}_pk`.toLowerCase());
+        }
+        const droppedModCols = platform === 'sqlserver'
+            ? new Set(
+                modified
+                    .filter(m => this.requiresSqlServerIndexDropBeforeAlter(m))
+                    .map(m => m.ColumnName.toLowerCase())
+            )
+            : new Set<string>();
         const existingColByName = new Map(existing.Columns.map(c => [c.Name.toLowerCase(), c]));
         const targetColByName = new Map(targetConfig.Columns.map(c => [c.TargetColumnName.toLowerCase(), c]));
         const indexedTuples = new Set<string>();
@@ -160,7 +231,8 @@ export class SchemaEvolution {
             if (columns.length === 0) return;
             const tupleKey = columns.map(c => c.toLowerCase()).join(',');
             if (indexedTuples.has(tupleKey)) return;
-            if (existingIndexSet.has(indexName.toLowerCase())) return;
+            const willDrop = columns.some(c => droppedModCols.has(c.toLowerCase()));
+            if (!willDrop && existingIndexSet.has(indexName.toLowerCase())) return;
             if (!columns.every(isColumnIndexable)) return;
             indexedTuples.add(tupleKey);
             result.push({ IndexName: indexName, Columns: columns });
@@ -169,7 +241,7 @@ export class SchemaEvolution {
         if (targetConfig.PrimaryKeyFields && targetConfig.PrimaryKeyFields.length > 0) {
             addCandidate(
                 `IX_${targetConfig.SchemaName}_${targetConfig.TableName}_PK`,
-                targetConfig.PrimaryKeyFields
+                OrderSoftPrimaryKeyIndexColumns(targetConfig.PrimaryKeyFields)
             );
         }
 
@@ -213,6 +285,7 @@ export class SchemaEvolution {
         const have = new Set(existing.Columns.map(c => c.Name.toLowerCase()));
         const isSql = platform === 'sqlserver';
         const std: Array<TargetColumnConfig & { TargetColumnName: StandardIntegrationColumnName }> = [
+            { SourceFieldName: '__mj_integration_InstanceCode', TargetColumnName: '__mj_integration_InstanceCode', TargetSqlType: isSql ? 'NVARCHAR(50)' : 'VARCHAR(50)', IsNullable: true, MaxLength: 50, Precision: null, Scale: null, DefaultValue: null },
             { SourceFieldName: '__mj_integration_SyncStatus', TargetColumnName: '__mj_integration_SyncStatus', TargetSqlType: isSql ? 'NVARCHAR(50)' : 'VARCHAR(50)', IsNullable: false, MaxLength: 50, Precision: null, Scale: null, DefaultValue: "'Active'" },
             { SourceFieldName: '__mj_integration_LastSyncedAt', TargetColumnName: '__mj_integration_LastSyncedAt', TargetSqlType: isSql ? 'DATETIMEOFFSET' : 'TIMESTAMPTZ', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
             { SourceFieldName: '__mj_integration_LastSyncedSnapshot', TargetColumnName: '__mj_integration_LastSyncedSnapshot', TargetSqlType: isSql ? 'NVARCHAR(MAX)' : 'TEXT', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
@@ -260,6 +333,25 @@ export class SchemaEvolution {
         }
 
         const droppedIndexNames = new Set<string>();
+        const uniqueDroppedIndexes: string[] = [];
+        for (const idxName of diff.DroppedIndexes ?? []) {
+            if (droppedIndexNames.has(idxName.toLowerCase())) continue;
+            droppedIndexNames.add(idxName.toLowerCase());
+            uniqueDroppedIndexes.push(idxName);
+        }
+        if (uniqueDroppedIndexes.length > 0) {
+            ValidateIdentifier(schemaName, 'schema');
+            ValidateIdentifier(tableName, 'table');
+            uniqueDroppedIndexes.forEach(idx => ValidateIdentifier(idx, 'index'));
+            if (platform === 'postgresql') {
+                statements.push(this.generatePostgresDropTableScopedIndexes(schemaName, tableName, uniqueDroppedIndexes));
+            } else {
+                for (const idxName of uniqueDroppedIndexes) {
+                    statements.push(d.DropIndexIfExists(schemaName, tableName, idxName));
+                }
+            }
+        }
+
         for (const mod of diff.ModifiedColumns) {
             let modToEmit = mod;
             if (indexedColSet.has(mod.ColumnName.toLowerCase())) {
@@ -276,6 +368,9 @@ export class SchemaEvolution {
                 if (capped !== mod.NewType) {
                     modToEmit = { ...mod, NewType: capped };
                 }
+            }
+            if (platform === 'sqlserver' && this.requiresSqlServerIndexDropBeforeAlter(modToEmit)) {
+                statements.push(this.generateSqlServerDropDependentIndexes(schemaName, tableName, modToEmit.ColumnName));
             }
             statements.push(this.DDL.GenerateAlterTableAlterColumn(schemaName, tableName, modToEmit, platform));
         }
@@ -303,6 +398,97 @@ export class SchemaEvolution {
     }
 
     /**
+     * Returns true when a SQL Server ALTER COLUMN requires dropping dependent indexes first.
+     * In-place widening of a bounded VARCHAR/NVARCHAR column with unchanged nullability does not.
+     */
+    private requiresSqlServerIndexDropBeforeAlter(mod: ColumnModification): boolean {
+        if (mod.OldNullable !== mod.NewNullable) return true;
+        const parseBoundedString = (t: string): { base: 'nvarchar' | 'varchar'; len: number } | null => {
+            const m = t.trim().toLowerCase().match(/^(n?varchar)\s*\(\s*(\d+)\s*\)$/);
+            if (!m) return null;
+            return { base: m[1] as 'nvarchar' | 'varchar', len: Number(m[2]) };
+        };
+        const oldStr = parseBoundedString(mod.OldType);
+        const newStr = parseBoundedString(mod.NewType);
+        if (oldStr && newStr && oldStr.base === newStr.base && newStr.len >= oldStr.len) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Escapes LIKE wildcard characters for SQL Server `LIKE ... ESCAPE N'\'`.
+     */
+    private escapeSqlLikePattern(value: string): string {
+        return value.replace(/[\\_%[]/g, match => `\\${match}`);
+    }
+
+    /**
+     * Emits a single atomic `EXEC sp_executesql` statement that drops builder-owned (`IX_<schema>_<table>_%`)
+     * and CodeGen-owned (`IDX_AUTO_MJ_%`) non-PK, non-unique-constraint indexes referencing the target column.
+     */
+    private generateSqlServerDropDependentIndexes(schemaName: string, tableName: string, columnName: string): string {
+        ValidateIdentifier(schemaName, 'schema');
+        ValidateIdentifier(tableName, 'table');
+        ValidateIdentifier(columnName, 'column');
+        const escapedCol = columnName.replace(/'/g, "''");
+        const qualifiedTable = `[${schemaName}].[${tableName}]`;
+        const builderPrefixLike = `${this.escapeSqlLikePattern(`IX_${schemaName}_${tableName}_`)}%`.replace(/'/g, "''");
+        const codegenPrefixLike = `${this.escapeSqlLikePattern('IDX_AUTO_MJ_')}%`;
+        const innerSql = [
+            `DECLARE @sql NVARCHAR(MAX) = N'';`,
+            `SELECT @sql = @sql + N'DROP INDEX ' + QUOTENAME(i.name) + N' ON ${qualifiedTable}; '`,
+            `FROM sys.indexes i`,
+            `WHERE i.object_id = OBJECT_ID(N'${qualifiedTable}')`,
+            `  AND i.is_primary_key = 0`,
+            `  AND i.is_unique_constraint = 0`,
+            `  AND i.type > 0`,
+            `  AND (LOWER(i.name) LIKE LOWER(N'${builderPrefixLike}') ESCAPE N'\\' OR LOWER(i.name) LIKE LOWER(N'${codegenPrefixLike}') ESCAPE N'\\')`,
+            `  AND EXISTS (`,
+            `    SELECT 1 FROM sys.index_columns ic`,
+            `    JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id`,
+            `    WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND LOWER(c.name) = LOWER(N'${escapedCol}')`,
+            `  );`,
+            `IF LEN(@sql) > 0 EXEC sp_executesql @sql;`,
+        ].join('\n');
+        return `EXEC sp_executesql N'${innerSql.replace(/'/g, "''")}';`;
+    }
+
+    /**
+     * Emits a single table-scoped PostgreSQL DO block that drops only matching non-PK indexes
+     * attached to the target table, preventing cross-table drops when 63-byte names collide.
+     */
+    private generatePostgresDropTableScopedIndexes(
+        schemaName: string,
+        tableName: string,
+        indexNames: string[]
+    ): string {
+        const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
+        const nameList = indexNames.map(n => lit(n.slice(0, 63))).join(', ');
+        return [
+            `DO $$`,
+            `DECLARE`,
+            `    v_idx TEXT;`,
+            `BEGIN`,
+            `    FOR v_idx IN`,
+            `        SELECT i.relname`,
+            `        FROM pg_index ix`,
+            `        JOIN pg_class t ON t.oid = ix.indrelid`,
+            `        JOIN pg_class i ON i.oid = ix.indexrelid`,
+            `        JOIN pg_namespace n ON n.oid = t.relnamespace`,
+            `        WHERE n.nspname = ${lit(schemaName)}`,
+            `          AND t.relname = ${lit(tableName)}`,
+            `          AND NOT ix.indisprimary`,
+            `          AND i.relname IN (${nameList})`,
+            `    LOOP`,
+            `        EXECUTE format('DROP INDEX IF EXISTS %I.%I', ${lit(schemaName)}, v_idx);`,
+            `    END LOOP;`,
+            `END`,
+            `$$;`,
+        ].join('\n');
+    }
+
+    /**
      * Identify new soft FK entries from a diff (for added FK columns).
      */
     GenerateEvolutionSoftFKUpdates(
@@ -322,6 +508,143 @@ export class SchemaEvolution {
         if (normalizedExisting !== normalizedTarget) return true;
         if (existing.IsNullable !== target.IsNullable) return true;
         return false;
+    }
+
+    /**
+     * Returns true only when `targetSqlType` strictly widens `existingSqlType` within the same
+     * type family. Narrowing changes (e.g., NVARCHAR(500) → NVARCHAR(100), BIGINT → INT) return false.
+     */
+    private isWideningTypeChange(existingSqlType: string, targetSqlType: string, family: string): boolean {
+        const normExisting = existingSqlType.toLowerCase().replace(/\s+/g, '');
+        const normTarget = targetSqlType.toLowerCase().replace(/\s+/g, '');
+        if (normExisting === normTarget) return false;
+
+        if (family === 'string') {
+            const existingLen = this.parseStringCapacity(normExisting);
+            const targetLen = this.parseStringCapacity(normTarget);
+            return targetLen > existingLen;
+        }
+        if (family === 'integer') {
+            const rank = (t: string): number => {
+                const base = t.split('(')[0];
+                if (base === 'tinyint') return 1;
+                if (base === 'smallint') return 2;
+                if (base === 'int' || base === 'integer') return 3;
+                if (base === 'bigint') return 4;
+                return 0;
+            };
+            return rank(normTarget) > rank(normExisting);
+        }
+        if (family === 'float') {
+            const rank = (t: string): number => {
+                const base = t.split('(')[0];
+                if (base === 'real') return 1;
+                if (base === 'float' || base === 'double' || base === 'doubleprecision') return 2;
+                return 0;
+            };
+            return rank(normTarget) > rank(normExisting);
+        }
+        if (family === 'decimal') {
+            const parseDec = (t: string): { p: number; s: number } | null => {
+                const m = t.match(/\((\d+)(?:,(\d+))?\)/);
+                if (!m) return null;
+                return { p: Number(m[1]), s: m[2] ? Number(m[2]) : 0 };
+            };
+            const ex = parseDec(normExisting);
+            const tg = parseDec(normTarget);
+            if (!ex || !tg) return false;
+            const exIntDigits = ex.p - ex.s;
+            const tgIntDigits = tg.p - tg.s;
+            return tg.s >= ex.s && tgIntDigits >= exIntDigits && (tg.p > ex.p || tg.s > ex.s);
+        }
+        if (family === 'datetime') {
+            const rank = (t: string): number => {
+                const base = t.split('(')[0];
+                if (base === 'smalldatetime') return 1;
+                if (base === 'datetime' || base === 'timestamp' || base === 'timestampwithouttimezone') return 2;
+                if (base === 'datetime2') return 3;
+                if (base === 'datetimeoffset' || base === 'timestamptz' || base === 'timestampwithtimezone') return 4;
+                return 0;
+            };
+            return rank(normTarget) > rank(normExisting);
+        }
+        return false;
+    }
+
+    private parseStringCapacity(normalizedType: string): number {
+        if (normalizedType.includes('(max)') || normalizedType === 'text' || normalizedType === 'ntext') {
+            return Number.POSITIVE_INFINITY;
+        }
+        const m = normalizedType.match(/\((\d+)\)/);
+        return m ? Number(m[1]) : Number.POSITIVE_INFINITY;
+    }
+
+    /**
+     * Caps newly added non-PK, non-standard columns so ALTER TABLE evolution cannot push an existing
+     * table past the dialect's in-row byte budget or column-count limit. Deferred fields remain synced
+     * via `__mj_integration_CustomOverflow`.
+     */
+    private capAddedColumnsForRowSize(
+        added: TargetColumnConfig[],
+        existing: ExistingTableInfo,
+        targetConfig: TargetTableConfig,
+        platform: DatabasePlatform,
+        warnings: string[]
+    ): { kept: TargetColumnConfig[]; deferred: string[] } {
+        if (added.length === 0) return { kept: added, deferred: [] };
+
+        const dialect = GetDialect(platform);
+        const maxRowBytes = dialect.MaxInRowSizeBytes;
+        const maxCols = dialect.MaxColumnCount;
+        if (maxRowBytes == null && maxCols == null) return { kept: added, deferred: [] };
+
+        const pkSet = new Set((targetConfig.PrimaryKeyFields ?? []).map(p => p.toLowerCase()));
+        const stdSet = new Set(Object.keys(STANDARD_COLUMN_DESCRIPTIONS).map(c => c.toLowerCase()));
+
+        let usedBytes = existing.Columns.reduce(
+            (sum, col) => sum + dialect.EstimateInRowBytes(col.SqlType),
+            0
+        );
+        let colCount = existing.Columns.length;
+        const byteBudget = maxRowBytes != null ? maxRowBytes - 60 : Number.POSITIVE_INFINITY;
+        const colBudget = maxCols != null ? maxCols : Number.POSITIVE_INFINITY;
+
+        const kept: TargetColumnConfig[] = [];
+        const deferred: string[] = [];
+
+        // Pass 1: always keep PK and standard integration columns
+        for (const col of added) {
+            const lower = col.TargetColumnName.toLowerCase();
+            if (pkSet.has(lower) || stdSet.has(lower)) {
+                kept.push(col);
+                usedBytes += dialect.EstimateInRowBytes(col.TargetSqlType);
+                colCount++;
+            }
+        }
+
+        // Pass 2: add remaining columns while within row-size and column-count budgets
+        for (const col of added) {
+            const lower = col.TargetColumnName.toLowerCase();
+            if (pkSet.has(lower) || stdSet.has(lower)) continue;
+            const w = dialect.EstimateInRowBytes(col.TargetSqlType);
+            if (usedBytes + w <= byteBudget && colCount + 1 <= colBudget) {
+                kept.push(col);
+                usedBytes += w;
+                colCount++;
+            } else {
+                deferred.push(col.TargetColumnName);
+            }
+        }
+
+        if (deferred.length > 0) {
+            const sample = deferred.slice(0, 20).join(', ');
+            const more = deferred.length > 20 ? `, … (+${deferred.length - 20} more)` : '';
+            warnings.push(
+                `Table ${targetConfig.SchemaName}.${targetConfig.TableName}: deferred ${deferred.length} added column(s) during evolution to stay within the ${maxRowBytes ?? maxCols} row/column budget; deferred values will be captured in __mj_integration_CustomOverflow. Deferred: ${sample}${more}.`
+            );
+        }
+
+        return { kept, deferred };
     }
 
     /**

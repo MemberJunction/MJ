@@ -3,40 +3,37 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "84fa8166",
-  "RecordedAt": "2026-12-05T15:56:22.459Z",
+  "RecordedAt": "2026-12-21T09:37:00.143Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
-      "Instruction": "I am currently on the Home page at %baseUrl%/. I need to navigate directly to %baseUrl%/app/Admin to test deep-linking to the Admin application.",
-      "UrlBefore": "%baseUrl%/",
+      "Instruction": "I am currently on the Home page (http://localhost:4200/). The goal is to navigate directly to the deep-link URL http://localhost:4200/app/Admin and verify that the Admin application loads. I will use ",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "navigate",
-        "Url": "%baseUrl%/app/Admin"
+        "Url": "http://localhost:4200/app/Admin"
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/Admin"
+        "UrlPattern": "http://localhost:4200/app/Admin"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/admin/Identity%20&%20Access?section=users",
+      "UrlPattern": "http://localhost:4200/app/admin/Overview",
       "Description": "final URL of the passing run"
     }
   ]

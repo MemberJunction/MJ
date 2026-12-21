@@ -760,7 +760,7 @@ export const ConfigInfoSchema = z.object({
   fileEmit: fileEmitSchema,
   /**
    * Database-level Row-Level Security enforcement classification and rollout settings.
-   * Ships switched off (`mode: 'off'`) by default.
+   * Defaults to `'sensitive'` rollout enforcement across `SENSITIVE_RLS_ENTITY_NAMES`; set `mode: 'off'` explicitly as an opt-out (`mj rls reconcile --mode off`).
    */
   rlsEnforcement: rlsEnforcementConfigSchema,
   /**

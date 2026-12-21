@@ -33,7 +33,21 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
     },
   ],
 })
-export class MJMenuTriggerDirective {}
+export class MJMenuTriggerDirective {
+  private readonly trigger = inject(CdkMenuTrigger, { self: true });
+
+  /** Whether this trigger's menu is open. */
+  public get IsOpen(): boolean {
+    return this.trigger.isOpen();
+  }
+
+  /** Closes this trigger's menu (no-op when closed) — for hosts that coordinate it with other overlays. */
+  public Close(): void {
+    if (this.trigger.isOpen()) {
+      this.trigger.close();
+    }
+  }
+}
 
 /**
  * `mj-menu`: a menu panel, placed in an `ng-template` that a `[mjMenuTriggerFor]` opens. The arrow keys, Home, End

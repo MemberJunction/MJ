@@ -1,0 +1,54 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T187 - Chat Floater Collapse and Restore",
+    "Description": "Verify that hiding the floating chat button leaves an accessible tab, and that opening and minimizing the panel restores the normal button.",
+    "InputDefinition": "{\n  \"goal\": \"On Home, wait for the round floating chat button on the right. Pages can take 10-30s to load — wait, do not navigate away. Hover over the button to reveal its X. Click Hide chat overlay as the only action of that step. Confirm the round button is replaced by the thin Open chat tab at the right edge. On the next step click Open chat as the only action. Wait for the chat panel and its Minimize button. On the next step click Minimize as the only action. Finish on Home with the panel closed and the round chat button visible again. Do not drag the button, send a message or start a call.\",\n  \"startUrl\": \"http://localhost:4200/app/home/Home\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t187@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/home/Home\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 18,\n  \"judgeValidationCriteria\": [\n    \"Hiding the round chat button leaves only the thin Open chat tab on the right edge.\",\n    \"Clicking Open chat opens the floating chat panel with a Minimize control.\",\n    \"After Minimize the panel is closed and the round chat button is restored on Home.\",\n    \"No error messages, blank screens, or crash pages.\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 18,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 18
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t187-chat-floater-collapse-and-restore.json"
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,chat,overlay",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "0F5DD4C0-1A0C-44D0-B2B8-FE34F3E4632C"
+  }
+}

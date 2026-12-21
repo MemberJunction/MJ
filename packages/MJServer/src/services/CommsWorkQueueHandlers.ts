@@ -1,12 +1,12 @@
 /**
- * @fileoverview Durable WorkQueue handlers and V2 dispatch wiring for Communications V2.
+ * @fileoverview Durable WorkQueue handlers and dispatch wiring for Communications.
  *
  * Registers `BaseWorkHandler` implementations for:
- *   - `comms.dispatch` — chunked `V2SendService.Send()` execution
+ *   - `comms.dispatch` — chunked `CommunicationSendService.Send()` execution
  *   - `comms.render`   — `TemplatedCommunicationService.HandleRenderBatch()`
  *   - `comms.activity` — `CommsActivityWorker.ProcessActivityBatch()` (webhooks, opens, clicks, unsubscribes)
  *
- * Also configures `CommunicationEngine.Instance.ConfigureV2Dispatch()` and
+ * Also configures `CommunicationEngine.Instance.ConfigureDispatch()` and
  * `TemplatedCommunicationService.Instance.Configure()` to publish onto `WorkQueueEngine.Instance`.
  *
  * @module @memberjunction/server/services/CommsWorkQueueHandlers
@@ -30,6 +30,7 @@ import type { MJCredentialEntity } from '@memberjunction/core-entities';
 import { RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
+    CommunicationJsonValue,
     DelegatedSenderTokenRequest,
     DelegatedSenderTokenResult,
     MessagePayload,
@@ -59,7 +60,7 @@ import {
 } from '../rest/CommsWebhookHandler.js';
 import { GetActiveRequestImpersonationSession } from '../auth/impersonationGuard.js';
 
-/** Handler key (and topic name) for chunked V2 sends. */
+/** Handler key (and topic name) for chunked compliance-pipeline sends. */
 export const COMMS_DISPATCH_HANDLER_KEY = 'comms.dispatch';
 /** Handler key (and topic name) for templated render batches. */
 export const COMMS_RENDER_HANDLER_KEY = 'comms.render';
@@ -99,7 +100,7 @@ function isRunViewProvider(provider: IMetadataProvider): provider is IMetadataPr
     );
 }
 
-/** Payload of one `comms.dispatch` work item: one chunk of a V2 send. */
+/** Payload of one `comms.dispatch` work item: one chunk of a compliance-pipeline send. */
 export interface CommsDispatchWorkPayload {
     CommunicationRunID?: string;
     Envelope: WireSendingEnvelope;
@@ -142,7 +143,7 @@ function resolveEffectiveDelegatedSendScopes(
  * Configures `CommunicationEngine` and `TemplatedCommunicationService` to publish
  * async chunks/batches onto `WorkQueueEngine` and use unified tracking URL/HMAC settings.
  */
-export function ConfigureCommsV2WorkQueue(
+export function ConfigureCommsWorkQueue(
     baseTrackingUrl?: string,
     trackingHmacSecret?: string,
     workQueueEnabled = true,
@@ -222,7 +223,7 @@ export function ConfigureCommsV2WorkQueue(
         return { Status: 'denied', Reason: decision.Reason };
     };
 
-    CommunicationEngine.Instance.ConfigureV2Dispatch({
+    CommunicationEngine.Instance.ConfigureDispatch({
         BaseTrackingURL: baseTrackingUrl,
         TrackingHMACSecret: resolvedSecret,
         EnqueueWork: enqueueWork,
@@ -392,6 +393,24 @@ export class CommsActivityWorkHandler extends BaseWorkHandler<CommsActivityWorkP
     private async normalizePayloadEvents(
         payload: CommsActivityWorkPayload,
     ): Promise<NormalizedActivityEvent[]> {
+        if (payload.Source === 'provider-webhook' && payload.RawBody) {
+            const parsed = JSON.parse(payload.RawBody) as NormalizedActivityEvent[] | CommunicationJsonValue;
+            if (!Array.isArray(parsed)) {
+                return [];
+            }
+            const normalizedEvents: NormalizedActivityEvent[] = [];
+            for (const item of parsed) {
+                if (item && typeof item === 'object' && 'EventType' in item) {
+                    const ev = item as NormalizedActivityEvent;
+                    normalizedEvents.push({
+                        ...ev,
+                        OccurredAt: ev.OccurredAt instanceof Date ? ev.OccurredAt : new Date(ev.OccurredAt),
+                    });
+                }
+            }
+            return normalizedEvents;
+        }
+
         const sgEntity = CommunicationEngine.Instance.Providers.find((p) => p.Name === 'SendGrid');
         if (payload.Source === 'sendgrid-webhook' && payload.RawBody) {
             let events: NormalizedActivityEvent[];

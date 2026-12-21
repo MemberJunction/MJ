@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { DatasetItemFilterType, DatasetStatusResultType, ILocalStorageProvider, IMetadataProvider, ProviderConfigDataBase } from '../generic/interfaces';
+import { MetadataSnapshotTimes } from '../generic/metadataSnapshotTimes';
 import { UserInfo } from '../generic/securityInfo';
 import { TestMetadataProvider } from './mocks/TestMetadataProvider';
 import { MockCacheStorageProvider } from './mocks/MockCacheStorageProvider';
@@ -45,6 +46,7 @@ class StoredMetadataProvider extends TestMetadataProvider {
     public DatabaseUpdatedAt = DB_UPDATED_AT;
 
     public override async GetDatasetStatusByName(datasetName: string, _filters?: DatasetItemFilterType[], _user?: UserInfo, _provider?: IMetadataProvider): Promise<DatasetStatusResultType> {
+        StoredMetadataProvider.MarkNativeStatusDate(this.DatabaseUpdatedAt);
         return { DatasetID: 'mock-dataset-id', DatasetName: datasetName, Success: true, Status: 'Ready', LatestUpdateDate: this.DatabaseUpdatedAt, EntityUpdateDates: [] };
     }
 }
@@ -61,6 +63,25 @@ describe('periodic metadata check', () => {
         expect(provider.Entities.length).toBeGreaterThan(0);
         expect(await store.GetItem(TIMESTAMPS_KEY)).not.toBeNull(); // Config saved a snapshot
         store.Reads.clear();
+    });
+
+    it('persists both server precisions so mixed replicas settle and a later edit is still visible', async () => {
+        const updated = new Date('2026-09-01T00:00:00.950Z');
+        provider.DatabaseUpdatedAt = updated;
+        await provider.RefreshIfNeeded(undefined, true);
+        const saved = await store.GetItem<string>(TIMESTAMPS_KEY);
+        const legacy: { UpdatedAt: string }[] = JSON.parse(saved!);
+        expect(legacy[0].UpdatedAt).toBe(DB_UPDATED_AT.toISOString());
+
+        const peer = new StoredMetadataProvider(store);
+        peer.DatabaseUpdatedAt = updated;
+        peer.setMockDelay(0);
+        expect(await peer.CheckToSeeIfRefreshNeeded(undefined, true)).toBe(false);
+        await peer.SaveLocalMetadataToStorage();
+        expect(await store.GetItem<string>(TIMESTAMPS_KEY)).toBe(saved);
+        expect(await provider.CheckToSeeIfRefreshNeeded(undefined, true)).toBe(false);
+        peer.DatabaseUpdatedAt = new Date('2026-09-01T00:00:00.951Z');
+        expect(await peer.CheckToSeeIfRefreshNeeded(undefined, true)).toBe(true);
     });
 
     it('reads only the timestamps when the stored snapshot is the one held', async () => {
@@ -104,5 +125,33 @@ describe('periodic metadata check', () => {
         await store.Remove(DATA_KEY);
         provider.DatabaseUpdatedAt = new Date('2026-09-05T00:00:00.000Z');
         expect(await provider.CheckToSeeIfRefreshNeeded(undefined, true)).toBe(true);
+    });
+});
+
+describe('metadata snapshot timestamps', () => {
+    it('preserves exact native item and rollup dates while leaving unmarked dates unchanged', () => {
+        const precise = new Date('2026-09-01T00:00:00.950Z');
+        MetadataSnapshotTimes.MarkNative(precise);
+        const stamps = [
+            { ID: 'first', Type: 'MJ: Entities', UpdatedAt: precise, RowCount: 1 },
+            { ID: 'second', Type: 'MJ: Fields', UpdatedAt: new Date(precise), RowCount: 2 },
+            { ID: '', Type: 'All Entity Metadata', UpdatedAt: precise, RowCount: 3 },
+        ];
+        const raw = MetadataSnapshotTimes.Serialize(stamps);
+        const old: { UpdatedAt: string }[] = JSON.parse(raw);
+        expect(old.map(s => s.UpdatedAt)).toEqual([
+            DB_UPDATED_AT.toISOString(), precise.toISOString(), DB_UPDATED_AT.toISOString(),
+        ]);
+        const restored = MetadataSnapshotTimes.Parse(raw);
+        expect(JSON.stringify(restored)).toEqual(JSON.stringify(stamps));
+        expect(MetadataSnapshotTimes.Serialize(restored)).toEqual(raw);
+        expect(MetadataSnapshotTimes.Parse(JSON.stringify(stamps))).toEqual(JSON.parse(JSON.stringify(stamps)));
+        expect(MetadataSnapshotTimes.Serialize(null)).toBe('null');
+    });
+
+    it.each([1, 2.5, 'invalid', DB_UPDATED_AT.getTime() + 1500])('discards an inconsistent precise marker (%s)', ms => {
+        const stamp = { ID: '', Type: 'All Entity Metadata', UpdatedAt: DB_UPDATED_AT.toISOString(), RowCount: 1 };
+        const stale = JSON.stringify([{ ...stamp, UpdatedAtEpochMs: ms }]);
+        expect(MetadataSnapshotTimes.Parse(stale)).toEqual([stamp]);
     });
 });

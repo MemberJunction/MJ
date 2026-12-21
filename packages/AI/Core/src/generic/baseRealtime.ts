@@ -1,4 +1,5 @@
 import { BaseModel } from "./baseModel";
+import { CreateCancellationError } from "./cancellation";
 import type { RealtimeReasoningPlane, RealtimeTurnDetectionSettings } from "./modelConfiguration";
 import {
     RealtimeConversationMemory,
@@ -51,22 +52,57 @@ export interface ResolvedRealtimeTiming {
 }
 
 /**
+ * A JSON-serializable value. Used to type open configuration bags and JSON-schema
+ * objects at the Core layer without resorting to `any`.
+ */
+export type JSONValue =
+    | string
+    | number
+    | boolean
+    | null
+    | JSONValue[]
+    | { [key: string]: JSONValue };
+
+/**
+ * A JSON object — the common shape for a JSON-schema document or an open,
+ * provider-specific configuration bag.
+ */
+export type JSONObject = { [key: string]: JSONValue };
+
+/**
+ * Closed configuration value accepted at realtime driver boundaries.
+ */
+export type RealtimeConfigValue = JSONValue;
+
+/**
+ * Open key-value configuration record accepted across realtime drivers and helpers.
+ */
+export type RealtimeConfigRecord = { [key: string]: RealtimeConfigValue | undefined };
+
+function readRealtimeBagProperty(bag: object, key: string): RealtimeConfigValue | undefined {
+    if (key in bag) {
+        return Reflect.get(bag, key);
+    }
+    return undefined;
+}
+
+/**
  * Extracts `connectionMaxSeconds`, `sessionMaxSeconds`, `reconnectBufferSeconds`,
  * `trustNativeResumption`, and `zeroDataRetention` (in either camelCase or PascalCase) from an
  * open configuration bag. Non-integer fractions are rejected (never floored), matching
  * {@link ClampSessionSecondsValue}.
  */
 export function ExtractRealtimeTimingConfig(
-    bag: Record<string, unknown> | null | undefined
+    bag: object | null | undefined
 ): ExtractedRealtimeTimingConfig {
     if (!bag || typeof bag !== 'object') {
         return {};
     }
-    const rawConn = bag['connectionMaxSeconds'] ?? bag['ConnectionMaxSeconds'];
-    const rawSess = bag['sessionMaxSeconds'] ?? bag['SessionMaxSeconds'];
-    const rawBuf = bag['reconnectBufferSeconds'] ?? bag['ReconnectBufferSeconds'];
-    const rawTrust = bag['trustNativeResumption'] ?? bag['TrustNativeResumption'];
-    const rawZdr = bag['zeroDataRetention'] ?? bag['ZeroDataRetention'];
+    const rawConn = readRealtimeBagProperty(bag, 'connectionMaxSeconds') ?? readRealtimeBagProperty(bag, 'ConnectionMaxSeconds');
+    const rawSess = readRealtimeBagProperty(bag, 'sessionMaxSeconds') ?? readRealtimeBagProperty(bag, 'SessionMaxSeconds');
+    const rawBuf = readRealtimeBagProperty(bag, 'reconnectBufferSeconds') ?? readRealtimeBagProperty(bag, 'ReconnectBufferSeconds');
+    const rawTrust = readRealtimeBagProperty(bag, 'trustNativeResumption') ?? readRealtimeBagProperty(bag, 'TrustNativeResumption');
+    const rawZdr = readRealtimeBagProperty(bag, 'zeroDataRetention') ?? readRealtimeBagProperty(bag, 'ZeroDataRetention');
 
     const connectionMaxSeconds = ClampSessionSecondsValue(typeof rawConn === 'number' ? rawConn : undefined);
     const sessionMaxSeconds = ClampSessionSecondsValue(typeof rawSess === 'number' ? rawSess : undefined);
@@ -97,7 +133,7 @@ export function ExtractRealtimeTimingConfig(
  *   `configured.TrustNativeResumption` overrides `DefaultTrustNativeResumption`.
  */
 export function ResolveRealtimeTiming(options: {
-    Config?: Record<string, unknown> | null;
+    Config?: object | null;
     DriverDefaultConnectionSeconds?: number;
     RuntimeCapSeconds?: number;
     DriverDefaultBufferSeconds?: number;
@@ -129,33 +165,15 @@ export function ResolveRealtimeTiming(options: {
     };
 }
 
-/** Narrows an optional `JSONValue`, `JSONObject`, or record config bag without unsafe casts at call sites. */
+/** Narrows an optional `JSONValue` or record config bag without unsafe casts at call sites. */
 export function AsConfigRecord(
-    config: JSONValue | Record<string, unknown> | undefined
-): Record<string, unknown> | undefined {
+    config: JSONValue | object | undefined
+): RealtimeConfigRecord | undefined {
     if (!config || typeof config !== 'object' || Array.isArray(config)) {
         return undefined;
     }
-    return config as Record<string, unknown>;
+    return config as RealtimeConfigRecord;
 }
-
-/**
- * A JSON-serializable value. Used to type open configuration bags and JSON-schema
- * objects at the Core layer without resorting to `any`.
- */
-export type JSONValue =
-    | string
-    | number
-    | boolean
-    | null
-    | JSONValue[]
-    | { [key: string]: JSONValue };
-
-/**
- * A JSON object — the common shape for a JSON-schema document or an open,
- * provider-specific configuration bag.
- */
-export type JSONObject = { [key: string]: JSONValue };
 
 /**
  * Base class for real-time, full-duplex, tool-calling models.
@@ -296,7 +314,7 @@ export interface RealtimeListenOnlyOptions {
 }
 
 /** Type guard for {@link RealtimeOutputMode}. */
-export function IsRealtimeOutputMode(value: unknown): value is RealtimeOutputMode {
+export function IsRealtimeOutputMode<T>(value: T): value is T & RealtimeOutputMode {
     return value === 'audio-and-text' || value === 'listen-only';
 }
 
@@ -371,6 +389,184 @@ interface HeldRealtimeToolResult {
     readonly TaskRevision?: number;
 }
 
+/** Readiness lifecycle state for a {@link RealtimeReadinessGate}. */
+export type RealtimeReadinessState = 'pending' | 'ready' | 'failed';
+
+interface ReadinessWaiter {
+    readonly Resolve: () => void;
+    readonly Reject: (error: Error) => void;
+}
+
+function unrefTimerIfSupported(timer: ReturnType<typeof setTimeout>): void {
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+        timer.unref();
+    }
+}
+
+/**
+ * Coordinates asynchronous connection/configuration readiness for realtime sessions with
+ * per-caller timeout and {@link AbortSignal} cancellation.
+ *
+ * Each {@link Wait} call manages its own timer and `abort` listener independently and cleans
+ * them up deterministically on every settlement path (ready, failure, timeout, or abort), so
+ * one caller cancelling or timing out never affects other concurrent waiters.
+ */
+export class RealtimeReadinessGate {
+    private state: RealtimeReadinessState;
+    private failureError: Error | null = null;
+    private readonly waiters = new Set<ReadinessWaiter>();
+
+    /**
+     * @param subject Human-readable label used in timeout and cancellation error messages.
+     * @param initialState Starting readiness state (`'pending'` when awaiting an async handshake, `'ready'` when already live).
+     */
+    constructor(
+        private readonly subject: string = 'Realtime session',
+        initialState: Exclude<RealtimeReadinessState, 'failed'> = 'ready'
+    ) {
+        this.state = initialState;
+    }
+
+    /** Current readiness lifecycle state. */
+    public get State(): RealtimeReadinessState {
+        return this.state;
+    }
+
+    /** Whether the gate is currently ready. */
+    public get IsReady(): boolean {
+        return this.state === 'ready';
+    }
+
+    /** Transitions the gate to `'ready'` and resolves all waiting callers. */
+    public MarkReady(): void {
+        if (this.state === 'ready') {
+            return;
+        }
+        this.state = 'ready';
+        this.failureError = null;
+        this.resolveAllWaiters();
+    }
+
+    /** Transitions the gate to `'failed'` and rejects all waiting callers. */
+    public Fail(error: Error | string): void {
+        const normalized = error instanceof Error ? error : new Error(error);
+        this.state = 'failed';
+        this.failureError = normalized;
+        this.rejectAllWaiters(normalized);
+    }
+
+    /** Resets the gate back to `'pending'` (for example, before a reconnect attempt). */
+    public Reset(): void {
+        this.state = 'pending';
+        this.failureError = null;
+    }
+
+    /**
+     * Awaits readiness until {@link MarkReady} fires, {@link Fail} is called, `timeoutMs` expires,
+     * or `signal` aborts.
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise that resolves when ready or rejects on timeout, abort, or failure.
+     */
+    public Wait(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        if (signal?.aborted) {
+            return Promise.reject(CreateCancellationError({ signal, provider: this.subject }));
+        }
+        if (this.state === 'ready') {
+            return Promise.resolve();
+        }
+        if (this.state === 'failed') {
+            return Promise.reject(this.failureError ?? new Error(`${this.subject} failed before becoming ready`));
+        }
+        const immediateRejection = this.validateTimeoutWhilePending(timeoutMs);
+        if (immediateRejection) {
+            return Promise.reject(immediateRejection);
+        }
+        return this.awaitPendingReadiness(timeoutMs, signal);
+    }
+
+    private validateTimeoutWhilePending(timeoutMs: number | undefined): Error | null {
+        if (timeoutMs === undefined) {
+            return null;
+        }
+        if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs)) {
+            return new RangeError(`${this.subject} WaitForReady timeoutMs must be a valid number`);
+        }
+        if (timeoutMs <= 0) {
+            return new Error(`${this.subject} did not become ready within ${timeoutMs}ms`);
+        }
+        return null;
+    }
+
+    private awaitPendingReadiness(timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            let onAbort: (() => void) | null = null;
+
+            const cleanup = (): void => {
+                settled = true;
+                this.waiters.delete(waiter);
+                if (timer !== null) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+                if (signal && onAbort) {
+                    signal.removeEventListener('abort', onAbort);
+                    onAbort = null;
+                }
+            };
+
+            const waiter: ReadinessWaiter = {
+                Resolve: (): void => {
+                    if (settled) return;
+                    cleanup();
+                    resolve();
+                },
+                Reject: (err: Error): void => {
+                    if (settled) return;
+                    cleanup();
+                    reject(err);
+                },
+            };
+
+            this.waiters.add(waiter);
+
+            if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+                timer = setTimeout(() => {
+                    waiter.Reject(new Error(`${this.subject} did not become ready within ${timeoutMs}ms`));
+                }, timeoutMs);
+                unrefTimerIfSupported(timer);
+            }
+
+            if (signal) {
+                onAbort = (): void => {
+                    waiter.Reject(CreateCancellationError({ signal, provider: this.subject }));
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+                if (signal.aborted) {
+                    onAbort();
+                }
+            }
+        });
+    }
+
+    private resolveAllWaiters(): void {
+        const snapshot = Array.from(this.waiters);
+        for (const waiter of snapshot) {
+            waiter.Resolve();
+        }
+    }
+
+    private rejectAllWaiters(error: Error): void {
+        const snapshot = Array.from(this.waiters);
+        for (const waiter of snapshot) {
+            waiter.Reject(error);
+        }
+    }
+}
+
 /**
  * Shared base class for server-hosted `IRealtimeSession` instances returned by `BaseRealtimeModel.StartSession`.
  *
@@ -380,6 +576,7 @@ interface HeldRealtimeToolResult {
  * internal socket swaps.
  */
 export abstract class BaseRealtimeSession implements IRealtimeSession {
+    protected readonly readinessGate = new RealtimeReadinessGate('Realtime session', 'ready');
     protected readonly conversationMemory = new RealtimeConversationMemory({ Log: RealtimeDiagLog });
     protected configuredCallDurationSeconds: number | undefined;
     protected configuredSessionMaxSeconds: number | undefined;
@@ -398,7 +595,7 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
 
     constructor(
         protected readonly model?: BaseRealtimeModel,
-        config?: Record<string, unknown> | null
+        config?: object | null
     ) {
         this.reconnectController = new RealtimeReconnectController({
             Reconnect: (context) => this.Reconnect(context),
@@ -450,7 +647,7 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
     }
 
     /** Extracts timing and native-resumption overrides from a session configuration bag. */
-    public ApplySessionTimingConfig(config: Record<string, unknown> | null | undefined): void {
+    public ApplySessionTimingConfig(config: object | null | undefined): void {
         const extracted = ExtractRealtimeTimingConfig(config);
         if (extracted.ConnectionMaxSeconds !== undefined) {
             this.configuredCallDurationSeconds = extracted.ConnectionMaxSeconds;
@@ -709,8 +906,45 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
      */
     protected DisposeReconnectTimers(): void {
         this.closedByConsumer = true;
+        if (this.readinessGate.State === 'pending') {
+            this.readinessGate.Fail(new Error('Realtime session closed before becoming ready'));
+        }
         this.dropHeldToolResults('the session closed');
         this.reconnectController.Dispose();
+    }
+
+    /**
+     * Awaits until the session is ready to accept input and produce output.
+     *
+     * Defaults to immediate readiness via {@link readinessGate} so existing drivers remain immediately ready
+     * unless they opt into deferred readiness with {@link deferReadiness}, {@link markReady}, and {@link failReadiness}.
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise that resolves once the session is ready.
+     */
+    public WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        return this.readinessGate.Wait(timeoutMs, signal);
+    }
+
+    /** Current readiness lifecycle state (`'pending' | 'ready' | 'failed'`) for subclasses. */
+    protected get readinessState(): RealtimeReadinessState {
+        return this.readinessGate.State;
+    }
+
+    /** Marks the session readiness gate as pending until {@link markReady} or {@link failReadiness} is called. */
+    protected deferReadiness(): void {
+        this.readinessGate.Reset();
+    }
+
+    /** Marks the session as ready and resolves any pending {@link WaitForReady} callers. */
+    protected markReady(): void {
+        this.readinessGate.MarkReady();
+    }
+
+    /** Marks the session readiness gate as failed and rejects any pending {@link WaitForReady} callers. */
+    protected failReadiness(error: Error | string): void {
+        this.readinessGate.Fail(error);
     }
 
     private buildSeedOrNull(): RealtimeMemorySeed | null {
@@ -803,7 +1037,7 @@ export abstract class BaseRealtimeModel extends BaseModel {
      * Resolves the effective single-connection duration in seconds from an open config bag
      * (`connectionMaxSeconds`), narrowing `this.CallDurationSeconds` via {@link ResolveRealtimeTiming}.
      */
-    public ResolveConnectionDurationSeconds(config?: Record<string, unknown> | null): number | undefined {
+    public ResolveConnectionDurationSeconds(config?: object | null): number | undefined {
         return ResolveRealtimeTiming({
             Config: config,
             DriverDefaultConnectionSeconds: this.DefaultCallDurationSeconds,
@@ -815,7 +1049,7 @@ export abstract class BaseRealtimeModel extends BaseModel {
      * Resolves the effective reconnect buffer in seconds from an open config bag
      * (`reconnectBufferSeconds`), falling back to `this.ReconnectBufferSeconds`.
      */
-    public ResolveReconnectBufferSeconds(config?: Record<string, unknown> | null): number {
+    public ResolveReconnectBufferSeconds(config?: object | null): number {
         return ResolveRealtimeTiming({
             Config: config,
             DriverDefaultBufferSeconds: this.ReconnectBufferSeconds,
@@ -827,7 +1061,7 @@ export abstract class BaseRealtimeModel extends BaseModel {
      * (`trustNativeResumption`), falling back to `defaultTrust` (or `this.TrustsNativeResumption`).
      */
     public ResolveTrustsNativeResumption(
-        config?: Record<string, unknown> | null,
+        config?: object | null,
         defaultTrust: boolean = this.TrustsNativeResumption
     ): boolean {
         return ResolveRealtimeTiming({
@@ -990,6 +1224,50 @@ export abstract class BaseRealtimeModel extends BaseModel {
         _offerSdp: string,
         _sessionConfig?: Record<string, unknown>
     ): Promise<{ answerSdp: string; sessionId: string; prebillSeconds: number }>;
+
+    /**
+     * Optional WebRTC Instant Connect ticket creation seam (e.g. OpenAI Live `POST /v1/live/connections`).
+     * Prepares a pre-negotiated connection ticket without starting inference or incurring pre-bill charges.
+     */
+    public async CreateInstantConnectTicket?(
+        _offerSdp: string,
+        _sessionConfig?: Record<string, unknown>,
+        _appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectTicket>;
+
+    /**
+     * Optional WebRTC Instant Connect ticket refresh seam (e.g. OpenAI Live `POST /v1/live/connections/{id}`).
+     * Returns `'kept'` when the server extends the existing ticket (`200 OK`) or `'replaced'` when a new
+     * ticket and SDP answer are returned (`201 Created`).
+     */
+    public async RefreshInstantConnectTicket?(
+        _ticketId: string,
+        _offerSdp: string,
+        _sessionConfig?: Record<string, unknown>,
+        _appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectRefreshResult>;
+}
+
+/** A pre-negotiated WebRTC Instant Connect ticket returned by `POST /v1/live/connections`. */
+export interface RealtimeInstantConnectTicket {
+    /** Provider connection ticket ID used for subsequent refresh calls. */
+    TicketId: string;
+    /** Ticket expiry timestamp in Unix seconds. */
+    ExpiresAt: number;
+    /** Remote WebRTC SDP answer to apply when activating the connection. */
+    AnswerSdp: string;
+}
+
+/** Outcome of refreshing a pre-negotiated WebRTC Instant Connect ticket via `POST /v1/live/connections/{id}`. */
+export interface RealtimeInstantConnectRefreshResult {
+    /** `'kept'` on HTTP 200 (keep original PC/answer); `'replaced'` on HTTP 201 (use new ticket and answer). */
+    Status: 'kept' | 'replaced';
+    /** Current or replacement ticket ID. */
+    TicketId: string;
+    /** Updated expiry timestamp in Unix seconds. */
+    ExpiresAt: number;
+    /** Replacement SDP answer when `Status === 'replaced'`. */
+    AnswerSdp?: string;
 }
 
 /**
@@ -1049,7 +1327,7 @@ const REALTIME_SHARED_CONFIG_KEY_SET: ReadonlySet<string> = new Set(REALTIME_SHA
  * `extraKeys`) removed while preserving already-translated wire fields such as `voice`. Does not mutate `bag`.
  */
 export function ScrubRealtimeTimingConfigKeys(
-    bag: Record<string, unknown> | JSONObject | null | undefined,
+    bag: object | null | undefined,
     extraKeys?: ReadonlyArray<string>
 ): JSONObject {
     if (!bag || typeof bag !== 'object' || Array.isArray(bag)) {
@@ -1070,7 +1348,7 @@ export function ScrubRealtimeTimingConfigKeys(
  * `extraKeys`) removed so MJ-only framework settings never leak into provider wire payloads. Does not mutate `bag`.
  */
 export function ScrubRealtimeSharedConfigKeys(
-    bag: Record<string, unknown> | JSONObject | null | undefined,
+    bag: object | null | undefined,
     extraKeys?: ReadonlyArray<string>
 ): JSONObject {
     if (!bag || typeof bag !== 'object' || Array.isArray(bag)) {
@@ -1151,8 +1429,14 @@ export type ClientRealtimeCredentialRefreshResult =
  * @param value The value to read.
  * @returns The transport, or `undefined` when the value is absent or not a known transport (read as direct).
  */
-export function ParseRealtimeClientTransport(value: unknown): RealtimeClientTransport | undefined {
-    return value === 'direct' || value === 'relay' ? value : undefined;
+export function ParseRealtimeClientTransport<T>(value: T): RealtimeClientTransport | undefined {
+    if (value === 'direct') {
+        return 'direct';
+    }
+    if (value === 'relay') {
+        return 'relay';
+    }
+    return undefined;
 }
 
 /**
@@ -1768,6 +2052,24 @@ export interface IRealtimeSession {
     DeleteConversationItem?(itemId: string): boolean;
 
     /**
+     * **Optional capability** — awaits until the session's underlying connection and initial configuration
+     * are ready to accept input and produce output.
+     *
+     * Drivers whose handshake or session-config application completes asynchronously after `StartSession`
+     * returns implement this method so hosts can wait deterministically before streaming turns or triggering
+     * an initial greeting. Drivers that omit it are treated as ready immediately upon return from
+     * `StartSession`; callers must feature-detect (`await session.WaitForReady?.(timeoutMs, signal)`).
+     *
+     * Implementations must honor `timeoutMs` and `signal` (`AbortSignal`) and clean up any timers or signal
+     * listeners when the wait settles.
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds before rejecting with a timeout error.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise that resolves once the session is ready, or rejects on timeout, abort, or fatal session failure.
+     */
+    WaitForReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+
+    /**
      * Closes the session and releases the underlying provider connection.
      *
      * @returns A promise that resolves once the session is fully closed.
@@ -2057,6 +2359,18 @@ export interface RealtimeUsage {
     DurationSeconds?: number;
 
     /**
+     * Cumulative seconds spent actively sharing inbound video/screen during the session.
+     * Used for video surcharge pricing (e.g. GPT-Live 1.2: `+$0.02/min` while video is shared).
+     */
+    ActiveVideoSeconds?: number;
+
+    /**
+     * Cumulative seconds spent in WebRTC standby mode (`session.paused` → `session.resumed`).
+     * Used for standby pricing (e.g. GPT-Live 1.2: `$0.02/min` instead of `$0.05/min`).
+     */
+    StandbySeconds?: number;
+
+    /**
      * Per-modality breakdown of the input tokens, when the provider reports one. Realtime models
      * bill audio and text tokens at very different rates (e.g. GPT Realtime 2.1: $32/M audio in
      * vs $4/M text in), so cost attribution REQUIRES this split — the totals alone force a wrong
@@ -2181,16 +2495,16 @@ export type RealtimeToolSchedulingHint = 'silent' | 'whenIdle' | 'interrupt';
  * @returns The normalized scheduling hint, or `undefined` if absent or unrecognized.
  */
 export function ExtractToolSchedulingHint(
-    parsed: Record<string, unknown>,
+    parsed: object,
     toolName: string,
     loggerTag: string = 'Realtime'
 ): RealtimeToolSchedulingHint | undefined {
-    const raw = parsed['__mj_scheduling'] ?? parsed['scheduling'];
+    const raw = readRealtimeBagProperty(parsed, '__mj_scheduling') ?? readRealtimeBagProperty(parsed, 'scheduling');
     if ('__mj_scheduling' in parsed) {
-        delete parsed['__mj_scheduling'];
+        Reflect.deleteProperty(parsed, '__mj_scheduling');
     }
     if ('scheduling' in parsed) {
-        delete parsed['scheduling'];
+        Reflect.deleteProperty(parsed, 'scheduling');
     }
 
     if (typeof raw !== 'string') {

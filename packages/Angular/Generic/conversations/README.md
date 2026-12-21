@@ -53,7 +53,6 @@ graph TD
     E --> E3[TasksFullViewComponent — Agent Activity]
     E --> E4[GlobalTasksPanelComponent]
 
-    F --> F1[ShareModalComponent]
     F --> F2[MembersModalComponent]
     F --> F3[ExportModalComponent]
     F --> F4[WhiteboardArtifactViewerComponent — OLE Canvas]
@@ -452,14 +451,6 @@ This package never navigates (no Router): developer links emit a `RealtimeNaviga
 ### Collaboration
 
 ```html
-<!-- Share modal -->
-<mj-share-modal
-  [visible]="showShareModal"
-  [resourceId]="resourceId"
-  [resourceType]="'conversation'"
-  (closed)="onShareClosed()">
-</mj-share-modal>
-
 <!-- Export modal -->
 <mj-export-modal
   [visible]="showExportModal"
@@ -561,7 +552,6 @@ Folder sharing controls which conversations are listed, not who can read them. C
 
 | Component | Selector | Description |
 |-----------|----------|-------------|
-| `ShareModalComponent` | `mj-share-modal` | Generic conversation/collection sharing modal |
 | `ArtifactShareModalComponent` | `mj-artifact-share-modal` | Artifact ACL sharing modal + **Guest Share Link** creation/revocation (Magic Link `/guest/artifact`, `artifact:share` scope, Frozen-only invariant) |
 | `MembersModalComponent` | `mj-members-modal` | Members management |
 | `ExportModalComponent` | `mj-export-modal` | Data export modal |
@@ -708,3 +698,10 @@ npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Conversations UX Stack Guide](../../../../guides/CONVERSATIONS_UX_STACK_GUIDE.md)
+- [Chat Extensibility Guide](../../../../guides/CHAT_EXTENSIBILITY_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)

@@ -3,8 +3,14 @@
 // Dashboard component
 export { DataExplorerDashboardComponent } from './data-explorer-dashboard.component';
 
-// Resource component (BaseResourceComponent-based wrapper)
+// Resource components (BaseResourceComponent-based)
 export { DataExplorerResourceComponent } from './data-explorer-resource.component';
+export {
+  UserViewsLibraryResourceComponent,
+  LoadUserViewsLibraryResource,
+  type ViewsLibraryDropdownOption,
+} from './views-library/user-views-library-resource.component';
+export * from './views-library/user-views-library.helper';
 
 // Child components
 export { NavigationPanelComponent } from './components/navigation-panel/navigation-panel.component';

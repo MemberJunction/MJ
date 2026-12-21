@@ -534,7 +534,7 @@ describe('EntitySubClassGeneratorBase', () => {
 
             const fileContent = generator.AssembleSchemaFile([entity as Parameters<typeof generator.AssembleSchemaFile>[0][0]]);
             expect(fileContent).toContain('import { z } from "zod";');
-            expect(fileContent).toContain('export const ActionSchema = z.object({');
+            expect(fileContent).toContain('export const ActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {');
             expect(fileContent).toContain('export type ActionEntityType = z.infer<typeof ActionSchema>;');
             expect(fileContent).not.toContain('class ActionEntity');
             expect(fileContent).not.toContain('@RegisterClass');
@@ -565,7 +565,8 @@ describe('EntitySubClassGeneratorBase', () => {
             );
             expect(SyntaxErrors(splitContent)).toEqual([]);
             expect(splitContent).not.toContain('import { z } from "zod";');
-            expect(splitContent).not.toContain('export const ActionSchema = z.object(');
+            expect(splitContent).not.toContain('export const ActionSchema = ');
+            expect(splitContent).not.toContain('function deferredEntitySchema');
             expect(splitContent).toContain("export * from '../schemas/__mj.js';");
             expect(splitContent).toContain("import type {\n  ActionEntityType\n} from '../schemas/__mj.js';");
             expect(splitContent).toContain("export class ActionEntity extends BaseEntity<ActionEntityType>");
@@ -577,7 +578,7 @@ describe('EntitySubClassGeneratorBase', () => {
                 true,
             );
             expect(monolithContent).toContain('import { z } from "zod";');
-            expect(monolithContent).toContain('export const ActionSchema = z.object({');
+            expect(monolithContent).toContain('export const ActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {');
             expect(monolithContent).not.toContain("from '../schemas/");
         });
 

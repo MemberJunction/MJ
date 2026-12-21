@@ -1,6 +1,18 @@
+import { execFileSync } from 'node:child_process';
 import { describe, it, expect } from 'vitest';
+import { MJPostgresTranspiler } from '@memberjunction/sqlglot-ts';
 import { ConvertMigration, ExtractKeptTSQL, type TSQLToPGTranspiler } from '../MigrationConverter.js';
 import { SplitByStatement } from '../MigrationStatementSplitter.js';
+
+const sqlglotPythonPath = process.env.MJ_SQLGLOT_PYTHON ?? 'python3';
+const hasSqlGlotPython = (() => {
+  try {
+    execFileSync(sqlglotPythonPath, ['-c', 'import sqlglot'], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 const codegenItem = (title: string, body: string) =>
   [
@@ -961,4 +973,80 @@ describe('convertMigration — sp_refreshview warnings (issue #5649)', () => {
     expect(r.unhandled).toEqual([]);
     expect(r.pgSQL).toContain('REVOKE SELECT');
   });
+});
+
+describe('convertMigration — ${mjSchema} Open App core & sibling references (issue #7618)', () => {
+  it('resolves unquoted ${mjSchema}, composed ${mjSchema}_*, and leaked __mj_flyway_mjschema__ sentinels and coerces core BIT inserts', async () => {
+    // Simulates the exact post-dialect PG output shapes mj_postgres.py emits for an Open App
+    // migration referencing its own schema (${flyway:defaultSchema}), MJ core (${mjSchema}),
+    // a sibling Open App (${mjSchema}_BizAppsCommon), and one leaked sentinel comment/token.
+    const dialectOutput = [
+      'CREATE TABLE ${flyway:defaultSchema}."SocialPostPublishAttempt" ("ID" UUID NOT NULL, "ResolvedByUserID" UUID NULL, CONSTRAINT "FK_Attempt_User" FOREIGN KEY ("ResolvedByUserID") REFERENCES ${mjSchema}."User" ("ID") ON DELETE NO ACTION)',
+      'CREATE VIEW ${flyway:defaultSchema}."vwAttemptOrgs" AS SELECT "o"."ID" FROM ${mjSchema}_BizAppsCommon."Organization" AS "o"',
+      'INSERT INTO ${mjSchema}."Entity" ("ID", "Name", "IncludeInAPI", "AllowCreateAPI", "AuditViewRuns", "UserViewMaxRows") VALUES (\'0dca1987-4d89-4c8f-81b3-b47a8019af97\', \'Social Post Publish Attempts\', 1, 0, 0, 500)',
+      'COMMENT ON TABLE __mj_flyway_mjschema__."User" IS \'sentinel safety-net check\'',
+    ];
+    const stub: TSQLToPGTranspiler = {
+      transpile: async () => ({ sql: dialectOutput, unhandled: [] }),
+    };
+    const r = await ConvertMigration(
+      'CREATE TABLE ${flyway:defaultSchema}.SocialPostPublishAttempt (ID UNIQUEIDENTIFIER NOT NULL);',
+      'V202612130000__v1.0.x__SocialPostPublishAttempt.sql',
+      {
+        transpiler: stub,
+        schema: '__mj_bizappsmarketing',
+        coreSchema: '__mj',
+        includeHeader: false,
+      },
+    );
+    expect(r.unhandled).toEqual([]);
+    expect(r.pgSQL).not.toContain('${flyway:defaultSchema}');
+    expect(r.pgSQL).not.toContain('${mjSchema}');
+    expect(r.pgSQL).not.toContain('__mj_flyway_');
+    expect(r.pgSQL).toContain('CREATE TABLE __mj_bizappsmarketing."SocialPostPublishAttempt"');
+    expect(r.pgSQL).toContain('REFERENCES __mj."User" ("ID") ON DELETE NO ACTION');
+    expect(r.pgSQL).toContain('FROM __mj_BizAppsCommon."Organization" AS "o"');
+    expect(r.pgSQL).toContain('\'Social Post Publish Attempts\', TRUE, FALSE, FALSE, 500');
+    expect(r.pgSQL).toContain('COMMENT ON TABLE __mj."User"');
+  });
+
+  it.skipIf(!hasSqlGlotPython)(
+    'end-to-end with real MJPostgresTranspiler: converts Open App CREATE TABLE FK to ${mjSchema}.[User], sibling view, and recovered [${mjSchema}].[Entity] registration INSERT',
+    async () => {
+      const transpiler = new MJPostgresTranspiler({ pythonPath: sqlglotPythonPath });
+      const tsql = [
+        'CREATE TABLE ${flyway:defaultSchema}.SocialPostPublishAttempt (',
+        '    ID UNIQUEIDENTIFIER NOT NULL DEFAULT NEWSEQUENTIALID(),',
+        '    IsRetried BIT NOT NULL,',
+        '    ResolvedByUserID UNIQUEIDENTIFIER NULL,',
+        '    CONSTRAINT PK_SocialPostPublishAttempt PRIMARY KEY (ID),',
+        '    CONSTRAINT FK_SocialPostPublishAttempt_ResolvedByUser FOREIGN KEY (ResolvedByUserID)',
+        '        REFERENCES ${mjSchema}.[User](ID) ON DELETE NO ACTION',
+        ');',
+        'GO',
+        'ALTER TABLE ${flyway:defaultSchema}.SocialPostPublishAttempt ADD CONSTRAINT DF_Attempt_IsRetried DEFAULT (0) FOR [IsRetried];',
+        'GO',
+        '-- CODE GEN RUN',
+        codegenItem(
+          'SQL text to insert new entity',
+          "INSERT INTO [${mjSchema}].[Entity] ([ID], [Name], [SchemaName], [BaseTable], [BaseView], [IncludeInAPI], [AllowCreateAPI], [UserViewMaxRows]) VALUES ('0dca1987-4d89-4c8f-81b3-b47a8019af97', 'Social Post Publish Attempts', '${flyway:defaultSchema}', 'SocialPostPublishAttempt', 'vwSocialPostPublishAttempts', 1, 0, 1000);",
+        ),
+      ].join('\n');
+
+      const r = await ConvertMigration(tsql, 'V202612130000__v1.0.x__SocialPostPublishAttempt.sql', {
+        transpiler,
+        schema: '__mj_bizappsmarketing',
+        coreSchema: '__mj',
+      });
+      expect(r.status).toBe('converted');
+      expect(r.unhandled).toEqual([]);
+      expect(r.pgSQL).not.toContain('${mjSchema}');
+      expect(r.pgSQL).not.toContain('${flyway:defaultSchema}');
+      expect(r.pgSQL).not.toContain('__mj_flyway_');
+      expect(r.pgSQL).toContain('REFERENCES __mj."User"');
+      expect(r.pgSQL).toContain('ALTER COLUMN "IsRetried" SET DEFAULT FALSE');
+      expect(r.pgSQL).toMatch(/INSERT INTO __mj\."Entity"[\s\S]*TRUE,\s*FALSE,\s*1000/);
+    },
+    30000,
+  );
 });

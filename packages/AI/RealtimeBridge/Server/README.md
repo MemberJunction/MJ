@@ -168,12 +168,36 @@ prefix, differing instance id) with `CloseReason = 'Janitor'` — mirroring `Ses
 *scheduling* (run-once-at-boot + periodic sweep) is a host-provided hook so this package carries no
 timer/IO of its own; call `ReconcileOrphans` from the host's janitor.
 
-### Turn-taking
+### Turn-taking & chat/state hooks
 
 A `TurnTakingPolicy` is built per session from `TurnMode` (`Passive` default / `Active` / `Hybrid`)
 and fed the session's diarized **user** transcript segments. `Speak` requests a spoken update on the
-session (when the provider supports `RequestSpokenUpdate`), `PostToChat` is a documented hook for the
-Phase-2 bridge-chat channel, and `Silent` does nothing.
+session (when the provider supports `RequestSpokenUpdate`), `PostToChat` publishes through
+`bridge.SendChatMessage(...)` when the driver overrides it, and `Silent` does nothing. The engine also
+tracks and broadcasts conversational state (`initializing`, `listening`, `thinking`, `speaking`, `idle`) via
+`bridge.SetAgentState(...)` and forwards transcript metadata (`ReplacesPrevious`, `IsThought`, `Kind`,
+`UtteranceStartMs`, `UtteranceEndMs`) to the session's `TranscriptSink`.
+
+### Greeting inbound audio suppression
+
+`StartBridgeSessionParams.SuppressInboundAudioDuringGreeting` lets a host shield the agent's initial
+greeting from background noise or early caller speech without putting domain-specific scripts into the
+engine:
+
+- **Drop vs. buffer (`Mode`)**: `'drop'` (default) discards inbound `audio-in` frames while the
+  greeting window is active; `'buffer'` queues inbound `audio-in` frames (FIFO-bounded by
+  `MaxBufferedFrames`, default `DEFAULT_GREETING_BUFFER_MAX_FRAMES`) and flushes them in order to
+  `IRealtimeSession.SendInput` when the window releases.
+- **Bounded release & failsafe**: Suppression releases automatically when the greeting completes (final
+  assistant transcript), when `AIBridgeEngine.CompleteGreetingSuppression(sessionBridgeID)` is called,
+  on teardown, or unconditionally when the hard-max failsafe timer (`MaxDurationMs`, default
+  `DEFAULT_GREETING_SUPPRESSION_MAX_MS`) expires.
+- **Readiness sequencing & mid-window recovery**: When `GreetingInstructions` or `OnTriggerGreeting`
+  is supplied, the engine awaits optional `IRealtimeSession.WaitForReady?(ReadyTimeoutMs, signal)`
+  before triggering the greeting. If the model session drops and recovers mid-window, the engine awaits
+  the replacement session's `WaitForReady?` and re-triggers the greeting while recovery attempts stay
+  within `MAX_MODEL_RECOVERY_ATTEMPTS`. Once the greeting window finishes or expires, subsequent model
+  recoveries do not re-trigger the greeting.
 
 ## Testing the seam without a platform
 

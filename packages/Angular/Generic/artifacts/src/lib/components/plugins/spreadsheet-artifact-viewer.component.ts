@@ -28,6 +28,8 @@ import {
   BuildArtifactVersionConfigurationWithPreview,
   UserInfoEngine,
   ArtifactPermissionEngine,
+  BuildLiveTableFrozenSnapshotCacheKey,
+  DocumentLiveBlockEngine,
   FilterReadableAnchoredConversations,
   SpreadsheetEngine,
   ParseCellAddress,
@@ -59,6 +61,14 @@ import {
   type DocumentBlockSpec,
   type DocumentBlockExecutionResult,
 } from '@memberjunction/core-entities';
+import {
+  NormalizeBuiltInViewTypeName,
+  type BuiltInViewTypeName,
+  type EmbedContractSpec,
+  type EmbedDisplayMode,
+} from '@memberjunction/viewing-core';
+import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type { UniversalEmbedSelectionEvent } from '../universal-embed-picker/universal-embed-picker.component';
 import type { ContextMenuItem, TouchContextMenuTrigger } from '../context-menu/context-menu.types';
 import {
   ComputeElementContextMenuAnchor,
@@ -111,6 +121,7 @@ import {
   DocumentCollaborationSession,
   ExtractAnchoredCommentMentions,
   MERGE_CONFLICT_WARNING_MESSAGE,
+  SubscribeCommentAgentCompletion,
   type CollaboratorPresence,
   type CollaborationConnectionStatus,
   type CollaborationMergeConflictEvent,
@@ -119,6 +130,18 @@ import {
   type DocumentDiffResult,
   type VerifiedArtifactPermissions,
 } from '../../services/document-collaboration.service';
+import {
+  CommentComposerComponent,
+  ExtractCommentMentionsByType,
+  type CommentAgentMode,
+  type CommentComposerSubmitEvent,
+  type CommentMentionItem,
+} from '@memberjunction/ng-base-forms';
+import {
+  ApplyThreadResolvedState,
+  ParseAnchorMetadataRecord,
+  ReadThreadResolvedState,
+} from '../../utils/artifact-comment-sync.util';
 
 /**
  * Workspace mode for the MJ Sheets (`SpreadsheetArtifactViewerPlugin`) studio (`§ 6`).
@@ -143,6 +166,7 @@ export type SheetsToolbarItemKey =
   | 'insert-query'
   | 'insert-view'
   | 'add-chart'
+  | 'add-embed'
   | 'add-whiteboard'
   | 'refresh-data'
   | 'import'
@@ -442,6 +466,18 @@ export interface ResolvedSheetsToolbarItem {
               <span>AI</span>
             </button>
           }
+
+          <button
+            type="button"
+            class="mj-sheets-tool-btn mj-sheets-redlines-toggle"
+            [class.active]="ShowInlineSuggestions"
+            (click)="ToggleInlineSuggestions()"
+            [title]="ShowInlineSuggestions ? 'Showing inline cell suggestions — click for Clean Preview' : 'Showing Clean Preview — click to show inline cell suggestions'"
+            data-testid="sheets-redlines-toggle"
+          >
+            <span class="mj-sheets-redlines-dot" [class.clean]="!ShowInlineSuggestions" aria-hidden="true"></span>
+            <span>{{ ShowInlineSuggestions ? 'Suggesting' : 'Clean Preview' }}</span>
+          </button>
 
           <button
             type="button"
@@ -809,6 +845,19 @@ export interface ResolvedSheetsToolbarItem {
               </div>
             }
           </div>
+          @if (ActiveCellPendingSuggestion; as activeSug) {
+            <span
+              class="mj-sheets-formula-suggestion-hint"
+              [title]="activeSug.Rationale || ('Proposed: ' + activeSug.ProposedValue)"
+              data-testid="sheet-formula-suggestion-hint"
+            >
+              <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
+              <strong>{{ activeSug.ProposedValue }}</strong>
+              <span class="mj-sheets-formula-suggestion-meta">
+                (suggested by {{ activeSug.AuthorName }}; was {{ activeSug.CurrentDisplayValue || '(empty)' }})
+              </span>
+            </span>
+          }
           @if (CanEdit) {
             <button
               type="button"
@@ -1016,6 +1065,9 @@ export interface ResolvedSheetsToolbarItem {
                         @let peerColor = GetCellCollaboratorBorderColor(row.Index, col.Index);
                         @let peerBadge = GetCellPrimaryCollaboratorBadge(row.Index, col.Index);
                         @let cellComments = GetCellCommentThreads(row.Index, col.Index);
+                        @let cellPendingSuggestions = ShowInlineSuggestions ? GetCellPendingSuggestions(row.Index, col.Index) : [];
+                        @let primarySuggestion = cellPendingSuggestions.length > 0 ? cellPendingSuggestions[0] : null;
+                        @let suggestionDelta = primarySuggestion ? GetSuggestionNumericDeltaBadge(primarySuggestion, cell) : null;
                         @let isPointed = IsCellInFormulaPointedRange(row.Index, col.Index);
                         <td
                           class="mj-sheets-cell"
@@ -1024,6 +1076,9 @@ export interface ResolvedSheetsToolbarItem {
                           [class.merged]="mergeSpan.colspan > 1 || mergeSpan.rowspan > 1"
                           [class.active]="addr === ActiveCellAddress"
                           [class.in-range]="IsAddressInSelectedRange(row.Index, col.Index)"
+                          [class.has-pending-suggestion]="!!primarySuggestion"
+                          [attr.data-has-suggestion]="primarySuggestion ? 'true' : null"
+                          [attr.title]="primarySuggestion ? (primarySuggestion.AuthorName + ': ' + (primarySuggestion.CurrentDisplayValue || GetCellDisplayText(cell) || '(empty)') + ' → ' + primarySuggestion.ProposedValue + (suggestionDelta ? ' (' + suggestionDelta + ')' : '') + (primarySuggestion.Rationale ? ' — ' + primarySuggestion.Rationale : '')) : null"
                           [class.formula-pointed]="isPointed"
                           [class.formula-pointed-top]="isPointed && row.Index === FormulaPointedRange?.MinRow"
                           [class.formula-pointed-bottom]="isPointed && row.Index === FormulaPointedRange?.MaxRow"
@@ -1143,6 +1198,16 @@ export interface ResolvedSheetsToolbarItem {
                                     ></polyline>
                                   }
                                 </svg>
+                              } @else if (primarySuggestion) {
+                                <div class="mj-sheets-cell-suggestion-stack" [attr.data-testid]="'sheet-cell-suggestion-' + addr">
+                                  <del class="mj-sheets-cell-suggestion-del">{{ primarySuggestion.CurrentDisplayValue || GetCellDisplayText(cell) || '(empty)' }}</del>
+                                  <span class="mj-sheets-cell-suggestion-new-row">
+                                    <ins class="mj-sheets-cell-suggestion-ins">{{ primarySuggestion.ProposedValue }}</ins>
+                                    @if (suggestionDelta) {
+                                      <span class="mj-sheets-cell-suggestion-delta" [attr.title]="'Numeric delta: ' + suggestionDelta">{{ suggestionDelta }}</span>
+                                    }
+                                  </span>
+                                </div>
                               } @else {
                                 <span class="mj-sheets-cell-text">{{ GetCellDisplayText(cell) }}</span>
                               }
@@ -1185,10 +1250,13 @@ export interface ResolvedSheetsToolbarItem {
                                         <i class="fa-solid fa-comment-dots"></i>
                                         {{ thread.Messages[0]?.UserName || 'Comment' }}
                                       </span>
-                                      <span class="mj-sheets-comment-bubble-anchor">{{ thread.AnchorLabel }}</span>
+                                      <span class="mj-sheets-comment-bubble-anchor">{{ FormatFriendlyAnchorLabel(thread.AnchorLabel, thread.AnchorKey) }}</span>
                                     </div>
                                     <div class="mj-sheets-comment-bubble-body">
-                                      {{ thread.Messages[thread.Messages.length - 1]?.Message }}
+                                      <mj-comment-mention-text
+                                        [Provider]="ProviderToUse"
+                                        [Text]="thread.Messages[thread.Messages.length - 1]?.Message || ''"
+                                      ></mj-comment-mention-text>
                                     </div>
                                     @if (thread.Messages.length > 1) {
                                       <div class="mj-sheets-comment-bubble-meta">
@@ -1481,7 +1549,27 @@ export interface ResolvedSheetsToolbarItem {
                             [attr.data-testid]="'sheet-ole-host-' + emb.EmbedID"
                           >
                             @let embError = EmbeddedArtifactErrors[emb.EmbedID];
-                            @if (childVer) {
+                            @if (IsUniversalFrameEmbed(emb)) {
+                              <mj-artifact-embed-frame
+                                [Provider]="Provider"
+                                [Spec]="GetEmbedSpecForSheetEmbed(emb)"
+                                [EntityName]="emb.EntityName || null"
+                                [ArtifactTypeName]="emb.ArtifactTypeName || null"
+                                [DriverClass]="emb.DriverClass || null"
+                                [FrozenSnapshot]="emb.FrozenSnapshot || null"
+                                [Editable]="CanEdit"
+                                [ShowHeader]="false"
+                                [Compact]="true"
+                                [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
+                                (DisplayModeChanged)="OnSheetEmbedDisplayModeChanged(emb, $event)"
+                                (ViewTypeOverrideChanged)="OnSheetEmbedViewTypeChanged(emb, $event)"
+                                (OpenInTabRequested)="OnSheetEmbedOpenInTab($event)"
+                                (RemoveRequested)="RemoveEmbeddedArtifact(emb)"
+                                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                                (NavigationRequested)="navigationRequest?.emit($event)"
+                                (ContentCommitted)="OnEmbeddedArtifactCommitted(emb, $event)"
+                              ></mj-artifact-embed-frame>
+                            } @else if (childVer) {
                               <mj-artifact-type-plugin-viewer
                                 [Provider]="Provider"
                                 [artifactVersion]="childVer"
@@ -1579,11 +1667,11 @@ export interface ResolvedSheetsToolbarItem {
             }
           </div>
 
-          <!-- Right Anchored SheetRange Comments Drawer -->
+          <!-- Right Anchored SheetRange Comments Drawer (Margin Card Rail) -->
           @if (ShowCommentsDrawer) {
             <aside class="mj-sheets-comments-drawer" data-testid="sheets-comments-drawer">
               <div class="mj-sheets-drawer-header">
-                <div>
+                <div class="mj-sheets-drawer-header-meta">
                   <h4>Anchored Range Comments</h4>
                   <span class="mj-sheets-drawer-subtitle">
                     Pinned to <code>{{ ActiveSheet.Name }}!{{ SelectedRange }}</code>
@@ -1592,44 +1680,190 @@ export interface ResolvedSheetsToolbarItem {
                 <button
                   type="button"
                   class="mj-sheets-mini-btn"
+                  aria-label="Close comments drawer"
                   (click)="ShowCommentsDrawer = false"
                 >
                   <i class="fa-solid fa-xmark"></i>
                 </button>
               </div>
 
+              <div class="mj-sheets-comment-filters" role="tablist" aria-label="Filter comment threads">
+                <button
+                  type="button"
+                  role="tab"
+                  class="mj-sheets-filter-pill"
+                  [class.active]="CommentStatusFilter === 'all'"
+                  [attr.aria-selected]="CommentStatusFilter === 'all'"
+                  data-testid="sheet-comments-filter-all"
+                  (click)="SetCommentStatusFilter('all')"
+                >
+                  All ({{ AnchoredThreads.length }})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="mj-sheets-filter-pill"
+                  [class.active]="CommentStatusFilter === 'open'"
+                  [attr.aria-selected]="CommentStatusFilter === 'open'"
+                  data-testid="sheet-comments-filter-open"
+                  (click)="SetCommentStatusFilter('open')"
+                >
+                  Open ({{ OpenThreadCount }})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="mj-sheets-filter-pill"
+                  [class.active]="CommentStatusFilter === 'resolved'"
+                  [attr.aria-selected]="CommentStatusFilter === 'resolved'"
+                  data-testid="sheet-comments-filter-resolved"
+                  (click)="SetCommentStatusFilter('resolved')"
+                >
+                  Resolved ({{ ResolvedThreadCount }})
+                </button>
+              </div>
+
               @if (CanComment) {
-                <div class="mj-sheets-new-comment-box">
-                  <textarea
-                    rows="3"
-                    class="mj-sheets-comment-textarea"
-                    [(ngModel)]="NewCommentText"
-                    placeholder="Add an anchored comment on {{ SelectedRange }}..."
-                    data-testid="sheet-comment-input"
-                  ></textarea>
-                  <div class="mj-sheets-comment-actions">
-                    <span class="mj-sheets-anchor-preview">
-                      Anchor: <code>{{ ActiveSheet.SheetID }}:{{ SelectedRange }}</code>
-                    </span>
-                    <button
-                      type="button"
-                      class="mj-sheets-tool-btn mj-sheets-save-btn"
-                      (click)="CreateAnchoredSheetRangeComment()"
-                      [disabled]="!NewCommentText.trim()"
-                      data-testid="sheet-post-comment-btn"
-                    >
-                      <i class="fa-solid fa-paper-plane"></i> Post
-                    </button>
-                  </div>
+                <div
+                  class="mj-sheets-new-comment-box"
+                  [class.is-compact]="!IsNewCommentComposerExpanded"
+                  (focusin)="OnNewCommentComposerFocusIn()"
+                  (focusout)="OnNewCommentComposerFocusOut($event)"
+                >
+                  <mj-comment-composer
+                    #sheetNewCommentComposer
+                    [Provider]="ProviderToUse"
+                    [InputId]="'sheet-comment-input'"
+                    [Placeholder]="'Comment on ' + ActiveSheet.Name + '!' + SelectedRange + '… (@ for Agent or Person)'"
+                    [SubmitLabel]="'Post'"
+                    [Compact]="!IsNewCommentComposerExpanded"
+                    [ShowAgentMode]="true"
+                    [DefaultAgentMode]="'suggest'"
+                    [Rows]="IsNewCommentComposerExpanded ? 2 : 1"
+                    [DraftText]="NewCommentText"
+                    [HintText]="IsNewCommentComposerExpanded ? 'Enter to send · Shift+Enter for newline' : ''"
+                    (DraftChange)="NewCommentText = $event"
+                    (Submitted)="CreateAnchoredSheetRangeComment($event)"
+                    data-testid="sheet-new-comment-composer"
+                  ></mj-comment-composer>
+                  <span class="mj-sheets-anchor-preview" data-testid="sheet-anchor-preview">
+                    Anchor: <code>{{ FormatFriendlyAnchorKey(ActiveSheet.SheetID + ':' + SelectedRange) }}</code>
+                  </span>
                 </div>
               }
 
               <div class="mj-sheets-threads-list" data-testid="sheet-threads-list">
+                @for (thread of FilteredAnchoredThreads; track thread.ConversationID) {
+                  <div
+                    class="mj-sheets-margin-card mj-sheets-thread-card"
+                    [class.resolved]="thread.Status === 'Resolved'"
+                    [class.is-focused]="FocusedConversationID === thread.ConversationID"
+                    [attr.data-conversation-id]="thread.ConversationID"
+                    [attr.data-testid]="'sheet-thread-' + thread.ConversationID"
+                  >
+                    <div class="mj-sheets-thread-header">
+                      <span class="mj-sheets-thread-anchor-chip" (click)="FocusRangeFromAnchorKey(thread.AnchorKey)">
+                        {{ FormatFriendlyAnchorLabel(thread.AnchorLabel, thread.AnchorKey) }}
+                      </span>
+                      <div class="mj-sheets-thread-header-right">
+                        <span class="mj-sheets-msg-time">{{ FormatRelativeTime(thread.CreatedAt) }}</span>
+                        @if (thread.Status === 'Open') {
+                          <button
+                            type="button"
+                            class="mj-sheets-mini-btn"
+                            title="Resolve thread"
+                            (click)="ResolveAnchoredThread(thread)"
+                            [attr.data-testid]="'sheet-resolve-thread-' + thread.ConversationID"
+                          >
+                            Resolve
+                          </button>
+                        } @else {
+                          <div class="mj-sheets-resolved-row">
+                            <span class="mj-sheets-resolved-label">Resolved</span>
+                            @if (CanComment) {
+                              <button
+                                type="button"
+                                class="mj-sheets-mini-btn"
+                                (click)="ReopenAnchoredThread(thread)"
+                                [attr.data-testid]="'sheet-reopen-thread-' + thread.ConversationID"
+                              >
+                                Reopen
+                              </button>
+                            }
+                          </div>
+                        }
+                      </div>
+                    </div>
+                    @for (msg of thread.Messages; track msg.DetailID) {
+                      <div class="mj-sheets-thread-msg" [class.agent-msg]="msg.Role === 'Agent'">
+                        <div class="mj-sheets-msg-meta">
+                          <span class="mj-sheets-msg-author">
+                            <span
+                              class="mj-sheets-msg-avatar"
+                              [class.agent]="msg.Role === 'Agent'"
+                              aria-hidden="true"
+                            >
+                              @if (msg.Role === 'Agent') {
+                                ✦
+                              } @else {
+                                {{ GetInitials(msg.UserName) }}
+                              }
+                            </span>
+                            <strong>{{ msg.UserName }}</strong>
+                          </span>
+                          <span class="mj-sheets-msg-time">{{ FormatRelativeTime(msg.CreatedAt) }}</span>
+                        </div>
+                        <div class="mj-sheets-msg-body">
+                          <mj-comment-mention-text
+                            [Provider]="ProviderToUse"
+                            [Text]="msg.Message"
+                          ></mj-comment-mention-text>
+                        </div>
+                      </div>
+                    }
+                    @if (WorkingAgentByConversation[thread.ConversationID]; as workingAgentName) {
+                      <div
+                        class="mj-sheets-working-pill"
+                        role="status"
+                        aria-live="polite"
+                        [attr.data-testid]="'sheet-agent-working-' + thread.ConversationID"
+                      >
+                        <div class="mj-sheets-working-pill-row">
+                          <span class="mj-sheets-working-sparkle" aria-hidden="true">✦</span>
+                          <span>{{ workingAgentName }} is working…</span>
+                        </div>
+                        <div class="mj-sheets-working-shimmer" aria-hidden="true"></div>
+                      </div>
+                    }
+                    @if (CanComment) {
+                      <div class="mj-sheets-thread-reply-box">
+                        <mj-comment-composer
+                          [Provider]="ProviderToUse"
+                          [InputId]="'sheet-reply-composer-' + thread.ConversationID"
+                          [Placeholder]="'Reply… type @ for Agent or Person'"
+                          [SubmitLabel]="'Reply'"
+                          [Compact]="true"
+                          [ShowAgentMode]="true"
+                          [DefaultAgentMode]="thread.AgentMode || 'suggest'"
+                          [DraftText]="ThreadReplyDrafts[thread.ConversationID] || ''"
+                          (DraftChange)="ThreadReplyDrafts[thread.ConversationID] = $event"
+                          (Submitted)="ReplyToAnchoredThread(thread, $event)"
+                          [attr.data-testid]="'sheet-reply-composer-' + thread.ConversationID"
+                        ></mj-comment-composer>
+                      </div>
+                    }
+                  </div>
+                }
+
                 @if (CellSuggestions.length > 0 || CanComment) {
-                  <div class="mj-sheets-suggestions-section" data-testid="sheet-suggestions-section">
+                  <div
+                    class="mj-sheets-suggestions-section"
+                    [class.has-threads-above]="FilteredAnchoredThreads.length > 0"
+                    data-testid="sheet-suggestions-section"
+                  >
                     <div class="mj-sheets-suggestions-header">
                       <strong>
-                        <i class="fa-solid fa-code-pull-request"></i>
+                        <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
                         Cell Suggestions ({{ PendingSuggestionCount }})
                       </strong>
                       @if (CanComment) {
@@ -1644,31 +1878,40 @@ export interface ResolvedSheetsToolbarItem {
                       }
                     </div>
                     @for (sug of CellSuggestions; track sug.SuggestionID) {
+                      @let cardDelta = GetSuggestionNumericDeltaBadge(sug);
                       <div
-                        class="mj-sheets-suggestion-card"
+                        class="mj-sheets-margin-card mj-sheets-suggestion-card"
+                        [class.is-focused]="FocusedSuggestionID === sug.SuggestionID"
                         [attr.data-status]="sug.Status"
+                        [attr.data-suggestion-id]="sug.SuggestionID"
                         [attr.data-testid]="'sheet-suggestion-card-' + sug.SuggestionID"
                       >
                         <div class="mj-sheets-suggestion-meta">
-                          <span class="mj-sheets-thread-anchor" (click)="FocusRangeFromAnchorKey(sug.SheetID + ':' + sug.Range)">
+                          <span class="mj-sheets-thread-anchor-chip" (click)="FocusRangeFromAnchorKey(sug.SheetID + ':' + sug.Range)">
                             {{ sug.Range }}
                           </span>
-                          <span>
+                          <span class="mj-sheets-suggestion-author">
                             @if (sug.IsAgent) {
-                              <i class="fa-solid fa-robot"></i>
+                              <span class="mj-sheets-suggestion-sparkle" aria-hidden="true">✦</span>
                             }
-                            {{ sug.AuthorName }} · {{ sug.Status | titlecase }}
+                            {{ sug.AuthorName }}
+                          </span>
+                          <span class="mj-sheets-suggestion-status-pill" [attr.data-status]="sug.Status.toLowerCase()">
+                            {{ sug.Status | titlecase }}
                           </span>
                         </div>
                         <div class="mj-sheets-suggestion-diff">
-                          <span class="mj-sheets-diff-del">{{ sug.CurrentDisplayValue || '(empty)' }}</span>
-                          <i class="fa-solid fa-arrow-right"></i>
-                          <span class="mj-sheets-diff-add">{{ sug.ProposedValue }}</span>
+                          <del class="mj-sheets-diff-del">{{ sug.CurrentDisplayValue || '(empty)' }}</del>
+                          <i class="fa-solid fa-arrow-right mj-sheets-diff-arrow" aria-hidden="true"></i>
+                          <ins class="mj-sheets-diff-add">{{ sug.ProposedValue }}</ins>
+                          @if (cardDelta) {
+                            <span class="mj-sheets-cell-suggestion-delta">{{ cardDelta }}</span>
+                          }
                         </div>
                         @if (sug.Rationale) {
                           <p class="mj-sheets-suggestion-rationale">{{ sug.Rationale }}</p>
                         }
-                        @if (sug.Status === 'pending' && CanEdit) {
+                        @if (sug.Status.toLowerCase() === 'pending' && CanEdit) {
                           <div class="mj-sheets-suggestion-actions">
                             <button
                               type="button"
@@ -1688,75 +1931,6 @@ export interface ResolvedSheetsToolbarItem {
                             </button>
                           </div>
                         }
-                      </div>
-                    }
-                  </div>
-                }
-
-                @for (thread of AnchoredThreads; track thread.ConversationID) {
-                  <div
-                    class="mj-sheets-thread-card"
-                    [class.resolved]="thread.Status === 'Resolved'"
-                    [attr.data-testid]="'sheet-thread-' + thread.ConversationID"
-                  >
-                    <div class="mj-sheets-thread-header">
-                      <span class="mj-sheets-thread-anchor" (click)="FocusRangeFromAnchorKey(thread.AnchorKey)">
-                        <i class="fa-solid fa-thumbtack"></i> {{ thread.AnchorLabel }}
-                      </span>
-                      @if (thread.Status === 'Open') {
-                        <button
-                          type="button"
-                          class="mj-sheets-mini-btn"
-                          (click)="ResolveAnchoredThread(thread)"
-                          [attr.data-testid]="'sheet-resolve-thread-' + thread.ConversationID"
-                        >
-                          Resolve
-                        </button>
-                      } @else {
-                        <div class="mj-sheets-resolved-row">
-                          <span class="mj-sheets-resolved-label">Resolved</span>
-                          @if (CanComment) {
-                            <button
-                              type="button"
-                              class="mj-sheets-mini-btn"
-                              (click)="ReopenAnchoredThread(thread)"
-                              [attr.data-testid]="'sheet-reopen-thread-' + thread.ConversationID"
-                            >
-                              Reopen
-                            </button>
-                          }
-                        </div>
-                      }
-                    </div>
-                    @for (msg of thread.Messages; track msg.DetailID) {
-                      <div class="mj-sheets-thread-msg" [class.agent-msg]="msg.Role === 'Agent'">
-                        <div class="mj-sheets-msg-meta">
-                          <strong>{{ msg.UserName }}</strong>
-                          <span>{{ msg.Role }}</span>
-                        </div>
-                        <p class="mj-sheets-msg-body">{{ msg.Message }}</p>
-                      </div>
-                    }
-                    @if (CanComment) {
-                      <div class="mj-sheets-thread-reply-box">
-                        <input
-                          type="text"
-                          class="mj-sheets-reply-input"
-                          [ngModel]="ThreadReplyDrafts[thread.ConversationID] || ''"
-                          (ngModelChange)="ThreadReplyDrafts[thread.ConversationID] = $event"
-                          (keydown.enter)="ReplyToAnchoredThread(thread)"
-                          placeholder="Reply or @Agent..."
-                          [attr.data-testid]="'sheet-reply-input-' + thread.ConversationID"
-                        />
-                        <button
-                          type="button"
-                          class="mj-sheets-mini-btn"
-                          [disabled]="!(ThreadReplyDrafts[thread.ConversationID] || '').trim()"
-                          (click)="ReplyToAnchoredThread(thread)"
-                          [attr.data-testid]="'sheet-reply-submit-' + thread.ConversationID"
-                        >
-                          <i class="fa-solid fa-reply"></i> Reply
-                        </button>
                       </div>
                     }
                   </div>
@@ -1804,6 +1978,54 @@ export interface ResolvedSheetsToolbarItem {
                 <pre class="mj-sheets-diff-code">{{ line.Content }}</pre>
               </div>
             }
+          </div>
+        </div>
+      }
+
+      <!-- O5 Freeze Sheet Embed Confirmation Modal -->
+      @if (PendingFreezeSheetEmbed) {
+        <div class="mj-sheets-modal-backdrop" data-testid="sheets-freeze-embed-modal">
+          <div class="mj-sheets-modal-dialog" role="dialog" aria-modal="true">
+            <div class="mj-sheets-modal-header">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <h3>Freeze Embedded Snapshot</h3>
+            </div>
+            <div class="mj-sheets-modal-body">
+              <p>
+                Freezing <strong>{{ PendingFreezeSheetEmbed.Title }}</strong> captures a server-signed
+                snapshot under <strong>your</strong> MemberJunction permissions so every collaborator
+                with read access to this spreadsheet can view it.
+              </p>
+              <label class="mj-sheets-confirm-checkbox">
+                <input
+                  type="checkbox"
+                  [(ngModel)]="FreezeSheetEmbedAcknowledged"
+                  data-testid="sheet-freeze-embed-confirm-checkbox"
+                />
+                <span>
+                  I understand that freezing captures a signed point-in-time snapshot into this workbook.
+                </span>
+              </label>
+            </div>
+            <div class="mj-sheets-modal-footer">
+              <button
+                type="button"
+                class="mj-sheets-tool-btn mj-sheets-save-btn"
+                [disabled]="!FreezeSheetEmbedAcknowledged"
+                (click)="ConfirmFreezeSheetEmbed()"
+                data-testid="sheet-freeze-embed-confirm-btn"
+              >
+                <i class="fa-solid fa-snowflake"></i> Confirm Freeze Snapshot
+              </button>
+              <button
+                type="button"
+                class="mj-sheets-tool-btn"
+                (click)="CancelFreezeSheetEmbed()"
+                data-testid="sheet-freeze-embed-cancel-btn"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       }
@@ -1887,6 +2109,20 @@ export interface ResolvedSheetsToolbarItem {
                 </select>
               </div>
               @if (NewLiveTableSourceType === 'EntityView') {
+                <div class="mj-sheets-form-row">
+                  <label>Saved User View (optional)</label>
+                  <select
+                    class="mj-sheets-modal-input"
+                    [ngModel]="NewLiveTableViewID"
+                    (ngModelChange)="OnLiveTableSavedViewSelected($event)"
+                    data-testid="sheet-new-table-saved-view"
+                  >
+                    <option value="">— Custom Entity &amp; Filter —</option>
+                    @for (sv of AvailableSavedViewsForLiveTable; track sv.ID) {
+                      <option [value]="sv.ID">{{ sv.Name }} ({{ sv.Entity }})</option>
+                    }
+                  </select>
+                </div>
                 <div class="mj-sheets-form-row">
                   <label>Entity Name</label>
                   <input
@@ -1972,6 +2208,16 @@ export interface ResolvedSheetsToolbarItem {
           </div>
         </div>
       }
+
+      <!-- Universal Embed Picker Modal (+ Embed) -->
+      <mj-universal-embed-picker
+        [Provider]="Provider"
+        [Visible]="ShowUniversalEmbedPicker"
+        [ExcludeArtifactIDs]="EffectiveAncestorArtifactIDs"
+        Title="Embed Live View, Chart, Pivot, or Artifact on Sheet"
+        (EmbedSelected)="OnSheetUniversalEmbedSelected($event)"
+        (Cancelled)="ShowUniversalEmbedPicker = false"
+      ></mj-universal-embed-picker>
 
       <!-- Reusable Chart Card & SVG Templates (shared by Docked Strip, Floating Sheet Overlay, and Properties Preview) -->
       <ng-template #chartCardTpl let-chart="chart" let-floating="floating">
@@ -4404,8 +4650,8 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-comments-drawer {
-        width: 330px;
-        min-width: 330px;
+        width: 368px;
+        min-width: 368px;
         border-left: 1px solid var(--mj-border-default);
         background: var(--mj-bg-surface-card);
         display: flex;
@@ -4413,12 +4659,132 @@ export interface ResolvedSheetsToolbarItem {
         overflow: hidden;
       }
 
+      .mj-sheets-redlines-toggle {
+        gap: 6px;
+        font-weight: 500;
+      }
+
+      .mj-sheets-redlines-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: var(--mj-radius-full, 9999px);
+        background: var(--mj-status-success);
+        flex-shrink: 0;
+      }
+
+      .mj-sheets-redlines-dot.clean {
+        background: var(--mj-text-muted);
+      }
+
+      .mj-sheets-formula-suggestion-hint {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        max-width: 340px;
+        padding: 2px 8px;
+        border-radius: var(--mj-radius-full, 9999px);
+        border: 1px solid color-mix(in srgb, var(--mj-status-success) 38%, var(--mj-border-subtle));
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
+        color: var(--mj-status-success);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex-shrink: 0;
+      }
+
+      .mj-sheets-formula-suggestion-meta {
+        color: var(--mj-text-secondary);
+        font-weight: 400;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .mj-sheets-cell.has-pending-suggestion {
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
+        box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mj-status-success) 65%, transparent);
+        cursor: pointer;
+        height: auto;
+        min-height: 44px;
+        vertical-align: middle;
+      }
+
+      .mj-sheets-cell.has-pending-suggestion .mj-sheets-cell-content {
+        padding: 5px 8px;
+        height: auto;
+        min-height: 42px;
+        white-space: normal;
+        overflow: visible;
+      }
+
+      .mj-sheets-cell-suggestion-stack {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        width: 100%;
+        line-height: 1.25;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .mj-sheets-cell.align-right .mj-sheets-cell-suggestion-stack {
+        align-items: flex-end;
+      }
+
+      .mj-sheets-cell-suggestion-del {
+        font-size: 10.5px;
+        line-height: 1.2;
+        color: var(--mj-text-muted);
+        text-decoration: line-through;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 85%, transparent);
+        text-decoration-thickness: 1.25px;
+        max-width: 100%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .mj-sheets-cell-suggestion-new-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 100%;
+        min-width: 0;
+      }
+
+      .mj-sheets-cell-suggestion-ins {
+        font-size: 12px;
+        line-height: 1.25;
+        font-weight: 600;
+        color: var(--mj-status-success);
+        text-decoration: none;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .mj-sheets-cell-suggestion-delta {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 0 5px;
+        border-radius: var(--mj-radius-full, 9999px);
+        background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+        color: var(--mj-status-success);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
       .mj-sheets-drawer-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 10px 12px;
+        padding: 8px 10px;
         border-bottom: 1px solid var(--mj-border-default);
+      }
+
+      .mj-sheets-drawer-header-meta {
+        min-width: 0;
       }
 
       .mj-sheets-drawer-header h4 {
@@ -4431,60 +4797,133 @@ export interface ResolvedSheetsToolbarItem {
         color: var(--mj-text-muted);
       }
 
+      .mj-sheets-comment-filters {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--mj-border-subtle);
+        background: var(--mj-bg-surface);
+      }
+
+      .mj-sheets-filter-pill {
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-secondary);
+        border-radius: var(--mj-radius-full, 9999px);
+        padding: 3px 10px;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+      }
+
+      .mj-sheets-filter-pill:hover {
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-text-primary);
+      }
+
+      .mj-sheets-filter-pill.active {
+        background: var(--mj-brand-primary);
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+        font-weight: 600;
+      }
+
       .mj-sheets-new-comment-box {
-        padding: 10px 12px;
+        padding: 8px 10px;
         border-bottom: 1px solid var(--mj-border-subtle);
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 4px;
       }
 
-      .mj-sheets-comment-textarea {
-        width: 100%;
-        border: 1px solid var(--mj-border-default);
-        border-radius: 6px;
-        padding: 6px 8px;
-        font-size: 12px;
-        background: var(--mj-bg-surface);
-        color: var(--mj-text-primary);
-        resize: vertical;
-      }
-
-      .mj-sheets-comment-actions {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
+      .mj-sheets-new-comment-box.is-compact {
+        padding: 6px 10px;
+        gap: 3px;
       }
 
       .mj-sheets-anchor-preview {
-        font-size: 11px;
+        font-size: 10.5px;
+        line-height: 1.2;
         color: var(--mj-text-muted);
       }
 
       .mj-sheets-threads-list {
         flex: 1;
         overflow-y: auto;
-        padding: 10px 12px;
+        padding: 8px 10px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 8px;
+      }
+
+      .mj-sheets-margin-card {
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
+        border-radius: 12px;
+        box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-text-primary) 5%, transparent);
+        transition: border-color 180ms ease, box-shadow 180ms ease;
+      }
+
+      .mj-sheets-margin-card:hover {
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 45%, var(--mj-border-default));
+      }
+
+      .mj-sheets-margin-card.is-focused {
+        border-color: var(--mj-brand-primary);
+        animation: mjSheetsAnchorPulse 1.4s ease-out;
+      }
+
+      @keyframes mjSheetsAnchorPulse {
+        0% {
+          box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 65%, transparent);
+        }
+        70% {
+          box-shadow: 0 0 0 8px transparent;
+        }
+        100% {
+          box-shadow: 0 0 0 0 transparent;
+        }
       }
 
       .mj-sheets-thread-card {
-        border: 1px solid var(--mj-border-default);
-        border-radius: 8px;
         padding: 8px 10px;
-        background: var(--mj-bg-surface);
         display: flex;
         flex-direction: column;
         gap: 6px;
+      }
+
+      .mj-sheets-thread-card.resolved {
+        opacity: 0.78;
       }
 
       .mj-sheets-thread-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 6px;
         font-size: 11px;
+      }
+
+      .mj-sheets-thread-header-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .mj-sheets-thread-anchor-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-family: var(--mj-font-family-mono, monospace);
+        font-size: 11px;
+        font-weight: 600;
+        background: color-mix(in srgb, var(--mj-status-warning) 16%, var(--mj-bg-surface));
+        color: var(--mj-status-warning-text, var(--mj-status-warning));
+        cursor: pointer;
       }
 
       .mj-sheets-thread-anchor {
@@ -4494,27 +4933,109 @@ export interface ResolvedSheetsToolbarItem {
       }
 
       .mj-sheets-thread-msg {
-        padding: 6px 8px;
-        border-radius: 6px;
+        padding: 5px 8px;
+        border-radius: 8px;
         background: var(--mj-bg-surface-sunken);
         font-size: 12px;
       }
 
       .mj-sheets-thread-msg.agent-msg {
-        border-left: 3px solid var(--mj-brand-primary);
+        border-left: 3px solid var(--mj-status-success);
+        background: color-mix(in srgb, var(--mj-status-success) 6%, var(--mj-bg-surface-sunken));
       }
 
       .mj-sheets-msg-meta {
         display: flex;
+        align-items: center;
         justify-content: space-between;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--mj-text-muted);
+        margin-bottom: 4px;
+      }
+
+      .mj-sheets-msg-author {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--mj-text-primary);
+      }
+
+      .mj-sheets-msg-avatar {
+        width: 20px;
+        height: 20px;
+        border-radius: var(--mj-radius-full, 9999px);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9px;
+        font-weight: 700;
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+        flex-shrink: 0;
+      }
+
+      .mj-sheets-msg-avatar.agent {
+        background: color-mix(in srgb, var(--mj-status-warning) 20%, var(--mj-bg-surface));
+        color: var(--mj-status-warning-text, var(--mj-status-warning));
+        font-size: 11px;
+      }
+
+      .mj-sheets-msg-time {
         font-size: 10px;
         color: var(--mj-text-muted);
-        margin-bottom: 3px;
+        white-space: nowrap;
       }
 
       .mj-sheets-msg-body {
         margin: 0;
+        line-height: 1.45;
         white-space: pre-wrap;
+      }
+
+      .mj-sheets-working-pill {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-subtle));
+        background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+        color: var(--mj-brand-primary);
+        font-size: 11.5px;
+        font-weight: 500;
+      }
+
+      .mj-sheets-working-pill-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .mj-sheets-working-sparkle {
+        color: var(--mj-brand-primary);
+      }
+
+      .mj-sheets-working-shimmer {
+        height: 4px;
+        border-radius: var(--mj-radius-full, 9999px);
+        background: linear-gradient(
+          90deg,
+          color-mix(in srgb, var(--mj-brand-primary) 16%, transparent) 0%,
+          color-mix(in srgb, var(--mj-brand-primary) 42%, transparent) 50%,
+          color-mix(in srgb, var(--mj-brand-primary) 16%, transparent) 100%
+        );
+        background-size: 200% 100%;
+        animation: mjSheetsShimmerMove 1.4s infinite linear;
+      }
+
+      @keyframes mjSheetsShimmerMove {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
       }
 
       .mj-sheets-source-pane,
@@ -4883,10 +5404,12 @@ export interface ResolvedSheetsToolbarItem {
       .mj-sheets-suggestions-section {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        margin-bottom: 10px;
-        padding-bottom: 10px;
-        border-bottom: 1px solid var(--mj-border-subtle);
+        gap: 6px;
+      }
+
+      .mj-sheets-suggestions-section.has-threads-above {
+        padding-top: 8px;
+        border-top: 1px solid var(--mj-border-subtle);
       }
 
       .mj-sheets-suggestions-header {
@@ -4900,43 +5423,85 @@ export interface ResolvedSheetsToolbarItem {
         display: flex;
         flex-direction: column;
         gap: 5px;
-        padding: 8px;
-        border-radius: 6px;
-        border: 1px solid var(--mj-border-default);
-        background: var(--mj-bg-surface);
+        padding: 8px 10px;
         font-size: 12px;
       }
 
       .mj-sheets-suggestion-meta {
         display: flex;
+        align-items: center;
         justify-content: space-between;
         gap: 6px;
         font-size: 11px;
         color: var(--mj-text-secondary);
       }
 
+      .mj-sheets-suggestion-author {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .mj-sheets-suggestion-sparkle {
+        color: var(--mj-status-success);
+      }
+
+      .mj-sheets-suggestion-status-pill {
+        padding: 1px 7px;
+        border-radius: var(--mj-radius-full, 9999px);
+        font-size: 10px;
+        font-weight: 600;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+      }
+
+      .mj-sheets-suggestion-status-pill[data-status='pending'] {
+        background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-success);
+      }
+
       .mj-sheets-suggestion-diff {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 6px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-sunken);
+        border: 1px solid var(--mj-border-subtle);
         font-family: var(--mj-font-family-mono, monospace);
         font-size: 11.5px;
       }
 
+      .mj-sheets-diff-arrow {
+        font-size: 10px;
+        color: var(--mj-text-muted);
+      }
+
       .mj-sheets-diff-del {
-        color: var(--mj-status-error);
+        color: var(--mj-text-muted);
         text-decoration: line-through;
+        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 85%, transparent);
+        text-decoration-thickness: 1.25px;
       }
 
       .mj-sheets-diff-add {
         color: var(--mj-status-success);
         font-weight: 600;
+        text-decoration: none;
       }
 
       .mj-sheets-suggestion-rationale {
         margin: 0;
         font-size: 11.5px;
         color: var(--mj-text-secondary);
+        line-height: 1.4;
       }
 
       .mj-sheets-suggestion-actions {
@@ -4944,27 +5509,47 @@ export interface ResolvedSheetsToolbarItem {
         gap: 6px;
       }
 
-      .mj-sheets-thread-reply-box {
-        display: flex;
-        gap: 6px;
-        margin-top: 6px;
+      .mj-sheets-btn-accept {
+        background: var(--mj-status-success);
+        border-color: var(--mj-status-success);
+        color: var(--mj-status-on-success);
+        font-weight: 600;
       }
 
-      .mj-sheets-reply-input {
-        flex: 1;
-        min-width: 0;
-        padding: 4px 8px;
-        border-radius: 5px;
-        border: 1px solid var(--mj-border-default);
+      .mj-sheets-btn-accept:hover {
+        background: var(--mj-status-success-hover, var(--mj-status-success));
+        border-color: var(--mj-status-success-hover, var(--mj-status-success));
+      }
+
+      .mj-sheets-btn-reject {
         background: var(--mj-bg-surface);
-        color: var(--mj-text-primary);
-        font-size: 12px;
+        border-color: var(--mj-border-default);
+        color: var(--mj-text-secondary);
+      }
+
+      .mj-sheets-btn-reject:hover {
+        border-color: var(--mj-status-error);
+        color: var(--mj-status-error);
+      }
+
+      .mj-sheets-thread-reply-box {
+        padding-top: 6px;
+        border-top: 1px solid var(--mj-border-subtle);
       }
 
       .mj-sheets-resolved-row {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+      }
+
+      .mj-sheets-resolved-label {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: var(--mj-radius-full, 9999px);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-muted);
       }
 
       .mj-sheets-rule-list {
@@ -5093,6 +5678,7 @@ export class SpreadsheetArtifactViewerComponent
   @ViewChild('sheetsGridContainer') private sheetsGridContainerRef?: ElementRef<HTMLElement>;
   @ViewChild('formulaBarInput') private formulaBarInputRef?: ElementRef<HTMLInputElement>;
   @ViewChild('inlineCellInput') private inlineCellInputRef?: ElementRef<HTMLInputElement>;
+  @ViewChild('sheetNewCommentComposer') private sheetNewCommentComposer?: CommentComposerComponent;
 
   public readonly MaxPinnedToolbarActions = 4;
   public ShowCommandPalette = false;
@@ -5161,10 +5747,17 @@ export class SpreadsheetArtifactViewerComponent
   public PendingResetConflictDraft: CollaborationResetConflictDraft | null = null;
 
   public ShowCommentsDrawer = false;
+  public ShowInlineSuggestions = true;
+  public CommentStatusFilter: 'all' | 'open' | 'resolved' = 'all';
+  public WorkingAgentByConversation: Record<string, string> = {};
+  public FocusedConversationID: string | null = null;
+  public FocusedSuggestionID: string | null = null;
   public NewCommentText = '';
+  public IsNewCommentComposerFocused = false;
   public AnchoredThreads: DocumentAnchoredThread[] = [];
   public ThreadReplyDrafts: Record<string, string> = {};
   public CellSuggestions: SpreadsheetCellSuggestionSpec[] = [];
+  private readonly agentCompletionUnsubscribers = new Map<string, () => void>();
   public ShowProposeSuggestionModal = false;
   public PendingSuggestionRange = '';
   public PendingSuggestionValue = '';
@@ -5197,10 +5790,21 @@ export class SpreadsheetArtifactViewerComponent
 
   public PendingFreezeTable: SpreadsheetLiveTableSpec | null = null;
   public FreezeConfirmedChecked = false;
+  public PendingFreezeSheetEmbed: SpreadsheetEmbeddedArtifactSpec | null = null;
+  public PendingFreezeSheetEmbedIsNew = false;
+  private pendingFreezeSheetEmbedSheetId: string | null = null;
+  public FreezeSheetEmbedAcknowledged = false;
+  private cachedEffectiveAncestorIdsKey = '';
+  private cachedEffectiveAncestorIds: ReadonlySet<string> = new Set<string>();
 
   public ShowAddLiveTableModal = false;
   public EditingLiveTableID: string | null = null;
   public NewLiveTableTitle = 'Active AI Agents';
+  public NewLiveTableViewID = '';
+  public NewLiveTableViewName = '';
+  public AvailableSavedViewsForLiveTable: Array<{ ID: string; Name: string; Entity: string }> = [];
+  public ShowUniversalEmbedPicker = false;
+  private sheetEmbedSpecCache = new Map<string, { key: string; spec: EmbedContractSpec }>();
   public NewLiveTableSourceType: 'EntityView' | 'SavedQuery' = 'EntityView';
   public NewLiveTableEntityName = 'AI Agents';
   public NewLiveTableExtraFilter = '';
@@ -5241,6 +5845,9 @@ export class SpreadsheetArtifactViewerComponent
   private liveSyncUnavailable = false;
 
   public get HasUnsavedChanges(): boolean {
+    if (this.IsHistoricalVersion) {
+      return false;
+    }
     if (!this.lastSavedComparableJson) {
       return false;
     }
@@ -5345,7 +5952,12 @@ export class SpreadsheetArtifactViewerComponent
     if (selfId) {
       combined.add(selfId.toLowerCase());
     }
-    return combined;
+    const key = Array.from(combined).sort().join('|');
+    if (key !== this.cachedEffectiveAncestorIdsKey) {
+      this.cachedEffectiveAncestorIdsKey = key;
+      this.cachedEffectiveAncestorIds = combined;
+    }
+    return this.cachedEffectiveAncestorIds;
   }
 
   public get IsArtifactOwner(): boolean {
@@ -5495,7 +6107,7 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   private get hasPermissionToEdit(): boolean {
-    if (this.readonly || this.FallbackXlsxBytes !== null) {
+    if (this.IsHistoricalVersion || this.readonly || this.FallbackXlsxBytes !== null) {
       return false;
     }
     if (this.ConnectionStatus === 'revoked') {
@@ -5548,6 +6160,25 @@ export class SpreadsheetArtifactViewerComponent
 
   public get OpenThreadCount(): number {
     return this.AnchoredThreads.filter((t) => t.Status === 'Open').length;
+  }
+
+  public get ResolvedThreadCount(): number {
+    return this.AnchoredThreads.filter((t) => t.Status === 'Resolved').length;
+  }
+
+  public get FilteredAnchoredThreads(): DocumentAnchoredThread[] {
+    if (this.CommentStatusFilter === 'open') {
+      return this.AnchoredThreads.filter((t) => t.Status !== 'Resolved');
+    }
+    if (this.CommentStatusFilter === 'resolved') {
+      return this.AnchoredThreads.filter((t) => t.Status === 'Resolved');
+    }
+    return this.AnchoredThreads;
+  }
+
+  public get ActiveCellPendingSuggestion(): SpreadsheetCellSuggestionSpec | null {
+    const matches = this.GetCellPendingSuggestions(this.ActiveRowIndex, this.ActiveColumnIndex);
+    return matches.length > 0 ? matches[0] : null;
   }
 
   public get PopulatedCellCount(): number {
@@ -5729,6 +6360,13 @@ export class SpreadsheetArtifactViewerComponent
       clearTimeout(handle);
     }
     this.pendingTimers.clear();
+    for (const unsub of this.agentCompletionUnsubscribers.values()) {
+      unsub();
+    }
+    this.agentCompletionUnsubscribers.clear();
+    this.WorkingAgentByConversation = {};
+    this.FocusedConversationID = null;
+    this.FocusedSuggestionID = null;
     this.clearSaveVersionTimeout();
     this.IsSavingVersion = false;
     this.SyntheticAgentPresence = null;
@@ -5771,6 +6409,8 @@ export class SpreadsheetArtifactViewerComponent
     this.teardownSession();
     this.FallbackXlsxBytes = null;
     this.Permissions = null;
+    this.Collaborators = [];
+    this.CellSuggestions = [];
     this.artifactOwnerUserId = null;
     this.localObjectsPaneHeightPx = null;
     this.EditingLiveTableID = null;
@@ -5840,20 +6480,20 @@ export class SpreadsheetArtifactViewerComponent
       this.onNavigationAnchorChanged(this.NavigationAnchor);
     }
 
-    const artifactId = this.artifactVersion?.ArtifactID || this.Workbook.WorkbookID;
     const provider = this.getSafeProvider();
     const currentUser = this.resolveCurrentUser();
 
     if (!this.isGuestSnapshotMode && this.artifactVersion?.ArtifactID) {
       if (provider && currentUser) {
         try {
-          this.Permissions = await this.collaborationService.ResolvePermissionsFromServer(
+          const permissions = await this.collaborationService.ResolvePermissionsFromServer(
             this.artifactVersion.ArtifactID,
             provider,
           );
           if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
             return;
           }
+          this.Permissions = permissions;
           if (this.Permissions?.Source === 'Owner') {
             this.artifactOwnerUserId = currentUser.ID;
           } else if (this.Permissions?.CanRead) {
@@ -5938,6 +6578,47 @@ export class SpreadsheetArtifactViewerComponent
       this.onNavigationAnchorChanged(this.NavigationAnchor);
     }
 
+    if (this.IsHistoricalVersion) {
+      // Yjs rooms track the artifact's working copy, even when the viewer is read-only.
+      this.ConnectionStatus = this.AccessRevoked ? 'revoked' : 'readonly';
+      this.syncSuggestionsFromSession();
+    } else {
+      this.setupCollaborationSession(serialized, provider, currentUser, gen);
+    }
+
+    if (!this.isGuestSnapshotMode) {
+      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
+        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
+        if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+          return;
+        }
+      }
+      await this.RefreshAllLiveData(false);
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+    }
+    this.lastSavedComparableJson = this.getComparableWorkbookJson(this.Workbook);
+    if (!this.isGuestSnapshotMode) {
+      await this.hydrateEmbeddedArtifactVersions();
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+      await this.loadPersistedSheetRangeComments();
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private setupCollaborationSession(
+    serialized: string,
+    provider: IMetadataProvider | null,
+    currentUser: UserInfo | undefined,
+    gen: number,
+  ): void {
+    const artifactId = this.artifactVersion?.ArtifactID || this.Workbook.WorkbookID;
     const hasRemoteBackend =
       !this.isGuestSnapshotMode &&
       this.collaborationService.HasCollaborationBackend(
@@ -6001,10 +6682,12 @@ export class SpreadsheetArtifactViewerComponent
         this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
         this.syncFormulaBarFromActiveCell();
         if (!this.isGuestSnapshotMode) {
-          this.verifyFrozenLiveTablesOnServer(this.Workbook);
-          if (this.workbookHasLiveDataOrMjFunctions(this.Workbook)) {
-            void this.RefreshAllLiveData(false);
-          }
+          const wb = this.Workbook;
+          void this.verifyFrozenLiveTablesOnServer(wb).then(() => {
+            if (!this.isComponentDestroyed && this.Workbook === wb && this.workbookHasLiveDataOrMjFunctions(wb)) {
+              void this.RefreshAllLiveData(false);
+            }
+          });
         }
 
         // Compare changed cells on active sheet to surface synthetic agent selection only when real Yjs agent awareness is not present
@@ -6108,26 +6791,6 @@ export class SpreadsheetArtifactViewerComponent
     if (hasRemoteBackend) {
       void session.Connect(this.CollaborationWsUrl, provider);
     }
-
-    if (!this.isGuestSnapshotMode) {
-      this.verifyFrozenLiveTablesOnServer(this.Workbook);
-      await this.RefreshAllLiveData(false);
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-    }
-    this.lastSavedComparableJson = this.getComparableWorkbookJson(this.Workbook);
-    if (!this.isGuestSnapshotMode) {
-      await this.hydrateEmbeddedArtifactVersions();
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-      await this.loadPersistedSheetRangeComments();
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-    }
-    this.cdr.markForCheck();
   }
 
   private workbookHasLiveDataOrMjFunctions(wb: WorkbookSpec): boolean {
@@ -6169,13 +6832,14 @@ export class SpreadsheetArtifactViewerComponent
     const user = this.resolveCurrentUser();
     if (!provider || !user || !this.artifactVersion?.ArtifactID) return;
     try {
-      this.Permissions = await this.collaborationService.ResolvePermissionsFromServer(
+      const permissions = await this.collaborationService.ResolvePermissionsFromServer(
         this.artifactVersion.ArtifactID,
         provider,
       );
       if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
         return;
       }
+      this.Permissions = permissions;
       if (this.Permissions?.Source === 'Owner') {
         this.artifactOwnerUserId = user.ID;
       } else if (this.Permissions?.CanRead) {
@@ -7220,6 +7884,18 @@ export class SpreadsheetArtifactViewerComponent
         Visible: canGridEdit,
       },
       {
+        Key: 'add-embed',
+        Label: '+ Embed',
+        ShortLabel: '+ Embed',
+        Description: 'Embed a Live User View (Chart, Pivot, Kanban, etc.), Component, Query, or Artifact',
+        Icon: 'fa-layer-group',
+        Category: 'Insert & Data',
+        Placement: 'left',
+        TestId: 'sheet-add-embed-btn',
+        Active: false,
+        Visible: canGridEdit,
+      },
+      {
         Key: 'add-whiteboard',
         Label: '+ Whiteboard',
         ShortLabel: 'Whiteboard',
@@ -7483,6 +8159,9 @@ export class SpreadsheetArtifactViewerComponent
         break;
       case 'add-chart':
         this.AddRangeChartFromSelection();
+        break;
+      case 'add-embed':
+        this.OpenUniversalEmbedPicker();
         break;
       case 'add-whiteboard':
         this.AddEmbeddedWhiteboardOnSheet();
@@ -8752,8 +9431,53 @@ export class SpreadsheetArtifactViewerComponent
   public OpenAddLiveTableModal(): void {
     this.EditingLiveTableID = null;
     this.NewLiveTableAnchorCell = this.ActiveCellAddress;
+    this.NewLiveTableViewID = '';
+    this.NewLiveTableViewName = '';
     this.ShowAddLiveTableModal = true;
+    void this.loadSavedViewsForLiveTable();
     this.cdr.markForCheck();
+  }
+
+  public OnLiveTableSavedViewSelected(viewId: string): void {
+    this.NewLiveTableViewID = viewId || '';
+    const matched = this.AvailableSavedViewsForLiveTable.find((v) => UUIDsEqual(v.ID, viewId));
+    if (matched) {
+      this.NewLiveTableViewName = matched.Name;
+      this.NewLiveTableEntityName = matched.Entity;
+      this.NewLiveTableTitle = matched.Name;
+    } else {
+      this.NewLiveTableViewName = '';
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async loadSavedViewsForLiveTable(): Promise<void> {
+    const md = this.getSafeProvider();
+    const user = this.resolveCurrentUser();
+    if (!md || !user) return;
+    try {
+      const rv = RunView.FromMetadataProvider(md);
+      const res = await rv.RunView<{ ID: string; Name: string; Entity?: string }>(
+        {
+          EntityName: 'MJ: User Views',
+          Fields: ['ID', 'Name', 'Entity'],
+          OrderBy: 'Name',
+          MaxRows: 150,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (res.Success && res.Results) {
+        this.AvailableSavedViewsForLiveTable = res.Results.filter((r) => Boolean(r.ID && r.Name)).map((r) => ({
+          ID: r.ID,
+          Name: r.Name,
+          Entity: r.Entity || '',
+        }));
+        this.cdr.markForCheck();
+      }
+    } catch (err) {
+      LogError(err);
+    }
   }
 
   public CancelLiveTableModal(): void {
@@ -8821,6 +9545,14 @@ export class SpreadsheetArtifactViewerComponent
       EntityName:
         this.NewLiveTableSourceType === 'EntityView'
           ? this.NewLiveTableEntityName.trim()
+          : undefined,
+      ViewID:
+        this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableViewID.trim()
+          ? this.NewLiveTableViewID.trim()
+          : undefined,
+      ViewName:
+        this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableViewName.trim()
+          ? this.NewLiveTableViewName.trim()
           : undefined,
       ExtraFilter:
         this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableExtraFilter.trim()
@@ -8968,10 +9700,22 @@ export class SpreadsheetArtifactViewerComponent
     this.cdr.markForCheck();
     const beforeSnapshots = this.snapshotWorkbookCells();
     try {
+      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
+        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
+        if (this.isComponentDestroyed) {
+          return;
+        }
+      }
+      const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
+      const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
       const tableResults = await SpreadsheetEngine.Instance.RefreshLiveTables(
         this.Workbook,
         user,
         this.ProviderToUse,
+        {
+          HostArtifactID: hostArtifactId,
+          VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
+        },
       );
       this.lastTableResults = { ...this.lastTableResults, ...tableResults };
       await SpreadsheetEngine.Instance.EvaluateMjCustomFunctions(
@@ -9244,12 +9988,16 @@ export class SpreadsheetArtifactViewerComponent
     const user = this.resolveCurrentUser();
     if (!user) return;
     const beforeSnapshots = this.snapshotWorkbookCells();
+    const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
+    const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
     const results = await SpreadsheetEngine.Instance.RefreshLiveTables(
       this.Workbook,
       user,
       this.ProviderToUse,
       {
         TableID: table.TableID,
+        HostArtifactID: hostArtifactId,
+        VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
       },
     );
     this.lastTableResults = { ...this.lastTableResults, ...results };
@@ -9305,27 +10053,61 @@ export class SpreadsheetArtifactViewerComponent
     );
   }
 
-  private verifyFrozenLiveTablesOnServer(workbook: WorkbookSpec): void {
+  private workbookHasFrozenLiveTablesWithSnapshot(workbook: WorkbookSpec): boolean {
+    for (const sheet of workbook.Worksheets ?? []) {
+      for (const table of sheet.LiveTables ?? []) {
+        if (table.Mode === 'Frozen' && table.FrozenSnapshot) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private collectVerifiedFrozenSnapshotKeys(workbook: WorkbookSpec): ReadonlySet<string> {
+    const keys = new Set<string>();
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+    if (!hostArtifactId) {
+      return keys;
+    }
+    for (const sheet of workbook.Worksheets ?? []) {
+      for (const table of sheet.LiveTables ?? []) {
+        if (table.Mode === 'Frozen' && table.FrozenSnapshot && this.IsLiveTableSnapshotVerified(table)) {
+          const key = BuildLiveTableFrozenSnapshotCacheKey(table, hostArtifactId);
+          if (key) {
+            keys.add(key);
+          }
+        }
+      }
+    }
+    return keys;
+  }
+
+  private async verifyFrozenLiveTablesOnServer(workbook: WorkbookSpec): Promise<void> {
     if (this.isGuestSnapshotMode) {
       return;
     }
     const provider = this.getSafeProvider();
+    const pending: Array<Promise<boolean>> = [];
     for (const sheet of workbook.Worksheets ?? []) {
       for (const table of sheet.LiveTables ?? []) {
         if (table.Mode === 'Frozen' && table.FrozenSnapshot) {
-          void this.collaborationService
-            .VerifyFrozenSnapshotOnServer(
+          pending.push(
+            this.collaborationService.VerifyFrozenSnapshotOnServer(
               this.liveTableToBlockSpec(table),
               this.artifactVersion?.ArtifactID ?? '',
               provider,
-            )
-            .then(() => {
-              if (!this.isComponentDestroyed) {
-                this.cdr.markForCheck();
-              }
-            });
+            ),
+          );
         }
       }
+    }
+    if (pending.length === 0) {
+      return;
+    }
+    await Promise.all(pending);
+    if (!this.isComponentDestroyed) {
+      this.cdr.markForCheck();
     }
   }
 
@@ -9396,12 +10178,14 @@ export class SpreadsheetArtifactViewerComponent
     this.PendingFreezeTable = null;
     this.FreezeConfirmedChecked = false;
 
+    const originSheetId = this.ActiveSheet.SheetID;
+    const hostArtifactId = this.artifactVersion?.ArtifactID;
     try {
       const liveBlockSpec = this.liveTableToBlockSpec(target, 'Live');
       const res = await this.collaborationService.FreezeLiveBlock(
         liveBlockSpec,
         true,
-        this.artifactVersion?.ArtifactID,
+        hostArtifactId,
         provider,
       );
       if (this.isComponentDestroyed) {
@@ -9413,6 +10197,17 @@ export class SpreadsheetArtifactViewerComponent
       }
 
       const signedSnapshot = res.UpdatedSpec.FrozenSnapshot;
+      const frozenBlockSpecForKey: DocumentBlockSpec = {
+        ...this.liveTableToBlockSpec(target, 'Frozen'),
+        FrozenSnapshot: signedSnapshot,
+      };
+      const snapshotCacheKey = hostArtifactId
+        ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+            frozenBlockSpecForKey,
+            hostArtifactId,
+            signedSnapshot,
+          )
+        : undefined;
       const execResult: DocumentBlockExecutionResult = {
         BlockID: target.TableID,
         Kind: target.SourceType,
@@ -9427,17 +10222,26 @@ export class SpreadsheetArtifactViewerComponent
           FrozenByUserName: signedSnapshot.FrozenByUserName,
           SnapshotVerified: true,
         },
+        FrozenSnapshot: {
+          SnapshotVerified: true,
+          FrozenAt: signedSnapshot.FrozenAt,
+          FrozenByUserID: signedSnapshot.FrozenByUserID,
+          FrozenByUserName: signedSnapshot.FrozenByUserName,
+          SnapshotContentHash: signedSnapshot.SnapshotContentHash,
+          ...(snapshotCacheKey ? { SnapshotCacheKey: snapshotCacheKey } : {}),
+        },
       };
 
       const beforeSnapshots = this.snapshotWorkbookCells();
       SpreadsheetEngine.Instance.FreezeLiveTable(
         this.Workbook,
-        this.ActiveSheet.SheetID,
+        originSheetId,
         target.TableID,
         execResult,
         user,
         true,
         signedSnapshot,
+        hostArtifactId,
       );
       this.lastTableResults[target.TableID] = execResult;
       this.withLocalSessionSync(() => {
@@ -10471,6 +11275,313 @@ export class SpreadsheetArtifactViewerComponent
     return typeRes.Success ? typeRes.Results?.[0]?.ID : undefined;
   }
 
+  public OpenUniversalEmbedPicker(): void {
+    if (!this.CanEdit) return;
+    this.ShowUniversalEmbedPicker = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnSheetUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+    this.ShowUniversalEmbedPicker = false;
+    if (!this.CanEdit) return;
+    const spec = event.Spec;
+    const embedId = `emb-${Date.now()}-${(this.ActiveSheet.EmbeddedArtifacts?.length ?? 0) + 1}`;
+    const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
+    const embedSpec: SpreadsheetEmbeddedArtifactSpec = {
+      EmbedID: embedId,
+      Title: event.Label,
+      ArtifactID: spec.SourceKind === 'artifact' ? spec.TargetId : '',
+      ArtifactVersionID: spec.VersionId ?? null,
+      ArtifactTypeName:
+        event.ArtifactTypeName ||
+        (spec.SourceKind === 'user_view'
+          ? event.ViewTypeName || 'User View'
+          : spec.SourceKind === 'saved_query'
+            ? 'Saved Query'
+            : spec.SourceKind === 'component_spec'
+              ? 'Component'
+              : 'Artifact'),
+      AnchorCell: this.ActiveCellAddress,
+      WidthPx: 560,
+      HeightPx: 380,
+      AllowInlineEdit: true,
+      SourceKind: spec.SourceKind,
+      TargetID: spec.TargetId,
+      EntityName: event.EntityName,
+      ViewTypeOverride: spec.ViewTypeOverride ?? null,
+      DisplayMode: targetDisplayMode === 'snapshot' ? 'live' : targetDisplayMode,
+    };
+
+    // P1 #5: Never write an unsigned/empty DisplayMode:'snapshot' embed into the workbook.
+    // Route snapshot insertion through the acknowledged server freeze workflow first.
+    if (targetDisplayMode === 'snapshot') {
+      this.PromptFreezeSheetEmbed(embedSpec, true);
+      return;
+    }
+
+    if (!this.ActiveSheet.EmbeddedArtifacts) {
+      this.ActiveSheet.EmbeddedArtifacts = [];
+    }
+    this.ActiveSheet.EmbeddedArtifacts.push(embedSpec);
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
+  public PromptFreezeSheetEmbed(embedSpec: SpreadsheetEmbeddedArtifactSpec, isNew: boolean): void {
+    if (!this.CanEdit) return;
+    this.PendingFreezeSheetEmbed = embedSpec;
+    this.PendingFreezeSheetEmbedIsNew = isNew;
+    this.pendingFreezeSheetEmbedSheetId = this.ActiveSheet?.SheetID ?? null;
+    this.FreezeSheetEmbedAcknowledged = false;
+    this.cdr.markForCheck();
+  }
+
+  public CancelFreezeSheetEmbed(): void {
+    this.PendingFreezeSheetEmbed = null;
+    this.PendingFreezeSheetEmbedIsNew = false;
+    this.pendingFreezeSheetEmbedSheetId = null;
+    this.FreezeSheetEmbedAcknowledged = false;
+    this.cdr.markForCheck();
+  }
+
+  public async ConfirmFreezeSheetEmbed(): Promise<void> {
+    if (!this.PendingFreezeSheetEmbed || !this.FreezeSheetEmbedAcknowledged || !this.CanEdit) {
+      return;
+    }
+    const target = this.PendingFreezeSheetEmbed;
+    const isNew = this.PendingFreezeSheetEmbedIsNew;
+    const originSheetId = this.pendingFreezeSheetEmbedSheetId || this.ActiveSheet?.SheetID || '';
+    const originSheetRef =
+      (originSheetId ? this.Workbook.Worksheets.find((ws) => ws.SheetID === originSheetId) : undefined) ??
+      this.ActiveSheet;
+    const hostArtifactId = this.artifactVersion?.ArtifactID;
+    this.PendingFreezeSheetEmbed = null;
+    this.PendingFreezeSheetEmbedIsNew = false;
+    this.pendingFreezeSheetEmbedSheetId = null;
+    this.FreezeSheetEmbedAcknowledged = false;
+
+    const provider = this.getSafeProvider();
+    if (!provider) {
+      this.notifyError('Cannot freeze embedded snapshot: metadata provider unavailable.');
+      return;
+    }
+
+    try {
+      const blockSpec = this.sheetEmbedToBlockSpec(target);
+      const res = await this.collaborationService.FreezeLiveBlock(
+        blockSpec,
+        true,
+        hostArtifactId,
+        provider,
+      );
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      if (!res.Success || !res.UpdatedSpec?.FrozenSnapshot) {
+        this.notifyError(res.ErrorMessage || 'Failed to capture signed snapshot on server.');
+        return;
+      }
+
+      const targetSheet =
+        (originSheetId ? this.Workbook.Worksheets.find((ws) => ws.SheetID === originSheetId) : undefined) ??
+        originSheetRef;
+      if (!targetSheet) {
+        return;
+      }
+
+      target.DisplayMode = 'snapshot';
+      target.FrozenSnapshot = res.UpdatedSpec.FrozenSnapshot;
+      const targetWithLegacyMode = target as SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' };
+      if ('Mode' in targetWithLegacyMode) {
+        targetWithLegacyMode.Mode = 'Frozen';
+      }
+      this.sheetEmbedSpecCache?.delete(target.EmbedID);
+      if (this.EmbeddedArtifactVersions) {
+        delete this.EmbeddedArtifactVersions[target.EmbedID];
+      }
+      if (isNew) {
+        if (!targetSheet.EmbeddedArtifacts) {
+          targetSheet.EmbeddedArtifacts = [];
+        }
+        targetSheet.EmbeddedArtifacts.push(target);
+      }
+      this.CollaborationSession?.UpdateWorksheetStructure(targetSheet, this.Workbook);
+      this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+      this.cdr.markForCheck();
+    } catch (err) {
+      LogError(err);
+      this.notifyError(err instanceof Error ? err.message : 'Failed to capture signed snapshot.');
+    }
+  }
+
+  private sheetEmbedToBlockSpec(emb: SpreadsheetEmbeddedArtifactSpec): DocumentBlockSpec {
+    const kind = emb.SourceKind ?? 'artifact';
+    const targetId = emb.TargetID || emb.ArtifactID || '';
+    if (kind === 'user_view' || kind === 'entity_records') {
+      return {
+        BlockID: emb.EmbedID,
+        Kind: 'EntityView',
+        Title: emb.Title,
+        Mode: 'Live',
+        EntityName: emb.EntityName,
+        ViewID: kind === 'user_view' ? targetId : undefined,
+        ViewTypeOverride: emb.ViewTypeOverride ?? null,
+        EmbedDisplayMode: 'snapshot',
+      };
+    }
+    if (kind === 'saved_query') {
+      return {
+        BlockID: emb.EmbedID,
+        Kind: 'SavedQuery',
+        Title: emb.Title,
+        Mode: 'Live',
+        QueryID: targetId,
+        EmbedDisplayMode: 'snapshot',
+      };
+    }
+    if (kind === 'component_spec') {
+      return {
+        BlockID: emb.EmbedID,
+        Kind: 'InteractiveComponent',
+        Title: emb.Title,
+        Mode: 'Live',
+        ComponentID: targetId,
+        ComponentName: emb.Title,
+        EmbedDisplayMode: 'snapshot',
+      };
+    }
+    return {
+      BlockID: emb.EmbedID,
+      Kind: 'Artifact',
+      Title: emb.Title,
+      Mode: 'Live',
+      ArtifactID: targetId,
+      ArtifactType: emb.ArtifactTypeName || 'Artifact',
+      VersionID: emb.ArtifactVersionID ?? null,
+      EmbedMode: 'Link',
+      EmbedDisplayMode: 'snapshot',
+    };
+  }
+
+  private isFrozenSheetEmbed(emb: SpreadsheetEmbeddedArtifactSpec): boolean {
+    if (emb.DisplayMode === 'live' || emb.DisplayMode === 'card') {
+      return false;
+    }
+    const modeField = (emb as SpreadsheetEmbeddedArtifactSpec & { Mode?: string }).Mode;
+    return emb.DisplayMode === 'snapshot' || modeField === 'Frozen' || Boolean(emb.FrozenSnapshot);
+  }
+
+  public IsUniversalFrameEmbed(emb: SpreadsheetEmbeddedArtifactSpec): boolean {
+    if (this.isFrozenSheetEmbed(emb)) {
+      return true;
+    }
+    if (emb.SourceKind && emb.SourceKind !== 'artifact') {
+      return true;
+    }
+    if (emb.SourceKind === 'artifact' && !this.EmbeddedArtifactVersions[emb.EmbedID]) {
+      return true;
+    }
+    return false;
+  }
+
+  public GetEmbedSpecForSheetEmbed(emb: SpreadsheetEmbeddedArtifactSpec): EmbedContractSpec {
+    const sourceKind = emb.SourceKind ?? 'artifact';
+    const targetId = emb.TargetID || emb.ArtifactID || '';
+    const displayMode: EmbedDisplayMode = this.isFrozenSheetEmbed(emb)
+      ? 'snapshot'
+      : (emb.DisplayMode ?? 'live');
+    const viewTypeOverride = NormalizeBuiltInViewTypeName(emb.ViewTypeOverride ?? null);
+    const key = `${sourceKind}|${targetId}|${emb.ArtifactVersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${emb.Title}|${emb.HeightPx}`;
+    const cached = this.sheetEmbedSpecCache.get(emb.EmbedID);
+    if (cached && cached.key === key) {
+      return cached.spec;
+    }
+    const spec: EmbedContractSpec = {
+      SourceKind: sourceKind,
+      TargetId: targetId,
+      VersionId: emb.ArtifactVersionID ?? null,
+      DisplayMode: displayMode,
+      ViewTypeOverride: viewTypeOverride,
+      TitleOverride: emb.Title,
+      HeightPx: emb.HeightPx && emb.HeightPx > 0 ? emb.HeightPx : 360,
+    };
+    this.sheetEmbedSpecCache.set(emb.EmbedID, { key, spec });
+    return spec;
+  }
+
+  public OnSheetEmbedDisplayModeChanged(emb: SpreadsheetEmbeddedArtifactSpec, mode: EmbedDisplayMode): void {
+    if (mode === 'snapshot' && !emb.FrozenSnapshot) {
+      this.PromptFreezeSheetEmbed(emb, false);
+      return;
+    }
+    emb.DisplayMode = mode;
+    const embWithLegacyMode = emb as SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' };
+    if (mode === 'snapshot') {
+      if ('Mode' in embWithLegacyMode) {
+        embWithLegacyMode.Mode = 'Frozen';
+      }
+      if (this.EmbeddedArtifactVersions) {
+        delete this.EmbeddedArtifactVersions[emb.EmbedID];
+      }
+    } else {
+      delete emb.FrozenSnapshot;
+      if ('Mode' in embWithLegacyMode) {
+        embWithLegacyMode.Mode = 'Live';
+      }
+      if (mode === 'live' && emb.ArtifactID && !this.EmbeddedArtifactVersions?.[emb.EmbedID]) {
+        void this.hydrateEmbeddedArtifactVersions();
+      }
+    }
+    this.sheetEmbedSpecCache?.delete(emb.EmbedID);
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
+  public OnSheetEmbedViewTypeChanged(
+    emb: SpreadsheetEmbeddedArtifactSpec,
+    viewType: BuiltInViewTypeName | null,
+  ): void {
+    emb.ViewTypeOverride = viewType;
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
+  public OnSheetEmbedOpenInTab(event: EmbedOpenInTabEvent): void {
+    if (event.SourceKind === 'user_view' || event.SourceKind === 'entity_records') {
+      const queryParams: Record<string, string> = {};
+      if (event.EntityName) queryParams['entity'] = event.EntityName;
+      if (event.SourceKind === 'user_view' && event.TargetId) queryParams['viewId'] = event.TargetId;
+      this.navigationRequest?.emit({ appName: 'Data Explorer', navItemName: 'Data', queryParams });
+    } else if (event.SourceKind === 'saved_query') {
+      this.navigationRequest?.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Queries',
+        queryParams: { queryId: event.TargetId },
+      });
+    } else {
+      this.navigationRequest?.emit({
+        navItemName: 'Artifacts',
+        ArtifactID: event.TargetId,
+        ArtifactName: event.ArtifactTypeName,
+      });
+    }
+  }
+
+  public RemoveEmbeddedArtifact(emb: SpreadsheetEmbeddedArtifactSpec): void {
+    if (!this.CanEdit || !this.ActiveSheet.EmbeddedArtifacts) return;
+    this.ActiveSheet.EmbeddedArtifacts = this.ActiveSheet.EmbeddedArtifacts.filter(
+      (e) => e.EmbedID !== emb.EmbedID,
+    );
+    delete this.EmbeddedArtifactVersions[emb.EmbedID];
+    this.sheetEmbedSpecCache?.delete(emb.EmbedID);
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
   public async AddEmbeddedWhiteboardOnSheet(): Promise<void> {
     if (!this.CanEdit) return;
     const hostArtifactId = this.artifactVersion?.ArtifactID;
@@ -10608,6 +11719,12 @@ export class SpreadsheetArtifactViewerComponent
     const embeds: SpreadsheetEmbeddedArtifactSpec[] = [];
     for (const ws of this.Workbook.Worksheets) {
       for (const emb of ws.EmbeddedArtifacts ?? []) {
+        if (this.isFrozenSheetEmbed(emb)) {
+          if (this.EmbeddedArtifactVersions) {
+            delete this.EmbeddedArtifactVersions[emb.EmbedID];
+          }
+          continue;
+        }
         if (emb.ArtifactID && !this.EmbeddedArtifactVersions[emb.EmbedID]) {
           embeds.push(emb);
         }
@@ -10783,6 +11900,300 @@ export class SpreadsheetArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  public ToggleInlineSuggestions(): void {
+    this.ShowInlineSuggestions = !this.ShowInlineSuggestions;
+    this.cdr.markForCheck();
+  }
+
+  public SetCommentStatusFilter(filter: 'all' | 'open' | 'resolved'): void {
+    this.CommentStatusFilter = filter;
+    this.cdr.markForCheck();
+  }
+
+  public FormatRelativeTime(isoDate: string | undefined): string {
+    if (!isoDate) return '';
+    const parsedMs = new Date(isoDate).getTime();
+    if (!Number.isFinite(parsedMs)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - parsedMs) / 1000));
+    if (diffSec < 60) return 'Just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h`;
+    const diffDays = Math.floor(diffHr / 24);
+    if (diffDays < 30) return `${diffDays}d`;
+    return new Date(parsedMs).toLocaleDateString();
+  }
+
+  public GetCellPendingSuggestions(
+    rowIndex: number,
+    colIndex: number,
+  ): SpreadsheetCellSuggestionSpec[] {
+    if (!this.CellSuggestions || this.CellSuggestions.length === 0) {
+      return [];
+    }
+    const activeSheet = this.ActiveSheet;
+    if (!activeSheet) {
+      return [];
+    }
+    const activeSheetId = activeSheet.SheetID;
+    const activeSheetNameLower = (activeSheet.Name ?? '').trim().toLowerCase();
+    const matches: SpreadsheetCellSuggestionSpec[] = [];
+    for (const sug of this.CellSuggestions) {
+      if ((sug.Status ?? '').toLowerCase() !== 'pending') {
+        continue;
+      }
+      const sugSheetKey = (sug.SheetID ?? '').trim();
+      if (
+        sugSheetKey &&
+        !UUIDsEqual(sugSheetKey, activeSheetId) &&
+        sugSheetKey.toLowerCase() !== activeSheetNameLower
+      ) {
+        continue;
+      }
+      const segments = (sug.Range ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (segments.some((segment) => this.isCellInsideRangeString(rowIndex, colIndex, segment))) {
+        matches.push(sug);
+      }
+    }
+    return matches;
+  }
+
+  public GetSuggestionNumericDeltaBadge(
+    sug: SpreadsheetCellSuggestionSpec,
+    cell?: SpreadsheetCellSpec,
+  ): string | null {
+    const currentRaw = sug.CurrentDisplayValue || (cell ? this.GetCellDisplayText(cell) : '');
+    const currentNum = this.parseNumericSuggestionValue(currentRaw, cell);
+    const proposedNum = this.parseNumericSuggestionValue(sug.ProposedValue);
+    if (currentNum === null || proposedNum === null) {
+      return null;
+    }
+    const delta = proposedNum - currentNum;
+    if (!Number.isFinite(delta) || delta === 0) {
+      return null;
+    }
+    const sign = delta > 0 ? '+' : '-';
+    const absFormatted = Math.abs(delta).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    return `${sign}${absFormatted}`;
+  }
+
+  private parseNumericSuggestionValue(raw: string, cell?: SpreadsheetCellSpec): number | null {
+    if (cell) {
+      const numericCellVal = cell.ComputedValue ?? cell.RawValue;
+      if (typeof numericCellVal === 'number' && Number.isFinite(numericCellVal)) {
+        return numericCellVal;
+      }
+    }
+    const cleaned = (raw ?? '').trim().replace(/[$,\s]/g, '');
+    if (!cleaned || !/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+      return null;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  private resolveCommentMentionsForDispatch(
+    body: string,
+    event?: CommentComposerSubmitEvent,
+  ): { AgentMentions: CommentMentionItem[]; AgentMode: CommentAgentMode } {
+    if (event) {
+      return {
+        AgentMentions: event.AgentMentions ?? [],
+        AgentMode: event.AgentMode || 'suggest',
+      };
+    }
+    const structured = ExtractCommentMentionsByType(body);
+    if (structured.UserMentions.length > 0 || structured.AgentMentions.length > 0) {
+      return {
+        AgentMentions: structured.AgentMentions,
+        AgentMode: 'suggest',
+      };
+    }
+    const legacyHandles = ExtractAnchoredCommentMentions(body);
+    return {
+      AgentMentions: legacyHandles.map((name) => ({ Type: 'agent', ID: '', Name: name })),
+      AgentMode: 'suggest',
+    };
+  }
+
+  private clearWorkingAgent(conversationId: string): void {
+    if (!(conversationId in this.WorkingAgentByConversation)) {
+      return;
+    }
+    const next = { ...this.WorkingAgentByConversation };
+    delete next[conversationId];
+    this.WorkingAgentByConversation = next;
+    this.cdr.markForCheck();
+  }
+
+  private cleanupAgentSubscription(conversationId: string): void {
+    const existing = this.agentCompletionUnsubscribers.get(conversationId);
+    if (existing) {
+      existing();
+      this.agentCompletionUnsubscribers.delete(conversationId);
+    }
+  }
+
+  private async dispatchAgentMentionsForThread(
+    thread: DocumentAnchoredThread,
+    commentBody: string,
+    agentMentions: ReadonlyArray<CommentMentionItem>,
+    agentMode: CommentAgentMode,
+    md: IMetadataProvider | null,
+  ): Promise<void> {
+    if (agentMentions.length === 0 || !this.artifactVersion?.ArtifactID) {
+      return;
+    }
+    const targetAgent = agentMentions[0];
+    const displayAgentName = targetAgent.Name || 'AI Agent';
+    const convId = thread.ConversationID;
+
+    this.WorkingAgentByConversation = {
+      ...this.WorkingAgentByConversation,
+      [convId]: displayAgentName,
+    };
+    this.cdr.markForCheck();
+
+    try {
+      const res = await this.collaborationService.InvokeAgentInCommentThread(
+        {
+          ConversationID: convId,
+          CommentBody: commentBody,
+          AgentID: targetAgent.ID || undefined,
+          AgentHandle: targetAgent.Name || undefined,
+          AgentMode: agentMode,
+          LinkedEntityName: 'MJ: Artifacts',
+          LinkedRecordID: this.artifactVersion.ArtifactID,
+          AnchorType: 'SheetRange',
+          AnchorKey: thread.AnchorKey,
+          QuotedText: thread.QuotedText || this.SelectedRange,
+        },
+        md,
+      );
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      if (!res.Success || !res.SessionID) {
+        this.clearWorkingAgent(convId);
+        if (res.HandledByServer && res.ErrorMessage) {
+          this.notifyError(res.ErrorMessage);
+        }
+        return;
+      }
+
+      const resolvedAgentName = res.AgentName || displayAgentName;
+      this.WorkingAgentByConversation = {
+        ...this.WorkingAgentByConversation,
+        [convId]: resolvedAgentName,
+      };
+      this.cdr.markForCheck();
+
+      this.cleanupAgentSubscription(convId);
+      const unsubscribe = SubscribeCommentAgentCompletion({
+        SessionID: res.SessionID,
+        Provider: md,
+        OnProgress: (progressEvt) => {
+          if (this.isComponentDestroyed) return;
+          this.WorkingAgentByConversation = {
+            ...this.WorkingAgentByConversation,
+            [convId]: progressEvt.AgentName || resolvedAgentName,
+          };
+          this.cdr.markForCheck();
+        },
+        OnComplete: (completeEvt) => {
+          this.agentCompletionUnsubscribers.delete(convId);
+          if (this.isComponentDestroyed) return;
+          this.clearWorkingAgent(convId);
+          if (!completeEvt.Success && completeEvt.ErrorMessage) {
+            this.notifyError(completeEvt.ErrorMessage);
+          }
+          void this.loadPersistedSheetRangeComments();
+          this.syncSuggestionsFromSession();
+          this.cdr.markForCheck();
+        },
+      });
+      this.agentCompletionUnsubscribers.set(convId, unsubscribe);
+    } catch (err) {
+      this.clearWorkingAgent(convId);
+      LogError(err);
+    }
+  }
+
+  public get IsNewCommentComposerExpanded(): boolean {
+    return this.IsNewCommentComposerFocused || this.NewCommentText.trim().length > 0;
+  }
+
+  public OnNewCommentComposerFocusIn(): void {
+    this.IsNewCommentComposerFocused = true;
+  }
+
+  public OnNewCommentComposerFocusOut(event: FocusEvent): void {
+    const container = event.currentTarget as HTMLElement | null;
+    const nextTarget = event.relatedTarget as Node | null;
+    if (container && nextTarget && container.contains(nextTarget)) {
+      return;
+    }
+    this.IsNewCommentComposerFocused = false;
+  }
+
+  private resolveWorksheetByKey(sheetKey: string | null | undefined): WorksheetSpec | undefined {
+    const trimmed = (sheetKey ?? '').trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    const lower = trimmed.toLowerCase();
+    return this.Workbook?.Worksheets?.find(
+      (ws) => UUIDsEqual(ws.SheetID, trimmed) || (ws.Name ?? '').trim().toLowerCase() === lower,
+    );
+  }
+
+  public FormatFriendlyAnchorKey(anchorKey: string | undefined): string {
+    const trimmed = (anchorKey ?? '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    const bangIdx = trimmed.indexOf('!');
+    if (bangIdx > 0) {
+      const sheetPart = trimmed.slice(0, bangIdx).trim();
+      const rangePart = trimmed.slice(bangIdx + 1).trim();
+      const sheet = this.resolveWorksheetByKey(sheetPart);
+      return `${sheet ? sheet.Name : sheetPart}!${rangePart}`;
+    }
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx > 0) {
+      const prefix = trimmed.slice(0, colonIdx).trim();
+      const remainder = trimmed.slice(colonIdx + 1).trim();
+      const sheet = this.resolveWorksheetByKey(prefix);
+      if (sheet) {
+        return `${sheet.Name}!${remainder}`;
+      }
+      if (prefix.startsWith('sheet-') || ParseCellAddress(prefix) === null) {
+        return `${prefix}:${remainder}`;
+      }
+    }
+    return trimmed;
+  }
+
+  public FormatFriendlyAnchorLabel(label: string | undefined, anchorKey: string | undefined): string {
+    const trimmedLabel = (label ?? '').trim();
+    if (trimmedLabel && trimmedLabel !== 'Sheet Range') {
+      return this.FormatFriendlyAnchorKey(trimmedLabel);
+    }
+    const formattedKey = this.FormatFriendlyAnchorKey(anchorKey);
+    return formattedKey || trimmedLabel || 'Sheet Range';
+  }
+
+  private resolveConversationDetailAuthorName(detail: MJConversationDetailEntity): string {
+    if (detail.Role === 'AI') {
+      return detail.Agent?.trim() || 'AI Assistant';
+    }
+    return detail.User?.trim() || 'Unknown User';
+  }
+
   private async loadPersistedSheetRangeComments(): Promise<void> {
     if (this.isGuestSnapshotMode) {
       return;
@@ -10852,7 +12263,7 @@ export class SpreadsheetArtifactViewerComponent
         const rawDetails = detailsByConvId.get(conv.ID) ?? [];
         const messages = rawDetails.map((d) => ({
           DetailID: d.ID,
-          UserName: d.User || (d.Role === 'AI' ? 'AI Assistant' : 'Unknown User'),
+          UserName: this.resolveConversationDetailAuthorName(d),
           Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
           Message: d.Message,
           CreatedAt: d.__mj_CreatedAt
@@ -10861,13 +12272,16 @@ export class SpreadsheetArtifactViewerComponent
           Mentions: ExtractAnchoredCommentMentions(d.Message ?? ''),
         }));
 
+        const meta = ParseAnchorMetadataRecord(conv.AnchorMetadata);
+        const isResolved = ReadThreadResolvedState(conv, meta);
+        const anchorKey = conv.AnchorKey || `${this.ActiveSheet.SheetID}:A1`;
         threads.push({
           ConversationID: conv.ID,
-          AnchorKey: conv.AnchorKey || `${this.ActiveSheet.SheetID}:A1`,
-          AnchorLabel: conv.Name || conv.AnchorKey || 'Sheet Range',
+          AnchorKey: anchorKey,
+          AnchorLabel: this.FormatFriendlyAnchorLabel(conv.Name ?? undefined, anchorKey),
           QuotedText: '',
-          Status: conv.IsResolved ? 'Resolved' : 'Open',
-          AgentMode: 'edit',
+          Status: isResolved ? 'Resolved' : 'Open',
+          AgentMode: 'suggest',
           CreatedAt: conv.__mj_CreatedAt
             ? new Date(conv.__mj_CreatedAt).toISOString()
             : new Date().toISOString(),
@@ -10882,20 +12296,21 @@ export class SpreadsheetArtifactViewerComponent
     }
   }
 
-  public async CreateAnchoredSheetRangeComment(): Promise<void> {
-    const body = this.NewCommentText.trim();
+  public async CreateAnchoredSheetRangeComment(event?: CommentComposerSubmitEvent): Promise<void> {
+    const body = (event ? (event.WireText || event.PlainText) : this.NewCommentText).trim();
     if (!body || !this.CanComment) return;
 
     const anchorKey = `${this.ActiveSheet.SheetID}:${this.SelectedRange}`;
     const anchorLabel = `${this.ActiveSheet.Name}!${this.SelectedRange}`;
     const user = this.resolveCurrentUser();
     const mentions = ExtractAnchoredCommentMentions(body);
+    const { AgentMentions, AgentMode } = this.resolveCommentMentionsForDispatch(body, event);
+    const md = this.getSafeProvider();
 
     let convId = `sheet-conv-${Date.now()}`;
     let detailId = `msg-${Date.now()}`;
 
     if (this.artifactVersion?.ArtifactID) {
-      const md = this.getSafeProvider();
       if (!md || !user) {
         this.notifyError('Cannot save anchored comment: metadata provider or user context unavailable.');
         return;
@@ -10906,6 +12321,8 @@ export class SpreadsheetArtifactViewerComponent
         return;
       }
 
+      let savedConv: MJConversationEntity | null = null;
+      let detailPersisted = false;
       try {
         const conv = await md.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
         conv.NewRecord();
@@ -10921,6 +12338,7 @@ export class SpreadsheetArtifactViewerComponent
           sheetId: this.ActiveSheet.SheetID,
           sheetName: this.ActiveSheet.Name,
           range: this.SelectedRange,
+          status: 'Open',
         });
 
         const convSaved = await conv.Save();
@@ -10930,6 +12348,7 @@ export class SpreadsheetArtifactViewerComponent
           this.notifyError(msg);
           return;
         }
+        savedConv = conv;
         convId = conv.ID;
         this.persistedThreadConversations.set(conv.ID, conv);
 
@@ -10946,13 +12365,18 @@ export class SpreadsheetArtifactViewerComponent
         if (!detailSaved) {
           const errMsg = detail.LatestResult?.Message || 'Failed to save anchored comment detail.';
           LogError(errMsg);
+          await this.rollbackSavedConversation(savedConv);
           this.notifyError(errMsg);
           return;
         }
+        detailPersisted = true;
         if (detail.ID) {
           detailId = detail.ID;
         }
       } catch (err) {
+        if (savedConv && !detailPersisted) {
+          await this.rollbackSavedConversation(savedConv);
+        }
         LogError(err);
         this.notifyError(err instanceof Error ? err.message : 'Failed to save anchored comment.');
         return;
@@ -10966,7 +12390,7 @@ export class SpreadsheetArtifactViewerComponent
       AnchorLabel: anchorLabel,
       QuotedText: this.SelectedRange,
       Status: 'Open',
-      AgentMode: 'edit',
+      AgentMode,
       CreatedAt: nowIso,
       Messages: [
         {
@@ -10981,68 +12405,88 @@ export class SpreadsheetArtifactViewerComponent
     };
 
     this.NewCommentText = '';
+    this.IsNewCommentComposerFocused = false;
     this.AnchoredThreads = [thread, ...this.AnchoredThreads];
     this.cdr.markForCheck();
+
+    if (AgentMentions.length > 0 && this.artifactVersion?.ArtifactID && !convId.startsWith('sheet-conv-')) {
+      await this.dispatchAgentMentionsForThread(thread, body, AgentMentions, AgentMode, md);
+    }
+  }
+
+  private async rollbackSavedConversation(conv: MJConversationEntity): Promise<void> {
+    if (conv.ID) {
+      this.persistedThreadConversations.delete(conv.ID);
+    }
+    try {
+      await conv.Delete();
+    } catch (delErr) {
+      LogError(delErr);
+    }
   }
 
   public async ResolveAnchoredThread(thread: DocumentAnchoredThread): Promise<void> {
-    const previousStatus = thread.Status;
-    thread.Status = 'Resolved';
-    const conv = this.persistedThreadConversations.get(thread.ConversationID);
-    if (conv) {
-      try {
-        conv.IsResolved = true;
-        const ok = await conv.Save();
-        if (!ok) {
-          thread.Status = previousStatus;
-          conv.IsResolved = previousStatus === 'Resolved';
-          const msg = conv.LatestResult?.Message || 'Failed to resolve anchored thread.';
-          LogError(msg);
-          this.notifyError(msg);
-        }
-      } catch (err) {
-        thread.Status = previousStatus;
-        conv.IsResolved = previousStatus === 'Resolved';
-        LogError(err);
-        this.notifyError(err instanceof Error ? err.message : 'Failed to resolve anchored thread.');
-      }
-    }
-    this.cdr.markForCheck();
+    await this.setThreadResolvedState(thread, true);
   }
 
   public async ReopenAnchoredThread(thread: DocumentAnchoredThread): Promise<void> {
+    await this.setThreadResolvedState(thread, false);
+  }
+
+  private async setThreadResolvedState(
+    thread: DocumentAnchoredThread,
+    isResolved: boolean,
+  ): Promise<void> {
     const previousStatus = thread.Status;
-    thread.Status = 'Open';
+    thread.Status = isResolved ? 'Resolved' : 'Open';
     const conv = this.persistedThreadConversations.get(thread.ConversationID);
     if (conv) {
+      const prevIsResolved = conv.IsResolved;
+      const prevAnchorMetadata = conv.AnchorMetadata;
       try {
-        conv.IsResolved = false;
+        ApplyThreadResolvedState(conv, isResolved);
         const ok = await conv.Save();
         if (!ok) {
           thread.Status = previousStatus;
-          conv.IsResolved = previousStatus === 'Resolved';
-          const msg = conv.LatestResult?.Message || 'Failed to reopen anchored thread.';
+          conv.IsResolved = prevIsResolved;
+          conv.AnchorMetadata = prevAnchorMetadata;
+          const msg =
+            conv.LatestResult?.Message ||
+            (isResolved ? 'Failed to resolve anchored thread.' : 'Failed to reopen anchored thread.');
           LogError(msg);
           this.notifyError(msg);
         }
       } catch (err) {
         thread.Status = previousStatus;
-        conv.IsResolved = previousStatus === 'Resolved';
+        conv.IsResolved = prevIsResolved;
+        conv.AnchorMetadata = prevAnchorMetadata;
         LogError(err);
-        this.notifyError(err instanceof Error ? err.message : 'Failed to reopen anchored thread.');
+        this.notifyError(
+          err instanceof Error
+            ? err.message
+            : isResolved
+              ? 'Failed to resolve anchored thread.'
+              : 'Failed to reopen anchored thread.',
+        );
       }
     }
     this.cdr.markForCheck();
   }
 
-  public async ReplyToAnchoredThread(thread: DocumentAnchoredThread): Promise<void> {
+  public async ReplyToAnchoredThread(
+    thread: DocumentAnchoredThread,
+    event?: CommentComposerSubmitEvent,
+  ): Promise<void> {
     if (!this.CanComment) return;
-    const raw = this.ThreadReplyDrafts[thread.ConversationID] ?? '';
+    const raw = event
+      ? (event.WireText || event.PlainText)
+      : (this.ThreadReplyDrafts[thread.ConversationID] ?? '');
     const body = raw.trim();
     if (!body) return;
 
     const user = this.resolveCurrentUser();
     const mentions = ExtractAnchoredCommentMentions(body);
+    const { AgentMentions, AgentMode } = this.resolveCommentMentionsForDispatch(body, event);
     let detailId = `msg-${Date.now()}`;
     const md = this.getSafeProvider();
 
@@ -11073,6 +12517,9 @@ export class SpreadsheetArtifactViewerComponent
     }
 
     const nowIso = new Date().toISOString();
+    if (event?.AgentMode) {
+      thread.AgentMode = event.AgentMode;
+    }
     thread.Messages = [
       ...thread.Messages,
       {
@@ -11087,42 +12534,13 @@ export class SpreadsheetArtifactViewerComponent
     this.ThreadReplyDrafts[thread.ConversationID] = '';
     this.cdr.markForCheck();
 
-    if (mentions.length > 0 && this.artifactVersion?.ArtifactID) {
-      try {
-        const agentRes = await this.collaborationService.DispatchAnchoredCommentAgentMention(
-          this.artifactVersion.ArtifactID,
-          mentions[0],
-          thread.AgentMode || 'edit',
-          body,
-          thread.AnchorLabel,
-          md,
-          thread.ConversationID,
-        );
-        if (!this.isComponentDestroyed && agentRes.Success) {
-          const replyText = agentRes.ReplyBody || agentRes.ReplyMessage;
-          if (replyText) {
-            thread.Messages = [
-              ...thread.Messages,
-              {
-                DetailID: `agent-${Date.now()}`,
-                UserName: `@${mentions[0]}`,
-                Role: 'Agent',
-                Message: replyText,
-                CreatedAt: new Date().toISOString(),
-                Mentions: [],
-              },
-            ];
-          }
-          this.cdr.markForCheck();
-        }
-      } catch (err) {
-        LogError(err);
-      }
+    if (AgentMentions.length > 0 && this.artifactVersion?.ArtifactID && !thread.ConversationID.startsWith('sheet-conv-')) {
+      await this.dispatchAgentMentionsForThread(thread, body, AgentMentions, AgentMode, md);
     }
   }
 
   public get PendingSuggestionCount(): number {
-    return this.CellSuggestions.filter((s) => s.Status === 'pending').length;
+    return this.CellSuggestions.filter((s) => (s.Status ?? '').toLowerCase() === 'pending').length;
   }
 
   private persistSpreadsheetSuggestion(sug: SpreadsheetCellSuggestionSpec, sheetName?: string): void {
@@ -11131,7 +12549,7 @@ export class SpreadsheetArtifactViewerComponent
       sug,
       sheetName,
       this.artifactVersion?.ArtifactID,
-      sug.Status === 'pending'
+      (sug.Status ?? '').toLowerCase() === 'pending'
         ? undefined
         : { ReviewedByUserID: userId, ReviewedAt: new Date().toISOString() },
     );
@@ -11234,7 +12652,7 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public AcceptCellSuggestion(sug: SpreadsheetCellSuggestionSpec): void {
-    if (!this.CanEdit || sug.Status !== 'pending') return;
+    if (!this.CanEdit || (sug.Status ?? '').toLowerCase() !== 'pending') return;
     const rawSheetKey = (sug.SheetID ?? '').trim();
     const targetSheet = rawSheetKey
       ? this.Workbook.Worksheets.find(
@@ -11309,7 +12727,7 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public RejectCellSuggestion(sug: SpreadsheetCellSuggestionSpec): void {
-    if (!this.CanEdit || sug.Status !== 'pending') return;
+    if (!this.CanEdit || (sug.Status ?? '').toLowerCase() !== 'pending') return;
     const rawSheetKey = (sug.SheetID ?? '').trim();
     const targetSheet = rawSheetKey
       ? this.Workbook.Worksheets.find(
@@ -11326,8 +12744,9 @@ export class SpreadsheetArtifactViewerComponent
 
   public FocusRangeFromAnchorKey(anchorKey: string): void {
     const parsed = this.ParseCollaboratorSheetRanges(anchorKey);
-    if (parsed.SheetID && this.Workbook.Worksheets.some((w) => w.SheetID === parsed.SheetID)) {
-      this.Workbook.ActiveSheetID = parsed.SheetID;
+    const targetSheet = parsed.SheetID ? this.resolveWorksheetByKey(parsed.SheetID) : undefined;
+    if (targetSheet) {
+      this.Workbook.ActiveSheetID = targetSheet.SheetID;
     }
     if (parsed.Ranges.length > 0) {
       this.SelectedRanges = [...parsed.Ranges];
@@ -11348,11 +12767,22 @@ export class SpreadsheetArtifactViewerComponent
       return [];
     }
     const activeSheetId = this.ActiveSheet?.SheetID;
+    const activeSheetNameLower = (this.ActiveSheet?.Name ?? '').trim().toLowerCase();
     const matches: DocumentAnchoredThread[] = [];
     for (const thread of this.AnchoredThreads) {
       const parsed = this.ParseCollaboratorSheetRanges(thread.AnchorKey);
-      if (parsed.SheetID !== null && parsed.SheetID !== activeSheetId) {
-        continue;
+      if (parsed.SheetID !== null) {
+        const targetSheet = this.resolveWorksheetByKey(parsed.SheetID);
+        if (targetSheet) {
+          if (!UUIDsEqual(targetSheet.SheetID, activeSheetId)) {
+            continue;
+          }
+        } else if (
+          !UUIDsEqual(parsed.SheetID, activeSheetId) &&
+          parsed.SheetID.trim().toLowerCase() !== activeSheetNameLower
+        ) {
+          continue;
+        }
       }
       if (parsed.Ranges.some((segment) => this.isCellInsideRangeString(rowIndex, colIndex, segment))) {
         matches.push(thread);
@@ -11423,7 +12853,7 @@ export class SpreadsheetArtifactViewerComponent
       }
       this.EmbeddedArtifactVersions = {};
       void this.hydrateEmbeddedArtifactVersions();
-      this.verifyFrozenLiveTablesOnServer(this.Workbook);
+      void this.verifyFrozenLiveTablesOnServer(this.Workbook);
       this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
       this.syncFormulaBarFromActiveCell();
       this.StatusBannerMessage = `Imported "${file.name}" (${this.Workbook.Worksheets.length} sheet(s), ${this.FormulaCellCount} formula(s)).`;
@@ -11437,7 +12867,14 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public ExportWorkbookAsXlsx(): Uint8Array {
-    const bytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(this.Workbook);
+    const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
+    const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
+    const bytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(this.Workbook, true, {
+      ContextUser: this.resolveCurrentUser(),
+      Provider: this.getSafeProvider(),
+      HostArtifactID: hostArtifactId,
+      VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
+    });
     this.downloadBinaryBytes(
       bytes,
       `${(this.Workbook.Title || 'workbook').replace(/[^A-Za-z0-9_-]/g, () => '_')}.xlsx`,
@@ -11651,6 +13088,7 @@ export class SpreadsheetArtifactViewerComponent
    */
   protected override onNavigationAnchorChanged(anchor: ArtifactNavigationAnchor): void {
     let switchedSheet = false;
+    let jumpedToRange = false;
     if (anchor.Sheet) {
       const normalized = anchor.Sheet.trim().toLowerCase();
       const targetSheet = (this.Workbook.Worksheets ?? []).find(
@@ -11668,14 +13106,76 @@ export class SpreadsheetArtifactViewerComponent
         if (bounds.startRow !== bounds.endRow || bounds.startCol !== bounds.endCol) {
           this.SelectedRange = anchor.Range;
           this.SelectedRanges = [anchor.Range];
-          this.cdr.markForCheck();
         }
-        return;
+        jumpedToRange = true;
       }
     }
-    if (switchedSheet && this.ActiveSheet) {
+    if (!jumpedToRange && switchedSheet && this.ActiveSheet) {
       this.SelectWorksheet(this.ActiveSheet.SheetID);
     }
+
+    const shouldOpenComments = Boolean(anchor.OpenComments || anchor.ConversationID || anchor.SuggestionID);
+    if (!shouldOpenComments) {
+      this.cdr.markForCheck();
+      return;
+    }
+
+    this.ShowCommentsDrawer = true;
+    const highlightMs = anchor.HighlightMs && anchor.HighlightMs > 0 ? anchor.HighlightMs : 2400;
+
+    if (anchor.ConversationID) {
+      const targetThread = this.AnchoredThreads.find((t) =>
+        UUIDsEqual(t.ConversationID, anchor.ConversationID),
+      );
+      if (targetThread) {
+        if (
+          (targetThread.Status === 'Resolved' && this.CommentStatusFilter === 'open') ||
+          (targetThread.Status !== 'Resolved' && this.CommentStatusFilter === 'resolved')
+        ) {
+          this.CommentStatusFilter = 'all';
+        }
+        if (!anchor.Sheet && !anchor.Range && targetThread.AnchorKey) {
+          this.FocusRangeFromAnchorKey(targetThread.AnchorKey);
+        }
+      }
+      this.FocusedConversationID = targetThread?.ConversationID ?? anchor.ConversationID;
+      this.scrollAndPulseDrawerCard(`[data-conversation-id="${this.FocusedConversationID}"]`);
+      this.scheduleManagedTimeout(() => {
+        if (UUIDsEqual(this.FocusedConversationID, anchor.ConversationID)) {
+          this.FocusedConversationID = null;
+          this.cdr.markForCheck();
+        }
+      }, highlightMs);
+    }
+
+    if (anchor.SuggestionID) {
+      const targetSug = this.CellSuggestions.find((s) =>
+        UUIDsEqual(s.SuggestionID, anchor.SuggestionID),
+      );
+      if (targetSug && !anchor.Sheet && !anchor.Range) {
+        this.FocusRangeFromAnchorKey(`${targetSug.SheetID}:${targetSug.Range}`);
+      }
+      this.FocusedSuggestionID = targetSug?.SuggestionID ?? anchor.SuggestionID;
+      this.scrollAndPulseDrawerCard(`[data-suggestion-id="${this.FocusedSuggestionID}"]`);
+      this.scheduleManagedTimeout(() => {
+        if (UUIDsEqual(this.FocusedSuggestionID, anchor.SuggestionID)) {
+          this.FocusedSuggestionID = null;
+          this.cdr.markForCheck();
+        }
+      }, highlightMs);
+    }
+
+    this.cdr.markForCheck();
+  }
+
+  private scrollAndPulseDrawerCard(selector: string): void {
+    if (typeof document === 'undefined') return;
+    this.scheduleManagedTimeout(() => {
+      const el = this.queryHostElement<HTMLElement>(selector);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 0);
   }
 
   /**
@@ -11785,7 +13285,7 @@ export class SpreadsheetArtifactViewerComponent
     }
     this.EmbeddedArtifactVersions = {};
     void this.hydrateEmbeddedArtifactVersions();
-    this.verifyFrozenLiveTablesOnServer(this.Workbook);
+    void this.verifyFrozenLiveTablesOnServer(this.Workbook);
 
     const active = this.ActiveSheet;
     if (active) {
@@ -12312,6 +13812,7 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public RetryLiveCollaboration(): void {
+    if (this.IsHistoricalVersion) return;
     const artifactId = this.CollaborationSession?.ArtifactID || this.artifactVersion?.ArtifactID;
     if (!artifactId) {
       return;
@@ -14310,6 +15811,8 @@ export class SpreadsheetArtifactViewerComponent
     this.NewLiveTableTitle = table.Title;
     this.NewLiveTableSourceType = table.SourceType;
     this.NewLiveTableEntityName = table.EntityName ?? 'AI Agents';
+    this.NewLiveTableViewID = table.ViewID ?? '';
+    this.NewLiveTableViewName = table.ViewName ?? '';
     this.NewLiveTableExtraFilter = table.ExtraFilter ?? '';
     this.NewLiveTableQueryName = table.QueryName ?? 'Renewals by Month';
     this.NewLiveTableAnchorCell = table.AnchorCell || 'A1';
@@ -14317,6 +15820,7 @@ export class SpreadsheetArtifactViewerComponent
     this.NewLiveTableCalcHeader = firstCalc?.Header ?? '';
     this.NewLiveTableCalcFormula = firstCalc?.FormulaTemplate ?? '';
     this.ShowAddLiveTableModal = true;
+    void this.loadSavedViewsForLiveTable();
     this.cdr.markForCheck();
   }
 
@@ -14385,11 +15889,22 @@ export class SpreadsheetArtifactViewerComponent
   private openCommentsForRange(rangeA1: string, focusComposer = false): void {
     this.selectRangeString(rangeA1);
     this.ShowCommentsDrawer = true;
+    if (focusComposer) {
+      this.IsNewCommentComposerFocused = true;
+    }
     this.cdr.markForCheck();
-    if (focusComposer && typeof document !== 'undefined') {
+    if (focusComposer) {
       this.scheduleManagedTimeout(() => {
-        const input = this.queryHostElement<HTMLTextAreaElement>('[data-testid="sheet-comment-input"]');
-        input?.focus();
+        if (typeof this.sheetNewCommentComposer?.Focus === 'function') {
+          this.sheetNewCommentComposer.Focus();
+          return;
+        }
+        if (typeof document !== 'undefined') {
+          const input = this.queryHostElement<HTMLTextAreaElement>(
+            '#sheet-comment-input, [data-testid="sheet-comment-input"]',
+          );
+          input?.focus();
+        }
       }, 0);
     }
   }

@@ -323,6 +323,7 @@ export class UserViewResource extends BaseResourceComponent {
         this.navigationService.SetAgentContext(this, {
             ApplicationName: 'Data Explorer',
             Surface: 'User View',
+            Workspace: this.ViewWorkspaceRef?.AgentSummary,
             EntityName: this.EntityInfo?.Name ?? this.Data?.Configuration?.Entity ?? null,
             ViewID: this.ViewEntity?.ID ?? null,
             ViewName: this.ViewEntity?.Name ?? null,

@@ -6,11 +6,11 @@ import {
   NormalizedActivityEvent,
 } from '@memberjunction/communication-types';
 import { IMetadataProvider, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
-import { LogStatus } from '@memberjunction/core';
+import { LogError, LogStatus } from '@memberjunction/core';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@memberjunction/core')>();
-  return { ...actual, LogStatus: vi.fn() };
+  return { ...actual, LogStatus: vi.fn(), LogError: vi.fn() };
 });
 import type { MJCommunicationSuppressionPolicyEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
@@ -941,6 +941,41 @@ describe('CommsActivityWorker', () => {
       { Threshold: 3 },
       mockUser,
     );
+  });
+
+  it('says so when a principal driver is not registered, and still runs the suppression policies', async () => {
+    // Not mocked: the real ClassFactory used to hand back a hollow base whose OnActivity does nothing,
+    // so the hook was skipped for events already claimed and nothing was logged (#7922).
+    vi.mocked(LogError).mockClear();
+    const policyEvalSpy = vi.fn().mockResolvedValue(undefined);
+    class RecordingPolicy extends BaseCommunicationSuppressionPolicy {
+      public override Evaluate = policyEvalSpy;
+    }
+    MJGlobal.Instance.ClassFactory.Register(BaseCommunicationSuppressionPolicy, RecordingPolicy, 'RecordingPolicy7922');
+    vi.spyOn(CommunicationEngineBase.Instance, 'Principals', 'get').mockReturnValue([
+      { EntityID: 'ent-1', Status: 'Active', DriverClass: 'NotDeployedHereYet' } as never,
+    ]);
+    vi.spyOn(CommunicationEngineBase.Instance, 'SuppressionPolicies', 'get').mockReturnValue([
+      { ID: 'pol-1', Name: 'P', Status: 'Active', DriverClass: 'RecordingPolicy7922', Parameters: null } as never,
+    ]);
+
+    const result = await worker.ProcessActivityBatch(
+      [
+        {
+          CommunicationProviderID: 'prov-1',
+          Principal: { EntityID: 'ent-1', RecordID: 'r-1' },
+          NormalizedAddress: 'hook@example.com',
+          EventType: 'Delivered',
+          OccurredAt: new Date('2026-02-06T00:00:00Z'),
+          IsMachineEvent: false,
+        },
+      ],
+      mockUser,
+    );
+
+    expect(result.ProcessedCount).toBe(1);
+    expect(LogError).toHaveBeenCalledWith(expect.stringContaining('NotDeployedHereYet'));
+    expect(policyEvalSpy).toHaveBeenCalledTimes(1);
   });
 
   it('executes EraseEndpointPII: marks Erased, nulls NormalizedValue, keeps ValueHash + Suppressions, scrubs PII', async () => {

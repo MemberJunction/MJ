@@ -71,6 +71,19 @@ import {
 } from '../generated/entity_subclasses';
 
 /**
+ * MJ-127: Engine properties holding per-user row sets that server processes (`ProviderType === 'Database'`)
+ * must not load. A browser loads them filtered to its own user (`UserID='...'`); a server serves every
+ * user, so loading them without a filter cached every user's rows process-wide.
+ * (`MJ: User Notifications`, `MJ: User Settings`, and `MJ: User Notification Preferences` are already
+ * excluded from server `Config` and cleared by {@link clearServerSensitiveCaches}.)
+ */
+const SERVER_SKIPPED_PER_USER_PROPERTIES: ReadonlyMap<string, string> = new Map([
+  ['_workspaces', 'MJ: Workspaces'],
+  ['_userApplications', 'MJ: User Applications'],
+  ['_userFavorites', 'MJ: User Favorites'],
+]);
+
+/**
  * UserInfoEngine is a singleton engine that provides centralized access to user-specific data
  * including notifications, workspaces, applications and favorites.
  *
@@ -123,8 +136,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private _applicationAccessFilter: ApplicationAccessFilter | null = null;
   private _applicationAdminFilter: ApplicationAdminFilter | null = null;
 
-  // Track the user ID we loaded data for
+  // Track the user ID and provider we loaded data for
   private _loadedForUserId: string | null = null;
+  private _loadedForProvider: IMetadataProvider | null = null;
   // Track the user ID whose client-side sensitive entities (notifications, settings, notification preferences) were loaded
   private _clientSensitiveLoadedForUserId: string | null = null;
   // Track client-side permission denials for sensitive entities loaded outside BaseEnginePropertyConfig
@@ -133,8 +147,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   // Preserve the effective UserInfo used for client-side sensitive entity loads so remote-invalidate refreshes use the same user
   private _clientSensitiveUser: UserInfo | undefined = undefined;
 
-  // Track in-progress CreateDefaultApplications call to prevent duplicate execution
-  private _createDefaultAppsPromise: Promise<MJUserApplicationEntity[]> | null = null;
+  // Track in-progress CreateDefaultApplications calls keyed by normalized user ID so concurrent
+  // calls coalesce per user rather than blocking different users on a multi-user server (MJ-127).
+  private _createDefaultAppsPromises: Map<string, Promise<MJUserApplicationEntity[]>> = new Map();
 
   // ========================================================================
   // DEBOUNCED SETTINGS SUPPORT
@@ -162,6 +177,12 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private _permissionNoticesLogged: Set<string> = new Set();
 
   /**
+   * MJ-127: Accessors already reported by {@link serverPerUserNotHeld}, so the notice is logged
+   * once per accessor rather than on every read.
+   */
+  private _serverPerUserNoticeLogged: Set<string> = new Set();
+
+  /**
    * Timer handle for the debounce flush
    */
   private _settingsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -182,7 +203,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    */
   public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
     const md = provider ?? this.ProviderToUse;
-    const userId = contextUser?.ID || md.CurrentUser?.ID;
+    const userId = contextUser?.ID || md?.CurrentUser?.ID;
 
     if (!userId) {
       console.warn('UserInfoEngine: No user context available, skipping configuration');
@@ -190,14 +211,15 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
 
     // On the client (Network/GraphQL provider), filter user-specific entities by UserID
-    // to avoid loading all users' data. On the server (Database provider), load everything
-    // because the server handles multiple users from a single process.
-    const isClientSide = md.ProviderType === 'Network';
+    // to avoid loading all users' data. On the server (Database provider), do not load
+    // per-user entities into process-global memory at all (MJ-127).
+    const isServerSide = this.isServerProvider(md);
+    const isClientSide = md?.ProviderType === 'Network';
 
     // Check if we need to reload due to user change.
     // Only client-side instances filter by UserID (`userFilter` below); server-side instances
-    // hold the full unfiltered multi-user dataset in memory, so a different caller's contextUser
-    // must NOT force an 8-table BypassCache reload or clobber `_loadedForUserId`.
+    // hold only global tables, so a different caller's contextUser must NOT force a reload
+    // or clobber `_loadedForUserId`.
     if (isClientSide && this._loadedForUserId && !UUIDsEqual(this._loadedForUserId, userId)) {
       forceRefresh = true; // Force refresh if client user changed
     }
@@ -253,23 +275,65 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       },
     ];
 
+    const configsToLoad = isServerSide
+      ? configs.filter((c) => !c.PropertyName || !SERVER_SKIPPED_PER_USER_PROPERTIES.has(c.PropertyName))
+      : configs;
+
     const previousLoadedUserId = this._loadedForUserId;
-    if (isClientSide || forceRefresh || !this._loadedForUserId) {
+    const previousLoadedProvider = this._loadedForProvider;
+    const relabel = isClientSide || forceRefresh || !this._loadedForUserId;
+    if (relabel) {
       this._loadedForUserId = userId;
+      this._loadedForProvider = md ?? null;
     }
 
     try {
-      await super.Load(configs, provider, forceRefresh, contextUser);
+      await super.Load(configsToLoad, provider, forceRefresh, contextUser);
+      if (relabel) {
+        // `SetProvider` is first-wins and a same-user Config may skip the load, so the rows came
+        // from the provider this engine is bound to, not necessarily `md`: record that one.
+        this._loadedForProvider = this.ProviderToUse ?? null;
+      }
       if (isClientSide) {
         const effectiveUser = contextUser ?? md.CurrentUser;
         await this.loadClientSensitiveEntities(md, userId, effectiveUser, Boolean(forceRefresh));
-      } else {
+      } else if (isServerSide) {
         this.clearServerSensitiveCaches();
       }
     } catch (error) {
       this._loadedForUserId = previousLoadedUserId;
+      this._loadedForProvider = previousLoadedProvider;
       throw error;
     }
+  }
+
+  /**
+   * Returns true only when running against a `Database` provider (server process).
+   * Gating on `=== 'Database'` preserves existing behavior when `ProviderType` is `'Network'`
+   * or omitted in unit-test mocks.
+   */
+  private isServerProvider(provider?: IMetadataProvider): boolean {
+    const md = provider ?? this.ProviderToUse;
+    return md?.ProviderType === 'Database';
+  }
+
+  /**
+   * MJ-127: Returns true on a server process (`ProviderType === 'Database'`) for one of the
+   * skipped per-user tables, logging a one-time notice per accessor so callers expecting cached
+   * rows leave a trace rather than failing silently.
+   */
+  private serverPerUserNotHeld(propertyName: string, accessor: string): boolean {
+    if (!this.isServerProvider()) {
+      return false;
+    }
+    if (!this._serverPerUserNoticeLogged.has(accessor)) {
+      this._serverPerUserNoticeLogged.add(accessor);
+      const entityName = SERVER_SKIPPED_PER_USER_PROPERTIES.get(propertyName) ?? propertyName;
+      LogStatus(
+        `UserInfoEngine.${accessor}: a server process does not hold ${entityName} rows (MJ-127), so this returns none. Read the entity for the user in question instead.`,
+      );
+    }
+    return true;
   }
 
   /**
@@ -281,13 +345,17 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Clears process-global sensitive entity arrays on server (`Database`) providers so
-   * per-user notifications, settings, and notification preferences are never held in shared memory.
+   * Clears process-global per-user entity arrays on server (`Database`) providers so
+   * per-user notifications, settings, notification preferences, workspaces, applications,
+   * and favorites are never held in shared memory.
    */
   private clearServerSensitiveCaches(): void {
     this._userNotifications = [];
     this._userSettings = [];
     this._userNotificationPreferences = [];
+    this._workspaces = [];
+    this._userApplications = [];
+    this._userFavorites = [];
     this._clientSensitiveLoadedForUserId = null;
     this._clientSensitiveUser = undefined;
     this._sensitivePermissionDenied.clear();
@@ -1116,12 +1184,65 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Get all workspaces for the current user
+   * Get all workspaces for the current user.
+   * On server (`Database`) providers, workspaces are not cached globally — use {@link LoadWorkspacesForUser}.
    */
   public get Workspaces(): MJWorkspaceEntity[] {
-    if (!this._loadedForUserId) return [];
+    if (!this._loadedForUserId || this.serverPerUserNotHeld('_workspaces', 'Workspaces')) return [];
     return this.GetConfigData<MJWorkspaceEntity>('_workspaces')
       .filter((w) => UUIDsEqual(w.UserID, this._loadedForUserId));
+  }
+
+  /**
+   * Returns true when this engine holds client-side (`Network`) cached per-user rows
+   * loaded for both `md` and `user` (so explicit-provider calls for another provider or user
+   * do not silently return rows cached from `_loadedForProvider`).
+   *
+   * `md` must also be the provider this engine is actually bound to: `BaseEngine.SetProvider`
+   * is first-wins and a same-user `Config` may skip loading. {@link Config} records the bound
+   * provider once its load settles; the binding check also covers a read made while a `Config`
+   * is still loading. Every cached row came from the bound provider, so any other provider reads
+   * its own rows directly.
+   */
+  private servesCachedRowsFor(md: IMetadataProvider, user: UserInfo): boolean {
+    return (
+      md.ProviderType === 'Network' &&
+      md === this._loadedForProvider &&
+      md === this.ProviderToUse &&
+      Boolean(this._loadedForUserId) &&
+      UUIDsEqual(this._loadedForUserId, user.ID)
+    );
+  }
+
+  /**
+   * Loads all `MJ: Workspaces` rows for a user via a per-user `RunView` (safe on multi-user servers).
+   */
+  public async LoadWorkspacesForUser(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJWorkspaceEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return [];
+    }
+    if (this.servesCachedRowsFor(md, user)) {
+      return this.Workspaces;
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJWorkspaceEntity>(
+      {
+        EntityName: 'MJ: Workspaces',
+        ExtraFilter: `UserID='${EscapeSQLString(user.ID)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadWorkspacesForUser: failed: ${result.ErrorMessage}`);
+      return [];
+    }
+    return result.Results;
   }
 
   /**
@@ -1134,13 +1255,91 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
   /**
    * Get all applications enabled for the current user, ordered by sequence, then the
-   * application's DefaultSequence, then application name
+   * application's DefaultSequence, then application name.
+   * On server (`Database`) providers, user applications are not cached globally — use {@link LoadUserApplicationsForUser}.
    */
   public get UserApplications(): MJUserApplicationEntity[] {
-    if (!this._loadedForUserId) return [];
+    if (!this._loadedForUserId || this.serverPerUserNotHeld('_userApplications', 'UserApplications')) return [];
+    const defaults = this.applicationDefaultSequences(this.ProviderToUse);
     return this.GetConfigData<MJUserApplicationEntity>('_userApplications')
       .filter((ua) => UUIDsEqual(ua.UserID, this._loadedForUserId))
-      .sort((a, b) => this.compareUserApplications(a, b));
+      .sort((a, b) => this.compareUserApplications(a, b, defaults));
+  }
+
+  /**
+   * Loads all `MJ: User Applications` rows for a user via a per-user `RunView`, ordered with
+   * {@link compareUserApplications} (safe on multi-user servers).
+   */
+  public async LoadUserApplicationsForUser(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJUserApplicationEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return [];
+    }
+    if (this.servesCachedRowsFor(md, user)) {
+      return this.UserApplications;
+    }
+    const { Rows } = await this.queryUserApplicationsFromDatabase(md, user, { BypassCache: false });
+    return Rows;
+  }
+
+  /**
+   * Queries one user's `MJ: User Applications` rows directly via `RunView`, reporting whether
+   * the read succeeded so server mutators never fall back to creating duplicates on a failed read.
+   */
+  private async queryUserApplicationsFromDatabase(
+    md: IMetadataProvider,
+    user: UserInfo,
+    options: { BypassCache: boolean },
+  ): Promise<{ Success: boolean; Rows: MJUserApplicationEntity[] }> {
+    if (typeof RunView?.FromMetadataProvider !== 'function') {
+      return { Success: false, Rows: [] };
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(md);
+      const result = await rv.RunView<MJUserApplicationEntity>(
+        {
+          EntityName: 'MJ: User Applications',
+          ExtraFilter: `UserID='${EscapeSQLString(user.ID)}'`,
+          ResultType: 'entity_object',
+          BypassCache: options.BypassCache,
+        },
+        user,
+      );
+      if (!result.Success) {
+        LogError(`UserInfoEngine.LoadUserApplicationsForUser: failed: ${result.ErrorMessage}`);
+        return { Success: false, Rows: [] };
+      }
+      const defaults = this.applicationDefaultSequences(md);
+      const sorted = [...result.Results].sort((a, b) => this.compareUserApplications(a, b, defaults));
+      return { Success: true, Rows: sorted };
+    } catch (error) {
+      LogError(
+        `UserInfoEngine.LoadUserApplicationsForUser: failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { Success: false, Rows: [] };
+    }
+  }
+
+  /**
+   * Reads the target user's `MJ: User Applications` rows for engine mutators: queries the
+   * database on server (`Database`) providers and returns the cached `UserApplications` in browsers.
+   */
+  private async readUserApplicationsFor(
+    contextUser?: UserInfo,
+  ): Promise<{ Success: boolean; Rows: MJUserApplicationEntity[] }> {
+    const md = this.ProviderToUse;
+    if (!this.isServerProvider(md)) {
+      return { Success: true, Rows: this.UserApplications };
+    }
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return { Success: false, Rows: [] };
+    }
+    return this.queryUserApplicationsFromDatabase(md, user, { BypassCache: true });
   }
 
   /**
@@ -1151,11 +1350,19 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * `nextUserApplicationSequence` returns 0 for a user with no active rows), so the
    * tie-break must be deliberate rather than incidental.
    */
-  private compareUserApplications(a: MJUserApplicationEntity, b: MJUserApplicationEntity): number {
+  private compareUserApplications(
+    a: MJUserApplicationEntity,
+    b: MJUserApplicationEntity,
+    defaults: ReadonlyMap<string, number>,
+  ): number {
     if (a.Sequence !== b.Sequence) {
       return a.Sequence - b.Sequence;
     }
-    const defaultSequenceDiff = this.applicationDefaultSequence(a.ApplicationID) - this.applicationDefaultSequence(b.ApplicationID);
+    // The application's DefaultSequence from metadata, or the schema default (100) when
+    // the application is not found.
+    const defaultSequenceDiff =
+      (defaults.get(NormalizeUUID(a.ApplicationID)) ?? 100) -
+      (defaults.get(NormalizeUUID(b.ApplicationID)) ?? 100);
     if (defaultSequenceDiff !== 0) {
       return defaultSequenceDiff;
     }
@@ -1163,22 +1370,68 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * The application's DefaultSequence from metadata, or the schema default (100) when
-   * the application is not found.
+   * Maps each normalized application ID to its `DefaultSequence` from `md.Applications`.
+   * Built once per sort so comparisons avoid linear scans and honor the queried catalog.
    */
-  private applicationDefaultSequence(applicationId: string): number {
-    return this.GetApplicationInfo(applicationId)?.DefaultSequence ?? 100;
+  private applicationDefaultSequences(md: IMetadataProvider | undefined): Map<string, number> {
+    const defaults = new Map<string, number>();
+    for (const app of md?.Applications ?? []) {
+      if (app.ID) {
+        // The schema default is 100 when DefaultSequence is not set on the application.
+        defaults.set(NormalizeUUID(app.ID), app.DefaultSequence ?? 100);
+      }
+    }
+    return defaults;
   }
 
   /**
    * Get all favorites for the current user, ordered by creation date (newest first).
    * Empty (not a thrown `PermissionConstrainedError`) for a session that cannot read them.
+   * On server (`Database`) providers, favorites are not cached globally — use {@link LoadUserFavoritesForUser}.
    */
   public get UserFavorites(): MJUserFavoriteEntity[] {
-    if (!this._loadedForUserId) return [];
+    if (!this._loadedForUserId || this.serverPerUserNotHeld('_userFavorites', 'UserFavorites')) return [];
     return this.readIfPermitted('_userFavorites', () => this.GetConfigData<MJUserFavoriteEntity>('_userFavorites'))
       .filter((f) => UUIDsEqual(f.UserID, this._loadedForUserId))
       .sort((a, b) => new Date(b.Get('__mj_CreatedAt')).getTime() - new Date(a.Get('__mj_CreatedAt')).getTime());
+  }
+
+  /**
+   * Loads all `MJ: User Favorites` rows for a user via a per-user `RunView`, newest first
+   * (safe on multi-user servers).
+   */
+  public async LoadUserFavoritesForUser(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJUserFavoriteEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return [];
+    }
+    if (this.servesCachedRowsFor(md, user)) {
+      return this.UserFavorites;
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserFavoriteEntity>(
+      {
+        EntityName: 'MJ: User Favorites',
+        ExtraFilter: `UserID='${EscapeSQLString(user.ID)}'`,
+        OrderBy: '__mj_CreatedAt DESC',
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadUserFavoritesForUser: failed: ${result.ErrorMessage}`);
+      return [];
+    }
+    return [...result.Results].sort((a, b) => this.favoriteCreatedAtMs(b) - this.favoriteCreatedAtMs(a));
+  }
+
+  private favoriteCreatedAtMs(favorite: MJUserFavoriteEntity): number {
+    const created = favorite.__mj_CreatedAt;
+    return created ? new Date(created).getTime() : 0;
   }
 
   /**
@@ -1235,10 +1488,11 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Get ALL user applications in the cache (unfiltered by user).
-   * Useful for server-side admin scenarios.
+   * Get all user applications in the client-side cache (populated only on `Network` providers).
+   * On multi-user server (`Database`) providers this returns `[]` — use {@link LoadUserApplicationsForUser}.
    */
   public get AllUserApplications(): MJUserApplicationEntity[] {
+    if (this.serverPerUserNotHeld('_userApplications', 'AllUserApplications')) return [];
     return this.GetConfigData<MJUserApplicationEntity>('_userApplications');
   }
 
@@ -1253,13 +1507,16 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Get user applications for a specific user
+   * Get user applications for a specific user from the client-side cache.
+   * On multi-user server (`Database`) providers this returns `[]` — use {@link LoadUserApplicationsForUser}.
    * @param userId - The user ID to filter by
    */
   public GetUserApplicationsForUser(userId: string): MJUserApplicationEntity[] {
+    if (this.serverPerUserNotHeld('_userApplications', 'GetUserApplicationsForUser')) return [];
+    const defaults = this.applicationDefaultSequences(this.ProviderToUse);
     return (this._userApplications || [])
       .filter((ua) => UUIDsEqual(ua.UserID, userId))
-      .sort((a, b) => this.compareUserApplications(a, b));
+      .sort((a, b) => this.compareUserApplications(a, b, defaults));
   }
 
   // ========================================================================
@@ -1545,23 +1802,29 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Install an application for the current user by creating a UserApplication record.
-   * The new record is automatically added to the cached UserApplications array.
+   * Install an application for the user by creating a UserApplication record.
+   * In a browser, the new record is automatically added to the cached UserApplications array.
    * @param applicationId - The application ID to install
    * @param contextUser - Optional user context for server-side use
-   * @returns The newly created MJUserApplicationEntity, or null if failed
+   * @returns The newly created or existing MJUserApplicationEntity, or null if failed
    */
   public async InstallApplication(applicationId: string, contextUser?: UserInfo): Promise<MJUserApplicationEntity | null> {
     const md = this.ProviderToUse;
-    const userId = contextUser?.ID || md.CurrentUser?.ID;
+    const userId = contextUser?.ID || md?.CurrentUser?.ID;
 
     if (!userId) {
       console.error('UserInfoEngine.InstallApplication: No user context available');
       return null;
     }
 
+    const isServerSide = this.isServerProvider(md);
+    const { Success, Rows } = await this.readUserApplicationsFor(contextUser);
+    if (!Success) {
+      return null;
+    }
+
     // Check if already installed
-    const existingApp = this.GetUserApplicationByAppId(applicationId);
+    const existingApp = Rows.find((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
     if (existingApp) {
       // If already active, just return it
       if (existingApp.IsActive) {
@@ -1575,7 +1838,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       try {
         // Compute BEFORE flipping IsActive — the sequence comes from the ACTIVE rows'
         // max, and this row's own stale/parked value must not participate.
-        existingApp.Sequence = this.nextUserApplicationSequence();
+        existingApp.Sequence = this.nextUserApplicationSequence(Rows);
         existingApp.IsActive = true;
         const saved = await existingApp.Save();
         if (saved) {
@@ -1593,7 +1856,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
     // Get the next sequence number (max+1 — a row COUNT can collide with an
     // existing Sequence when the set is sparse, e.g. rows at [0, 1, 3])
-    const nextSequence = this.nextUserApplicationSequence();
+    const nextSequence = this.nextUserApplicationSequence(Rows);
 
     try {
       const userApp = await md.GetEntityObject<MJUserApplicationEntity>('MJ: User Applications', contextUser);
@@ -1605,8 +1868,10 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
       const saved = await userApp.Save();
       if (saved) {
-        // Add to cached array
-        this._userApplications.push(userApp);
+        if (!isServerSide) {
+          // Add to cached array only when the engine holds per-user rows (not on a Database provider, MJ-127)
+          this._userApplications.push(userApp);
+        }
         console.log(`UserInfoEngine.InstallApplication: Installed application ${applicationId} for user ${userId}`);
         return userApp;
       } else {
@@ -1620,13 +1885,18 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Enable a disabled application for the current user (set IsActive = true).
+   * Enable a disabled application for the user (set IsActive = true).
    * @param applicationId - The application ID to enable
    * @param contextUser - Optional user context for server-side use
    * @returns true if successful, false otherwise
    */
   public async EnableApplication(applicationId: string, contextUser?: UserInfo): Promise<boolean> {
-    const userApp = this.GetUserApplicationByAppId(applicationId);
+    const { Success, Rows } = await this.readUserApplicationsFor(contextUser);
+    if (!Success) {
+      return false;
+    }
+
+    const userApp = Rows.find((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
 
     if (!userApp) {
       console.warn(`UserInfoEngine.EnableApplication: No UserApplication record found for ${applicationId}`);
@@ -1644,7 +1914,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       // value-swap reordering a silent no-op (issue #3027). Append to the end.
       // Compute BEFORE flipping IsActive so this row's own stale value doesn't
       // participate in the active-rows max.
-      userApp.Sequence = this.nextUserApplicationSequence();
+      userApp.Sequence = this.nextUserApplicationSequence(Rows);
       userApp.IsActive = true;
       const saved = await userApp.Save();
       if (saved) {
@@ -1661,27 +1931,32 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Next Sequence value for the current user's UserApplication rows: one past the
+   * Next Sequence value for the user's UserApplication rows: one past the
    * highest Sequence among ACTIVE rows, so a newly created or re-activated row
    * appends to the end of the visible list without colliding. Inactive rows are
    * excluded — they carry parked values (the app-config dialog uses 999) that
    * would otherwise inflate every subsequent assignment past the park value.
    * Callers re-activating a row must call this BEFORE setting IsActive = true.
    */
-  private nextUserApplicationSequence(): number {
-    const activeSequences = this.UserApplications.filter((ua) => ua.IsActive).map((ua) => ua.Sequence);
+  private nextUserApplicationSequence(rows: readonly MJUserApplicationEntity[]): number {
+    const activeSequences = rows.filter((ua) => ua.IsActive).map((ua) => ua.Sequence);
     return activeSequences.length > 0 ? Math.max(...activeSequences) + 1 : 0;
   }
 
   /**
-   * Disable an application for the current user (set IsActive = false).
+   * Disable an application for the user (set IsActive = false).
    * This does not delete the UserApplication record, just deactivates it.
    * @param applicationId - The application ID to disable
    * @param contextUser - Optional user context for server-side use
    * @returns true if successful, false otherwise
    */
   public async DisableApplication(applicationId: string, contextUser?: UserInfo): Promise<boolean> {
-    const userApp = this.GetUserApplicationByAppId(applicationId);
+    const { Success, Rows } = await this.readUserApplicationsFor(contextUser);
+    if (!Success) {
+      return false;
+    }
+
+    const userApp = Rows.find((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
 
     if (!userApp) {
       console.warn(`UserInfoEngine.DisableApplication: No UserApplication record found for ${applicationId}`);
@@ -1716,7 +1991,14 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @returns true if successful, false otherwise
    */
   public async UninstallApplication(applicationId: string, contextUser?: UserInfo): Promise<boolean> {
-    const userApp = this.GetUserApplicationByAppId(applicationId);
+    const md = this.ProviderToUse;
+    const isServerSide = this.isServerProvider(md);
+    const { Success, Rows } = await this.readUserApplicationsFor(contextUser);
+    if (!Success) {
+      return false;
+    }
+
+    const userApp = Rows.find((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
 
     if (!userApp) {
       console.warn(`UserInfoEngine.UninstallApplication: No UserApplication record found for ${applicationId}`);
@@ -1726,18 +2008,20 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     try {
       const deleted = await userApp.Delete();
       if (deleted) {
-        // Remove from cached array
-        const index = this._userApplications.findIndex((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
-        if (index >= 0) {
-          this._userApplications.splice(index, 1);
-          // The debounced BaseEngine delete handler stays silent for rows already absent
-          // from the array (it can't distinguish "we spliced it" from "never matched the
-          // config's Filter"), so the code that spliced must notify observers itself —
-          // otherwise DataChange$ consumers (ApplicationManager → app switcher / Home)
-          // never learn the app was removed.
-          const config = this.Configs.find((c) => c.PropertyName === '_userApplications');
-          if (config) {
-            this.notifyAlreadyAppliedMutation(config, 'delete', userApp);
+        // Remove from cached array only when the engine holds per-user rows (not on a Database provider, MJ-127)
+        if (!isServerSide) {
+          const index = this._userApplications.findIndex((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
+          if (index >= 0) {
+            this._userApplications.splice(index, 1);
+            // The debounced BaseEngine delete handler stays silent for rows already absent
+            // from the array (it can't distinguish "we spliced it" from "never matched the
+            // config's Filter"), so the code that spliced must notify observers itself —
+            // otherwise DataChange$ consumers (ApplicationManager → app switcher / Home)
+            // never learn the app was removed.
+            const config = this.Configs.find((c) => c.PropertyName === '_userApplications');
+            if (config) {
+              this.notifyAlreadyAppliedMutation(config, 'delete', userApp);
+            }
           }
         }
         console.log(`UserInfoEngine.UninstallApplication: Uninstalled application ${applicationId}`);
@@ -1756,27 +2040,36 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * Create default UserApplication records for apps marked with DefaultForNewUser=true.
    * This is called automatically when a user has no UserApplication records.
    *
-   * This method is safe to call multiple times concurrently - it will return the same
-   * promise if already in progress, and will skip apps that already have UserApplication records.
+   * This method is safe to call multiple times concurrently - concurrent calls for the same
+   * user coalesce onto one in-flight promise while different users run independently, and it
+   * skips apps that already have UserApplication records.
    *
    * @param contextUser - Optional user context for server-side use
    * @returns Array of created MJUserApplicationEntity records
    */
   public async CreateDefaultApplications(contextUser?: UserInfo): Promise<MJUserApplicationEntity[]> {
-    // If already in progress, return the existing promise to prevent duplicate execution
-    if (this._createDefaultAppsPromise) {
+    const md = this.ProviderToUse;
+    const userId = contextUser?.ID || md?.CurrentUser?.ID;
+    const key = userId ? NormalizeUUID(userId) : '';
+
+    // If already in progress for this user, return the existing promise to prevent duplicate execution
+    const existing = this._createDefaultAppsPromises.get(key);
+    if (existing) {
       console.log('UserInfoEngine.CreateDefaultApplications: Already in progress, returning existing promise');
-      return this._createDefaultAppsPromise;
+      return existing;
     }
 
-    // Create and store the promise, then clear it when done
-    this._createDefaultAppsPromise = this.doCreateDefaultApplications(contextUser);
+    // Create and store the promise per user, then clear it when done
+    const promise = this.doCreateDefaultApplications(contextUser);
+    this._createDefaultAppsPromises.set(key, promise);
 
     try {
-      return await this._createDefaultAppsPromise;
+      return await promise;
     } finally {
       // Clear the promise when done (success or failure)
-      this._createDefaultAppsPromise = null;
+      if (this._createDefaultAppsPromises.get(key) === promise) {
+        this._createDefaultAppsPromises.delete(key);
+      }
     }
   }
 
@@ -1787,11 +2080,14 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @returns The DB records if repair occurred, empty array otherwise
    */
   private async repairUserApplicationsFromDatabase(userId: string, contextUser?: UserInfo): Promise<MJUserApplicationEntity[]> {
+    if (this.isServerProvider()) {
+      return [];
+    }
     try {
       const rv = new RunView(this.RunViewProviderToUse);
       const dbResult = await rv.RunView<MJUserApplicationEntity>({
         EntityName: 'MJ: User Applications',
-        ExtraFilter: `UserID='${userId}'`,
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
         ResultType: 'entity_object',
         BypassCache: true
       }, contextUser ?? this.ContextUser);
@@ -1810,22 +2106,27 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
   /**
    * Internal implementation of CreateDefaultApplications.
-   * Separated to allow the public method to manage the promise state.
+   * Separated to allow the public method to manage the per-user promise state.
    */
   private async doCreateDefaultApplications(contextUser?: UserInfo): Promise<MJUserApplicationEntity[]> {
     const md = this.ProviderToUse;
-    const userId = contextUser?.ID || md.CurrentUser?.ID;
+    const userId = contextUser?.ID || md?.CurrentUser?.ID;
 
     if (!userId) {
       console.error('UserInfoEngine.CreateDefaultApplications: No user context available');
       return [];
     }
 
-    // Verify against the database before creating — if the in-memory cache is empty
+    const isServerSide = this.isServerProvider(md);
+    const { Success, Rows } = await this.readUserApplicationsFor(contextUser);
+    if (!Success) {
+      return [];
+    }
+
+    // Verify against the database on clients before creating — if the in-memory cache is empty
     // due to a load failure (e.g., cache timestamp bug), we'd otherwise attempt to
     // create records that already exist, hitting unique constraint violations.
-    const userAppsForUser = this._userApplications.filter((ua) => UUIDsEqual(ua.UserID, userId));
-    if (userAppsForUser.length === 0) {
+    if (!isServerSide && Rows.length === 0) {
       const repaired = await this.repairUserApplicationsFromDatabase(userId, contextUser);
       if (repaired.length > 0) {
         return repaired;
@@ -1833,11 +2134,11 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
 
     // Get existing UserApplication records for this user to prevent duplicates
-    const existingAppIds = new Set(this._userApplications.filter((ua) => UUIDsEqual(ua.UserID, userId)).map((ua) => ua.ApplicationID));
+    const existingAppIds = new UUIDSet(Rows.map((ua) => ua.ApplicationID));
 
     // Active apps flagged DefaultForNewUser, in DefaultSequence order (shared source of truth),
     // then exclude apps that already have UserApplication records for this user.
-    const defaultApps = UserInfoEngine.GetDefaultApplicationsForNewUser(md).filter((a) => !existingAppIds.has(a.ID));
+    const defaultApps = UserInfoEngine.GetDefaultApplicationsForNewUser(md).filter((a) => !existingAppIds.Has(a.ID));
 
     if (defaultApps.length === 0) {
       console.log('UserInfoEngine.CreateDefaultApplications: No new apps to install (all defaults already exist)');
@@ -1849,7 +2150,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     const createdUserApps: MJUserApplicationEntity[] = [];
 
     // Calculate starting sequence based on existing apps
-    const maxExistingSequence = this._userApplications.filter((ua) => UUIDsEqual(ua.UserID, userId)).reduce((max, ua) => Math.max(max, ua.Sequence), -1);
+    const maxExistingSequence = Rows.reduce((max, ua) => Math.max(max, ua.Sequence), -1);
 
     // Saves that failed, kept until the database is re-read: the server's own new-user provisioning
     // may have created the same rows a moment earlier (the unique key on UserID + ApplicationID then
@@ -1867,7 +2168,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
         const saved = await userApp.Save();
         if (saved) {
-          this._userApplications.push(userApp);
+          if (!isServerSide) {
+            this._userApplications.push(userApp);
+          }
           createdUserApps.push(userApp);
           console.log(`UserInfoEngine.CreateDefaultApplications: Created UserApplication for ${appInfo.Name}`);
         } else {
@@ -1897,22 +2200,24 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     failed: ReadonlyArray<{ App: ApplicationInfo; Detail: string }>,
     contextUser?: UserInfo,
   ): Promise<MJUserApplicationEntity[]> {
+    const md = this.ProviderToUse;
+    const isServerSide = this.isServerProvider(md);
     let existing: MJUserApplicationEntity[] = [];
     try {
-      const rv = new RunView(this.RunViewProviderToUse);
+      const rv = isServerSide ? RunView.FromMetadataProvider(md) : new RunView(this.RunViewProviderToUse);
       const result = await rv.RunView<MJUserApplicationEntity>({
         EntityName: 'MJ: User Applications',
-        ExtraFilter: `UserID='${userId}'`,
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
         ResultType: 'entity_object',
         BypassCache: true
-      }, contextUser ?? this.ContextUser);
+      }, contextUser ?? (isServerSide ? md?.CurrentUser : this.ContextUser));
       existing = result.Success ? result.Results : [];
     } catch (error) {
       console.error('UserInfoEngine.CreateDefaultApplications: re-reading UserApplications failed:', error instanceof Error ? error.message : String(error));
     }
 
     const existingByApp = IndexByUUID(existing, (ua) => ua.ApplicationID);
-    const cachedIds = new UUIDSet(this._userApplications.map((ua) => ua.ID));
+    const cachedIds = isServerSide ? new UUIDSet() : new UUIDSet(this._userApplications.map((ua) => ua.ID));
     const recovered: MJUserApplicationEntity[] = [];
     for (const { App, Detail } of failed) {
       const row = existingByApp.Get(App.ID);
@@ -1920,7 +2225,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
         console.error(`UserInfoEngine.CreateDefaultApplications: Failed to create for ${App.Name}: ${Detail}`);
         continue;
       }
-      if (!cachedIds.Has(row.ID)) {
+      if (!isServerSide && !cachedIds.Has(row.ID)) {
         this._userApplications.push(row);
         cachedIds.Add(row.ID);
       }

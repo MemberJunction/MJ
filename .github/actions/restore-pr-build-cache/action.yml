@@ -1,0 +1,34 @@
+name: Restore this pull request's incremental builds
+description: Add prior build archives after the base seed, without replacing its entries.
+outputs:
+  key:
+    description: Immutable save key for this attempt of the unit build.
+    value: ${{ steps.scope.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: scope
+      shell: bash
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        # Turbo validates package/dependency hashes. Also isolate changes to the
+        # runtime, root toolchain and setup. Unrelated lockfile edits should
+        # not invalidate all packages.
+        setup=$(git rev-parse HEAD:.github/actions/mj-setup)
+        tools=$(node -p '["turbo","typescript","tsc-alias"].map(p => require(p + "/package.json").version).join("-")')
+        prefix="turbo-pr-build-v1-$PR_NUMBER-$RUNNER_OS-$RUNNER_ARCH-$(node -v)-$setup-$tools-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+    - id: prior
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/pr-build-cache
+        key: ${{ steps.scope.outputs.key }}
+        restore-keys: |
+          ${{ steps.scope.outputs.prefix }}
+
+    - if: steps.prior.outputs.cache-matched-key != ''
+      shell: bash
+      run: node .github/scripts/pr-build-cache.mjs restore

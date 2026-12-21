@@ -39,6 +39,7 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
                 OrderBy: '__mj_UpdatedAt DESC',
                 ViewTypeName: 'Chart',
                 GroupByField: 'Status',
+                ViewTypeConfigJson: '{"chartType":"combo","categoryField":"Status","valueField":"Amount","op":"sum"}',
                 ErrorMessage: null,
             },
         });
@@ -65,10 +66,12 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
             OrderBy: '__mj_UpdatedAt DESC',
             ViewTypeName: 'Chart',
             GroupByField: 'Status',
+            ViewTypeConfigJson: '{"chartType":"combo","categoryField":"Status","valueField":"Amount","op":"sum"}',
         });
 
         const req = GraphQLWire.LastRequest;
         expect(req.document).toContain('PreviewSmartFilter');
+        expect(req.document).toContain('ViewTypeConfigJson');
         expect(req.document).toContain('WhereClause');
         expect(req.document).toContain('HasWhereClauseChange');
         expect(req.document).toContain('SmartFilterPrompt');

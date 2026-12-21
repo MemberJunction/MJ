@@ -363,6 +363,9 @@ Key exports include:
 | `BaseShellChromePolicy` | Class | Host hook narrowing the shell chrome per user/tenant (`ShellChromeFlags`, `ApplyShellChromePolicy`) |
 | `BaseAppShellRegion` | Class | Base class for application-supplied shell regions (`AppShellContext`, `ResolveAppShellLayout`) |
 | `RecordsHubPillComponent` | Component | Standalone pill (`<mj-records-hub-pill>`) for resuming open records from custom shell regions |
+| `MeetFloatingPipComponent` | Component | Global Floating Picture-in-Picture mini-controller (`<mj-meet-floating-pip>`) with Document PiP popout |
+| `MeetingsResource` (`LoadMeetingsResource`) | Resource Component | Unified **Meet Home** hub composing L2 Meet widgets (`<mj-meet-quick-launch-widget>`, `<mj-meet-schedule-panel>`, `<mj-meet-embed-card>`, `<mj-meeting-replay>`), runtime zero-compile-dep BizApps Meetings merge & deduplication (`CoreMeetingID` / `VideoMeetingID`), 1-click **Open Business Meeting** / **Save to BizApps Meetings**, and `< 768px` responsive 44px touch targets |
+| `PublicMeetingGuestComponent` | Component | Standalone unauthenticated guest meeting entry component for `/meet/:code` and `/guest/meet` routes (preview, passcode/MagicLink admission, pre-JWT Waiting Room lobby, and post-admission room mount) |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |
 | `SingleRecordComponent` | Component | Single record viewer/editor |
@@ -370,6 +373,34 @@ Key exports include:
 | `SingleQueryComponent` | Component | Single query viewer |
 | `OAuthModule` | NgModule | OAuth callback handling |
 | `AppRoutingModule` | NgModule | Application routing configuration |
+
+### Embedded-App Shell Hooks (Related to #7805)
+
+All six typed hooks preserve existing default behavior out of the box:
+
+1. **`ShellChromeFlags` additions**: Narrow-only, backward-compatible boolean flags `activity`, `mobileNavActions`, `tabStrip`, and `appConfigure` (all default `true`). Hidden surfaces are removed from the DOM via `@if` (`.activity-wrap`, `.mobile-nav-footer`, `.launcher-configure` via `<mj-app-switcher [ShowConfigure]>`) and tab-strip classes omit `tabs-visible` / add `hide-tab-bar` when `tabStrip` is `false`.
+2. **`NavigationService.ObserveTabQueryParams(tabId, owner)`**: Owner-scoped visibility tracking prevents lost re-emissions across shared tab reuse while preserving deduplication for identical visible emissions (see `@memberjunction/ng-shared`).
+3. **`ShellChromeFlags.shiftClickOpensNewTab`**: Narrow-only boolean flag (default `true`) synced to `NavigationService.ShiftClickOpensNewTab` on startup and policy change, honoring explicit `options.forceNewTab` overrides.
+4. **`ServerConnectivityService.DisconnectGraceMs`**: Optional grace period in milliseconds (default `0`, immediate). Repeated `'disconnected'` events do not reset a pending grace timer; recovery, `Stop()`, and `ngOnDestroy()` cancel it cleanly.
+5. **Clickable, accessible header logo (`LogoClicked`)**: `<button type="button" class="mj-logo" [attr.aria-label]="LogoAriaLabel">` with token-based `:focus-visible` styling. Emits cancelable `LogoClickedEvent` (`Cancel`, `AppId`, `OriginalEvent`), checks `NavigationService.BeforeNavigate$` with `Kind: 'logo'`, and opens the active app's default nav item via `OpenNavItem` when allowed.
+6. **Cancelable `BeforeNavigate` wiring**: Shell navigation, user-menu, mobile-nav footer, nav-bar new-tab, and logo click paths flow through `NavigationService.BeforeNavigate$` / `CheckBeforeNavigate(...)` so hosts can intercept and cancel navigation synchronously.
+
+### Comment-Thread Deep-Links & Anchor Routing
+
+`explorer-core` wires end-to-end query-param deep-links from `Comment Mention` notifications, shared links, and header popovers straight into the target record field, MJ Doc block, MJ Sheet range, or MJ Slide region:
+
+- **`artifact-navigation-anchor.ts` (`ArtifactCommentNavigationAnchor`)**: Extends `ArtifactNavigationAnchor` with `OpenComments`, `ConversationID`, `ConversationDetailID`, and `SuggestionID`, parsing typed `anchorType`/`anchorKey` pairs (`docblock`, `sheetrange` including bare `A1:B5` ranges, and `slideregion`) for `<mj-artifact-viewer-panel [NavigationAnchor]>`.
+- **`record-comment-deep-link.ts` (`RecordCommentDeepLink`, `BuildRecordCommentDeepLink`, `RecordCommentDeepLinksEqual`)**: Extracts canonical comment-anchor params (`conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, `suggestionId`) from tab URLs and forwards them to `<mj-single-record>` and `<mj-entity-form-host>`.
+- **`user-notifications/notification-action.helpers.ts`**: Routes clicked notifications (including `Comment Mention`) to the corresponding record or artifact resource tab with preserved anchor query parameters.
+
+## Related Guides
+
+- [Navigation & Routing Guide](../../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [Home App & Dashboards Guide](../../../../guides/HOME_APP_AND_DASHBOARDS_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)
 
 ## Build
 

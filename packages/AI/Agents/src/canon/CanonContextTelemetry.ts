@@ -30,6 +30,7 @@ import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/gl
 import type {
     CanonAmbiguousTerm,
     CanonCitationRecordResult,
+    CanonConceptOriginRoute,
     CanonContextItemDetails,
     CanonContextItemType,
     CanonResolvedConceptItem,
@@ -213,6 +214,13 @@ function buildHoldoutDetailsFragment(
     };
 }
 
+/** Maps in-memory `CanonConceptOriginRoute` to the entity-derived `IAgentContextItemDetails.OriginRoute` union. */
+function toTelemetryOriginRoute(
+    route: CanonConceptOriginRoute,
+): NonNullable<CanonContextItemDetails['OriginRoute']> {
+    return route === 'Clarified' ? 'Seed' : route;
+}
+
 function buildAllowedConceptPayload(
     concept: CanonResolvedConceptItem,
     eventType: 'Retrieved' | 'Injected',
@@ -229,7 +237,7 @@ function buildAllowedConceptPayload(
         IsCanonicalAtInjection: concept.Status === 'Approved',
         VisibilityOutcome: 'Allowed',
         GraphID: concept.GraphID,
-        OriginRoute: concept.OriginRoute,
+        OriginRoute: toTelemetryOriginRoute(concept.OriginRoute),
         ...(eventType === 'Injected' ? buildHoldoutDetailsFragment(holdout) : {}),
     };
     return {
@@ -288,7 +296,7 @@ function buildConceptContextItemPayloads(
             VisibilityOutcome: w.VisibilityOutcome,
             WithholdReason: 'Permission',
             GraphID: w.GraphID,
-            OriginRoute: w.OriginRoute,
+            OriginRoute: toTelemetryOriginRoute(w.OriginRoute),
         };
         withheld.push({
             Kind: 'Concept',
@@ -322,7 +330,7 @@ function buildConceptContextItemPayloads(
                 WithholdReason: 'Random Holdout',
                 ...holdoutFragment,
                 GraphID: c.GraphID,
-                OriginRoute: c.OriginRoute,
+                OriginRoute: toTelemetryOriginRoute(c.OriginRoute),
             };
             withheld.push({
                 Kind: 'Concept',
@@ -628,7 +636,7 @@ export async function RecordCitedCanonConcepts(
                 CitationSource: citationSource,
                 VisibilityOutcome: 'Allowed',
                 GraphID: concept.GraphID,
-                OriginRoute: concept.OriginRoute,
+                OriginRoute: toTelemetryOriginRoute(concept.OriginRoute),
             };
             const id = await saveConceptContextItem(provider, writer, {
                 AgentRunID: params.AgentRunID ?? null,

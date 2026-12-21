@@ -1,0 +1,102 @@
+{
+  "TestId": "F8BCEC97-9262-406F-AF5B-96E6669E2DB5",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "6de85477",
+  "RecordedAt": "2026-12-09T17:06:46.975Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click 'Run History' in the left-nav rail to view past runs.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run History\nPast runs and their per-record results",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 285,
+            "XMax": 231,
+            "YMax": 352
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history"
+      }
+    },
+    {
+      "Instruction": "The Run history view is now loaded and shows one run ('Feature Pipeline Version Steward'). I will click on this run row (element 14) to drill into its detail view.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "12/9/2026, 5:01:42 PM\nFeature Pipeline Version Steward\nMJ: Record Processes\nSchedule\nCompleted\n2 ok",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-run-history[1]/div[1]/mj-record-process-history[1]/div[2]/div[2]",
+          "BoundingBox": {
+            "XMin": 261,
+            "YMin": 291,
+            "XMax": 1259,
+            "YMax": 347
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history"
+      }
+    },
+    {
+      "Instruction": "The detail view is displayed with the operation name and time ('Feature Pipeline Version Steward · 12/9/2026, 5:01:42 PM'), a 'Back' button, and two per-record outcome rows showing 'Succeeded' and 'no",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Back",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-run-history[1]/div[1]/mj-record-process-history[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 260,
+            "YMin": 191,
+            "XMax": 351,
+            "YMax": 235
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

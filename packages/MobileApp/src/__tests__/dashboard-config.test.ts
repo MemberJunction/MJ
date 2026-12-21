@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { ARTIFACT_PART_TYPE_ID, QUERY_PART_TYPE_ID } from '@memberjunction/dashboards-core';
 import {
     BuildDashboardConfig,
     ReadDashboardQueryIDs,
-    QUERY_PART_TYPE_ID,
-    ARTIFACT_PART_TYPE_ID,
 } from '@/dashboards/dashboard-config';
 
 /**

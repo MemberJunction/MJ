@@ -83,6 +83,7 @@ import {
     AppContextSnapshot,
     FormatAppContextNote,
     ResolvePromptRunUserID,
+    GetPromptRunLogEntityObject,
     ClientToolMetadataFromDefinition,
     ParseAgentSettings,
     ResolveAppClientToolMetadata,
@@ -142,6 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
+    BuildInteractiveSurfaceFraming,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -154,6 +156,11 @@ import {
     LEGACY_NARRATION_PROMPT_NAME,
     ResolveNarrationInstructionsTemplate
 } from './realtime-narration';
+import {
+    RenderConversationArtifactsFramingFromMetadata,
+    RenderMeetingFramingFromMetadata,
+    ResolveDesktopControlNoteTemplate,
+} from './realtime-prompts';
 import {
     BuildVoiceMannerSection,
     BuildAppRealtimeOverridesJson,
@@ -456,6 +463,8 @@ export interface PrepareClientSessionInput {
     ToolPolicy?: RealtimeToolPolicy;
     /** Optional host surface narrowing constraints (`Channels`, `OutputMode`, `ToolPolicy`). Monotonic. */
     HostNarrowing?: RealtimeHostNarrowing;
+    /** `true` only when the host explicitly supports opt-in OS desktop control (default `false`). */
+    SupportsDesktopControl?: boolean;
 }
 
 /**
@@ -528,6 +537,12 @@ export interface RealtimeClientSessionPrepResult {
      * built-in narration instruction text.
      */
     NarrationInstructionsTemplate?: string;
+    /**
+     * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`
+     * prompt's `TemplateText`). `undefined` when that prompt is not present in metadata —
+     * Electron desktop clients fall back to their concise built-in note.
+     */
+    DesktopControlNoteTemplate?: string;
     /**
      * The RESOLVED effective realtime configuration for this session (type defaults ← agent
      * config ← runtime overrides, deep-merged + normalized). Present on success — `{}` when no
@@ -1236,6 +1251,7 @@ export class RealtimeClientSessionService {
             ModelName: resolution.ModelName,
             DriverClass: resolution.DriverClass,
             NarrationInstructionsTemplate: this.resolveNarrationInstructionsTemplate() ?? undefined,
+            DesktopControlNoteTemplate: this.resolveDesktopControlNoteTemplate() ?? undefined,
             EffectiveConfig: effectiveConfig,
             ClientPolicy: clientPolicy,
             NarrationPaceMs: GetNarrationPaceMs(effectiveConfig) ?? undefined,
@@ -2350,7 +2366,7 @@ export class RealtimeClientSessionService {
         if (!coAgentRunID) {
             return null;
         }
-        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider);
+        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID);
         const runStepID = await this.createCoAgentRunStep(coAgentRunID, promptID, promptRunID, contextUser, provider);
         return { CoAgentRunID: coAgentRunID, PromptRunID: promptRunID ?? undefined, CoAgentRunStepID: runStepID ?? undefined };
     }
@@ -2449,42 +2465,43 @@ export class RealtimeClientSessionService {
     }
 
     /**
-     * Creates the co-agent `AIPromptRun` row (Status `Running`) linked to the co-agent run via
-     * `AgentRunID` AND to the co-agent itself via `AgentID` — so the run shows up both on the
-     * prompt's run history (`PromptID`) and in agent-scoped prompt-run views. Returns its id, or
-     * `null` when `promptID` is absent (skipped) or the save fails (logged).
+     * Creates the co-agent `AIPromptRun` row (Status `Running`) via {@link GetPromptRunLogEntityObject} so
+     * INSERT + read-back succeed under sensitive RLS before `createCoAgentRunStep` links `TargetLogID`,
+     * while preserving `UserID` attribution via {@link ResolvePromptRunUserID}. Returns `null` on skip/error.
      */
     private async createCoAgentPromptRun(
         coAgent: MJAIAgentEntityExtended,
         promptID: string | null,
         modelID: string,
         vendorID: string,
-        coAgentRunID: string,
+        _coAgentRunID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        userID?: string,
     ): Promise<string | null> {
         if (!promptID) {
             return null;
         }
-        const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
-        promptRun.NewRecord();
-        promptRun.PromptID = promptID;
-        promptRun.ModelID = modelID;
-        // VendorID is required on AIPromptRun ("Vendor cannot be null") — without it the prompt run
-        // save fails and the whole co-agent observability chain (transcript/tool-turn/usage) is dropped.
-        if (vendorID) {
-            promptRun.VendorID = vendorID;
+        try {
+            const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+            promptRun.NewRecord();
+            promptRun.PromptID = promptID;
+            promptRun.ModelID = modelID;
+            if (vendorID) promptRun.VendorID = vendorID; // Required on AIPromptRun
+            promptRun.AgentID = coAgent.ID;
+            promptRun.UserID = ResolvePromptRunUserID({ UserID: userID, ContextUser: contextUser });
+            promptRun.RunAt = new Date();
+            promptRun.RunType = 'Single';
+            promptRun.Status = 'Running';
+            if (await promptRun.Save()) {
+                return promptRun.ID;
+            }
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            return null;
+        } catch (error) {
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun failed: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
         }
-        promptRun.AgentID = coAgent.ID;
-        promptRun.UserID = ResolvePromptRunUserID({ ContextUser: contextUser });
-        promptRun.RunAt = new Date();
-        promptRun.RunType = 'Single';
-        promptRun.Status = 'Running';
-        if (await promptRun.Save()) {
-            return promptRun.ID;
-        }
-        LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        return null;
     }
 
     /**
@@ -2588,6 +2605,8 @@ export class RealtimeClientSessionService {
             return;
         }
         try {
+            // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+            // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
             const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             const run = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', contextUser);
             if (!(await promptRun.Load(promptRunID)) || !(await run.Load(coAgentRunID))) {
@@ -2785,6 +2804,8 @@ export class RealtimeClientSessionService {
         // Serialize the finalize against any in-flight message/usage writes so it can't race them — and so a
         // late usage flush queued behind it sees the run already Completed.
         await this.serializePromptRunWrite(promptRunID, async () => {
+            // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+            // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
             const run = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             if (!(await run.Load(promptRunID)) || run.Status !== 'Running') {
                 return false;
@@ -2834,6 +2855,8 @@ export class RealtimeClientSessionService {
         // the Messages we write here (and vice-versa). See promptRunWriteChains.
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
+                // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+                // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
                 const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AppendPromptRunMessage: co-agent prompt run ${promptRunID} not found — transcript turn dropped.`);
@@ -2887,6 +2910,8 @@ export class RealtimeClientSessionService {
     ): Promise<boolean> {
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
+                // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+                // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
                 const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AccumulatePromptRunUsage: co-agent prompt run ${promptRunID} not found — usage delta dropped.`);
@@ -3605,6 +3630,14 @@ export class RealtimeClientSessionService {
     }
 
     /**
+     * Resolves the DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control
+     * Note`) from cached metadata. Overridable test seam mirroring {@link resolveNarrationInstructionsTemplate}.
+     */
+    protected resolveDesktopControlNoteTemplate(): string | null {
+        return ResolveDesktopControlNoteTemplate();
+    }
+
+    /**
      * Builds the {@link RealtimeSessionParams} for the client-direct session: the companion system
      * prompt plus the registered realtime tool set.
      *
@@ -3819,12 +3852,9 @@ export class RealtimeClientSessionService {
         const target = this.resolveTargetAgent(input.TargetAgentID);
         const targetName = target?.Name ?? 'the configured target agent';
 
-        // Identity framing comes from the ONE shared producer (see BuildRealtimeAgentFraming) so the agent
-        // is the same agent on every host. The interactive-surface clause is host-specific (native chat's
-        // browser/whiteboard); bridges pass none. Colleagues come from the effective allowed-agent union
-        // (Move 4) so the lead knows who it can delegate to and how to narrate each handoff.
+        // Identity framing comes from BuildRealtimeAgentFraming; interactive-surface clause is host-specific.
         const colleagues = this.buildColleaguesFromConfig(effectiveConfig, input.TargetAgentID);
-        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools), colleagues, hasDirectTools);
+        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true), colleagues, hasDirectTools);
 
         const meetingFraming = this.buildMeetingFraming(input);
         const hostFraming = input.HostFraming?.trim() ?? '';
@@ -3919,6 +3949,10 @@ export class RealtimeClientSessionService {
             return '';
         }
         const names = (input.SelfNames ?? []).map(n => n.trim()).filter(n => n.length > 0);
+        const rendered = RenderMeetingFramingFromMetadata(names);
+        if (rendered) {
+            return rendered;
+        }
         const addressed = names.length > 0
             ? `You are addressed when someone says your name (${names.join(', ')}) or clearly directs a question at you.`
             : `You are addressed when someone clearly directs a question at you.`;
@@ -3930,60 +3964,9 @@ export class RealtimeClientSessionService {
         );
     }
 
-    /**
-     * Builds the "interactive-surface tools" exception clause appended to the co-agent framing when
-     * the client supplied channel tools (browser_*, Whiteboard_*, …) as ExtraTools. Without it the
-     * co-agent — told to route ALL work through invoke-target-agent — delegates browser/whiteboard
-     * requests to the target agent (which has no live channel of its own) instead of driving the
-     * surface itself, then hallucinates a "missing session id". The tools ARE already in its set
-     * ({@link buildStableToolSet} merges `[invokeTarget, ...extraTools]`); this clause tells the model
-     * to USE them directly. Returns empty for pure-voice sessions (no ExtraTools), keeping that
-     * framing untouched. Generic by design — it names browser_ and Whiteboard_ tools only as
-     * examples, so any future client channel is covered automatically.
-     *
-     * @param extraTools The client-supplied channel tools, when any.
-     * @returns The exception clause (leading space included), or '' when there are no extra tools.
-     */
-    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[]): string {
-        if (!extraTools || extraTools.length === 0) {
-            return '';
-        }
-        const hasContextTool = extraTools.some(t => t.Name === 'ContextTool');
-        const otherSurfaces = extraTools.filter(t => t.Name !== 'ContextTool');
-        let clause = '';
-
-        if (otherSurfaces.length > 0) {
-            clause += ` ONE EXCEPTION: besides '${INVOKE_TARGET_AGENT_TOOL_NAME}' you have been given ` +
-                `interactive-surface tools (for example 'browser_*' to drive a LIVE web browser the user can ` +
-                `watch, or 'Whiteboard_*' to draw on a shared board). Those surfaces are operated by YOU, ` +
-                `directly — when the user asks to use one (e.g. "open/show a browser", "go to a site", "add ` +
-                `to the whiteboard"), call the matching tool yourself immediately and narrate what you're ` +
-                `doing. NEVER route an interactive-surface request through '${INVOKE_TARGET_AGENT_TOOL_NAME}', ` +
-                `and never claim you lack a session — calling the tool is all that's needed.`;
-        }
-
-        if (hasContextTool) {
-            clause += ` You ALSO have a 'ContextTool' that lets you ACT IN THE APPLICATION the user is currently ` +
-                `in — navigate to apps and records, switch tabs/views, and run the actions available on the ` +
-                `current screen. The set of actions available RIGHT NOW (their names + what they do) is given to you ` +
-                `in your CURRENT APP CONTEXT and updated as the user moves around. To use one, call 'ContextTool' ` +
-                `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
-                `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
-                `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
-                `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
-                `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
-                `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +
-                `When a channel note lists interactive channels you can use, 'ContextTool' also addresses ONE of ` +
-                `them: add "target": { "channel": "<channel name>" } and use that channel's action names (for example, ` +
-                `in 'ArtifactWorkspace' call ContextTool with action 'open' and params { "artifactId": "<id>" } or ` +
-                `{ "name": "<title>" }; call action 'navigate_to_anchor' with params { "artifactId"?: "<id>", ` +
-                `"sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<section>", "blockId"?: "<id>", ` +
-                `"slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> } to jump the user's viewer straight to a cell, section, slide, ` +
-                `or element; and call action 'set_view_mode' with params { "artifactId"?: "<id>", "mode": "edit" | "suggest" | "diff" | "present" } to ` +
-                `switch viewer mode. Watch 'selection_changed' context events to see what the user highlighted).`;
-        }
-
-        return clause;
+    /** Appends interactive-surface tool guidance (omits empty clause for pure-voice sessions). */
+    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[], supportsDesktopControl = false): string {
+        return BuildInteractiveSurfaceFraming(extraTools, supportsDesktopControl);
     }
 
     /**
@@ -4114,6 +4097,11 @@ export class RealtimeClientSessionService {
         if (lines.length === 0) {
             return '';
         }
+        const artifactLines = lines.join('\n');
+        const rendered = RenderConversationArtifactsFramingFromMetadata(artifactLines);
+        if (rendered) {
+            return rendered;
+        }
         return (
             'Artifacts already in this conversation (to display a Doc, Spreadsheet, or Presentation in the workspace use ContextTool with ' +
             'target={ "channel": "ArtifactWorkspace" }, action="open", params={ "artifactId": "<ArtifactID>" }; ' +
@@ -4121,7 +4109,7 @@ export class RealtimeClientSessionService {
             'params={ "artifactId"?: "<ArtifactID>", "sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<heading>", "blockId"?: "<id>", "slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> }; ' +
             'to change mode use action="set_view_mode" with params={ "artifactId"?: "<ArtifactID>", "mode": "edit" | "suggest" | "diff" | "present" }; ' +
             'to revise an existing artifact via invoke-target-agent, include its ArtifactID so the agent updates it instead of creating a duplicate):\n' +
-            lines.join('\n')
+            artifactLines
         );
     }
 

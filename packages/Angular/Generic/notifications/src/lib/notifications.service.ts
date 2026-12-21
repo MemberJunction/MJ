@@ -1,10 +1,19 @@
-import { Injectable } from '@angular/core';
+import { Injectable, Optional } from '@angular/core';
 import { IMetadataProvider, LogError, Metadata, StartupManager } from '@memberjunction/core';
 import { UserInfoEngine, MJUserNotificationEntity } from '@memberjunction/core-entities';
 import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal, GetGlobalObjectStore, NormalizeUUID } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import {
+  IsJsonObject,
+  IsOSNotificationDeepLink,
+  JsonObject,
+  OSNotificationDeepLink,
+  OSNotificationPayload,
+} from '@memberjunction/interactive-component-types';
 import { BehaviorSubject, merge, Observable, Subject, Subscription } from 'rxjs';
 import { map, shareReplay } from 'rxjs/operators';
+import { FormatConversationNotificationTag } from './os-notification-adapters';
+import { OSNotificationService } from './os-notification.service';
 
 /**
  * This injectable service is also available as a singleton MJNotificationService.Instance globally within an Angular application/library process space. It is responsible for displaying notifications to the user and also is able to manage the User Notifications entity
@@ -153,6 +162,8 @@ export class MJNotificationService {
   private readonly liveRichToasts = new Map<string, { element: HTMLElement; shownAt: number; extend: (hideAfter: number | undefined) => void }>();
   /** Rich toasts held back by `deferMs`, by dedupe key — a same-key call takes their place. */
   private readonly pendingRichToasts = new Map<string, ReturnType<typeof setTimeout>>();
+  /** A delayed completion can arrive after its toast has closed. Retain IDs only, never DOM or message text. */
+  private recentAgentReplies?: Map<string, number>;
   /** Recently processed server push notification IDs (timestamped) to prevent duplicate toasts. */
   private recentPushNotificationIds?: Map<string, number>;
   /** Notification IDs created locally by this tab via CreateNotification(..., displayToUser=true). */
@@ -163,12 +174,24 @@ export class MJNotificationService {
    */
   private static readonly PUSH_DEDUPE_TTL_MS = 10_000;
 
-  constructor() {
+  /**
+   * Optional OS-level notification service wired automatically by Angular DI (or set manually).
+   * When present, incoming server notification pushes are also forwarded to OS-level notifications
+   * whenever the browser tab/window is hidden or unfocused.
+   */
+  public OSNotifications: OSNotificationService | null = null;
+
+  constructor(@Optional() osNotifications?: OSNotificationService) {
     const g = GetGlobalObjectStore()!;
     if (g[MJNotificationService._globalStoreKey]) {
-      return g[MJNotificationService._globalStoreKey] as MJNotificationService;
+      const existing = g[MJNotificationService._globalStoreKey] as MJNotificationService;
+      if (osNotifications && !existing.OSNotifications) {
+        existing.OSNotifications = osNotifications;
+      }
+      return existing;
     }
     g[MJNotificationService._globalStoreKey] = this;
+    this.OSNotifications = osNotifications ?? null;
 
     MJGlobal.Instance.GetEventListener(true).subscribe( (event) => {
       switch (event.event) {
@@ -268,6 +291,11 @@ export class MJNotificationService {
         if (!suppress) {
           this.displayPushNotificationToast(statusObj, notificationId);
         }
+
+        // Dispatch an OS-level notification when the tab/window is hidden or unfocused.
+        // OSNotificationService enforces unfocused-only gating so focused tabs never get
+        // duplicate in-app toast + OS banner spam.
+        this.dispatchOSNotificationForPush(statusObj, notificationId, suppress);
       }
       return;
     }
@@ -301,11 +329,10 @@ export class MJNotificationService {
       : undefined;
 
     if (conversationId && resourceType !== 'userroutine') {
-      // An interactive agent finished in a conversation. The client that ran it announces the
-      // same completion from message-input; the normalized shared key + deferMs folds both
-      // (plus any sub-agent completion push in the same turn) into strictly one toast.
-      const AGENT_COMPLETION_DEFER_MS = 1500; // Gives client completion toast time to supersede generic server push
-      const AGENT_COMPLETION_DEDUPE_WINDOW_MS = 8000; // Collapses rapid Sage + sub-agent completion pushes in one turn
+      // Message input announces this same reply. Defer the push so the client can supply
+      // the current conversation title. Older pushes may have only the conversation ID.
+      const AGENT_COMPLETION_DEFER_MS = 1500; // Gives the client time to supersede the generic server push
+      const AGENT_COMPLETION_DEDUPE_WINDOW_MS = 8000; // Matches the chat client's fallback for legacy events
       const messageId = this.readStringField(statusObj, 'messageId')
         ?? this.readStringField(resourceConfig, 'messageId');
       this.CreateRichNotification({
@@ -334,6 +361,77 @@ export class MJNotificationService {
       context: conversationId ? { conversationId } : undefined,
       onClick
     });
+  }
+
+  private dispatchOSNotificationForPush(
+    statusObj: Record<string, unknown>,
+    notificationId: string | null,
+    suppressToast: boolean
+  ): void {
+    const osService = this.OSNotifications;
+    if (!osService) {
+      return;
+    }
+    if (suppressToast && !osService.IsWindowUnfocused()) {
+      return;
+    }
+    const payload = this.buildOSNotificationPayloadFromPush(statusObj, notificationId);
+    void osService.Dispatch(payload);
+  }
+
+  private buildOSNotificationPayloadFromPush(
+    statusObj: Record<string, unknown>,
+    notificationId: string | null
+  ): OSNotificationPayload {
+    const resourceConfig = this.readObjectField(statusObj, 'resourceConfiguration');
+    const title = this.readStringField(statusObj, 'title') ?? 'New Notification';
+    const body = this.readStringField(statusObj, 'message') ?? '';
+    const conversationId = this.readStringField(statusObj, 'conversationId')
+      ?? this.readStringField(resourceConfig, 'conversationId');
+    const messageId = this.readStringField(statusObj, 'messageId')
+      ?? this.readStringField(resourceConfig, 'messageId');
+    const routineId = this.readStringField(statusObj, 'routineId')
+      ?? this.readStringField(resourceConfig, 'routineId');
+    const viewId = this.readStringField(statusObj, 'viewId')
+      ?? this.readStringField(resourceConfig, 'viewId');
+    const resourceTypeId = this.readStringField(statusObj, 'resourceTypeId');
+    const resourceRecordId = this.readStringField(statusObj, 'resourceRecordId');
+
+    const data: JsonObject = {};
+    if (notificationId) data['notificationId'] = notificationId;
+    if (conversationId) data['conversationId'] = conversationId;
+    if (messageId) data['messageId'] = messageId;
+    if (routineId) data['routineId'] = routineId;
+    if (viewId) data['viewId'] = viewId;
+    if (resourceConfig && IsJsonObject(resourceConfig)) {
+      data['resourceConfiguration'] = resourceConfig;
+    }
+
+    const candidateDeepLink: OSNotificationDeepLink = {
+      ...(resourceTypeId ? { ResourceTypeId: resourceTypeId } : {}),
+      ...(resourceRecordId ? { ResourceRecordId: resourceRecordId } : {}),
+      ...(Object.keys(data).length > 0 ? { Config: data } : {}),
+    };
+    const deepLink = Object.keys(candidateDeepLink).length > 0 && IsOSNotificationDeepLink(candidateDeepLink)
+      ? candidateDeepLink
+      : undefined;
+
+    const resourceType = this.readStringField(resourceConfig, 'type')?.toLowerCase() ?? '';
+    const id = notificationId ?? `push-${Date.now()}`;
+    const tag = conversationId && resourceType !== 'userroutine'
+      ? FormatConversationNotificationTag(conversationId)
+      : (notificationId
+        ? `notification:${NormalizeUUID(notificationId)}`
+        : (conversationId ? FormatConversationNotificationTag(conversationId) : id));
+
+    return {
+      Id: id,
+      Title: title,
+      Body: body,
+      Tag: tag,
+      ...(Object.keys(data).length > 0 ? { Data: data } : {}),
+      ...(deepLink ? { DeepLink: deepLink } : {}),
+    };
   }
 
   private resolvePushNotificationIconClass(resourceType: string): string {
@@ -573,10 +671,15 @@ export class MJNotificationService {
     this.pruneDisconnectedLiveRichToasts();
     const normalizedOptions = this.normalizeRichNotificationOptions(options);
     const key = normalizedOptions.dedupeKey;
+    const replyKey = this.agentReplyKey(normalizedOptions);
+    if (replyKey && this.recentAgentReplies) {
+      this.pruneTimestampMap(this.recentAgentReplies, Date.now());
+      if (this.recentAgentReplies.has(replyKey)) return;
+    }
     if (key) {
       const live = this.liveRichToasts.get(key);
       if (live) {
-        if (live.element.isConnected && Date.now() - live.shownAt < (normalizedOptions.dedupeWindowMs ?? 3000)) {
+        if (live.element.isConnected && (replyKey || Date.now() - live.shownAt < (normalizedOptions.dedupeWindowMs ?? 3000))) {
           // Already announced — keep what the reader is looking at, just a little longer.
           live.extend(normalizedOptions.hideAfter);
           return;
@@ -620,6 +723,10 @@ export class MJNotificationService {
       }
     }
 
+    if (dedupeKey?.startsWith('agent-completion:')) {
+      dedupeKey = this.completionSlot(dedupeKey, this.agentReplyKey(options));
+    }
+
     let onClick = options.onClick;
     if (!onClick && options.context?.conversationId && this.OnPushNotificationClick) {
       const conversationId = options.context.conversationId;
@@ -642,8 +749,39 @@ export class MJNotificationService {
     };
   }
 
+  /** Match older conversation-only events in either order without merging two known replies. */
+  private completionSlot(conversationKey: string, replyId: string | undefined): string {
+    if (this.pendingRichToasts.has(conversationKey) || this.liveRichToasts.has(conversationKey)) {
+      return conversationKey;
+    }
+    const prefix = `${conversationKey}:`;
+    if (replyId) return prefix + replyId;
+
+    for (const key of this.pendingRichToasts.keys()) {
+      if (key.startsWith(prefix)) return key;
+    }
+    for (const key of this.liveRichToasts.keys()) {
+      if (key.startsWith(prefix)) return key;
+    }
+    return conversationKey;
+  }
+
+  /** Chat and the server push both carry the persisted reply ID. Other rich notifications keep their own keys. */
+  private agentReplyKey(options: MJRichNotificationOptions): string | undefined {
+    if (!options.dedupeKey?.startsWith('agent-completion:')) return undefined;
+    const replyId = NormalizeUUID(options.context?.messageId);
+    return replyId || undefined;
+  }
+
   private showRichToast(options: MJRichNotificationOptions): void {
     const imageUrl = this.resolveRichImage(options);
+    // Only a displayed toast counts. While a push is deferred, the client may still replace it.
+    const replyKey = this.agentReplyKey(options);
+    if (replyKey) {
+      this.recentAgentReplies ??= new Map();
+      this.pruneTimestampMap(this.recentAgentReplies, Date.now());
+      this.recentAgentReplies.set(replyKey, Date.now());
+    }
     const key = options.dedupeKey;
     const container = this.ensureToastContainer();
     this.ensureToastKeyframes();
