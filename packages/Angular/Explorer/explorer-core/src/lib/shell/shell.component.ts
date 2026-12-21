@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Type, inject, isDevMode } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Output, EventEmitter, Type, inject, isDevMode } from '@angular/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject } from 'rxjs';
@@ -63,6 +63,13 @@ import { AppShellContext, BaseAppShellRegion } from './app-shell-region';
 import { ResolveAppShellLayout } from './app-shell-layout-resolver';
 import { AppShellNavState } from './app-shell-nav-state';
 import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shell-region-a11y';
+/** Cancelable event emitted when the user clicks the shell header logo button. */
+export interface LogoClickedEvent {
+  Cancel: boolean;
+  AppId: string | null;
+  OriginalEvent: MouseEvent | Event;
+}
+
 /**
  * Main shell component for the new Explorer UX.
  *
@@ -86,7 +93,41 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
+  /** Emitted synchronously when the header logo button is clicked; set `Cancel = true` to suppress default home navigation. */
+  @Output() public readonly LogoClicked = new EventEmitter<LogoClickedEvent>();
+
   ActiveApp: BaseApplication | null = null;
+
+  /** Accessible label for the header logo button. */
+  public get LogoAriaLabel(): string {
+    return this.ActiveApp?.Name ? `${this.ActiveApp.Name} Home` : 'MemberJunction Home';
+  }
+
+  /**
+   * Handles header logo click/keyboard activation. Emits cancelable {@link LogoClicked}, and
+   * otherwise opens the active application's default nav item via `NavigationService.OpenNavItem`
+   * with target kind `'logo'` so `BeforeNavigate$` emits once.
+   */
+  public async OnLogoClick(event: MouseEvent | Event): Promise<void> {
+    const app = this.ActiveApp;
+    const payload: LogoClickedEvent = {
+      Cancel: false,
+      AppId: app?.ID ?? null,
+      OriginalEvent: event,
+    };
+    this.LogoClicked.emit(payload);
+    if (payload.Cancel || !app) {
+      return;
+    }
+
+    const navItems = await app.GetNavItems();
+    const defaultNavItem = navItems.find(item => item.isDefault) ?? navItems[0];
+    if (!defaultNavItem) {
+      return;
+    }
+
+    this.navigationService.OpenNavItem(app.ID, defaultNavItem, app.GetColor(), undefined, 'logo');
+  }
 
   /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
   public get IsViewingNotetakerStudioTab(): boolean {
@@ -643,6 +684,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
           chatOverlay: engine.GetBoolean('Shell.ChatOverlay.Enabled', true),
+          activity: true,
+          mobileNavActions: true,
+          tabStrip: true,
+          appConfigure: true,
+          shiftClickOpensNewTab: true,
           // Resolved (and pushed to collaborators) in resolveRecordOpenStyle()
           // during initializeShell — NEVER as a getter side effect; getters
           // run at change detection's whim and startup correctness must not
@@ -704,9 +750,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return this.immersiveChromeFlagsMemo.Narrowed;
   }
 
+  /** Invalidates cached chrome flags and keeps `NavigationService.ShiftClickOpensNewTab` in sync. */
+  private invalidateChromeFlags(): void {
+      this._chromeFlags = null;
+      this.syncShiftClickOpensNewTab();
+  }
+
   /** The policy's answer may have changed: forget the cached flags and repaint. */
   private onChromePolicyChanged(): void {
-      this._chromeFlags = null;
+      this.invalidateChromeFlags();
       if (this.userMenu) {
           this.userMenu.UpdateContext({
               showAdminMenuItems: this.ShowAdminMenuItems
@@ -714,6 +766,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.refreshMenuElements();
       }
       this.cdr.markForCheck();
+  }
+
+  /** Pushes the resolved `shiftClickOpensNewTab` chrome flag onto `NavigationService`. */
+  private syncShiftClickOpensNewTab(): void {
+      if (this.navigationService) {
+          this.navigationService.ShiftClickOpensNewTab = this.chromeFlags.shiftClickOpensNewTab;
+      }
   }
 
   /** The record-open style resolved at startup ('records' until resolved) */
@@ -807,6 +866,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
       return this.chromeFlags.appNav;
+  }
+  /** Chrome-policy gate for the global Activity indicator in the header. */
+  get ShowActivity(): boolean {
+      return this.chromeFlags.activity;
+  }
+  /** Chrome-policy gate for the mobile navigation drawer footer action buttons. */
+  get ShowMobileNavActions(): boolean {
+      return this.chromeFlags.mobileNavActions;
+  }
+  /** Chrome-policy gate for the main workspace tab strip. */
+  get ShowTabStrip(): boolean {
+      return this.chromeFlags.tabStrip;
+  }
+  /** Chrome-policy gate for the "Configure…" button inside the app switcher launcher. */
+  get ShowAppConfigure(): boolean {
+      return this.chromeFlags.appConfigure;
   }
   get ShowSearchPreview(): boolean {
       return this.chromeFlags.searchPreview;
@@ -1219,6 +1294,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // wiping saved main layouts on every boot and potentially hiding the
     // main region permanently. This MUST happen here, awaited, first.
     this.resolveRecordOpenStyle();
+    this.syncShiftClickOpensNewTab();
 
     // Get current user
     const md = this.ProviderToUse;
@@ -1390,7 +1466,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             provider: this.ProviderToUse,
             sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
           });
-          this._chromeFlags = null;
+          this.invalidateChromeFlags();
           this.cdr.detectChanges();
         }
 
@@ -3414,10 +3490,21 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       CanShowAppSwitcher: canShowAppSwitcher,
       CanShowNavBarApps: canShowNavBarApps,
       UnreadNotificationCount: this.UnreadNotificationCount,
-      NavigateToNavItem: (item, forceNewTab = false) => this.OnNavItemClick({ item, shiftKey: forceNewTab }),
+      NavigateToNavItem: (item, forceNewTab = false) => this.navigateToNavItem(item, forceNewTab),
       SwitchToApp: appId => (canSwitchApps ? this.OnAppSwitch(appId) : Promise.resolve()),
       OpenSearch: () => this.OnHeaderSearchClick(),
-      OpenNotifications: () => { if (flags.notifications) { this.showNotifications(); } },
+      OpenNotifications: () => {
+        if (!flags.notifications) {
+          return;
+        }
+        if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+          Kind: 'user-menu',
+          Label: 'notifications'
+        })) {
+          return;
+        }
+        this.showNotifications();
+      },
       GetUserMenuElements: () => this.GetVisibleUserMenuElements(),
       InvokeUserMenuItem: itemId => this.OnUserMenuItemClick(itemId),
       SignOut: () => this.OnLogout(),
@@ -3428,6 +3515,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Handle app switch from app switcher
    */
   async OnAppSwitch(appId: string): Promise<void> {
+    const app = this.appManager.GetAppById(appId);
+    if (!app) {
+      // Get app info from all system apps to show the name
+      const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
+      const appName = systemApp?.Name || 'this application';
+
+      // Show "Add Application?" dialog
+      if (this.AppAccessDialog) {
+        this.AppAccessDialog.show({
+          type: 'not_installed',
+          appName: appName,
+          appId: appId
+        });
+      }
+      return;
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'nav-item',
+      AppId: appId,
+      Label: app.Name,
+    })) {
+      return;
+    }
+
     // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
     // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
     if (!this.Loading && typeof document !== 'undefined') {
@@ -3445,28 +3557,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.cdr.detectChanges();
 
     try {
-
-      const app = this.appManager.GetAppById(appId);
-      if (!app) {
-        // Get app info from all system apps to show the name
-        const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
-        const appName = systemApp?.Name || 'this application';
-
-        // Clear loading indicator before showing dialog
-        this.LoadingAppId = null;
-        this.cdr.detectChanges();
-
-        // Show "Add Application?" dialog
-        if (this.AppAccessDialog) {
-          this.AppAccessDialog.show({
-            type: 'not_installed',
-            appName: appName,
-            appId: appId
-          });
-        }
-        return;
-      }
-
       await this.appManager.SetActiveApp(appId);
 
       // Get the default nav item for this app (if any)
@@ -3495,8 +3585,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             this.router.navigateByUrl(resourceUrl);
           }
         } else {
-          // No tab for default nav item - create one via NavigationService
-          this.navigationService.OpenNavItem(appId, defaultNavItem, app.GetColor());
+          // No tab for default nav item - create one via NavigationService without re-emitting BeforeNavigate$
+          this.navigationService.OpenNavItem(appId, defaultNavItem, app.GetColor(), { skipBeforeNavigate: true });
         }
       } else {
         // App has existing tabs but no default nav item - activate the first one
@@ -3556,8 +3646,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Handle Nav Bar app icon click (single click switches to app)
    */
   OnNavBarAppClick(app: BaseApplication, event: MouseEvent): void {
-    // If shift key is held, force new tab
-    if (event.shiftKey) {
+    // If shift key is held and shift-click new-tab is allowed, force new tab
+    if (event.shiftKey && this.chromeFlags.shiftClickOpensNewTab) {
       this.openNavBarAppInNewTab(app);
     } else {
       this.OnAppSwitch(app.ID);
@@ -3586,6 +3676,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Open a nav bar app's default content in a new tab
    */
   private async openNavBarAppInNewTab(app: BaseApplication): Promise<void> {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'nav-item',
+      AppId: app.ID,
+      Label: app.Name
+    })) {
+      return;
+    }
     // Create the default tab for this app with forceNewTab
     const tabRequest = await app.CreateDefaultTab();
     if (tabRequest) {
@@ -3597,6 +3694,24 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       // Open in new tab by adding to workspace
       this.workspaceManager.OpenTab(tabRequest, app.GetColor());
     }
+  }
+
+  /**
+   * Opens a nav item from a shell region, passing explicit `forceNewTab` directly
+   * so it is not suppressed when `shiftClickOpensNewTab` is false.
+   */
+  private navigateToNavItem(item: NavItem, forceNewTab: boolean): void {
+    if (!this.ActiveApp) {
+      return;
+    }
+
+    this.CloseMobileNav();
+    this.navigationService.OpenNavItem(
+      this.ActiveApp.ID,
+      item,
+      this.ActiveApp.GetColor(),
+      { forceNewTab }
+    );
   }
 
   /**
@@ -3614,12 +3729,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // nav item is the most common way the drawer closes on a phone.
     this.CloseMobileNav();
 
-    // Use NavigationService with forceNewTab option if shift was pressed
+    // Use NavigationService with forceNewTab option if shift was pressed and enabled by chrome policy
     this.navigationService.OpenNavItem(
       this.ActiveApp.ID,
       item,
       this.ActiveApp.GetColor(),
-      { forceNewTab: shiftKey }
+      { forceNewTab: shiftKey && this.chromeFlags.shiftClickOpensNewTab }
     );
   }
 
@@ -3875,6 +3990,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (targetItem && (targetItem.adminOnly || targetItem.developerOnly)) {
         return;
       }
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'user-menu',
+      Label: itemId
+    })) {
+      return;
     }
 
     const result = await this.userMenu.HandleItemClick(itemId);
@@ -4664,6 +4786,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
   /** Open the full Notifications tab from the popover footer. */
   OnNotificationPopoverViewAll(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'user-menu',
+      Label: 'notifications'
+    })) {
+      return;
+    }
     this.CloseNotificationsPopover();
     this.showNotifications();
   }
@@ -4699,6 +4827,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     if (changed) {
       this.cdr.detectChanges();
     }
+  }
+
+  /** Handle the Search action button in the mobile navigation drawer. */
+  public OnMobileNavSearchClick(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'mobile-nav',
+      Label: 'search'
+    })) {
+      return;
+    }
+    this.ToggleSearch();
+    this.CloseMobileNav();
+  }
+
+  /** Handle the Notifications action button in the mobile navigation drawer. */
+  public OnMobileNavNotificationsClick(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'mobile-nav',
+      Label: 'notifications'
+    })) {
+      return;
+    }
+    this.showNotifications();
+    this.CloseMobileNav();
   }
 
   showNotifications(): void {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
@@ -4899,7 +5051,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       provider: this.getProviderSafe(),
       sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
     });
-    this._chromeFlags = null;
+    this.invalidateChromeFlags();
     if (this.userMenu) {
       this.userMenu.UpdateContext({
         showAdminMenuItems: this.ShowAdminMenuItems,
@@ -4933,7 +5085,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         provider: this.getProviderSafe(),
         sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
       });
-      this._chromeFlags = null;
+      this.invalidateChromeFlags();
 
       const updatedApps = this.appManager.GetAllApps();
       if (updatedApps.length === 0) {

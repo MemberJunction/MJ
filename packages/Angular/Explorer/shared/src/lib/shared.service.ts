@@ -332,7 +332,8 @@ export class SharedService {
     { routeSegment: 'query', name: 'queries' },
     { routeSegment: 'dashboard', name: 'dashboards' },
     { routeSegment: 'list', name: 'lists' },
-    
+    { routeSegment: 'artifact', name: 'artifacts' },
+    { routeSegment: 'conversation', name: 'conversations' },
   ]
   /**
    * Maps a Resource Type record Name column to the corresponding route segment

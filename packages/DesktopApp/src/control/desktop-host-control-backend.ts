@@ -38,7 +38,8 @@ export class DesktopHostControlBackend implements IDesktopControlBackend {
     public constructor(config: DesktopHostControlBackendConfig) {
         this.controlManager = config.ControlManager;
         this.screenHost = config.ScreenHost;
-        this.defaultApprovedByUser = config.DefaultApprovedByUser ?? false;
+        // G8: caller/backend default approval booleans carry zero authority; host-owned approval is required.
+        this.defaultApprovedByUser = false;
     }
 
     public IsControlActive(): boolean {
@@ -46,7 +47,10 @@ export class DesktopHostControlBackend implements IDesktopControlBackend {
     }
 
     public GetViewportDimensions(): { readonly Width: number; readonly Height: number } {
-        const bounds = this.screenHost.GetPrimaryDisplay().Bounds;
+        const shared = this.controlManager.GetStateSnapshot().SharedDisplayBounds;
+        const bounds = shared && shared.Width > 0 && shared.Height > 0
+            ? shared
+            : this.screenHost.GetPrimaryDisplay().Bounds;
         return {
             Width: bounds.Width,
             Height: bounds.Height,

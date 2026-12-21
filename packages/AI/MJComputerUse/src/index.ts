@@ -36,3 +36,4 @@ export function LoadMJComputerUse(): void {
     // to fire, registering classes with ClassFactory.
     // This function's mere existence as an import target is enough.
 }
+export * from './diagnostics/NodeTrajectoryFileSink.js';

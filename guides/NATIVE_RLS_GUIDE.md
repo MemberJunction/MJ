@@ -402,3 +402,13 @@ Creating, changing or deleting a `MJ: Row Level Security Filters` record — or 
 | SQL Server throws `Cannot apply native RLS session stamping to a SQL Server batch-first DDL or SHOWPLAN statement` | Batch-first DDL (`CREATE VIEW`, `ALTER PROCEDURE`, `CREATE SECURITY POLICY`, etc.) was executed with stamping enabled | Execute DDL over the dedicated maintenance connection or via internal `MarkInternalRLSSessionStampSkip(options, 'ddl-or-non-tx')`. |
 | PostgreSQL throws `Cannot wrap a PostgreSQL non-transactional DDL statement (VACUUM, CREATE/DROP INDEX CONCURRENTLY, CREATE/DROP DATABASE, ALTER SYSTEM, DISCARD) in a native RLS stamping transaction.` | `VACUUM`, `CREATE/DROP INDEX CONCURRENTLY`, `CREATE/DROP DATABASE`, `ALTER SYSTEM`, `DISCARD`, or `TABLESPACE` DDL ran under stamping | Execute maintenance DDL over a dedicated non-RLS maintenance connection or via internal `MarkInternalRLSSessionStampSkip(options, 'ddl-or-non-tx')`. |
 | CRUD `spCreate` / `spUpdate` returns 0 rows after succeeding | Write policy allowed the row, but read policy does not permit the caller to read back what they wrote | Align read and write predicates so any row a caller is allowed to create/update satisfies the read policy. |
+
+---
+
+## Related Guides & Package References
+
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Application-layer RLS and `AuthorizationEvaluator`
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Column-level controls paired with row-level security
+- [Filter Builder and Evaluation](FILTER_BUILDER_AND_EVALUATION.md) — How filter predicates compose with security rules
+- [`packages/PostgreSQLDataProvider/README.md`](../packages/PostgreSQLDataProvider/README.md) — PostgreSQL session context and RLS support
+- [`packages/SQLServerDataProvider/README.md`](../packages/SQLServerDataProvider/README.md) — SQL Server session context and RLS support

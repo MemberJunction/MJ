@@ -1,0 +1,40 @@
+{
+  "primaryKey": {
+    "ID": "C8546859-5CE1-49F2-80DA-94477064C18A"
+  },
+  "fields": {
+    "Name": "Diagram Spec Reference - Dataflow",
+    "Description": "Authoring reference guide for MJ dataflow diagram specs (kind: 'dataflow'). Resolved by GetArchitectureDiagramReferenceAction in @memberjunction/core-actions with fallback to @memberjunction/ai-diagrams.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "B401350E-12AE-44E0-9BAE-9EB192E083A8"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/diagram-spec-dataflow.template.md",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "AC781A98-EB38-43FD-B60F-A4D6E8A75E3A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "limitsLine",
+          "Type": "Scalar",
+          "Description": "Markdown line describing diagram spec node, edge, card, ID, and label limits."
+        }
+      }
+    ]
+  }
+}

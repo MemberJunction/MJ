@@ -1054,3 +1054,5 @@ version it published, which `PublishedVersionID` names.
 - [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md) — visitors, consent and the engagement beacon
 - [UI Layering Guide](./UI_LAYERING_GUIDE.md) — the L0 to L3 model the composer follows
 - [Server Extensions Guide](./SERVER_EXTENSIONS_GUIDE.md) — where custom public routes belong
+- [App Color Architecture](./APP_COLOR_ARCHITECTURE.md) — semantic design tokens and theme architecture
+- [`packages/Angular/Generic/pages/README.md`](../packages/Angular/Generic/pages/README.md) — Angular page composer and renderer widgets

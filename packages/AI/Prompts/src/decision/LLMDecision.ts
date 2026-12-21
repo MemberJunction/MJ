@@ -627,12 +627,19 @@ export class LLMDecision extends BaseDecision {
      */
     private recordTelemetry(decisionResult: DecisionResult, promptResult: AIPromptRunResult): void {
         const cost = this.resolveCost(promptResult);
-        decisionResult.Usage = new ModelUsage(
+        const usage = new ModelUsage(
             promptResult.promptTokens ?? 0,
             promptResult.completionTokens ?? 0,
             cost.cost,
             cost.currency
         );
+        const thinkingTokens =
+            promptResult.promptRun?.TokensThinkingRollup ??
+            promptResult.promptRun?.TokensThinking;
+        if (typeof thinkingTokens === 'number' && Number.isFinite(thinkingTokens)) {
+            usage.thinkingTokens = thinkingTokens;
+        }
+        decisionResult.Usage = usage;
         const answeringModel = this.answeringModelName(promptResult);
         if (answeringModel) {
             decisionResult.ResolvedModel = answeringModel;

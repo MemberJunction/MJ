@@ -94,7 +94,21 @@ describe('OpenAILiveEventProcessor', () => {
     it('reads only the pending handshake without ingesting another session’s transcript', () => {
         const read = (event: object) => OpenAILiveEventProcessor.ReadHandshake(JSON.stringify(event));
         expect(read({ type: 'session.started', session_id: 's' })).toEqual({ Started: true, SessionID: 's' });
+        expect(read({ type: 'session.started', session: { id: 'live_webrtc_1' } })).toEqual({ Started: true, SessionID: 'live_webrtc_1' });
         expect(read({ type: 'error', error: { message: 'not ready' } })).toEqual({ Started: false, Error: 'not ready' });
         expect(read({ type: 'session.output_transcript.delta', delta: 'early' })).toBeUndefined();
+    });
+
+    it('dispatches session.paused, session.resumed, and nested session.id on session.started', () => {
+        const OnStarted = vi.fn();
+        const OnPaused = vi.fn();
+        const OnResumed = vi.fn();
+        const processor = new OpenAILiveEventProcessor({ OnTranscript: vi.fn(), OnStarted, OnPaused, OnResumed });
+        processor.Receive(JSON.stringify({ type: 'session.started', session: { id: 'live_42' } }));
+        processor.Receive(JSON.stringify({ type: 'session.paused' }));
+        processor.Receive(JSON.stringify({ type: 'session.resumed' }));
+        expect(OnStarted).toHaveBeenCalledWith('live_42');
+        expect(OnPaused).toHaveBeenCalledTimes(1);
+        expect(OnResumed).toHaveBeenCalledTimes(1);
     });
 });

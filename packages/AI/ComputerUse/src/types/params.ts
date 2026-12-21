@@ -12,6 +12,12 @@ import type { AIAPIKeyResolver } from '@memberjunction/ai';
 import type { JudgeFrequency } from './judge.js';
 import type { AppProfile } from './app-profile.js';
 import { GoalPostcondition } from './trace.js';
+import type {
+    GoalRequirement,
+    GuardedStepObserver,
+    ObservationPolicyMode,
+} from '../contracts/index.js';
+import type { SanitizedTrajectoryWriter } from '../diagnostics/SanitizedTrajectoryWriter.js';
 
 /** Model selection for the controller and judge LLMs. */
 export class ModelConfig {
@@ -203,6 +209,29 @@ export class RunComputerUseParams {
      * off (coordinate/vision mode).
      */
     public ElementGrounding?: boolean;
+
+    /**
+     * Observation policy selected from host capabilities and grant (G19).
+     * - 'structured_only': zero pixel captures; uses scoped DOM/AX elements & URL only.
+     * - 'structured_first': enables ElementGrounding by default alongside visual frames.
+     * - 'vision_allowed': legacy visual loop (default).
+     */
+    public ObservationMode?: ObservationPolicyMode;
+
+    /**
+     * Enables strict NOCA guarded step admission, rejects mixed tool+action responses,
+     * and attaches versioned CompletionEvidence & SafeProjection to ComputerUseResult.
+     */
+    public StrictControlPolicy?: boolean;
+
+    /** Optional GoalRequirements preserved across replans for deterministic completion evidence. */
+    public Requirements?: readonly GoalRequirement[];
+
+    /** Optional Core Reuse Gate instrumentation hooks invoked at admission, receipt, and assessment. */
+    public GuardedStepObserver?: GuardedStepObserver;
+
+    /** Optional sanitized traj.jsonl diagnostic sink (zero secrets/frames). */
+    public TrajectoryWriter?: SanitizedTrajectoryWriter;
 
     /**
      * How far a diverged replay step may be repaired before the run gives up.
