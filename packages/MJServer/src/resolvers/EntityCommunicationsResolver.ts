@@ -203,6 +203,7 @@ export class ReportResolver extends ResolverBase {
         },
         provider as unknown as IMetadataProvider,
         contextUser,
+        (provider as unknown as IMetadataProvider).Entities?.find((e) => UUIDsEqual(e.ID, entityID))?.Name,
       );
       await this.assertViewBelongsToEntity(runViewByIDInput.ViewID, entityID, provider, contextUser);
 

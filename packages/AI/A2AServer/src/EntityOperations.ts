@@ -272,6 +272,7 @@ export class EntityOperations {
                 this.provider.Entities,
                 ClientClauseScreen.DialectFor(this.provider),
                 this.contextUser,
+                entity,
             );
             const rv = new RunView();
             const queryResult = await rv.RunView({
