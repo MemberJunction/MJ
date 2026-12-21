@@ -95,22 +95,9 @@ New in wave 0, the radius roles:
 
 Roles for other families get added the same way, when the first component that needs them is converted, never ahead of it:
 
-- `--mj-control-height-<step>`: sm 32, md 40, lg 52 on desktop. An xs step at 28 was added later for the primitives kit and is fenced in under Scale tokens below. This one is a scale, not a role: the steps are t-shirt sizes and hold values directly. It is listed here because it is new in wave 0. Under `pointer: coarse` xs, sm, and md all become 44, set on the token itself, so inputs get the touch target too, not only buttons, and the override leaves button.scss. Family is control-height, spelled out, never h. Why 40: today inputs and dropdowns are 38 and the medium button is 44, so a button beside a search box never lines up. One shared token fixes that by construction, and 40 is where desktop density and touch targets both get what they need. This is an intentional visible change, not a silent default: on desktop the medium button goes from 44 to 40, inputs and dropdowns go from 38 to 40, and the view toggle goes from 28 to the sm step at 32 so it lines up with page search and the filter popover in the same toolbar. On touch, buttons stay at 44 and inputs rise to 44.
+- `--mj-control-height-<step>`: sm 32, md 40, lg 52 on desktop. An xs step at 28 was added later for the primitives kit and is fenced in under Scale tokens at the end of this tier. This one is a scale, not a role: the steps are t-shirt sizes and hold values directly. It is listed here because it is new in wave 0. Under `pointer: coarse` xs, sm, and md all become 44, set on the token itself, so inputs get the touch target too, not only buttons, and the override leaves button.scss. Family is control-height, spelled out, never h. Why 40: today inputs and dropdowns are 38 and the medium button is 44, so a button beside a search box never lines up. One shared token fixes that by construction, and 40 is where desktop density and touch targets both get what they need. This is an intentional visible change, not a silent default: on desktop the medium button goes from 44 to 40, inputs and dropdowns go from 38 to 40, and the view toggle goes from 28 to the sm step at 32 so it lines up with page search and the filter popover in the same toolbar. On touch, buttons stay at 44 and inputs rise to 44.
 - `--mj-shadow-<role>`: surface, overlay, raised (the elevation ramp).
 - `--mj-space-<role>`: control-padding, surface-padding, stack-gap, inline-gap. Only if the space scale alone proves too loose in practice.
-
-### Scale tokens: `--mj-control-height-xs` and `--mj-icon-size-<step>`
-
-`packages/UI/primitives-core/styles/tokens.css` and `_tokens.scss` both ship `--mj-control-height-xs` and the `--mj-icon-size-<step>` scale, with the same values. These rules cover both entry points.
-
-`--mj-control-height-xs` is 28px on desktop and 44px under `pointer: coarse`, the same bump sm and md get.
-
-- It is for Electron desktop titlebar pills, compact desktop chrome widgets, and the primitive defaults that already read it: the medium badge (`--mj-badge-md-min-height` falls back to it), a compact metric (`Size="xs"` or `Density="xs"`), a stat-tile at `Size="xs"`, and a row at `Density="xs"`.
-- It is not for `mjButton`, inputs, selects, dropdowns, filter toolbars or any other everyday control. Those stay on sm (32) or md (40) on desktop, so a 28px control never shows up in a page toolbar. 44px is still the touch bar (WCAG 2.5.5; the 2.5.8 floor in WCAG 2.2 is 24px).
-- xl still does not ship until a component needs it.
-- Known gap: the coarse bump lives on the token, so it reaches everything that reads the token, passive or not. A medium badge that is only an indicator goes from 28px to 44px tall on a touch device, and the 44px bar is for things people tap. Passive primitives should not inherit the bump. That is a code follow-up in `primitives-core`, not something a consumer works around with a literal. The intended direction is to split the two jobs the token does today: `--mj-control-height-<step>` goes back to being the drawn size only, and a separate minimum target token carries the 44px touch bar under `pointer: coarse` and is read only by things people tap. Material and Primer both work this way, a visual size plus a larger hit target. The sizes then keep their order on touch and a passive reader never sees the bump. The token's name is settled when it is built.
-
-`--mj-icon-size-<step>` is xs 12, sm 16, md 20, lg 24, xl 32px. It sizes the glyph and nothing else. `mj-icon` and compact desktop chrome SVGs read it. A button, row or control never takes its clickable box from it: an icon button still gets width and height from `--mj-control-height-<step>` or `--mj-button-height` (see the square control rule under tier 3).
 
 Surfaces are roles too, not components. A surface level is a context content sits on, not a thing you place, so surface level tokens live in this tier: `--mj-surface[-<level>]-<role>[-<state>]`. The role slot is the tier 2 token tail the surface re-points for its children, and state is last, same as everywhere else. Exactly three surface role defaults leave the level out, because they apply across levels: `--mj-surface-border-width`, `--mj-surface-border-style` and `--mj-surface-text-muted-selected`. Every other level-less surface name is Tier 3: `--mj-surface-bg`, `--mj-surface-border`, `--mj-surface-radius`, `--mj-surface-padding` and `--mj-surface-shadow`, with their `-hover` and `-selected` variants, are `<mj-surface>` instance overrides, and `.mj-surface` resets all of them in `@layer primitives` so an override on an outer surface does not cascade into a nested `<mj-surface>`. So a surface token's shape tells you its tier: a level word means tier 2, no level word means tier 3 unless it is one of those three.
 
@@ -124,7 +111,7 @@ Surfaces are roles too, not components. A surface level is a context content sit
 
 Keeping these here, not in tier 3, is what lets `text-muted` and `text-link` stay role names instead of leaking into the component property vocabulary.
 
-There are four levels. Each has a background token that defaults to an existing `--mj-bg-*` token, so there are two names at most and never two values:
+There are four levels that carry tokens. (`bare` is a fifth `Level` value on `surface` and `card`: it draws no fill, border or shadow, so it has no `--mj-surface-bare-*` tokens. `Frameless` is a separate boolean input that gives any level the same frame-free look.) Each of the four has a background token that defaults to an existing `--mj-bg-*` token, so there are two names at most and never two values:
 
 | Level | What it is | `-bg` defaults to | `-bg-hover` defaults to |
 | --- | --- | --- | --- |
@@ -151,6 +138,19 @@ Rules for the role tier:
 - A role name is a noun for the thing (`control`, `surface`), not an adjective for the look (`rounded`, `soft`).
 - Four or five roles per family is the ceiling. Twelve roles is the component tier wearing a hat.
 
+### Scale tokens: `--mj-control-height-xs` and `--mj-icon-size-<step>`
+
+`packages/Angular/Generic/shared/src/lib/_tokens.scss` ships `--mj-control-height-xs` and the `--mj-icon-size-<step>` scale, and `packages/UI/primitives-core/styles/tokens.css` is compiled from it, so the two entry points always carry the same values. These rules cover both.
+
+`--mj-control-height-xs` is 28px on desktop and 44px under `pointer: coarse`, the same bump sm and md get.
+
+- It is for Electron desktop titlebar pills, compact desktop chrome widgets, and the primitive defaults that already read it: the medium badge (`--mj-badge-md-min-height` falls back to it), a compact metric (`Size="xs"` or `Density="xs"`), a stat-tile at `Size="xs"`, and a row at `Density="xs"`.
+- It is not for `mjButton`, inputs, selects, dropdowns, filter toolbars or any other everyday control. Those stay on sm (32) or md (40) on desktop, so a 28px control never shows up in a page toolbar. 44px is still the touch bar (WCAG 2.5.5; the 2.5.8 floor in WCAG 2.2 is 24px).
+- xl still does not ship until a component needs it.
+- Known gap: the coarse bump lives on the token, so it reaches everything that reads the token, passive or not. A medium badge that is only an indicator goes from 28px to 44px tall on a touch device, and the 44px bar is for things people tap. Passive primitives should not inherit the bump. That is a code follow-up in `primitives-core`, not something a consumer works around with a literal. The intended direction is to split the two jobs the token does today: `--mj-control-height-<step>` goes back to being the drawn size only, and a separate minimum target token carries the 44px touch bar under `pointer: coarse` and is read only by things people tap. Material and Primer both work this way, a visual size plus a larger hit target. The sizes then keep their order on touch and a passive reader never sees the bump. The token's name is settled when it is built.
+
+`--mj-icon-size-<step>` is xs 12, sm 16, md 20, lg 24, xl 32px. It sizes the glyph and nothing else. `mj-icon` and compact desktop chrome SVGs read it. A button, row or control never takes its clickable box from it: an icon button still gets width and height from `--mj-control-height-<step>` or `--mj-button-height` (see the square control rule under tier 3).
+
 ## Tier 3: component tokens
 
 Shape: `--mj-<component>[-<variant>][-<part>]-<property>[-<condition>][-<interaction>]`. The component word is the component's own name without the prefix, whether it ships as a tag, a directive or a class (`mj-dialog` → `dialog`, `[mjButton]` → `button`, `.mj-input` → `input`, `mj-bottom-sheet` → `bottom-sheet`). Unset by default; each one falls back to a role token, or to a scale step where the family has no roles yet.
@@ -160,7 +160,7 @@ The slots, in order:
 | Slot | Required | Values | Example |
 | --- | --- | --- | --- |
 | component | yes | the component word | `button`, `input`, `card`, `dialog` |
-| variant | no | button roles (`primary secondary outline flat danger success warning icon`), surface levels (`sunken base elevated overlay bare frameless`), sizes (`xs sm md lg`), and modifiers (`interactive compact`) | `--mj-button-primary-bg`, `--mj-surface-elevated-bg`, `--mj-stat-tile-lg-padding` |
+| variant | no | button roles (`primary secondary outline flat danger success warning icon`), surface levels (`sunken base elevated overlay bare`), sizes (`xs sm md lg`), and modifiers (`interactive compact frameless`) | `--mj-button-primary-bg`, `--mj-surface-elevated-bg`, `--mj-stat-tile-lg-padding` |
 | part | no | from the parts vocabulary (next section) | `--mj-card-header-padding` |
 | property | yes | from the fixed list below | `bg`, `radius` |
 | condition | no | `selected checked error` (persistent value or validation state) | `--mj-button-bg-selected` |
@@ -238,15 +238,24 @@ Rules for the component tier:
 
 Two rules settle who wins when a size, a token and an input all have an opinion about the same property.
 
-**A token beats a size or density default.** The unsized token, `--mj-<component>-<property>`, belongs to the component's default size: md on `button` and `stat-tile`, sm on `badge`. Every other size reads its own sized token, `--mj-<component>-<size>-<property>`, before it falls back to the default for that size or density. So a token someone set always wins over a default that came from `Size` or `Density`. Two things follow. A compute helper or stylesheet never writes an unconditional default into a `--_mj-*` variable that would shadow a set public token. And a composite such as `stat-tile` never shadows the defaults of the primitives inside it, or leaks an override on its host into them (`metric`).
+**A token beats a size or density default.** The unsized token, `--mj-<component>-<property>`, belongs to the component's default size: md on `button` and `stat-tile`, sm on `badge`. Every other size reads its own sized token, `--mj-<component>-<size>-<property>`, before it falls back to the default for that size or density. So a token someone set always wins over a default that came from `Size` or `Density`. Two things follow. A compute helper or stylesheet must not write an unconditional default into a `--_mj-*` variable that would shadow a set public token. And a composite such as `stat-tile` must not copy the private `--_mj-*` variables of the primitives inside it (`card`, `metric`) onto its own host, where they would shadow the tile's tokens and bleed into anything nested. Public tokens still inherit as usual: a `--mj-metric-gap` set on or above a stat-tile reaches the metric inside it. Not every primitive follows this yet; the known gaps are listed below.
 
 Where to copy from:
 
 - `button` (`packages/Angular/Generic/ui-components/src/lib/button/button.scss`). The base rules resolve `--mj-button-{height,icon-size,padding,font-size,gap}`. `.mj-btn--sm` and `.mj-btn--lg` wrap `--mj-button-{sm,lg}-*` around each fallback.
 - `badge` (`packages/UI/primitives-core/src/core/compute-badge.ts` and `styles/primitives.css`). The default sm reads `--mj-badge-{min-height,font-size,padding-inline}`. xs and md read `--mj-badge-{xs,md}-{min-height,font-size}` first. Gap: `padding-inline` at xs and md has no sized token yet and goes straight to `--mj-space-1-5` and `--mj-space-3`.
-- `stat-tile` (`packages/UI/primitives-core/src/core/compute-stat-tile.ts` and `styles/primitives.css`). The default md reads `--mj-stat-tile-{padding,gap,min-height}`. xs, sm and lg read `--mj-stat-tile-<size>-{padding,gap,min-height}` first. Overrides on the inner `card` and CSS variables on the inner `metric` stay isolated from the `mj-stat-tile` host.
+- `stat-tile` (`packages/UI/primitives-core/src/core/compute-stat-tile.ts` and `styles/primitives.css`). The default md reads `--mj-stat-tile-{padding,gap,min-height}`. xs, sm and lg read `--mj-stat-tile-<size>-{padding,gap,min-height}` first. The inner `card`'s explicit padding and gap and the inner `metric`'s private variables are not spread onto the `mj-stat-tile` host.
+- `metric` at its compact size. A metric is compact when `Size="xs"` or `Density="xs"` (there is no `Compact` input), so compact is the xs size. It reads `--mj-metric-xs-gap` and `--mj-metric-xs-min-height`, and a set `--mj-metric-gap` does not reach it.
 
-**An input that names the property beats the token.** `Padding`, `Gap`, `Radius` and `Pill` each name a CSS property at the call site, so each wins over the matching token (`--mj-<component>-{padding,gap,radius}`). `surface` and `card` do it with a private `--_mj-<component>-explicit-<property>` that is tested before the public token. `badge` does it for `Pill` with a modifier rule after the base rule. An input that only nudges a default as a side effect does not get that power: `Dot` and `Icon` change the badge's default spacing and `Compact` changes density, and all three still give way to a set `--mj-badge-gap` or `--mj-metric-gap`. Gap: `.mj-badge-dot` and `.mj-badge-has-icon` in `styles/primitives.css` set a literal `gap` today, which shadows `--mj-badge-gap`. They get wrapped in `var(--mj-badge-gap, ...)` once this rule is agreed.
+Known gaps. In these places shipped code does not follow the rule yet, and the token named does nothing in the case described. Each is a code follow-up in `primitives-core`:
+
+- `icon`: `--mj-icon-size` never takes effect. Every size class, the default `.mj-icon-md` included, sets `--_mj-icon-size` from `--mj-icon-size-<step>`, and `width` and `height` read that first.
+- `row`: `Density` beats the row tokens. Any density other than md writes `--_mj-row-explicit-{min-height,padding-block,padding-inline}` with no condition, and those are read before `--mj-row-min-height` and `--mj-row-padding-{block,inline}`. There are no `--mj-row-<density>-*` tokens to read first. It also borrows the `explicit` name, which the second rule keeps for inputs that name the property, and `Density` is not one.
+- `metric`: `Density="sm"` and `Density="lg"` read the unsized `--mj-metric-min-height`, which belongs to md.
+- `badge`: no sized `padding-inline` token at xs and md, as noted above.
+- `button`: `.mj-btn--sm` and `.mj-btn--lg` fall back from `--mj-button-{sm,lg}-icon-size` to the unsized `--mj-button-icon-size`, which belongs to md.
+
+**An input that names the property beats the token.** `Padding`, `Gap`, `Radius` and `Pill` each name a CSS property at the call site, so each wins over the matching token (`--mj-<component>-{padding,gap,radius}`). `surface` and `card` do it with a private `--_mj-<component>-explicit-<property>` that is tested before the public token. `badge` does it for `Pill` with a modifier rule after the base rule. An input that only nudges a default as a side effect does not get that power: `Dot` and `Icon` change the badge's default spacing, and both still give way to a set `--mj-badge-gap`. Gap: `.mj-badge-dot` and `.mj-badge-has-icon` in `styles/primitives.css` set a literal `gap` today, which shadows `--mj-badge-gap`. They get wrapped in `var(--mj-badge-gap, ...)` once this rule is agreed. One layer sits above the input today: on `surface` and `card`, a set `--mj-visual-role-<name>-padding` or `-radius` is read before the explicit input, so `Padding="lg"` loses to `--mj-visual-role-kpi-padding` on a surface with `VisualRole="kpi"`.
 
 On hyphens: the grammar separates slots with `-`, and several slot values contain hyphens themselves (`slide-panel`, `bottom-sheet`, `font-size`, `padding-x`). Fine for people. It means a linter cannot split on `-` and count slots; the gate's regex has to be assembled from the known word lists (component, variant, part, property, state), which is what the index is for.
 

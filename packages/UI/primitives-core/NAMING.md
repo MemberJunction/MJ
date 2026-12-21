@@ -57,14 +57,18 @@ Private working variables use `--_mj-<component>-...` (never part of the public 
 
 The full text and reference implementations are in `plans/ui-foundation/NAMING.md` under "Token and input precedence".
 
-- **A token beats a size or density default.** The unsized token (`--mj-<component>-<property>`) belongs to the default size: `md` on `stat-tile`, `sm` on `badge`. Every other size reads its sized token (`--mj-<component>-<size>-<property>`) before its size or density default. Compute helpers and stylesheets never write an unconditional default into `--_mj-*` that shadows a set public token, and a composite (`stat-tile`) never shadows or leaks host overrides onto the primitives inside it (`metric`).
-- **An input that names the property beats the token.** `Padding`, `Gap`, `Radius` and `Pill` win over the matching public token, through `--_mj-<component>-explicit-<property>` (`surface`, `card`) or a modifier rule after the base rule (`badge` `Pill`). Inputs that only nudge a default as a side effect (`Dot`, `Icon`, `Compact`) give way to a set `--mj-<component>-<property>`.
-- **Known gap:** `.mj-badge-dot` and `.mj-badge-has-icon` in `styles/primitives.css` set a literal `gap` that shadows `--mj-badge-gap`. They move to `var(--mj-badge-gap, ...)` once the second rule is agreed.
+- **A token beats a size or density default.** The unsized token (`--mj-<component>-<property>`) belongs to the default size: `md` on `stat-tile`, `sm` on `badge`. Every other size reads its sized token (`--mj-<component>-<size>-<property>`) before its size or density default. Compute helpers and stylesheets must not write an unconditional default into `--_mj-*` that shadows a set public token, and a composite (`stat-tile`) must not copy the private `--_mj-*` variables of the primitives inside it (`card`, `metric`) onto its own host. Public tokens still inherit: a `--mj-metric-gap` set on or above a stat-tile reaches the metric inside it. A compact metric (`Size="xs"` or `Density="xs"`; there is no `Compact` input) is the xs size, so it reads `--mj-metric-xs-gap` and `--mj-metric-xs-min-height`, not `--mj-metric-gap`.
+- **An input that names the property beats the token.** `Padding`, `Gap`, `Radius` and `Pill` win over the matching public token, through `--_mj-<component>-explicit-<property>` (`surface`, `card`) or a modifier rule after the base rule (`badge` `Pill`). Inputs that only nudge a default as a side effect (`Dot`, `Icon` on `badge`) give way to a set `--mj-badge-gap`. Today a set `--mj-visual-role-<name>-padding` or `-radius` is read before the explicit input on `surface` and `card`.
+- **Known gaps**, where shipped code does not follow these rules yet and the token named does nothing in the case described:
+  - `badge`: `.mj-badge-dot` and `.mj-badge-has-icon` in `styles/primitives.css` set a literal `gap` that shadows `--mj-badge-gap`. They move to `var(--mj-badge-gap, ...)` once the second rule is agreed. `padding-inline` has no sized token at `xs` and `md`.
+  - `icon`: `--mj-icon-size` never takes effect. Every size class, the default `.mj-icon-md` included, sets `--_mj-icon-size` from `--mj-icon-size-<step>`, which is read first.
+  - `row`: any `Density` other than `md` writes `--_mj-row-explicit-{min-height,padding-block,padding-inline}` with no condition, ahead of `--mj-row-min-height` and `--mj-row-padding-{block,inline}`, and there are no `--mj-row-<density>-*` tokens.
+  - `metric`: `Density="sm"` and `Density="lg"` read the unsized `--mj-metric-min-height`, which belongs to `md`.
 
 ## 5. State Classes, Interactive No-Drag, Surface Levels & Scale Tokens
 
 - **State classes:** `.is-hover` and `.is-selected` compounded onto `.mj-surface`, `.mj-row`, `.mj-card`, and `.mj-stat-tile` (never `data-*` attributes).
-- **Surface / Card levels:** `sunken`, `base`, `elevated`, `overlay`.
+- **Surface / Card levels:** `sunken`, `base`, `elevated`, `overlay`, plus `bare` (draws no fill, border or shadow, and has no level tokens). `Frameless` is a separate boolean input that gives any level the same frame-free look.
   - `sunken` is a passive well and suppresses interactive, selected, and hover states.
   - Nested `.mj-surface .mj-surface` and `.mj-card .mj-card` reset Tier 3 instance overrides to `initial` so outer overrides never leak inward.
 - **Interactive desktop readiness:** `.mj-surface-interactive`, `.mj-row-interactive`, `.mj-badge-interactive`, `.mj-card-interactive`, and `.mj-stat-tile-interactive` set `-webkit-app-region: no-drag`.
