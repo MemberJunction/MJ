@@ -93,6 +93,12 @@ export interface SandboxConfig {
      * 15–30s cold wake); full RAM checkpoint/restore (`MEMORY`) is an optional turbo fast-path.
      */
     SourceSnapshotTag?: string;
+    /**
+     * Confirmed hibernation checkpoint inherited from a prior `AwaitingFeedback` run (`r1`)
+     * when waking a continuation run (`r2`). Hibernation-capable providers restore the exact
+     * recorded `(Atespace, ActorName, TagName)` instead of allocating a fresh empty workspace.
+     */
+    ResumeCheckpoint?: SandboxCheckpointResult;
     /** Workspace mode and attach boundary configuration (honoured by local provider). */
     workspace?: SandboxWorkspaceOptions;
     /** Pre-resolved host path when `workspace.pathFromPayload` was evaluated by the caller. */
@@ -200,4 +206,10 @@ export interface ISandboxProvider {
         stepId: string,
         options?: { ResumeAfterCheckpoint?: boolean },
     ): Promise<string>;
+    /**
+     * Optional lease-recovery hook invoked when a hibernation checkpoint or its metadata save
+     * fails: releases in-process workspace ownership without destroying a suspended remote actor
+     * so operators or retry flows can recover cleanly without lease deadlock.
+     */
+    ReleaseLease?(handle: SandboxHandle): void;
 }

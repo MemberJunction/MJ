@@ -94,6 +94,22 @@ describe('BaseCdpRemoteBrowserProvider.Connect', () => {
         expect(config.ViewportHeight).toBe(900);
     });
 
+    it('releases the acquired backend if adapter.Launch fails during Connect', async () => {
+        class FailingLaunchProvider extends TestCdpProvider {
+            protected override createAdapter(): PlaywrightBrowserAdapter {
+                const adapter = super.createAdapter();
+                adapter.Launch = async (): Promise<void> => {
+                    throw new Error('CDP handshake refused');
+                };
+                return adapter;
+            }
+        }
+
+        const provider = new FailingLaunchProvider();
+        await expect(provider.Connect(buildContext())).rejects.toThrow('CDP handshake refused');
+        expect(provider.TestBackend.ReleaseCount).toBe(1);
+    });
+
     it('ignores non-numeric viewport config values, keeping BrowserConfig defaults', async () => {
         const provider = new FakeAdapterProvider();
         const defaults = new BrowserConfig();

@@ -1,5 +1,6 @@
 ---
 '@memberjunction/code-execution': patch
+'@memberjunction/remote-browser-cdp': patch
 '@memberjunction/remote-browser-selfhost': patch
 '@memberjunction/ai-mcp-client': patch
 ---

@@ -21,6 +21,8 @@ export type SubstrateSnapshotFidelity = 'DISK' | 'MEMORY' | 'ROOTFS' | 'VOLUMES'
 export interface SubstrateSandboxOptions {
     /** Substrate atespace (tenant/namespace isolation boundary). Defaults to `'mj-default'`. */
     atespace?: string;
+    /** Optional atespace containing the `ActorTemplate` (defaults to `atespace`). */
+    actorTemplateAtespace?: string;
     /** Name of the Golden Snapshot `ActorTemplate` to hydrate from. Defaults to `'mj-harness-sandbox'`. */
     actorTemplateName?: string;
     /** Optional digest-pinned OCI image (`repo@sha256:...`) used to auto-create a missing `ActorTemplate`. */

@@ -7,8 +7,8 @@
  * @module @memberjunction/core-actions
  */
 
-import { BaseAction } from '@memberjunction/actions';
-import { MJGlobal, RegisterClass } from '@memberjunction/global';
+import { ActionEngineServer, BaseAction } from '@memberjunction/actions';
+import { IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { RunActionParams, ActionResultSimple, RuntimeActionBridgeBuilder } from '@memberjunction/actions-base';
 import {
     BridgeHandlerMap,
@@ -129,10 +129,21 @@ export class ExecuteCodeAction extends BaseAction {
                         Message: "RuntimeActionBridgeBuilder is not registered in this host process."
                     };
                 }
+                const resolvedAllowedActions = await this.resolveAllowedActionReferences(
+                    allowedActions,
+                    params.ContextUser,
+                );
+                if ('ResultCode' in resolvedAllowedActions) {
+                    return {
+                        Success: false,
+                        ResultCode: resolvedAllowedActions.ResultCode,
+                        Message: resolvedAllowedActions.Message,
+                    };
+                }
                 const bridgeConfig: MJActionEntity_IRuntimeActionConfiguration = {
                     permissions: {
                         allowedEntities: allowedEntities.map((name) => ({ id: name, name })),
-                        allowedActions: allowedActions.map((name) => ({ id: name, name })),
+                        allowedActions: resolvedAllowedActions.References,
                         allowedAgents: [],
                         allowAnyEntity: allowedEntities.length === 0,
                     },
@@ -286,5 +297,69 @@ export class ExecuteCodeAction extends BaseAction {
             Type: "Output",
             Value: value
         });
+    }
+
+    /**
+     * Resolves caller-supplied `allowedActions` entries (action names or canonical UUIDs) into
+     * canonical `{ id, name }` references backed by `ActionEngineServer.Instance.Actions` so
+     * `RuntimeActionBridge`'s UUID lookup matches registered actions cleanly.
+     */
+    private async resolveAllowedActionReferences(
+        tokens: string[],
+        contextUser: RunActionParams['ContextUser'],
+    ): Promise<
+        | { Success: true; References: Array<{ id: string; name: string }> }
+        | { Success: false; ResultCode: 'INVALID_ALLOWED_ACTION' | 'AMBIGUOUS_ALLOWED_ACTION'; Message: string }
+    > {
+        if (tokens.length === 0) {
+            return { Success: true, References: [] };
+        }
+        const engine = ActionEngineServer.Instance;
+        if (!engine.Actions || engine.Actions.length === 0) {
+            await engine.Config(false, contextUser);
+        }
+        const availableActions = engine.Actions ?? [];
+        const references: Array<{ id: string; name: string }> = [];
+
+        for (const rawToken of tokens) {
+            const token = rawToken.trim();
+            if (!token) {
+                continue;
+            }
+            if (IsValidUUID(token)) {
+                const byId = availableActions.find((a) => UUIDsEqual(a.ID, token));
+                if (!byId) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_ALLOWED_ACTION',
+                        Message: `Allowed action ID '${token}' was not found in ActionEngineServer.`,
+                    };
+                }
+                references.push({ id: byId.ID, name: byId.Name });
+                continue;
+            }
+
+            const normalized = token.toLowerCase();
+            const matches = availableActions.filter(
+                (a) => typeof a.Name === 'string' && a.Name.trim().toLowerCase() === normalized,
+            );
+            if (matches.length === 0) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_ALLOWED_ACTION',
+                    Message: `Allowed action '${token}' was not found in ActionEngineServer.`,
+                };
+            }
+            if (matches.length > 1) {
+                return {
+                    Success: false,
+                    ResultCode: 'AMBIGUOUS_ALLOWED_ACTION',
+                    Message: `Allowed action '${token}' matched ${matches.length} actions; specify the canonical Action ID instead.`,
+                };
+            }
+            references.push({ id: matches[0].ID, name: matches[0].Name });
+        }
+
+        return { Success: true, References: references };
     }
 }

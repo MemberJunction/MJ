@@ -25,13 +25,13 @@ export interface SubstrateExecExecutorOptions {
 /**
  * Runs harness commands inside a remote Agent Substrate Actor via `atenet-router`.
  *
- * Every request sends `POST /v1/exec` with header `ate-target-actor: <atespace>/<actorName>`
- * (including any buffered `Stdin` payload) and streams newline-delimited JSON (`NDJSON`) frames
- * back into `Stdout`, `Stderr`, and `ExitCode`.
- *
- * Transport integrity: a stream that ends without an explicit integer `exit` frame (including an
- * empty response body or a truncated stream) resolves `ExitCode` to `null` and records a transport
- * error on `Stderr` — never silently reporting exit code `0`.
+ * Protocol guarantees:
+ * - **Stdin contract:** Callers that supply stdin (e.g. `BaseCliHarnessAdapter`) must begin writing
+ *   synchronously after `Run()` returns and close `Stdin` via `.end()`. Writes attempted after the
+ *   HTTP request has already been dispatched fail explicitly with an error rather than being silently dropped.
+ * - **Transport integrity:** Requires exactly one valid final `{"type":"exit","code":<int>}` frame.
+ *   Empty response bodies, truncated streams, malformed NDJSON frames, duplicate exit frames, or any
+ *   trailing content after `exit` are treated as transport failures (`ExitCode` resolves to `null`).
  */
 export class SubstrateExecExecutor implements SandboxExecutor {
     private readonly routerBaseUrl: string;
@@ -115,7 +115,7 @@ export class SubstrateExecExecutor implements SandboxExecutor {
                 );
                 if (finalExitCode === null && !abortController.signal.aborted) {
                     stderrQueue.push(
-                        'Substrate exec transport error: stream ended before terminal exit frame',
+                        'Substrate exec transport error: stream ended without a valid final terminal exit frame',
                     );
                 }
             } catch (error) {
@@ -157,17 +157,12 @@ interface StdinCapture {
     close(): void;
 }
 
-/**
- * Captures writes to the returned `PassThrough` stdin stream so callers like `BaseCliHarnessAdapter`
- * that immediately call `proc.Stdin.end(oversizedPrompt)` (or write multiple chunks before ending)
- * have their full payload included in the `POST /v1/exec` body, while callers that never touch
- * `proc.Stdin` execute immediately without blocking.
- */
 function createStdinCapture(signal: AbortSignal): StdinCapture {
     const stream = new PassThrough();
     const chunks: Buffer[] = [];
     let touched = false;
     let ended = false;
+    let dispatched = false;
     let resolveDone: (() => void) | null = null;
     const donePromise = new Promise<void>((resolve) => {
         resolveDone = resolve;
@@ -186,11 +181,26 @@ function createStdinCapture(signal: AbortSignal): StdinCapture {
         encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
         cb?: (error: Error | null | undefined) => void,
     ): boolean => {
+        if (dispatched) {
+            const err = new Error(
+                'SubstrateExecExecutor: cannot write to Stdin after the execution request has already been dispatched.',
+            );
+            const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+            if (callback) {
+                callback(err);
+            } else {
+                stream.destroy(err);
+            }
+            return false;
+        }
         touched = true;
         if (typeof encodingOrCb === 'function') {
             return originalWrite(chunk, encodingOrCb);
         }
-        return originalWrite(chunk, encodingOrCb, cb);
+        if (encodingOrCb !== undefined) {
+            return originalWrite(chunk, encodingOrCb, cb);
+        }
+        return originalWrite(chunk);
     }) as typeof stream.write;
 
     stream.on('data', (chunk: Buffer | string) => {
@@ -208,10 +218,12 @@ function createStdinCapture(signal: AbortSignal): StdinCapture {
             // immediately after `executor.Run(spec)` to enqueue before dispatching the HTTP POST.
             await Promise.resolve();
             if (!touched && !stream.writableEnded) {
+                dispatched = true;
                 return undefined;
             }
             if (!ended) {
                 if (signal.aborted) {
+                    dispatched = true;
                     throw new Error('Aborted while waiting for stdin');
                 }
                 await new Promise<void>((resolve, reject) => {
@@ -225,18 +237,26 @@ function createStdinCapture(signal: AbortSignal): StdinCapture {
                     });
                 });
             }
+            dispatched = true;
             if (chunks.length === 0) {
                 return undefined;
             }
             return Buffer.concat(chunks).toString('utf8');
         },
         close(): void {
+            dispatched = true;
             markDone();
-            if (!stream.writableEnded) {
+            if (!stream.writableEnded && !stream.destroyed) {
                 stream.end();
             }
         },
     };
+}
+
+interface NdjsonParseState {
+    exitCode: number | null;
+    sawExitFrame: boolean;
+    transportFailed: boolean;
 }
 
 async function consumeNdjsonStream(
@@ -247,7 +267,11 @@ async function consumeNdjsonStream(
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let finalExitCode: number | null = null;
+    const state: NdjsonParseState = {
+        exitCode: null,
+        sawExitFrame: false,
+        transportFailed: false,
+    };
 
     while (true) {
         const { value, done } = await reader.read();
@@ -260,7 +284,7 @@ async function consumeNdjsonStream(
             const rawLine = buffer.slice(0, newlineIndex).trim();
             buffer = buffer.slice(newlineIndex + 1);
             if (rawLine.length > 0) {
-                finalExitCode = applyExecFrame(rawLine, stdoutQueue, stderrQueue, finalExitCode);
+                applyExecFrame(rawLine, stdoutQueue, stderrQueue, state);
             }
             newlineIndex = buffer.indexOf('\n');
         }
@@ -269,9 +293,13 @@ async function consumeNdjsonStream(
     buffer += decoder.decode();
     const trailing = buffer.trim();
     if (trailing.length > 0) {
-        finalExitCode = applyExecFrame(trailing, stdoutQueue, stderrQueue, finalExitCode);
+        applyExecFrame(trailing, stdoutQueue, stderrQueue, state);
     }
-    return finalExitCode;
+
+    if (state.transportFailed || !state.sawExitFrame) {
+        return null;
+    }
+    return state.exitCode;
 }
 
 interface AsyncLineChannel {
@@ -328,24 +356,55 @@ function applyExecFrame(
     rawLine: string,
     stdoutQueue: AsyncLineChannel,
     stderrQueue: AsyncLineChannel,
-    currentExitCode: number | null,
-): number | null {
-    try {
-        const frame = JSON.parse(rawLine) as SubstrateExecFrame;
-        if (frame.type === 'stdout' && typeof frame.data === 'string') {
-            stdoutQueue.push(frame.data);
-            return currentExitCode;
-        }
-        if ((frame.type === 'stderr' || frame.type === 'error') && typeof frame.data === 'string') {
-            stderrQueue.push(frame.data);
-            return currentExitCode;
-        }
-        if (frame.type === 'exit' && typeof frame.code === 'number' && Number.isInteger(frame.code)) {
-            return frame.code;
-        }
-    } catch {
-        // Non-JSON line emitted by proxy/daemon — surface as stdout rather than dropping output.
-        stdoutQueue.push(rawLine);
+    state: NdjsonParseState,
+): void {
+    // Any frame (valid or malformed) arriving after a terminal exit frame violates the protocol.
+    if (state.sawExitFrame) {
+        state.transportFailed = true;
+        state.exitCode = null;
+        stderrQueue.push(`Substrate exec transport error: unexpected trailing frame after exit: ${rawLine.slice(0, 200)}`);
+        return;
     }
-    return currentExitCode;
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(rawLine);
+    } catch {
+        state.transportFailed = true;
+        state.exitCode = null;
+        stderrQueue.push(`Substrate exec transport error: malformed NDJSON frame: ${rawLine.slice(0, 200)}`);
+        return;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        state.transportFailed = true;
+        state.exitCode = null;
+        stderrQueue.push('Substrate exec transport error: NDJSON frame must be a JSON object');
+        return;
+    }
+
+    const frame = parsed as SubstrateExecFrame;
+    if (frame.type === 'stdout' && typeof frame.data === 'string') {
+        stdoutQueue.push(frame.data);
+        return;
+    }
+    if (frame.type === 'stderr' && typeof frame.data === 'string') {
+        stderrQueue.push(frame.data);
+        return;
+    }
+    if (frame.type === 'error' && typeof frame.data === 'string') {
+        stderrQueue.push(frame.data);
+        state.transportFailed = true;
+        state.exitCode = null;
+        return;
+    }
+    if (frame.type === 'exit' && typeof frame.code === 'number' && Number.isInteger(frame.code)) {
+        state.sawExitFrame = true;
+        state.exitCode = frame.code;
+        return;
+    }
+
+    state.transportFailed = true;
+    state.exitCode = null;
+    stderrQueue.push(`Substrate exec transport error: invalid NDJSON frame shape: ${rawLine.slice(0, 200)}`);
 }

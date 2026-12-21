@@ -364,14 +364,21 @@ export class AgentRunInitializationHelper {
 
         let modifiedParams = params;
         let preloadedLastRun: { LastRunID?: string | null } | null | undefined;
-        if (params.lastRunId && params.autoPopulateLastRunPayload) {
+        let inheritedSubstrateCheckpoint: Record<string, unknown> | undefined;
+        if (params.lastRunId) {
             const rv = new RunView();
-            const lastRunResult = await rv.RunView<{ LastRunID?: string | null; FinalPayload?: string | null }>(
+            const loadPayload = Boolean(params.autoPopulateLastRunPayload && !params.payload);
+            const lastRunResult = await rv.RunView<{
+                LastRunID?: string | null;
+                FinalPayload?: string | null;
+                Data?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${params.lastRunId}'`,
-                    // Keep the fresh link for chain validation even if the caller already supplied the payload.
-                    Fields: params.payload ? ['LastRunID'] : ['LastRunID', 'FinalPayload'],
+                    // Always load LastRunID (chain validation) and Data (carry forward durable sandbox
+                    // checkpoints across AwaitingFeedback continuation runs); include FinalPayload when needed.
+                    Fields: loadPayload ? ['LastRunID', 'FinalPayload', 'Data'] : ['LastRunID', 'Data'],
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -383,7 +390,7 @@ export class AgentRunInitializationHelper {
             }
             if (lastRunResult.Success && lastRunResult.Results.length > 0) {
                 const lastRun = lastRunResult.Results[0];
-                if (!params.payload && lastRun.FinalPayload) {
+                if (loadPayload && lastRun.FinalPayload) {
                     try {
                         modifiedParams = {
                             ...params,
@@ -392,6 +399,27 @@ export class AgentRunInitializationHelper {
                     } catch (e) {
                         ctx.Hooks.LogError(`Failed to parse FinalPayload from last run: ${e}`, {
                             category: 'LastRunPayload',
+                            metadata: { lastRunId: params.lastRunId },
+                        });
+                    }
+                }
+                if (lastRun.Data) {
+                    try {
+                        const parsedLastData = JSON.parse(lastRun.Data) as Record<string, unknown>;
+                        const candidate = parsedLastData['__substrateCheckpoint'];
+                        if (
+                            candidate &&
+                            typeof candidate === 'object' &&
+                            !Array.isArray(candidate) &&
+                            typeof (candidate as Record<string, unknown>)['Atespace'] === 'string' &&
+                            typeof (candidate as Record<string, unknown>)['ActorName'] === 'string' &&
+                            typeof (candidate as Record<string, unknown>)['TagName'] === 'string'
+                        ) {
+                            inheritedSubstrateCheckpoint = candidate as Record<string, unknown>;
+                        }
+                    } catch (e) {
+                        ctx.Hooks.LogError(`Failed to parse Data from last run for checkpoint carry-forward: ${e}`, {
+                            category: 'LastRunData',
                             metadata: { lastRunId: params.lastRunId },
                         });
                     }
@@ -493,8 +521,12 @@ export class AgentRunInitializationHelper {
         if (params.override?.vendorId) {
             agentRun.OverrideVendorID = params.override.vendorId;
         }
-        if (params.data) {
-            const sanitized = StringifyForPersistence(params.data, 'data');
+        if (params.data || inheritedSubstrateCheckpoint) {
+            const mergedData: Record<string, unknown> = {
+                ...(inheritedSubstrateCheckpoint ? { __substrateCheckpoint: inheritedSubstrateCheckpoint } : {}),
+                ...(params.data ?? {}),
+            };
+            const sanitized = StringifyForPersistence(mergedData, 'data');
             agentRun.Data = sanitized.JSON;
             ctx.Hooks.WarnAboutDroppedValues('Data', sanitized.DroppedPaths, params);
         }

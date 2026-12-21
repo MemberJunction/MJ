@@ -5,7 +5,25 @@ import {
 } from '../types.js';
 
 /** Lifecycle state of an Agent Substrate Actor (mirrors `substrate.ateapi.v1.ActorState`). */
-export type SubstrateActorState = 'RUNNING' | 'SUSPENDED' | 'CRASHED' | 'UNKNOWN';
+export type SubstrateActorState =
+    | 'ACTOR_STATE_UNSPECIFIED'
+    | 'ACTOR_STATE_RESUMING'
+    | 'ACTOR_STATE_RUNNING'
+    | 'ACTOR_STATE_SUSPENDING'
+    | 'ACTOR_STATE_SUSPENDED'
+    | 'ACTOR_STATE_CRASHED'
+    | 'ACTOR_STATE_DELETING'
+    | 'ACTOR_STATE_REVERTING'
+    | 'RUNNING'
+    | 'SUSPENDED'
+    | 'CRASHED'
+    | 'UNKNOWN';
+
+/** Nested system-managed status on an Actor (`ateapi.proto` `ActorStatus`). */
+export interface SubstrateActorStatus {
+    state?: SubstrateActorState;
+    workerAssignment?: Record<string, unknown>;
+}
 
 /** Durability mode for `SuspendActor` (mirrors `substrate.ateapi.v1.DurabilityMode`). */
 export type SubstrateDurabilityMode = 'DURABILITY_MODE_SYNCHRONOUS' | 'DURABILITY_MODE_ASYNCHRONOUS';
@@ -97,6 +115,8 @@ export interface SubstrateActor {
     actorTemplate?: SubstrateObjectRef;
     actorTemplateName?: string;
     sourceTag?: SubstrateObjectRef;
+    status?: SubstrateActorStatus;
+    /** Legacy shorthand state mirror when returned flat by fixtures. */
     state?: SubstrateActorState;
 }
 
@@ -140,7 +160,7 @@ export interface SubstrateEgressPolicy {
 /** Snapshot tag pinned to external object storage (`ateapi.proto` `Tag`). */
 export interface SubstrateTag {
     metadata: SubstrateResourceMetadata;
-    scope?: 'TAG_SCOPE_ATESPACE' | 'TAG_SCOPE_GLOBAL';
+    scope?: 'TAG_SCOPE_ATESPACE' | 'TAG_SCOPE_PUBLISHED';
     sourceActor?: SubstrateObjectRef;
     sourceActorName?: string;
 }
@@ -188,6 +208,7 @@ export interface ISubstrateControlClient {
         rules: SubstrateEgressRule[],
     ): Promise<SubstrateEgressPolicy>;
     CreateTag(atespace: string, actorName: string, tagName: string): Promise<SubstrateTag>;
+    DeleteTag?(atespace: string, tagName: string): Promise<void>;
 }
 
 /** Default LLM vendor API hostnames permitted under `mcp-only` and `allowlist` policies. */
@@ -404,7 +425,7 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         const res = await this.rpc<{ actor?: SubstrateActor }>('ResumeActor', {
             actor: { atespace, name },
         });
-        return res.actor ?? { metadata: { atespace, name }, state: 'RUNNING' };
+        return res.actor ?? { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_RUNNING' }, state: 'ACTOR_STATE_RUNNING' };
     }
 
     public async SuspendActor(
@@ -416,14 +437,14 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
             actor: { atespace, name },
             ...(options?.durabilityMode ? { options: { mode: options.durabilityMode } } : {}),
         });
-        return res.actor ?? { metadata: { atespace, name }, state: 'SUSPENDED' };
+        return res.actor ?? { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_SUSPENDED' }, state: 'ACTOR_STATE_SUSPENDED' };
     }
 
     public async RevertActor(atespace: string, name: string): Promise<SubstrateActor> {
         const res = await this.rpc<{ actor?: SubstrateActor }>('RevertActor', {
             actor: { atespace, name },
         });
-        return res.actor ?? { metadata: { atespace, name }, state: 'SUSPENDED' };
+        return res.actor ?? { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_SUSPENDED' }, state: 'ACTOR_STATE_SUSPENDED' };
     }
 
     public async DeleteActor(atespace: string, name: string): Promise<void> {
@@ -454,6 +475,16 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
                 sourceActor: { atespace, name: actorName },
             },
         });
+    }
+
+    public async DeleteTag(atespace: string, tagName: string): Promise<void> {
+        await this.rpc<Record<string, unknown>>(
+            'DeleteTag',
+            {
+                tag: { atespace, name: tagName },
+            },
+            true,
+        );
     }
 
     private async rpc<T>(method: string, body: Record<string, unknown>, allowNotFound = false): Promise<T> {

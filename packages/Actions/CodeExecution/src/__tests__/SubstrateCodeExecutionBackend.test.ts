@@ -3,14 +3,74 @@ import { SubstrateCodeExecutionBackend } from '../SubstrateCodeExecutionBackend'
 import { CodeExecutionService } from '../CodeExecutionService';
 
 describe('SubstrateCodeExecutionBackend', () => {
-    it('builds valid DNS-1123 actor names for python and stateful js sessions', () => {
+    it('builds valid DNS-1123 actor names with disjoint durable/ephemeral namespaces and collision resistance', () => {
         const backend = new SubstrateCodeExecutionBackend({ routerBaseUrl: 'http://127.0.0.1:8000' });
         const pyName = backend.BuildActorName('python', 'Run_123/ABC');
-        expect(pyName).toBe('code-py-run-123-abc');
+        expect(pyName).toMatch(/^code-py-s-run-123-abc-[a-f0-9]{8}$/);
         expect(pyName.length).toBeLessThanOrEqual(63);
 
+        const pyVariant = backend.BuildActorName('python', 'Run-123-ABC');
+        expect(pyVariant).not.toBe(pyName);
+
         const jsName = backend.BuildActorName('javascript', 'session-99');
-        expect(jsName).toBe('code-js-session-99');
+        expect(jsName).toMatch(/^code-js-s-session-99-[a-f0-9]{8}$/);
+
+        const ephName = backend.BuildActorName('python');
+        expect(ephName).toMatch(/^code-py-eph-[a-f0-9]{16}$/);
+        expect(ephName).not.toBe(pyName);
+
+        expect(() => backend.BuildActorName('python', '')).toThrow(/non-empty/);
+        expect(() => backend.BuildActorName('python', '   ')).toThrow(/non-empty/);
+    });
+
+    it('never deletes a durable session through an empty session ID', async () => {
+        const deleted: string[] = [];
+        let exists = false;
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://mock.invalid',
+            ateApiBaseUrl: 'http://mock.invalid',
+            fetchImpl: async (url, init) => {
+                const method = String(url).split('/').pop();
+
+                if (method === 'GetActor' && !exists) {
+                    return new Response('missing', { status: 404 });
+                }
+                if (method === 'CreateActor') {
+                    exists = true;
+                }
+                if (method === 'DeleteActor') {
+                    deleted.push(String(init?.body));
+                    exists = false;
+                }
+
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        output: 1,
+                    }),
+                );
+            },
+        });
+
+        const first = await backend.Execute({
+            language: 'python',
+            code: 'output = 1',
+            statefulSessionId: 'session',
+        });
+
+        expect(first.success).toBe(true);
+
+        const blank = await backend.Execute({
+            language: 'python',
+            code: 'output = 2',
+            statefulSessionId: '',
+        });
+
+        expect(blank.success).toBe(false);
+        expect(blank.error).toContain('non-empty');
+        expect(deleted).toHaveLength(0);
+        expect(exists).toBe(true);
     });
 
     it('fails cleanly with a clear diagnostic when routerBaseUrl is not configured', async () => {
@@ -18,6 +78,20 @@ describe('SubstrateCodeExecutionBackend', () => {
         const res = await backend.Execute({ code: 'output = 1 + 1', language: 'python' });
         expect(res.success).toBe(false);
         expect(res.error).toContain('SUBSTRATE_CODE_ROUTER_URL');
+    });
+
+    it('requires ateApiBaseUrl for ephemeral execution so temporary actors are never leaked unmanaged', async () => {
+        const fetchMock: typeof fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://127.0.0.1:8000',
+            ateApiBaseUrl: '',
+            fetchImpl: fetchMock,
+        });
+
+        const res = await backend.Execute({ code: 'output = 1', language: 'python' });
+        expect(res.success).toBe(false);
+        expect(res.error).toContain('ateApiBaseUrl');
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('rejects stateful JavaScript when no custom nodeTemplateName kernel workload is configured', async () => {
@@ -37,8 +111,9 @@ describe('SubstrateCodeExecutionBackend', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('provisions cold durable python actor on demand, clamps limits, and reuses warm actor on turn 2', async () => {
+    it('provisions cold durable python actor on demand, clamps limits, forwards kernelReset, and reuses warm actor on turn 2', async () => {
         const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+        let execCount = 0;
         const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
             const urlStr = String(url);
             const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -52,12 +127,14 @@ describe('SubstrateCodeExecutionBackend', () => {
                 return new Response(JSON.stringify({}), { status: 200 });
             }
             if (urlStr.endsWith('/v1/kernel/execute')) {
+                execCount += 1;
                 return new Response(
                     JSON.stringify({
                         success: true,
                         output: { rows: 10, sum: 420 },
                         logs: ['loaded dataframe'],
                         executionTimeMs: 18,
+                        ...(execCount === 2 ? { kernelReset: true } : {}),
                     }),
                     { status: 200 },
                 );
@@ -90,18 +167,17 @@ describe('SubstrateCodeExecutionBackend', () => {
             'ResumeActor',
             'execute',
         ]);
-        // Excessive limits must be clamped before dispatch
         expect(calls[3].body.timeoutSeconds).toBe(120);
         expect(calls[3].body.memoryLimitMB).toBe(512);
-        expect(calls[3].headers['ate-target-actor']).toBe('mj-code/code-py-run-42');
+        expect(calls[3].headers['ate-target-actor']).toMatch(/^mj-code\/code-py-s-run-42-[a-f0-9]{8}$/);
 
-        // Turn 2 reuses the already-warm durable actor without reprovisioning
         const res2 = await service.Execute({
-            code: 'output = 42',
+            code: 'output = {"rows": 10, "sum": 420}',
             language: 'python',
             statefulSessionId: 'run-42',
         });
         expect(res2.success).toBe(true);
+        expect(res2.kernelReset).toBe(true);
         expect(calls.map((c) => c.url.split('/').pop())).toEqual([
             'GetActor',
             'CreateActor',
@@ -111,14 +187,114 @@ describe('SubstrateCodeExecutionBackend', () => {
         ]);
     });
 
-    it('provisions and deterministically deletes ephemeral python actors after execution', async () => {
+    it('coordinates concurrent cold acquisitions for the same durable session so CreateActor runs once', async () => {
+        let createCalls = 0;
+        let exists = false;
+        const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+            const op = String(url).split('/').pop() ?? '';
+            if (op === 'GetActor') {
+                await new Promise((r) => setTimeout(r, 15));
+                return exists ? new Response(JSON.stringify({}), { status: 200 }) : new Response('missing', { status: 404 });
+            }
+            if (op === 'CreateActor') {
+                createCalls += 1;
+                exists = true;
+                return new Response(JSON.stringify({}), { status: 200 });
+            }
+            if (op === 'ResumeActor') {
+                return new Response(JSON.stringify({}), { status: 200 });
+            }
+            return new Response(JSON.stringify({ success: true, output: 'ok' }), { status: 200 });
+        });
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://127.0.0.1:8000',
+            ateApiBaseUrl: 'http://127.0.0.1:8080',
+            fetchImpl: fetchMock,
+        });
+
+        const [r1, r2] = await Promise.all([
+            backend.Execute({ code: 'output = 1', language: 'python', statefulSessionId: 'shared-cold' }),
+            backend.Execute({ code: 'output = 2', language: 'python', statefulSessionId: 'shared-cold' }),
+        ]);
+
+        expect(r1.success).toBe(true);
+        expect(r2.success).toBe(true);
+        expect(createCalls).toBe(1);
+    });
+
+    it('invalidates cached durable actor on HTTP 404 even when ateApiBaseUrl is configured and reprovisions cleanly', async () => {
+        const ops: string[] = [];
+        let actorAlive = false;
+        let execCallCount = 0;
+
+        const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+            const op = String(url).split('/').pop() ?? '';
+            ops.push(op);
+            if (op === 'GetActor') {
+                return actorAlive
+                    ? new Response(JSON.stringify({}), { status: 200 })
+                    : new Response('missing', { status: 404 });
+            }
+            if (op === 'CreateActor') {
+                actorAlive = true;
+                return new Response(JSON.stringify({}), { status: 200 });
+            }
+            if (op === 'ResumeActor') {
+                return new Response(JSON.stringify({}), { status: 200 });
+            }
+            if (op === 'execute') {
+                execCallCount += 1;
+                if (execCallCount === 2) {
+                    // Simulate actor disappearing remotely between turns
+                    actorAlive = false;
+                    return new Response('actor not found', { status: 404 });
+                }
+                return new Response(JSON.stringify({ success: true, output: execCallCount }), { status: 200 });
+            }
+            return new Response('unexpected', { status: 500 });
+        });
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://127.0.0.1:8000',
+            ateApiBaseUrl: 'http://127.0.0.1:8080',
+            fetchImpl: fetchMock,
+        });
+
+        const r1 = await backend.Execute({ code: 'output = 1', language: 'python', statefulSessionId: 'vanishing' });
+        expect(r1.success).toBe(true);
+
+        const r2 = await backend.Execute({ code: 'output = 2', language: 'python', statefulSessionId: 'vanishing' });
+        expect(r2.success).toBe(true);
+        expect(r2.output).toBe(3);
+        expect(ops).toEqual([
+            'GetActor',
+            'CreateActor',
+            'ResumeActor',
+            'execute',
+            'execute', // returns 404 -> invalidates cache -> reprovisions -> retries once
+            'GetActor',
+            'CreateActor',
+            'ResumeActor',
+            'execute',
+        ]);
+    });
+
+    it('cleans up ephemeral python actors deterministically and tracks failed cleanups for reconciliation', async () => {
+        let deleteAttempts = 0;
         const methods: string[] = [];
         const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
-            const urlStr = String(url);
-            const op = urlStr.split('/').pop() ?? '';
+            const op = String(url).split('/').pop() ?? '';
             methods.push(op);
             if (op === 'GetActor') {
                 return new Response('not found', { status: 404 });
+            }
+            if (op === 'DeleteActor') {
+                deleteAttempts += 1;
+                if (deleteAttempts === 1) {
+                    return new Response('temporary 503', { status: 503 });
+                }
+                return new Response(JSON.stringify({}), { status: 200 });
             }
             if (op === 'execute') {
                 return new Response(JSON.stringify({ success: true, output: 99, logs: [] }), { status: 200 });
@@ -129,17 +305,78 @@ describe('SubstrateCodeExecutionBackend', () => {
         const backend = new SubstrateCodeExecutionBackend({
             routerBaseUrl: 'http://127.0.0.1:8000',
             ateApiBaseUrl: 'http://127.0.0.1:8080',
-            atespace: 'mj-code',
             fetchImpl: fetchMock,
         });
 
-        const res = await backend.Execute({
-            code: 'output = 99',
-            language: 'python',
-        });
+        const res = await backend.Execute({ code: 'output = 99', language: 'python' });
         expect(res.success).toBe(true);
         expect(res.output).toBe(99);
         expect(methods).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'execute', 'DeleteActor']);
+        expect(backend.GetPendingCleanups()).toHaveLength(1);
+
+        const reconciled = await backend.ReconcilePendingCleanups();
+        expect(reconciled.Reconciled).toHaveLength(1);
+        expect(reconciled.Remaining).toHaveLength(0);
+    });
+
+    it('short-circuits already-aborted requests before provisioning and sends /v1/kernel/cancel on active abort', async () => {
+        const preAborted = new AbortController();
+        preAborted.abort();
+        const neverCalled: typeof fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+        const backend1 = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://127.0.0.1:8000',
+            ateApiBaseUrl: 'http://127.0.0.1:8080',
+            fetchImpl: neverCalled,
+        });
+        const preRes = await backend1.Execute({
+            code: 'output = 1',
+            language: 'python',
+            statefulSessionId: 'pre-abort',
+            abortSignal: preAborted.signal,
+        });
+        expect(preRes.success).toBe(false);
+        expect(preRes.errorType).toBe('TIMEOUT');
+        expect(neverCalled).not.toHaveBeenCalled();
+
+        // Active abort propagates POST /v1/kernel/cancel with the same requestId
+        const activeAbort = new AbortController();
+        let capturedExecReqId = '';
+        let capturedCancelReqId = '';
+        const fetchActive: typeof fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+            const urlStr = String(url);
+            const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+            if (urlStr.endsWith('/v1/kernel/cancel')) {
+                capturedCancelReqId = String(body.requestId ?? '');
+                return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+            }
+            if (urlStr.endsWith('/v1/kernel/execute')) {
+                capturedExecReqId = String(body.requestId ?? '');
+                return new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+
+        const backend2 = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://127.0.0.1:8000',
+            ateApiBaseUrl: '',
+            fetchImpl: fetchActive,
+        });
+        const execPromise = backend2.Execute({
+            code: 'import time; time.sleep(10)',
+            language: 'python',
+            statefulSessionId: 'active-abort',
+            abortSignal: activeAbort.signal,
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        activeAbort.abort();
+        const activeRes = await execPromise;
+
+        expect(activeRes.success).toBe(false);
+        expect(activeRes.errorType).toBe('TIMEOUT');
+        expect(capturedExecReqId).toBeTruthy();
+        expect(capturedCancelReqId).toBe(capturedExecReqId);
     });
 
     it('runs compensating DeleteActor when ResumeActor fails during cold provisioning', async () => {
@@ -190,6 +427,7 @@ describe('SubstrateCodeExecutionBackend', () => {
             fetchImpl: fetchMock,
         });
 
+        const expectedActorName = backend.BuildActorName('python', 'sess-1');
         await backend.SuspendSession('python', 'sess-1');
         await backend.DeleteSession('python', 'sess-1');
 
@@ -200,7 +438,7 @@ describe('SubstrateCodeExecutionBackend', () => {
                     'Content-Type': 'application/json',
                     Authorization: 'Bearer code-ate-token',
                 },
-                body: { actor: { atespace: 'mj-code', name: 'code-py-sess-1' } },
+                body: { actor: { atespace: 'mj-code', name: expectedActorName } },
             },
             {
                 url: 'http://127.0.0.1:8080/substrate.ateapi.v1.Control/DeleteActor',
@@ -208,7 +446,7 @@ describe('SubstrateCodeExecutionBackend', () => {
                     'Content-Type': 'application/json',
                     Authorization: 'Bearer code-ate-token',
                 },
-                body: { actor: { atespace: 'mj-code', name: 'code-py-sess-1' } },
+                body: { actor: { atespace: 'mj-code', name: expectedActorName } },
             },
         ]);
     });
