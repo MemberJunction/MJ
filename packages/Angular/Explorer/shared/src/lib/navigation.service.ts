@@ -596,10 +596,16 @@ export class NavigationService implements OnDestroy {
   /**
    * Open a navigation item within an app
    */
-  public OpenNavItem(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
-    if (!this.allowNavigation({
+  public OpenNavItem(
+    appId: string,
+    navItem: NavItem,
+    appColor: string,
+    options?: NavigationOptions,
+    kind: BeforeNavigateTargetKind = 'nav-item'
+  ): string {
+    if (!options?.skipBeforeNavigate && !this.allowNavigation({
       Target: {
-        Kind: 'nav-item',
+        Kind: kind,
         AppId: appId,
         NavItemName: navItem.Label,
         Label: navItem.Label,
@@ -975,17 +981,20 @@ export class NavigationService implements OnDestroy {
    * The origin crumb's APP segment uses this: classic breadcrumb semantics,
    * each level goes to that level's home.
    */
-  async SwitchToAppHome(appId: string): Promise<void> {
+  async SwitchToAppHome(appId: string): Promise<boolean> {
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
     if (!app) {
-      return;
+      return false;
     }
     const navItems = await app.GetNavItems();
     const home = navItems.find(i => i.isDefault) ?? navItems[0];
-    await this.SwitchToApp(appId, home?.Label);
+    const switched = await this.SwitchToApp(appId, home?.Label);
+    if (!switched) {
+      return false;
+    }
     const tabId = this.workspaceManager.GetActiveTabId();
     if (!tabId) {
-      return;
+      return true;
     }
     const tab = this.workspaceManager.GetTab(tabId);
     const current = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
@@ -997,21 +1006,21 @@ export class NavigationService implements OnDestroy {
       this.applyQueryParamsToTab(tabId, clear);
     }
     this.NotifyQueryParamsChanged(tabId, {}, true);
+    return true;
   }
 
   /**
    * Go to the Home app's landing dashboard. Used where there is nowhere more
    * specific to return to — e.g. a record loaded straight from a URL is
    * deleted. Returns false when the deployment has no Home app (or the user
-   * cannot see it), so the caller can choose its own fallback.
+   * cannot see it), or when `BeforeNavigate$` cancels the switch.
    */
   async OpenHomeDashboard(): Promise<boolean> {
     const homeApp = this.appManager.GetAppByName('Home');
     if (!homeApp) {
       return false;
     }
-    await this.SwitchToAppHome(homeApp.ID);
-    return true;
+    return this.SwitchToAppHome(homeApp.ID);
   }
 
   /**
@@ -1037,6 +1046,17 @@ export class NavigationService implements OnDestroy {
         sourceTab.configuration?.['Entity'] === origin.sourceRecordEntity &&
         sourceTab.resourceRecordId === origin.sourceRecordId;
       if (sourceTab && stillParent) {
+        if (!this.allowNavigation({
+          Target: {
+            Kind: 'entity-record',
+            AppId: sourceTab.applicationId,
+            EntityName: origin.sourceRecordEntity,
+            RecordId: origin.sourceRecordId,
+            Label: sourceTab.title
+          }
+        })) {
+          return;
+        }
         this.workspaceManager.SetActiveTab(sourceTab.id);
         return;
       }
@@ -1074,6 +1094,17 @@ export class NavigationService implements OnDestroy {
         (!origin.sourceAppId || UUIDsEqual(sourceTab.applicationId, origin.sourceAppId)) &&
         samePage;
       if (sourceTab && stillSourcePage) {
+        if (!this.allowNavigation({
+          Target: {
+            Kind: 'nav-item',
+            AppId: sourceTab.applicationId,
+            NavItemName: origin.sourceNavItemName ?? origin.sourceNavLabel,
+            Label: origin.sourceNavLabel ?? sourceTab.title,
+            Options: origin.sourceQueryParams ? { queryParams: origin.sourceQueryParams } : undefined
+          }
+        })) {
+          return;
+        }
         // Restore the tab's query params to the capture-time snapshot BEFORE
         // activating, so a cached resource component reattaches against the
         // right config (see SwitchToApp's queryParams doc). REPLACE
@@ -1107,7 +1138,10 @@ export class NavigationService implements OnDestroy {
     // Re-resolve by the CANONICAL nav-item name when we have it — the label
     // is a display title that may have mutated into something SwitchToApp's
     // nav-item lookup can't match (e.g. a drilled entity name).
-    await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
+    const switched = await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
+    if (!switched) {
+      return;
+    }
     // Same drift-proofing as the exact-tab path: force the delivery so the
     // restore can't be deduped away.
     if (origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0) {
@@ -1685,25 +1719,39 @@ export class NavigationService implements OnDestroy {
    *                    BEFORE the tab-container reattaches the cached component, otherwise the cache
    *                    restores its own (stale) saved params and the navigation intent is lost.
    */
-  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<void> {
-    // Resolved before SetActiveApp, so the app the nav item moved from never activates.
+  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<boolean> {
+    // Resolved before BeforeNavigate$/SetActiveApp, so the app the nav item moved from never activates
+    // and BeforeNavigate$ fires once for the real destination.
     const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
     const moved = await this.resolveMovedNavItem(appId, navItemName, undefined, incomingSection);
     if (moved) {
       if (!moved.TargetNavItem) {
-        return;
+        return false;
       }
       const mergedParams = moved.ToQueryParams
         ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
         : queryParams;
       return this.SwitchToApp(moved.AppId, moved.NavItemName, mergedParams);
     }
-    await this.appManager.SetActiveApp(appId);
 
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
-    if (!app) {
-      return;
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item',
+        AppId: appId,
+        NavItemName: navItemName,
+        Label: navItemName ?? app?.Name,
+        Options: queryParams ? { queryParams } : undefined
+      }
+    })) {
+      return false;
     }
+
+    if (!app) {
+      return false;
+    }
+
+    await this.appManager.SetActiveApp(appId);
 
     // Records style: record tabs are ASSIGNED to apps but live in their own
     // region — switching to an app must surface its NAV pages, so records
@@ -1743,8 +1791,8 @@ export class NavigationService implements OnDestroy {
           // Switch to existing tab
           this.workspaceManager.SetActiveTab(existingTab.id);
         } else {
-          // Open new tab for this nav item
-          this.OpenNavItem(appId, navItem, app.GetColor());
+          // Open new tab for this nav item via internal path so BeforeNavigate$ emits once
+          this.openNavItemInternal(appId, navItem, app.GetColor());
         }
         // Apply the requested query params to whichever tab is now active — synchronously,
         // so they're present before the (possibly cached) resource component reattaches.
@@ -1754,7 +1802,7 @@ export class NavigationService implements OnDestroy {
             this.applyQueryParamsToTab(targetTabId, queryParams);
           }
         }
-        return;
+        return true;
       }
       // Nav item not found, fall through to default behavior
     }
@@ -1785,6 +1833,7 @@ export class NavigationService implements OnDestroy {
         this.applyQueryParamsToTab(targetTabId, queryParams);
       }
     }
+    return true;
   }
 
   /**

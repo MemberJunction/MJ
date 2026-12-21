@@ -4,44 +4,125 @@ import { Subject } from 'rxjs';
 import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
 import type { NavItem } from '@memberjunction/ng-base-application';
 import { NavigationService, type BeforeNavigateEvent } from '@memberjunction/ng-shared';
+import type { AppShellContext } from './app-shell-region';
+import type { ShellChromeFlags } from './shell-chrome-policy';
 import { ShellComponent } from './shell.component';
 
 const NAV_ITEM: NavItem = { Label: 'Overview', ResourceType: 'Custom', DriverClass: 'OverviewResource', isDefault: true };
+const SECOND_NAV_ITEM: NavItem = { Label: 'Reports', ResourceType: 'Custom', DriverClass: 'ReportsResource', isDefault: false };
 
-function createNavigationService(): { nav: NavigationService; manager: WorkspaceStateManager } {
+interface MockShellApp {
+  ID: string;
+  Name: string;
+  GetColor: () => string;
+  GetNavItems: () => Promise<NavItem[]>;
+  CreateDefaultTab: () => Promise<{ ApplicationId: string; Title: string; Configuration: Record<string, unknown>; IsPinned: boolean }>;
+}
+
+function createApp(id: string, name: string, navItems: NavItem[] = [NAV_ITEM]): MockShellApp {
+  return {
+    ID: id,
+    Name: name,
+    GetColor: () => 'var(--mj-brand-primary)',
+    GetNavItems: async () => navItems,
+    CreateDefaultTab: async () => ({
+      ApplicationId: id,
+      Title: navItems[0]?.Label ?? name,
+      Configuration: {
+        resourceType: 'Custom',
+        driverClass: navItems[0]?.DriverClass ?? 'DefaultResource',
+        navItemName: navItems[0]?.Label ?? name,
+      },
+      IsPinned: false,
+    }),
+  };
+}
+
+function createNavigationService(apps: MockShellApp[] = [createApp('app-1', 'Portal')]): {
+  nav: NavigationService;
+  manager: WorkspaceStateManager;
+  setActiveAppSpy: ReturnType<typeof vi.fn>;
+  appManager: {
+    GetAppById: (id: string) => MockShellApp | undefined;
+    GetAppByName: (name: string) => MockShellApp | undefined;
+    GetAllApps: () => MockShellApp[];
+    GetAllSystemApps: () => MockShellApp[];
+    GetActiveApp: () => MockShellApp;
+    SetActiveApp: ReturnType<typeof vi.fn>;
+  };
+} {
   const manager = new WorkspaceStateManager();
   manager.UpdateConfiguration(CreateDefaultWorkspaceConfiguration());
-  const app = { ID: 'app-1', Name: 'Portal', GetColor: () => 'var(--mj-brand-primary)' };
+  let activeApp = apps[0];
+  const setActiveAppSpy = vi.fn(async (id: string) => {
+    const match = apps.find((a) => a.ID === id);
+    if (match) {
+      activeApp = match;
+    }
+  });
+  const appManager = {
+    GetAppById: (id: string) => apps.find((a) => a.ID === id),
+    GetAppByName: (name: string) => apps.find((a) => a.Name === name),
+    GetAllApps: () => apps,
+    GetAllSystemApps: () => apps,
+    GetActiveApp: () => activeApp,
+    SetActiveApp: setActiveAppSpy,
+  };
   const nav = Object.create(NavigationService.prototype) as NavigationService;
   Object.assign(nav, {
     dashboardEditModeRequests: new Subject<string>(),
     beforeNavigate$: new Subject<BeforeNavigateEvent>(),
     workspaceManager: manager,
-    appManager: {
-      GetAppById: () => app,
-      GetAppByName: () => app,
-      GetActiveApp: () => app,
-    },
+    appManager,
     shiftKeyPressed: false,
     ShiftClickOpensNewTab: true,
   });
-  return { nav, manager };
+  return { nav, manager, setActiveAppSpy, appManager };
 }
 
-function createShell(nav: NavigationService): ShellComponent {
+function createShell(
+  nav: NavigationService,
+  manager?: WorkspaceStateManager,
+  appManager?: ReturnType<typeof createNavigationService>['appManager'],
+  shiftClickOpensNewTab = true
+): ShellComponent {
   const shell = Object.create(ShellComponent.prototype) as ShellComponent;
   Object.assign(shell, {
     navigationService: nav,
-    ActiveApp: { ID: 'app-1', Name: 'Portal', GetColor: () => 'var(--mj-brand-primary)' },
+    workspaceManager: manager,
+    appManager,
+    authBase: { GetSessionScope: () => null },
+    ActiveApp: appManager?.GetActiveApp() ?? createApp('app-1', 'Portal'),
+    Loading: false,
+    IsViewingSystemTab: true,
     CloseMobileNav: vi.fn(),
+    CloseNotificationsPopover: vi.fn(),
     ToggleSearch: vi.fn(),
     showNotifications: vi.fn(),
     refreshMenuElements: vi.fn(),
+    buildResourceUrl: vi.fn(async () => '/app/portal/overview'),
+    router: { navigateByUrl: vi.fn(async () => true) },
     cdr: { detectChanges: vi.fn(), markForCheck: vi.fn() },
     userMenu: {
       GetMenuItems: () => [{ id: 'profile', adminOnly: false, developerOnly: false }],
       HandleItemClick: vi.fn(async () => ({ success: true, closeMenu: true })),
     },
+    _chromeFlags: {
+      searchBar: true,
+      searchPreview: true,
+      notifications: true,
+      appSwitcher: true,
+      appSwitcherStyle: 'auto',
+      navBarApps: true,
+      appNav: true,
+      chatOverlay: true,
+      activity: true,
+      mobileNavActions: true,
+      tabStrip: true,
+      appConfigure: true,
+      shiftClickOpensNewTab,
+      recordOpenStyle: 'records',
+    } satisfies ShellChromeFlags,
   });
   Object.defineProperty(shell, 'ShowAdminMenuItems', { get: () => true, configurable: true });
   return shell;
@@ -114,5 +195,137 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(shell.ToggleSearch).toHaveBeenCalledTimes(1);
     expect(shell.showNotifications).toHaveBeenCalledTimes(1);
     expect(shell.CloseMobileNav).toHaveBeenCalledTimes(2);
+  });
+
+  it('guards OnAppSwitch before SetActiveApp and emits BeforeNavigate$ once across all branches', async () => {
+    const app1 = createApp('app-1', 'Portal');
+    const app2 = createApp('app-2', 'Analytics');
+    const { nav, manager, setActiveAppSpy, appManager } = createNavigationService([app1, app2]);
+    const shell = createShell(nav, manager, appManager);
+    const events: BeforeNavigateEvent[] = [];
+    const sub = nav.BeforeNavigate$.subscribe((e) => {
+      events.push(e);
+      e.Cancel = true;
+    });
+
+    // 1. Canceled — must not mutate SetActiveApp, IsViewingSystemTab, or tabs
+    await shell.OnAppSwitch('app-2');
+    expect(events).toHaveLength(1);
+    expect(setActiveAppSpy).not.toHaveBeenCalled();
+    expect(shell.IsViewingSystemTab).toBe(true);
+    expect(manager.GetConfiguration().tabs).toHaveLength(0);
+
+    // 2. Default tab creation (appTabs.length === 0)
+    sub.unsubscribe();
+    events.length = 0;
+    nav.BeforeNavigate$.subscribe((e) => events.push(e));
+    await shell.OnAppSwitch('app-2');
+    expect(events).toHaveLength(1);
+    expect(setActiveAppSpy).toHaveBeenCalledWith('app-2');
+    expect(manager.GetAppTabs('app-2')).toHaveLength(1);
+
+    // 3. Existing tab activation
+    events.length = 0;
+    const existingTabId = manager.GetAppTabs('app-2')[0].id;
+    const setActiveTabSpy = vi.spyOn(manager, 'SetActiveTab');
+    await shell.OnAppSwitch('app-2');
+    expect(events).toHaveLength(1);
+    expect(setActiveTabSpy).toHaveBeenCalledWith(existingTabId);
+
+    // 4. App has a non-default tab, so default nav item is opened via OpenNavItem(skipBeforeNavigate: true)
+    const app3 = createApp('app-3', 'Ops', [NAV_ITEM, SECOND_NAV_ITEM]);
+    const h3 = createNavigationService([app1, app3]);
+    const shell3 = createShell(h3.nav, h3.manager, h3.appManager);
+    h3.manager.OpenTab({
+      ApplicationId: 'app-3',
+      Title: 'Reports',
+      Configuration: { resourceType: 'Custom', driverClass: 'ReportsResource', navItemName: 'Reports' },
+      IsPinned: false,
+    }, 'var(--mj-brand-primary)');
+    const events3: BeforeNavigateEvent[] = [];
+    h3.nav.BeforeNavigate$.subscribe((e) => events3.push(e));
+    await shell3.OnAppSwitch('app-3');
+    expect(events3).toHaveLength(1);
+    expect(h3.manager.GetAppTabs('app-3').some((t) => t.title === 'Overview')).toBe(true);
+
+    // 5. Shift-click on nav bar app button (openNavBarAppInNewTab)
+    const h4 = createNavigationService([app1, app2]);
+    const shell4 = createShell(h4.nav, h4.manager, h4.appManager, true);
+    const events4: BeforeNavigateEvent[] = [];
+    h4.nav.BeforeNavigate$.subscribe((e) => events4.push(e));
+    const onNavBarAppClick = Reflect.get(shell4, 'OnNavBarAppClick') as (
+      app: MockShellApp,
+      event: Pick<MouseEvent, 'shiftKey'>
+    ) => void;
+    onNavBarAppClick.call(shell4, app2, { shiftKey: true });
+    await Promise.resolve();
+    expect(events4).toHaveLength(1);
+    expect(events4[0].Target.AppId).toBe('app-2');
+  });
+
+  it('preserves explicit forceNewTab in region NavigateToNavItem when shiftClickOpensNewTab is false', () => {
+    const app1 = createApp('app-1', 'Portal');
+    const { nav, manager, appManager } = createNavigationService([app1]);
+    nav.ShiftClickOpensNewTab = false;
+    const shell = createShell(nav, manager, appManager, false);
+
+    // Seed an existing tab so forceNewTab is observable via OpenTabForced vs OpenTab
+    nav.OpenNavItem(app1.ID, NAV_ITEM, app1.GetColor());
+    const openTabForcedSpy = vi.spyOn(manager, 'OpenTabForced');
+
+    const buildRegionContext = Reflect.get(shell, 'buildRegionContext') as (app: MockShellApp) => AppShellContext;
+    const ctx = buildRegionContext.call(shell, app1);
+    ctx.NavigateToNavItem(SECOND_NAV_ITEM, true);
+
+    expect(openTabForcedSpy).toHaveBeenCalledTimes(1);
+    expect(manager.GetConfiguration().tabs).toHaveLength(2);
+
+    // Real DOM shift-click event still respects shiftClickOpensNewTab === false
+    openTabForcedSpy.mockClear();
+    shell.OnNavItemClick({ item: SECOND_NAV_ITEM, shiftKey: true });
+    expect(openTabForcedSpy).not.toHaveBeenCalled();
+  });
+
+  it('guards desktop notification popover View All and region OpenNotifications', () => {
+    const app1 = createApp('app-1', 'Portal');
+    const { nav, manager, appManager } = createNavigationService([app1]);
+    const shell = createShell(nav, manager, appManager);
+    const events: BeforeNavigateEvent[] = [];
+    nav.BeforeNavigate$.subscribe((e) => {
+      events.push(e);
+      e.Cancel = true;
+    });
+
+    shell.OnNotificationPopoverViewAll();
+    expect(shell.CloseNotificationsPopover).not.toHaveBeenCalled();
+    expect(shell.showNotifications).not.toHaveBeenCalled();
+
+    const buildRegionContext = Reflect.get(shell, 'buildRegionContext') as (app: MockShellApp) => AppShellContext;
+    const ctx = buildRegionContext.call(shell, app1);
+    ctx.OpenNotifications();
+    expect(shell.showNotifications).not.toHaveBeenCalled();
+    expect(events.map((e) => `${e.Target.Kind}:${e.Target.Label}`)).toEqual([
+      'user-menu:notifications',
+      'user-menu:notifications',
+    ]);
+  });
+
+  it('syncs NavigationService.ShiftClickOpensNewTab when invalidateChromeFlags clears cached flags', () => {
+    const app1 = createApp('app-1', 'Portal');
+    const { nav, manager, appManager } = createNavigationService([app1]);
+    const shell = createShell(nav, manager, appManager, true);
+    Object.assign(shell, {
+      chromePolicy: {
+        Resolve: (flags: ShellChromeFlags): ShellChromeFlags => ({
+          ...flags,
+          shiftClickOpensNewTab: false,
+        }),
+      },
+    });
+    expect(nav.ShiftClickOpensNewTab).toBe(true);
+
+    const invalidate = Reflect.get(shell, 'invalidateChromeFlags') as () => void;
+    invalidate.call(shell);
+    expect(nav.ShiftClickOpensNewTab).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter as NgEventEmitter } from '@angular/core';
 import { Subject } from 'rxjs';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
+import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
 import type { NavItem } from '@memberjunction/ng-base-application';
 import { NavigationService, type BeforeNavigateEvent } from '@memberjunction/ng-shared';
 import { ShellComponent, type LogoClickedEvent } from './shell.component';
@@ -15,30 +16,41 @@ const SECOND_NAV: NavItem = { Label: 'Settings', ResourceType: 'Custom', DriverC
 
 function createShell(navItems: NavItem[] = [SECOND_NAV, DEFAULT_NAV]): {
   shell: ShellComponent;
-  openNavItem: ReturnType<typeof vi.fn>;
+  manager: WorkspaceStateManager;
+  nav: NavigationService;
   beforeNavigate$: Subject<BeforeNavigateEvent>;
 } {
-  const openNavItem = vi.fn().mockReturnValue('tab-1');
+  const manager = new WorkspaceStateManager();
+  manager.UpdateConfiguration(CreateDefaultWorkspaceConfiguration());
   const beforeNavigate$ = new Subject<BeforeNavigateEvent>();
+  const app = {
+    ID: 'app-1',
+    Name: 'Portal',
+    GetColor: () => 'var(--mj-brand-primary)',
+    GetNavItems: async () => navItems,
+  };
   const nav = Object.create(NavigationService.prototype) as NavigationService;
   Object.assign(nav, {
+    dashboardEditModeRequests: new Subject<string>(),
     beforeNavigate$,
-    OpenNavItem: openNavItem,
+    workspaceManager: manager,
+    appManager: {
+      GetAppById: (id: string) => (id === app.ID ? app : undefined),
+      GetAppByName: (name: string) => (name === app.Name ? app : undefined),
+      GetActiveApp: () => app,
+    },
+    shiftKeyPressed: false,
+    ShiftClickOpensNewTab: true,
   });
 
   const shell = Object.create(ShellComponent.prototype) as ShellComponent;
   Object.assign(shell, {
     LogoClicked: new NgEventEmitter<LogoClickedEvent>(),
     navigationService: nav,
-    ActiveApp: {
-      ID: 'app-1',
-      Name: 'Portal',
-      GetColor: () => 'var(--mj-brand-primary)',
-      GetNavItems: async () => navItems,
-    },
+    ActiveApp: app,
   });
 
-  return { shell, openNavItem, beforeNavigate$ };
+  return { shell, manager, nav, beforeNavigate$ };
 }
 
 @Component({
@@ -92,21 +104,28 @@ describe('ShellComponent — clickable accessible header logo', () => {
     expect(shell.LogoAriaLabel).toBe('MemberJunction Home');
   });
 
-  it('opens the active app default nav item when clicked and not canceled', async () => {
-    const { shell, openNavItem } = createShell();
+  it('opens the active app default nav item and emits BeforeNavigate$ exactly once with Kind logo', async () => {
+    const { shell, manager, beforeNavigate$ } = createShell();
     const seen: LogoClickedEvent[] = [];
+    const beforeEvents: BeforeNavigateEvent[] = [];
     shell.LogoClicked.subscribe((event) => seen.push(event));
+    beforeNavigate$.subscribe((event) => beforeEvents.push(event));
 
     await shell.OnLogoClick(new MouseEvent('click'));
 
     expect(seen).toHaveLength(1);
     expect(seen[0].AppId).toBe('app-1');
     expect(seen[0].Cancel).toBe(false);
-    expect(openNavItem).toHaveBeenCalledWith('app-1', DEFAULT_NAV, 'var(--mj-brand-primary)');
+    expect(beforeEvents).toHaveLength(1);
+    expect(beforeEvents[0].Target.Kind).toBe('logo');
+    expect(beforeEvents[0].Target.AppId).toBe('app-1');
+    expect(beforeEvents[0].Target.NavItemName).toBe('Dashboard');
+    expect(manager.GetConfiguration().tabs).toHaveLength(1);
+    expect(manager.GetConfiguration().tabs[0].title).toBe('Dashboard');
   });
 
   it('cancels default navigation when LogoClicked sets Cancel = true', async () => {
-    const { shell, openNavItem, beforeNavigate$ } = createShell();
+    const { shell, manager, beforeNavigate$ } = createShell();
     const beforeSpy = vi.fn();
     beforeNavigate$.subscribe(beforeSpy);
     shell.LogoClicked.subscribe((event) => {
@@ -116,11 +135,11 @@ describe('ShellComponent — clickable accessible header logo', () => {
     await shell.OnLogoClick(new MouseEvent('click'));
 
     expect(beforeSpy).not.toHaveBeenCalled();
-    expect(openNavItem).not.toHaveBeenCalled();
+    expect(manager.GetConfiguration().tabs).toHaveLength(0);
   });
 
-  it('blocks default navigation when BeforeNavigate$ cancels Kind logo', async () => {
-    const { shell, openNavItem, beforeNavigate$ } = createShell();
+  it('blocks default navigation when BeforeNavigate$ cancels Kind logo and emits exactly once', async () => {
+    const { shell, manager, beforeNavigate$ } = createShell();
     const events: BeforeNavigateEvent[] = [];
     beforeNavigate$.subscribe((event) => {
       events.push(event);
@@ -134,17 +153,24 @@ describe('ShellComponent — clickable accessible header logo', () => {
     expect(events).toHaveLength(1);
     expect(events[0].Target.Kind).toBe('logo');
     expect(events[0].Target.NavItemName).toBe('Dashboard');
-    expect(openNavItem).not.toHaveBeenCalled();
+    expect(manager.GetConfiguration().tabs).toHaveLength(0);
   });
 
-  it('no-ops safely when there is no active app or no nav items', async () => {
+  it('emits LogoClicked and no-ops safely when there is no active app or no nav items', async () => {
     const noNav = createShell([]);
+    const noNavEvents: LogoClickedEvent[] = [];
+    noNav.shell.LogoClicked.subscribe((e) => noNavEvents.push(e));
     await noNav.shell.OnLogoClick(new MouseEvent('click'));
-    expect(noNav.openNavItem).not.toHaveBeenCalled();
+    expect(noNavEvents).toHaveLength(1);
+    expect(noNav.manager.GetConfiguration().tabs).toHaveLength(0);
 
     const noApp = createShell();
     noApp.shell.ActiveApp = null;
+    const noAppEvents: LogoClickedEvent[] = [];
+    noApp.shell.LogoClicked.subscribe((e) => noAppEvents.push(e));
     await noApp.shell.OnLogoClick(new MouseEvent('click'));
-    expect(noApp.openNavItem).not.toHaveBeenCalled();
+    expect(noAppEvents).toHaveLength(1);
+    expect(noAppEvents[0].AppId).toBeNull();
+    expect(noApp.manager.GetConfiguration().tabs).toHaveLength(0);
   });
 });

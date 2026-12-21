@@ -344,5 +344,52 @@ describe('ServerConnectivityService', () => {
             expect(emissions).toEqual([true, false, true]);
             service.Stop();
         });
+
+        it('resumes polling immediately when tab becomes visible during the grace period', async () => {
+            const listeners = new Map<string, Array<() => void>>();
+            const docMock = {
+                hidden: false,
+                addEventListener: (event: string, cb: () => void) => {
+                    const list = listeners.get(event) ?? [];
+                    list.push(cb);
+                    listeners.set(event, list);
+                },
+                removeEventListener: (event: string, cb: () => void) => {
+                    const list = listeners.get(event);
+                    if (!list) return;
+                    const idx = list.indexOf(cb);
+                    if (idx >= 0) list.splice(idx, 1);
+                },
+            };
+            vi.stubGlobal('document', docMock);
+            const fetchSpy = vi.fn(async () => ({ ok: true }));
+            vi.stubGlobal('fetch', fetchSpy);
+
+            const service = new ServerConnectivityService();
+            service.DisconnectGraceMs = 60_000;
+            service.Start(HEALTH_URL);
+
+            // Drop socket while inside grace period: IsConnected is still true, degraded is true.
+            socket.emit('disconnected');
+            expect(service.IsConnected).toBe(true);
+            expect(fetchSpy).not.toHaveBeenCalled();
+
+            // Hide tab (clears pending poll timer)
+            docMock.hidden = true;
+            listeners.get('visibilitychange')?.forEach((cb) => cb());
+
+            // Advance past normal poll interval while hidden — no poll should run
+            await vi.advanceTimersByTimeAsync(35_000);
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(service.IsConnected).toBe(true);
+
+            // Show tab while still inside the 60s grace period — health check must resume immediately
+            docMock.hidden = false;
+            listeners.get('visibilitychange')?.forEach((cb) => cb());
+            await Promise.resolve();
+
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            service.Stop();
+        });
     });
 });

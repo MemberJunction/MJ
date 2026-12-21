@@ -280,8 +280,8 @@ export class ServerConnectivityService implements OnDestroy {
 
     if (document.hidden) {
       this.clearPollTimer();
-    } else if (!this.isConnected.value) {
-      // Tab became visible while disconnected — check immediately
+    } else if (this.degraded || !this.isConnected.value) {
+      // Tab became visible while degraded (including during disconnect grace period) or disconnected — check immediately
       this.runHealthCheck();
     }
   }

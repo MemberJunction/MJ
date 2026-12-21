@@ -104,9 +104,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   /**
-   * Handles header logo click/keyboard activation. Emits cancelable {@link LogoClicked}, checks
-   * `NavigationService.BeforeNavigate$` with `Kind: 'logo'`, and otherwise opens the active
-   * application's default nav item via `NavigationService.OpenNavItem`.
+   * Handles header logo click/keyboard activation. Emits cancelable {@link LogoClicked}, and
+   * otherwise opens the active application's default nav item via `NavigationService.OpenNavItem`
+   * with target kind `'logo'` so `BeforeNavigate$` emits once.
    */
   public async OnLogoClick(event: MouseEvent | Event): Promise<void> {
     const app = this.ActiveApp;
@@ -126,16 +126,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
-    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
-      Kind: 'logo',
-      AppId: app.ID,
-      NavItemName: defaultNavItem.Label,
-      Label: defaultNavItem.Label,
-    })) {
-      return;
-    }
-
-    this.navigationService.OpenNavItem(app.ID, defaultNavItem, app.GetColor());
+    this.navigationService.OpenNavItem(app.ID, defaultNavItem, app.GetColor(), undefined, 'logo');
   }
 
   /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
@@ -759,10 +750,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return this.immersiveChromeFlagsMemo.Narrowed;
   }
 
-  /** The policy's answer may have changed: forget the cached flags and repaint. */
-  private onChromePolicyChanged(): void {
+  /** Invalidates cached chrome flags and keeps `NavigationService.ShiftClickOpensNewTab` in sync. */
+  private invalidateChromeFlags(): void {
       this._chromeFlags = null;
       this.syncShiftClickOpensNewTab();
+  }
+
+  /** The policy's answer may have changed: forget the cached flags and repaint. */
+  private onChromePolicyChanged(): void {
+      this.invalidateChromeFlags();
       if (this.userMenu) {
           this.userMenu.UpdateContext({
               showAdminMenuItems: this.ShowAdminMenuItems
@@ -1470,7 +1466,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             provider: this.ProviderToUse,
             sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
           });
-          this._chromeFlags = null;
+          this.invalidateChromeFlags();
           this.cdr.detectChanges();
         }
 
@@ -3494,10 +3490,21 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       CanShowAppSwitcher: canShowAppSwitcher,
       CanShowNavBarApps: canShowNavBarApps,
       UnreadNotificationCount: this.UnreadNotificationCount,
-      NavigateToNavItem: (item, forceNewTab = false) => this.OnNavItemClick({ item, shiftKey: forceNewTab }),
+      NavigateToNavItem: (item, forceNewTab = false) => this.navigateToNavItem(item, forceNewTab),
       SwitchToApp: appId => (canSwitchApps ? this.OnAppSwitch(appId) : Promise.resolve()),
       OpenSearch: () => this.OnHeaderSearchClick(),
-      OpenNotifications: () => { if (flags.notifications) { this.showNotifications(); } },
+      OpenNotifications: () => {
+        if (!flags.notifications) {
+          return;
+        }
+        if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+          Kind: 'user-menu',
+          Label: 'notifications'
+        })) {
+          return;
+        }
+        this.showNotifications();
+      },
       GetUserMenuElements: () => this.GetVisibleUserMenuElements(),
       InvokeUserMenuItem: itemId => this.OnUserMenuItemClick(itemId),
       SignOut: () => this.OnLogout(),
@@ -3508,6 +3515,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Handle app switch from app switcher
    */
   async OnAppSwitch(appId: string): Promise<void> {
+    const app = this.appManager.GetAppById(appId);
+    if (!app) {
+      // Get app info from all system apps to show the name
+      const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
+      const appName = systemApp?.Name || 'this application';
+
+      // Show "Add Application?" dialog
+      if (this.AppAccessDialog) {
+        this.AppAccessDialog.show({
+          type: 'not_installed',
+          appName: appName,
+          appId: appId
+        });
+      }
+      return;
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'nav-item',
+      AppId: appId,
+      Label: app.Name,
+    })) {
+      return;
+    }
+
     // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
     // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
     if (!this.Loading && typeof document !== 'undefined') {
@@ -3525,28 +3557,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.cdr.detectChanges();
 
     try {
-
-      const app = this.appManager.GetAppById(appId);
-      if (!app) {
-        // Get app info from all system apps to show the name
-        const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
-        const appName = systemApp?.Name || 'this application';
-
-        // Clear loading indicator before showing dialog
-        this.LoadingAppId = null;
-        this.cdr.detectChanges();
-
-        // Show "Add Application?" dialog
-        if (this.AppAccessDialog) {
-          this.AppAccessDialog.show({
-            type: 'not_installed',
-            appName: appName,
-            appId: appId
-          });
-        }
-        return;
-      }
-
       await this.appManager.SetActiveApp(appId);
 
       // Get the default nav item for this app (if any)
@@ -3575,8 +3585,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             this.router.navigateByUrl(resourceUrl);
           }
         } else {
-          // No tab for default nav item - create one via NavigationService
-          this.navigationService.OpenNavItem(appId, defaultNavItem, app.GetColor());
+          // No tab for default nav item - create one via NavigationService without re-emitting BeforeNavigate$
+          this.navigationService.OpenNavItem(appId, defaultNavItem, app.GetColor(), { skipBeforeNavigate: true });
         }
       } else {
         // App has existing tabs but no default nav item - activate the first one
@@ -3684,6 +3694,24 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       // Open in new tab by adding to workspace
       this.workspaceManager.OpenTab(tabRequest, app.GetColor());
     }
+  }
+
+  /**
+   * Opens a nav item from a shell region, passing explicit `forceNewTab` directly
+   * so it is not suppressed when `shiftClickOpensNewTab` is false.
+   */
+  private navigateToNavItem(item: NavItem, forceNewTab: boolean): void {
+    if (!this.ActiveApp) {
+      return;
+    }
+
+    this.CloseMobileNav();
+    this.navigationService.OpenNavItem(
+      this.ActiveApp.ID,
+      item,
+      this.ActiveApp.GetColor(),
+      { forceNewTab }
+    );
   }
 
   /**
@@ -4758,6 +4786,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
   /** Open the full Notifications tab from the popover footer. */
   OnNotificationPopoverViewAll(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'user-menu',
+      Label: 'notifications'
+    })) {
+      return;
+    }
     this.CloseNotificationsPopover();
     this.showNotifications();
   }
@@ -5017,7 +5051,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       provider: this.getProviderSafe(),
       sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
     });
-    this._chromeFlags = null;
+    this.invalidateChromeFlags();
     if (this.userMenu) {
       this.userMenu.UpdateContext({
         showAdminMenuItems: this.ShowAdminMenuItems,
@@ -5051,7 +5085,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         provider: this.getProviderSafe(),
         sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
       });
-      this._chromeFlags = null;
+      this.invalidateChromeFlags();
 
       const updatedApps = this.appManager.GetAllApps();
       if (updatedApps.length === 0) {
