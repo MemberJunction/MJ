@@ -10,6 +10,7 @@ export * from './lib/app-shell-layout';
 export * from './lib/base-application';
 export * from './lib/nav-item-authorization';
 export * from './lib/nav-item-extensions';
+export * from './lib/landing-hostnames';
 export * from './lib/application-manager';
 export * from './lib/workspace-state-manager';
 export * from './lib/workspace-journal';

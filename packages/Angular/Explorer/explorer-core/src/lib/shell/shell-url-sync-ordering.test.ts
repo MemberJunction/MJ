@@ -522,6 +522,110 @@ describe('ShellComponent bad URL & NavigationError recovery', () => {
         expect(syncUrlWithWorkspace).toHaveBeenCalledWith(config);
     });
 
+    it('restoreOrOpenFallbackTab prefers a hostname-matched app over saved tabs from another app when OverrideWorkspace is true', async () => {
+        const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+        const setActiveApp = vi.fn().mockResolvedValue(undefined);
+        const openTab = vi.fn();
+        const navigateByUrl = vi.fn();
+        const syncActiveAppWithTab = vi.fn().mockResolvedValue(undefined);
+        const syncUrlWithWorkspace = vi.fn().mockResolvedValue(undefined);
+        const defaultTabReq = { ApplicationId: 'app-portal', Title: 'Portal Home', Configuration: {} };
+        const portalApp = {
+            ID: 'app-portal',
+            Name: 'Portal',
+            CreateDefaultTab: vi.fn().mockResolvedValue(defaultTabReq),
+        };
+        const config = {
+            tabs: [{ id: 'tab-home', title: 'Home', applicationId: 'app-home', configuration: {} }],
+            activeTabId: 'tab-home',
+        };
+
+        const open = shell as unknown as Record<string, unknown>;
+        open['workspaceManager'] = {
+            GetConfiguration: () => config,
+            GetAppTabs: () => [],
+            SetActiveTab: vi.fn(),
+        };
+        open['appManager'] = {
+            GetHostnameLandingMatch: () => ({ App: portalApp, MatchKind: 'exact', OverrideWorkspace: true }),
+            GetActiveApp: () => ({ ID: 'app-home' }),
+            SetActiveApp: setActiveApp,
+            GetAppUrl: () => '/app/portal',
+        };
+        open['tabService'] = { OpenTab: openTab };
+        open['router'] = { navigateByUrl };
+        open['syncActiveAppWithTab'] = syncActiveAppWithTab;
+        open['syncUrlWithWorkspace'] = syncUrlWithWorkspace;
+
+        const run = shell as unknown as { restoreOrOpenFallbackTab(): Promise<void> };
+        await run.restoreOrOpenFallbackTab();
+
+        expect(setActiveApp).toHaveBeenCalledWith('app-portal');
+        expect(portalApp.CreateDefaultTab).toHaveBeenCalledTimes(1);
+        expect(openTab).toHaveBeenCalledWith(defaultTabReq);
+        expect(syncActiveAppWithTab).not.toHaveBeenCalled();
+        expect(syncUrlWithWorkspace).not.toHaveBeenCalled();
+        expect(navigateByUrl).toHaveBeenCalledWith('/app/portal', { replaceUrl: true });
+    });
+
+    it('restoreOrOpenFallbackTab activates an existing saved tab on the hostname-matched app when OverrideWorkspace is true', async () => {
+        const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+        const setActiveTab = vi.fn();
+        const syncActiveAppWithTab = vi.fn().mockResolvedValue(undefined);
+        const syncUrlWithWorkspace = vi.fn().mockResolvedValue(undefined);
+        const config = {
+            tabs: [
+                { id: 'tab-home', title: 'Home', applicationId: 'app-home', configuration: {} },
+                { id: 'tab-portal', title: 'Portal Listings', applicationId: 'app-portal', configuration: {} },
+            ],
+            activeTabId: 'tab-home',
+        };
+
+        const open = shell as unknown as Record<string, unknown>;
+        open['workspaceManager'] = {
+            GetConfiguration: () => config,
+            SetActiveTab: setActiveTab,
+        };
+        open['appManager'] = {
+            GetHostnameLandingMatch: () => ({ App: { ID: 'app-portal', Name: 'Portal' }, MatchKind: 'exact', OverrideWorkspace: true }),
+        };
+        open['syncActiveAppWithTab'] = syncActiveAppWithTab;
+        open['syncUrlWithWorkspace'] = syncUrlWithWorkspace;
+
+        const run = shell as unknown as { restoreOrOpenFallbackTab(): Promise<void> };
+        await run.restoreOrOpenFallbackTab();
+
+        expect(setActiveTab).toHaveBeenCalledWith('tab-portal');
+        expect(syncActiveAppWithTab).toHaveBeenCalledTimes(1);
+        expect(syncUrlWithWorkspace).toHaveBeenCalledTimes(1);
+    });
+
+    it('restoreOrOpenFallbackTab restores saved workspace from another app when OverrideWorkspace is false', async () => {
+        const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+        const syncActiveAppWithTab = vi.fn().mockResolvedValue(undefined);
+        const syncUrlWithWorkspace = vi.fn().mockResolvedValue(undefined);
+        const config = {
+            tabs: [{ id: 'tab-data', title: 'Data Explorer', applicationId: 'app-data', configuration: {} }],
+            activeTabId: 'tab-data',
+        };
+
+        const open = shell as unknown as Record<string, unknown>;
+        open['workspaceManager'] = {
+            GetConfiguration: () => config,
+        };
+        open['appManager'] = {
+            GetHostnameLandingMatch: () => ({ App: { ID: 'app-home', Name: 'Home' }, MatchKind: 'exact', OverrideWorkspace: false }),
+        };
+        open['syncActiveAppWithTab'] = syncActiveAppWithTab;
+        open['syncUrlWithWorkspace'] = syncUrlWithWorkspace;
+
+        const run = shell as unknown as { restoreOrOpenFallbackTab(): Promise<void> };
+        await run.restoreOrOpenFallbackTab();
+
+        expect(syncActiveAppWithTab).toHaveBeenCalledWith(config);
+        expect(syncUrlWithWorkspace).toHaveBeenCalledWith(config);
+    });
+
     it('handleMissingTabForUrl returns false when a record URL references a non-existent entity', async () => {
         const shell = Object.create(ShellComponent.prototype) as ShellComponent;
         const openEntityRecord = vi.fn();

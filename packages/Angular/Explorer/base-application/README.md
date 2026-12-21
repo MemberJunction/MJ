@@ -96,6 +96,20 @@ export class AppSwitcherComponent {
 }
 ```
 
+### Hostname-Based Default Landing (`LandingHostnames`)
+
+A single MJExplorer deployment serving multiple custom domains (for example, an internal Explorer domain and a public portal domain) can route bare-root (`/`) visits to a specific application using app-scoped rows in **`MJ: Application Settings`** (no schema migration required):
+
+| Setting Name | Scope | Value | Behavior |
+|---|---|---|---|
+| `LandingHostnames` | App-scoped (`ApplicationID` required; global `NULL` rows are ignored) | JSON string array (`["portal.example.com", "*.portal.example.com"]`) or comma-/whitespace-separated list (`portal.example.com, *.portal.example.com`) | Matches `window.location.hostname` to select the landing application. Exact matches outrank `*.` wildcards; ties break by lowest `DefaultSequence`. |
+| `LandingHostnamesOverrideWorkspace` | App-scoped (optional) | `'true'` (default) or `'false'` / `'0'` / `'no'` / `'off'` | When `true`, a hostname match on `/` takes precedence over saved workspace tabs from other apps (while still restoring any saved tab on the matched app itself, and leaving other apps' saved tabs intact). Set to `'false'` on internal Explorer domains that should restore the user's saved workspace across domains. |
+
+**Matching details:**
+- `*.example.com` matches subdomains (`portal.example.com`, `a.b.example.com`) and does **not** match the apex (`example.com`) or suffix look-alikes (`notexample.com`).
+- Patterns are compared against `window.location.hostname`, which excludes port numbers, uses punycode for IDN domains (`xn--...`), and keeps brackets on IPv6 literals (`[::1]`).
+- Deep links (such as `/app/data-explorer/...`) always take precedence over `LandingHostnames`.
+
 ## Exported API
 
 | Export | Type | Description |
@@ -112,6 +126,9 @@ export class AppSwitcherComponent {
 | `TabRequest` | Interface | Tab creation request |
 | `WorkspaceConfiguration` | Interface | Complete workspace state |
 | `UserAppConfig` | Interface | User application configuration |
+| `APPLICATION_LANDING_HOSTNAMES_SETTING` | Constant | `MJ: Application Settings` key (`'LandingHostnames'`) for hostname-based landing |
+| `APPLICATION_LANDING_HOSTNAMES_OVERRIDE_WORKSPACE_SETTING` | Constant | Optional app-scoped setting (`'LandingHostnamesOverrideWorkspace'`) controlling workspace override on `/` |
+| `ParseLandingHostnamePatterns` / `MatchLandingHostname` / `BestLandingHostnameMatch` | Functions | Pure hostname pattern parser and specificity matcher |
 
 ## Build
 

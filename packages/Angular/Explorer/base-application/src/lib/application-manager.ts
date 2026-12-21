@@ -2,8 +2,23 @@ import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 import { IndexByUUID, MJGlobal, MJEventType, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, ApplicationInfo, LogError, LogStatus, StartupManager, IMetadataProvider, PermissionConstrainedError } from '@memberjunction/core';
-import { InstanceConfigEngine, MJUserApplicationEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { ApplicationSettingEngine, InstanceConfigEngine, MJUserApplicationEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseApplication } from './base-application';
+import {
+  APPLICATION_LANDING_HOSTNAMES_OVERRIDE_WORKSPACE_SETTING,
+  APPLICATION_LANDING_HOSTNAMES_SETTING,
+  BestLandingHostnameMatch,
+  HostnameMatchKind,
+  ParseLandingHostnameOverrideWorkspace,
+  ParseLandingHostnamePatterns,
+} from './landing-hostnames';
+
+/** Result of an explicit `LandingHostnames` match for bare-root landing resolution. */
+export interface HostnameLandingMatch {
+  App: BaseApplication;
+  MatchKind: HostnameMatchKind;
+  OverrideWorkspace: boolean;
+}
 
 /** Stable `MJ: Applications.ID` of the Notetaker Explorer application. */
 export const NOTETAKER_APPLICATION_ID = '45869FB3-9BB8-475A-803B-E9F4510CF150';
@@ -245,6 +260,39 @@ export class ApplicationManager {
     }
   }
 
+  /**
+   * The `ApplicationSettingEngine` for this manager's provider: the provider-scoped instance
+   * when the shell threaded one in, otherwise the global singleton.
+   */
+  private resolveApplicationSettingEngine(): ApplicationSettingEngine {
+    if (this._provider) {
+      return ApplicationSettingEngine.GetProviderInstance<ApplicationSettingEngine>(
+        this._provider,
+        ApplicationSettingEngine
+      ) as ApplicationSettingEngine;
+    }
+    return ApplicationSettingEngine.Instance;
+  }
+
+  /**
+   * Loads `MJ: Application Settings` so the synchronous {@link GetDefaultLandingApp} reads a
+   * cache that is known to be populated. Normally a cache hit (the engine registers for
+   * startup); it matters when the manager's provider has its own, not-yet-configured instance.
+   * A failure only disables hostname landing, so it is logged and never blocks app loading.
+   */
+  private async loadApplicationSettings(): Promise<void> {
+    try {
+      const provider = this.Provider;
+      await this.resolveApplicationSettingEngine().Config(false, provider.CurrentUser, provider);
+    } catch (error) {
+      LogError(
+        'ApplicationManager: failed to load application settings; hostname-based landing is unavailable:',
+        undefined,
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
+
   private isApplicationEnabledByOrg(appId: string): boolean {
     if (!UUIDsEqual(appId, NOTETAKER_APPLICATION_ID)) {
       return true;
@@ -407,6 +455,9 @@ export class ApplicationManager {
         );
         await this.attemptRecovery();
       }
+
+      // Before waiters are released: GetDefaultLandingApp() reads these settings synchronously.
+      await this.loadApplicationSettings();
 
       this.initialized = true;
       this._readyResolve();
@@ -586,18 +637,42 @@ export class ApplicationManager {
   }
 
   /**
+   * Returns the active, access-granted application that explicitly matched `hostname`
+   * (or `window.location.hostname` when omitted) via an app-scoped `LandingHostnames` setting,
+   * along with whether that app should override saved workspace tabs on bare-root (`/`) visits.
+   * Returns `null` when no application matches the hostname or settings cannot be read.
+   */
+  GetHostnameLandingMatch(hostname?: string): HostnameLandingMatch | null {
+    const apps = this.applications$.value;
+    if (apps.length === 0) {
+      return null;
+    }
+    const defaultSequence = (app: BaseApplication): number => (Number.isFinite(app.DefaultSequence) ? app.DefaultSequence : 100);
+    const effectiveHostname = hostname ?? (typeof window !== 'undefined' ? window.location?.hostname ?? '' : '');
+    if (!effectiveHostname) {
+      return null;
+    }
+    return this.findHostnameLandingMatch(apps, effectiveHostname, defaultSequence);
+  }
+
+  /**
    * The app a fresh session should land on when the URL names no app and there is no
-   * workspace state to restore: the user's active, access-granted application with the
-   * lowest `Application.DefaultSequence` (Home ships at -1; everything else defaults
-   * to 100). Ties keep the earlier app in the user's Sequence-ordered list, so when no
-   * app is flagged below the default the result degrades to the first app the user
-   * ordered — deterministic either way.
+   * workspace state to restore.
+   *
+   * Resolution order:
+   * 1. Hostname match: if any of the user's active, access-granted applications declares
+   *    an app-scoped `MJ: Application Settings` row named `LandingHostnames` matching
+   *    the current hostname (or `hostname` override), prefer an exact match over a
+   *    `*.` wildcard match, breaking ties by lowest `DefaultSequence`.
+   * 2. Declared default: otherwise, the application with the lowest
+   *    `Application.DefaultSequence` (Home ships at -1; everything else defaults to 100).
+   *    Ties keep the earlier app in the user's Sequence-ordered list — deterministic either way.
    *
    * Deliberately independent of `UserApplication.Sequence`: that value is a user-owned
    * DISPLAY preference for the app switcher, and reordering the switcher must never
    * change where a session lands.
    */
-  GetDefaultLandingApp(): BaseApplication | null {
+  GetDefaultLandingApp(hostname?: string): BaseApplication | null {
     const apps = this.applications$.value;
     if (apps.length === 0) {
       return null;
@@ -606,7 +681,86 @@ export class ApplicationManager {
     // the constructor's Object.assign can overwrite the class default with undefined,
     // and a NaN comparison would make this reduce silently order-dependent.
     const defaultSequence = (app: BaseApplication): number => (Number.isFinite(app.DefaultSequence) ? app.DefaultSequence : 100);
+
+    const hostnameMatch = this.GetHostnameLandingMatch(hostname);
+    if (hostnameMatch) {
+      return hostnameMatch.App;
+    }
+
     return apps.reduce((best, app) => (defaultSequence(app) < defaultSequence(best) ? app : best));
+  }
+
+  private findHostnameLandingMatch(
+    apps: readonly BaseApplication[],
+    hostname: string,
+    defaultSequence: (app: BaseApplication) => number
+  ): HostnameLandingMatch | null {
+    // Hostname landing is an optional refinement: a session that may not read application
+    // settings (or a failed read) falls back to the declared-default app instead of
+    // breaking landing altogether.
+    try {
+      return this.pickHostnameLandingMatch(apps, hostname, defaultSequence);
+    } catch (error) {
+      if (!(error instanceof PermissionConstrainedError)) {
+        LogError(
+          'ApplicationManager: failed to read application settings for hostname-based landing:',
+          undefined,
+          error instanceof Error ? error.message : String(error)
+        );
+      }
+      return null;
+    }
+  }
+
+  private pickHostnameLandingMatch(
+    apps: readonly BaseApplication[],
+    hostname: string,
+    defaultSequence: (app: BaseApplication) => number
+  ): HostnameLandingMatch | null {
+    const engine = this.resolveApplicationSettingEngine();
+    let bestApp: BaseApplication | null = null;
+    let bestKind: HostnameMatchKind | null = null;
+    let bestOverrideWorkspace = true;
+
+    for (const app of apps) {
+      if (!app.ID) {
+        continue;
+      }
+      // Throws PermissionConstrainedError when the session may not read application settings.
+      const appSettings = engine.GetAllForApplication(app.ID);
+      const setting = appSettings.find((s) => s.Name === APPLICATION_LANDING_HOSTNAMES_SETTING);
+      if (!setting?.Value) {
+        continue;
+      }
+
+      const matchKind = BestLandingHostnameMatch(hostname, ParseLandingHostnamePatterns(setting.Value));
+      if (!matchKind) {
+        continue;
+      }
+
+      const overrideSetting = appSettings.find((s) => s.Name === APPLICATION_LANDING_HOSTNAMES_OVERRIDE_WORKSPACE_SETTING);
+      const overrideWorkspace = ParseLandingHostnameOverrideWorkspace(overrideSetting?.Value);
+
+      if (!bestApp || !bestKind) {
+        bestApp = app;
+        bestKind = matchKind;
+        bestOverrideWorkspace = overrideWorkspace;
+        continue;
+      }
+
+      if (matchKind === 'exact' && bestKind === 'wildcard') {
+        bestApp = app;
+        bestKind = matchKind;
+        bestOverrideWorkspace = overrideWorkspace;
+      } else if (matchKind === bestKind && defaultSequence(app) < defaultSequence(bestApp)) {
+        bestApp = app;
+        bestOverrideWorkspace = overrideWorkspace;
+      }
+    }
+
+    return bestApp && bestKind
+      ? { App: bestApp, MatchKind: bestKind, OverrideWorkspace: bestOverrideWorkspace }
+      : null;
   }
 
   /**

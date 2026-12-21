@@ -1964,12 +1964,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Restores the active workspace tab (syncing the active app and URL) or, when no active tab
    * exists (such as a fresh workspace after an invalid deep link suppressed default tab creation),
    * opens a default tab on the active or landing application so the loading screen always clears.
+   *
+   * When the current hostname matches an application's `LandingHostnames` setting and
+   * `LandingHostnamesOverrideWorkspace` is enabled (the default), that application takes
+   * precedence over saved tabs from other applications while still restoring any saved tab
+   * belonging to the matched application itself.
    */
   private async restoreOrOpenFallbackTab(): Promise<void> {
     if (this.HasZeroApplicationGrants) {
       return;
     }
     const config = this.workspaceManager.GetConfiguration();
+    const hostnameLanding = this.appManager?.GetHostnameLandingMatch?.() ?? null;
+    if (hostnameLanding?.OverrideWorkspace) {
+      await this.restoreOrOpenLandingAppTab(hostnameLanding.App, config);
+      return;
+    }
+
     const activeTab = config?.activeTabId
       ? config.tabs?.find(tab => tab.id === config.activeTabId)
       : undefined;
@@ -1999,19 +2010,60 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
 
     if (activeApp) {
-      const existingAppTabs = this.workspaceManager.GetAppTabs?.(activeApp.ID) ?? [];
-      if (existingAppTabs.length === 0) {
-        const defaultTabRequest = await activeApp.CreateDefaultTab();
-        if (defaultTabRequest) {
-          this.tabService.OpenTab(defaultTabRequest);
-        }
+      await this.openDefaultTabForApp(activeApp);
+    }
+  }
+
+  /**
+   * Ensures a hostname-matched application is active on bare-root landing:
+   * restores a saved tab belonging to `targetApp` if one exists, otherwise activates
+   * `targetApp` and opens its default tab without discarding other apps' saved tabs.
+   */
+  private async restoreOrOpenLandingAppTab(
+    targetApp: BaseApplication,
+    config: WorkspaceConfiguration | null
+  ): Promise<void> {
+    const activeTab = config?.activeTabId
+      ? config.tabs?.find(tab => tab.id === config.activeTabId)
+      : undefined;
+
+    if (config && activeTab && UUIDsEqual(activeTab.applicationId, targetApp.ID)) {
+      await this.syncActiveAppWithTab(config);
+      await this.syncUrlWithWorkspace(config);
+      return;
+    }
+
+    const savedAppTab = config?.tabs?.find(tab => UUIDsEqual(tab.applicationId, targetApp.ID));
+    if (config && savedAppTab) {
+      this.workspaceManager.SetActiveTab(savedAppTab.id);
+      const updatedConfig = this.workspaceManager.GetConfiguration() ?? { ...config, activeTabId: savedAppTab.id };
+      await this.syncActiveAppWithTab(updatedConfig);
+      await this.syncUrlWithWorkspace(updatedConfig);
+      return;
+    }
+
+    if (!UUIDsEqual(this.appManager.GetActiveApp()?.ID, targetApp.ID)) {
+      await this.appManager.SetActiveApp(targetApp.ID);
+    }
+    await this.openDefaultTabForApp(targetApp);
+  }
+
+  private async openDefaultTabForApp(app: BaseApplication): Promise<void> {
+    const existingAppTabs = this.workspaceManager.GetAppTabs?.(app.ID) ?? [];
+    if (existingAppTabs.length === 0) {
+      const defaultTabRequest = await app.CreateDefaultTab();
+      if (defaultTabRequest) {
+        this.tabService.OpenTab(defaultTabRequest);
       }
-      const latestConfig = this.workspaceManager.GetConfiguration();
-      if (latestConfig?.activeTabId) {
-        await this.syncUrlWithWorkspace(latestConfig);
-      } else {
-        this.router.navigateByUrl(this.appManager.GetAppUrl(activeApp), { replaceUrl: true });
-      }
+    }
+    const latestConfig = this.workspaceManager.GetConfiguration();
+    const latestActiveTab = latestConfig?.activeTabId
+      ? latestConfig.tabs?.find(tab => tab.id === latestConfig.activeTabId)
+      : undefined;
+    if (latestConfig && latestActiveTab && UUIDsEqual(latestActiveTab.applicationId, app.ID)) {
+      await this.syncUrlWithWorkspace(latestConfig);
+    } else {
+      this.router.navigateByUrl(this.appManager.GetAppUrl(app), { replaceUrl: true });
     }
   }
 

@@ -11,7 +11,17 @@ import { BehaviorSubject } from 'rxjs';
 import type { TabRequest } from '../interfaces/tab-request.interface';
 
 /** Rows the mocked ApplicationSettingEngine returns; tests replace it. */
-const appSettings = vi.hoisted(() => ({ rows: [] as { ApplicationID: string | null; Name: string; Value: string }[] }));
+const appSettings = vi.hoisted(() => ({
+  rows: [] as { ApplicationID: string | null; Name: string; Value: string }[],
+  /** When set, reading settings throws it (a failed or permission-denied read). */
+  readError: null as Error | null,
+}));
+
+/** Stand-ins for core exports that both the mock and the tests need to reference. */
+const coreMocks = vi.hoisted(() => ({
+  PermissionConstrainedError: class PermissionConstrainedError extends Error {},
+  LogError: vi.fn(),
+}));
 
 // Mock Angular
 vi.mock('@angular/core', () => ({
@@ -29,8 +39,9 @@ vi.mock('@memberjunction/core', () => ({
     CurrentUser = { ID: 'user-123', Name: 'Test User' };
     Applications = [];
   },
-  LogError: vi.fn(),
+  LogError: coreMocks.LogError,
   LogStatus: vi.fn(),
+  PermissionConstrainedError: coreMocks.PermissionConstrainedError,
   ApplicationInfo: class {},
   StartupManager: { Instance: { Startup: vi.fn() } },
 }));
@@ -56,9 +67,14 @@ vi.mock('@memberjunction/core-entities', () => ({
   ApplicationSettingEngine: {
     Instance: {
       Config: vi.fn().mockResolvedValue(undefined),
-      GetAllForApplication: (applicationId?: string) =>
-        appSettings.rows.filter((r) => r.ApplicationID === (applicationId ?? null)),
-    }
+      GetAllForApplication: (applicationId?: string) => {
+        if (appSettings.readError) {
+          throw appSettings.readError;
+        }
+        return appSettings.rows.filter((r) => r.ApplicationID === (applicationId ?? null));
+      },
+    },
+    GetProviderInstance: vi.fn(),
   },
   MJWorkspaceEntity: class {},
   MJUserApplicationEntity: class {},
@@ -544,10 +560,291 @@ describe('ApplicationManager.GetDefaultLandingApp', () => {
     expect(manager.GetDefaultLandingApp()!.Name).toBe('Bravo');
   });
 
+  beforeEach(() => {
+    appSettings.rows = [];
+    appSettings.readError = null;
+    coreMocks.LogError.mockClear();
+  });
+
   it('returns null when the user has no apps', async () => {
     const manager = await makeManagerWithApps([]);
 
     expect(manager.GetDefaultLandingApp()).toBeNull();
+  });
+
+  it('lands on the app whose app-scoped LandingHostnames setting matches the hostname (exact or wildcard)', async () => {
+    const { APPLICATION_LANDING_HOSTNAMES_SETTING } = await import('../landing-hostnames');
+    appSettings.rows = [
+      {
+        ApplicationID: 'app-portal',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: JSON.stringify(['portal.example.com', '*.portal.example.com']),
+      },
+    ];
+    const manager = await makeManagerWithApps([
+      { ID: 'app-home', Name: 'Home', DefaultSequence: -1 },
+      { ID: 'app-portal', Name: 'Portal', DefaultSequence: 100 },
+    ]);
+
+    expect(manager.GetDefaultLandingApp('portal.example.com')!.Name).toBe('Portal');
+    expect(manager.GetDefaultLandingApp('dev.portal.example.com')!.Name).toBe('Portal');
+    expect(manager.GetDefaultLandingApp('a.b.portal.example.com')!.Name).toBe('Portal');
+    expect(manager.GetDefaultLandingApp('intranet.example.test')!.Name).toBe('Home');
+    expect(manager.GetDefaultLandingApp('notportal.example.com')!.Name).toBe('Home');
+  });
+
+  it('supports comma-separated LandingHostnames values and ignores global (null ApplicationID) rows', async () => {
+    const { APPLICATION_LANDING_HOSTNAMES_SETTING } = await import('../landing-hostnames');
+    appSettings.rows = [
+      {
+        ApplicationID: null,
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: 'intranet.example.test',
+      },
+      {
+        ApplicationID: 'app-portal',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: 'portal.example.com, *.portal.example.com',
+      },
+    ];
+    const manager = await makeManagerWithApps([
+      { ID: 'app-home', Name: 'Home', DefaultSequence: -1 },
+      { ID: 'app-portal', Name: 'Portal', DefaultSequence: 100 },
+    ]);
+
+    expect(manager.GetDefaultLandingApp('dev.portal.example.com')!.Name).toBe('Portal');
+    expect(manager.GetDefaultLandingApp('intranet.example.test')!.Name).toBe('Home');
+  });
+
+  it('prefers an exact hostname match over a wildcard match regardless of DefaultSequence', async () => {
+    const { APPLICATION_LANDING_HOSTNAMES_SETTING } = await import('../landing-hostnames');
+    appSettings.rows = [
+      {
+        ApplicationID: 'app-wild',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: '*.example.com',
+      },
+      {
+        ApplicationID: 'app-exact',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: 'portal.example.com',
+      },
+    ];
+    const manager = await makeManagerWithApps([
+      { ID: 'app-wild', Name: 'WildcardApp', DefaultSequence: 10 },
+      { ID: 'app-exact', Name: 'ExactApp', DefaultSequence: 100 },
+    ]);
+
+    expect(manager.GetDefaultLandingApp('portal.example.com')!.Name).toBe('ExactApp');
+    expect(manager.GetDefaultLandingApp('other.example.com')!.Name).toBe('WildcardApp');
+  });
+
+  it('breaks ties between equal-specificity hostname matches by lowest DefaultSequence', async () => {
+    const { APPLICATION_LANDING_HOSTNAMES_SETTING } = await import('../landing-hostnames');
+    appSettings.rows = [
+      {
+        ApplicationID: 'app-late',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: '*.example.com',
+      },
+      {
+        ApplicationID: 'app-early',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: '*.example.com',
+      },
+    ];
+    const manager = await makeManagerWithApps([
+      { ID: 'app-late', Name: 'LaterSeq', DefaultSequence: 50 },
+      { ID: 'app-early', Name: 'EarlierSeq', DefaultSequence: 10 },
+    ]);
+
+    expect(manager.GetDefaultLandingApp('sub.example.com')!.Name).toBe('EarlierSeq');
+  });
+
+  const homeAndPortal = [
+    { ID: 'app-home', Name: 'Home', DefaultSequence: -1 },
+    { ID: 'app-portal', Name: 'Portal', DefaultSequence: 100 },
+  ];
+
+  it('falls back to the declared default, without logging, when the session may not read application settings', async () => {
+    appSettings.readError = new coreMocks.PermissionConstrainedError('denied');
+    const manager = await makeManagerWithApps(homeAndPortal);
+
+    expect(manager.GetDefaultLandingApp('portal.example.com')!.Name).toBe('Home');
+    expect(coreMocks.LogError).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the declared default and logs when reading application settings fails', async () => {
+    appSettings.readError = new Error('cache unavailable');
+    const manager = await makeManagerWithApps(homeAndPortal);
+
+    expect(manager.GetDefaultLandingApp('portal.example.com')!.Name).toBe('Home');
+    expect(coreMocks.LogError).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the declared default when no application settings are loaded', async () => {
+    const manager = await makeManagerWithApps(homeAndPortal);
+
+    expect(manager.GetDefaultLandingApp('portal.example.com')!.Name).toBe('Home');
+  });
+
+  it('reads window.location.hostname when no explicit hostname argument is passed', async () => {
+    const { APPLICATION_LANDING_HOSTNAMES_SETTING } = await import('../landing-hostnames');
+    appSettings.rows = [
+      {
+        ApplicationID: 'app-portal',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: 'portal.example.com',
+      },
+    ];
+    vi.stubGlobal('window', { location: { hostname: 'portal.example.com' } });
+    try {
+      const manager = await makeManagerWithApps(homeAndPortal);
+      expect(manager.GetDefaultLandingApp()!.Name).toBe('Portal');
+      expect(manager.GetHostnameLandingMatch()?.App.Name).toBe('Portal');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('exposes OverrideWorkspace on GetHostnameLandingMatch (defaults true, respects explicit false)', async () => {
+    const {
+      APPLICATION_LANDING_HOSTNAMES_OVERRIDE_WORKSPACE_SETTING,
+      APPLICATION_LANDING_HOSTNAMES_SETTING,
+    } = await import('../landing-hostnames');
+    appSettings.rows = [
+      {
+        ApplicationID: 'app-portal',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: 'portal.example.com',
+      },
+      {
+        ApplicationID: 'app-home',
+        Name: APPLICATION_LANDING_HOSTNAMES_SETTING,
+        Value: 'intranet-a.example.test, intranet-b.example.test',
+      },
+      {
+        ApplicationID: 'app-home',
+        Name: APPLICATION_LANDING_HOSTNAMES_OVERRIDE_WORKSPACE_SETTING,
+        Value: 'false',
+      },
+    ];
+    const manager = await makeManagerWithApps(homeAndPortal);
+
+    expect(manager.GetHostnameLandingMatch('portal.example.com')).toMatchObject({
+      MatchKind: 'exact',
+      OverrideWorkspace: true,
+    });
+    expect(manager.GetHostnameLandingMatch('intranet-a.example.test')).toMatchObject({
+      MatchKind: 'exact',
+      OverrideWorkspace: false,
+    });
+    expect(manager.GetHostnameLandingMatch('unmatched.example.test')).toBeNull();
+  });
+
+  it('reads settings from the provider-scoped engine when a provider was set', async () => {
+    const { ApplicationSettingEngine } = await import('@memberjunction/core-entities');
+    const { APPLICATION_LANDING_HOSTNAMES_SETTING } = await import('../landing-hostnames');
+    const provider = { CurrentUser: { ID: 'user-123' } };
+    const providerEngine = {
+      GetAllForApplication: (applicationId?: string) =>
+        applicationId === 'app-portal'
+          ? [{ ApplicationID: 'app-portal', Name: APPLICATION_LANDING_HOSTNAMES_SETTING, Value: 'portal.example.com' }]
+          : [],
+    };
+    const getProviderInstance = vi.mocked(ApplicationSettingEngine.GetProviderInstance);
+    getProviderInstance.mockReturnValue(providerEngine as never);
+    const manager = await makeManagerWithApps(homeAndPortal);
+    manager.Provider = provider as never;
+
+    expect(manager.GetDefaultLandingApp('portal.example.com')!.Name).toBe('Portal');
+    expect(getProviderInstance).toHaveBeenCalledWith(provider, ApplicationSettingEngine);
+  });
+});
+
+// ======================= landing-hostnames helpers =======================
+describe('landing-hostnames helpers', () => {
+  it('parses JSON arrays, filters non-strings, handles malformed JSON, and splits list formats', async () => {
+    const { ParseLandingHostnamePatterns } = await import('../landing-hostnames');
+
+    expect(ParseLandingHostnamePatterns(null)).toEqual([]);
+    expect(ParseLandingHostnamePatterns('   ')).toEqual([]);
+    expect(ParseLandingHostnamePatterns('["portal.example.com", " *.example.com ", 42, null, ["nested"], ""]')).toEqual([
+      'portal.example.com',
+      '*.example.com',
+    ]);
+    expect(ParseLandingHostnamePatterns('[portal.example.com]')).toEqual([]);
+    expect(ParseLandingHostnamePatterns('portal.example.com, *.example.com\tintranet.example.test\napp.example.org')).toEqual([
+      'portal.example.com',
+      '*.example.com',
+      'intranet.example.test',
+      'app.example.org',
+    ]);
+  });
+
+  it('matches exact and wildcard hostnames case-insensitively while rejecting apex and spoofed suffixes', async () => {
+    const { BestLandingHostnameMatch, MatchLandingHostname } = await import('../landing-hostnames');
+
+    expect(MatchLandingHostname('PORTAL.EXAMPLE.COM.', 'portal.example.com')).toBe('exact');
+    expect(MatchLandingHostname('portal.example.com', 'PORTAL.EXAMPLE.COM.')).toBe('exact');
+    expect(MatchLandingHostname('a.example.com', '*.example.com')).toBe('wildcard');
+    expect(MatchLandingHostname('a.b.example.com', '*.example.com')).toBe('wildcard');
+    expect(MatchLandingHostname('example.com', '*.example.com')).toBeNull();
+    expect(MatchLandingHostname('notexample.com', '*.example.com')).toBeNull();
+    expect(MatchLandingHostname('a.example.com.evil.test', '*.example.com')).toBeNull();
+    expect(MatchLandingHostname('portal.example.com', '*')).toBeNull();
+    expect(MatchLandingHostname('portal.example.com', '*.')).toBeNull();
+
+    expect(BestLandingHostnameMatch('portal.example.com', ['*.example.com', 'portal.example.com'])).toBe('exact');
+    expect(BestLandingHostnameMatch('sub.example.com', ['*.example.com', 'portal.example.com'])).toBe('wildcard');
+    expect(BestLandingHostnameMatch('example.com', ['*.example.com'])).toBeNull();
+  });
+
+  it('parses LandingHostnamesOverrideWorkspace boolean values with true default', async () => {
+    const { ParseLandingHostnameOverrideWorkspace } = await import('../landing-hostnames');
+
+    expect(ParseLandingHostnameOverrideWorkspace(undefined)).toBe(true);
+    expect(ParseLandingHostnameOverrideWorkspace(null)).toBe(true);
+    expect(ParseLandingHostnameOverrideWorkspace('')).toBe(true);
+    expect(ParseLandingHostnameOverrideWorkspace('true')).toBe(true);
+    expect(ParseLandingHostnameOverrideWorkspace('1')).toBe(true);
+    expect(ParseLandingHostnameOverrideWorkspace('false')).toBe(false);
+    expect(ParseLandingHostnameOverrideWorkspace(' FALSE ')).toBe(false);
+    expect(ParseLandingHostnameOverrideWorkspace('0')).toBe(false);
+    expect(ParseLandingHostnameOverrideWorkspace('no')).toBe(false);
+    expect(ParseLandingHostnameOverrideWorkspace('off')).toBe(false);
+  });
+});
+
+// ======================= ApplicationManager application-settings load =======================
+describe('ApplicationManager application-settings load', () => {
+  async function loadSettings() {
+    const { ApplicationManager } = await import('../application-manager');
+    const { ApplicationSettingEngine } = await import('@memberjunction/core-entities');
+    const manager = new ApplicationManager();
+    const load = Reflect.get(manager, 'loadApplicationSettings') as () => Promise<void>;
+    return { config: vi.mocked(ApplicationSettingEngine.Instance.Config), run: () => load.call(manager), manager };
+  }
+
+  beforeEach(() => {
+    coreMocks.LogError.mockClear();
+  });
+
+  it('configures the engine with the manager provider and its current user', async () => {
+    const { config, run, manager } = await loadSettings();
+    config.mockClear();
+
+    await run();
+
+    expect(config).toHaveBeenCalledWith(false, manager.Provider.CurrentUser, manager.Provider);
+  });
+
+  it('logs and resolves when the engine fails to load, so app loading is not blocked', async () => {
+    const { config, run } = await loadSettings();
+    config.mockRejectedValueOnce(new Error('network down'));
+
+    await expect(run()).resolves.toBeUndefined();
+    expect(coreMocks.LogError).toHaveBeenCalledTimes(1);
   });
 });
 
