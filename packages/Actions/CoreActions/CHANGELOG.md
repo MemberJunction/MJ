@@ -1,5 +1,73 @@
 # Change Log - @memberjunction/core-actions
 
+## 5.51.10
+
+### Patch Changes
+
+- 1b04a9d: Security fix in file storage access (backport of #5175).
+- 2a5b6f5: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- 686baa5: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [686baa5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [86f0ebe]
+- Updated dependencies [3610088]
+- Updated dependencies [707a010]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1567335]
+- Updated dependencies [1361a93]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/storage@5.51.10
+  - @memberjunction/search-engine@5.51.10
+  - @memberjunction/core-entities-server@5.51.10
+  - @memberjunction/ai-agents@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/ai-mcp-client@5.51.10
+  - @memberjunction/generic-database-provider@5.51.10
+  - @memberjunction/ai-agent-manager@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/clustering-engine@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/ai-vector-sync@5.51.10
+  - @memberjunction/code-execution@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/communication-types@5.51.10
+  - @memberjunction/communication-engine@5.51.10
+  - @memberjunction/content-autotagging@5.51.10
+  - @memberjunction/external-change-detection@5.51.10
+  - @memberjunction/integration-engine@5.51.10
+  - @memberjunction/interactive-component-types@5.51.10
+  - @memberjunction/lists@5.51.10
+  - @memberjunction/react-linter@5.51.10
+  - @memberjunction/record-set-processor-base@5.51.10
+  - @memberjunction/record-set-processor@5.51.10
+  - @memberjunction/esignature@5.51.10
+  - @memberjunction/geo-core@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/ai-betty-bot@5.51.10
+  - @memberjunction/lists-base@5.51.10
+  - @memberjunction/export-engine@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 import { 
     BaseEntity, CompositeKey, EntityDeleteOptions, EntityPermissionType, 
-    EntitySaveOptions, LogError, LoadRecordPassingReadHooks, Metadata, UserInfo 
+    EntitySaveOptions, LogError, LoadRecordPassingReadHooks, Metadata, ProjectEntityValuesForUser, UserInfo 
 } from '@memberjunction/core';
 
 /**
@@ -69,15 +69,22 @@ export class EntityCRUDHandler {
                 };
             }
             
-            // Get entity data for response
-            const entityData = await entity.GetDataObject();
-            return { success: true, entity: entityData };
+            return { success: true, entity: await this.projectedDataObject(entity, user, md) };
         } catch (error: any) {
             LogError(error);
             return { success: false, error: error?.message || 'Unknown error' };
         }
     }
     
+    /**
+     * The record's data object as the API returns it to `user`: the same projection the GraphQL
+     * resolvers apply (encrypted-field rule and Record Changes payload masking).
+     */
+    private static async projectedDataObject(entity: BaseEntity, user: UserInfo, md: Metadata): Promise<Record<string, unknown>> {
+        const values: Record<string, unknown> = await entity.GetDataObject();
+        return ProjectEntityValuesForUser(md, entity.EntityInfo, values, user) ?? values;
+    }
+
     /**
      * Read an entity by ID
      */
@@ -108,9 +115,7 @@ export class EntityCRUDHandler {
                 };
             }
             
-            // Get entity data for response
-            const entityData = await entity.GetDataObject();
-            return { success: true, entity: entityData };
+            return { success: true, entity: await this.projectedDataObject(entity, user, md) };
         } catch (error: any) {
             LogError(error);
             return { success: false, error: error?.message || 'Unknown error' };
@@ -169,8 +174,7 @@ export class EntityCRUDHandler {
             // Check if entity is dirty
             if (!entity.Dirty && !options.IgnoreDirtyState) {
                 // Nothing changed, return success
-                const entityData = await entity.GetDataObject();
-                return { success: true, entity: entityData };
+                return { success: true, entity: await this.projectedDataObject(entity, user, md) };
             }
             
             // Validate entity
@@ -195,9 +199,7 @@ export class EntityCRUDHandler {
                 };
             }
             
-            // Get entity data for response
-            const entityData = await entity.GetDataObject();
-            return { success: true, entity: entityData };
+            return { success: true, entity: await this.projectedDataObject(entity, user, md) };
         } catch (error: any) {
             LogError(error);
             return { success: false, error: error?.message || 'Unknown error' };

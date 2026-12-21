@@ -27,6 +27,8 @@ export * from "./generic/externalDataSourceReadRouter";
 export * from "./generic/securityInfo";
 export * from "./generic/constraintErrorRedaction";
 export * from "./generic/systemUserLookup";
+export * from "./generic/recordChangePayloadMask";
+export * from "./generic/entityValueFieldSecurity";
 export * from "./generic/transactionGroup";
 export * from "./generic/util";
 export * from "./generic/logging";

@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams, ActionParam } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
-import { BaseEntity, IMetadataProvider, Metadata, LogError, CompositeKey } from "@memberjunction/core";
+import { BaseEntity, IMetadataProvider, Metadata, LogError, CompositeKey, ProjectEntityValuesForUser } from "@memberjunction/core";
 
 /**
  * Abstract base class for record mutation actions (Create, Update, Delete).
@@ -100,6 +100,15 @@ export abstract class BaseRecordMutationAction extends BaseAction {
         }
 
         return { entity, entityInfo };
+    }
+
+    /**
+     * The record's field values as an action output for the caller: encrypted fields follow the
+     * same API rule as the GraphQL resolvers.
+     */
+    protected recordValuesForCaller(entity: BaseEntity, params: RunActionParams): Record<string, unknown> {
+        const values: Record<string, unknown> = entity.GetAll();
+        return ProjectEntityValuesForUser(params.Provider ?? new Metadata(), entity.EntityInfo, values, params.ContextUser) ?? values;
     }
 
     /**
