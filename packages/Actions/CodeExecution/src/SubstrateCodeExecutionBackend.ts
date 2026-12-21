@@ -435,8 +435,13 @@ export class SubstrateCodeExecutionBackend {
                     invocationController.signal,
                 );
                 // Recompute creation ownership independently for the reprovisioned incarnation;
-                // never carry creation ownership from an earlier deleted incarnation onto another owner's actor.
-                createdByThisInvocation = reprovisioned.createdByThisInvocation;
+                // preserve ownership when GetActor returned the SAME immutable creation UID, but
+                // never carry creation ownership onto a different/replacement actor UID.
+                const sameCreatedIncarnation =
+                    createdByThisInvocation &&
+                    readinessActorUid !== undefined &&
+                    reprovisioned.actorUid === readinessActorUid;
+                createdByThisInvocation = reprovisioned.createdByThisInvocation || sameCreatedIncarnation;
                 readinessGeneration = reprovisioned.generation;
                 readinessIncarnationId = reprovisioned.incarnationId;
                 readinessActorUid = reprovisioned.actorUid;
@@ -712,7 +717,10 @@ export class SubstrateCodeExecutionBackend {
                     `Substrate code actor ${this.atespace}/${actorName} UID changed from '${actorUid}' to '${resumedMeta.uid}' during ResumeActor; refusing to adopt replacement actor.`,
                 );
             }
-            actorUid = actorUid ?? resumedMeta.uid;
+            // Never adopt a ResumeActor UID as creation ownership when CreateActor omitted metadata.uid.
+            if (!createdInThisAttempt) {
+                actorUid = actorUid ?? resumedMeta.uid;
+            }
             actorVersion = resumedMeta.version ?? actorVersion;
 
             // Retire any stale failed-compensation record from an earlier incarnation now that the actor is healthy.
@@ -722,21 +730,19 @@ export class SubstrateCodeExecutionBackend {
             if (generation > prevConfirmed) {
                 this.confirmedRecoveryGenerations.set(actorName, generation);
             }
+            const hasVerifiedCreationOwnership =
+                createdInThisAttempt &&
+                (createdUid !== undefined || !resumedMeta.uid);
             return {
-                createdByThisInvocation: createdInThisAttempt,
+                createdByThisInvocation: hasVerifiedCreationOwnership,
                 generation,
                 incarnationId,
-                actorUid,
+                actorUid: createdInThisAttempt ? createdUid : actorUid,
                 actorVersion,
             };
         } catch (error) {
             if (createdInThisAttempt) {
-                // Always target the immutable createdUid (never a replacement actor's UID).
-                const targetUid = createdUid ?? actorUid;
-                const targetVersion =
-                    createdUid !== undefined && actorUid !== undefined && actorUid !== createdUid
-                        ? createdVersion
-                        : (actorVersion ?? createdVersion);
+                // Target ONLY the immutable createdUid (never adopt a replacement or unidentified actor).
                 const cleanupPromise = this.runTrackedCleanup(
                     actorName,
                     {
@@ -744,8 +750,8 @@ export class SubstrateCodeExecutionBackend {
                         generation,
                         incarnationId,
                         isDurable,
-                        actorUid: targetUid,
-                        actorVersion: targetVersion,
+                        actorUid: createdUid,
+                        actorVersion: actorVersion ?? createdVersion,
                     },
                     'compensating DeleteActor failed for',
                 );
@@ -954,13 +960,16 @@ export class SubstrateCodeExecutionBackend {
         const cleanupController = new AbortController();
         const cleanupTimer = setTimeout(() => cleanupController.abort(), this.cleanupTimeoutMs);
         try {
-            await this.controlRpc(
-                'DeleteActor',
-                {
-                    actor: { atespace: this.atespace, name: actorName },
-                    ...(Object.keys(deleteOptions).length > 0 ? { options: deleteOptions } : {}),
-                },
-                true,
+            await raceWithAbort(
+                this.controlRpc(
+                    'DeleteActor',
+                    {
+                        actor: { atespace: this.atespace, name: actorName },
+                        ...(Object.keys(deleteOptions).length > 0 ? { options: deleteOptions } : {}),
+                    },
+                    true,
+                    cleanupController.signal,
+                ),
                 cleanupController.signal,
             );
             this.provisionedActors.delete(actorName);

@@ -913,4 +913,56 @@ describe('Round 5 regressions (#7315 — Astra R4)', () => {
         expect(backend.GetPendingCleanups()).toHaveLength(1);
         void releaseStalledDelete;
     });
+
+
+    for (const mode of ['same', 'unidentified', 'stalled'] as const) {
+        it(mode, async () => {
+            let reads = 0;
+            let calls = 0;
+            let deletes = 0;
+
+            const b = new SubstrateCodeExecutionBackend({
+                routerBaseUrl: 'http://r',
+                ateApiBaseUrl: 'http://a',
+                cleanupTimeoutMs: 20,
+                fetchImpl: async (url) => {
+                    const op = String(url).split('/').pop();
+
+                    if (op === 'GetActor' && !reads++) return new Response(null, { status: 404 });
+
+                    if (op === 'CreateActor')
+                        return Response.json({
+                            metadata: {
+                                uid: mode === 'unidentified' ? undefined : 'A',
+                                version: 1,
+                            },
+                        });
+
+                    if (op === 'execute' && mode === 'same' && !calls++)
+                        return new Response(null, { status: 404 });
+
+                    if (op === 'DeleteActor' && ++deletes === 1 && mode === 'stalled')
+                        return new Promise<Response>(() => {});
+
+                    return Response.json({
+                        success: true,
+                        metadata: {
+                            uid: mode === 'unidentified' ? 'B' : 'A',
+                            version: 2,
+                        },
+                    });
+                },
+            });
+
+            await b.Execute({
+                language: 'python',
+                code: 'pass',
+                timeoutSeconds: 1,
+            });
+
+            await b.ReconcilePendingCleanups();
+
+            expect(deletes).toBe(mode === 'same' ? 1 : mode === 'stalled' ? 2 : 0);
+        });
+    }
 });
