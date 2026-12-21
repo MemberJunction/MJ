@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t183-brand-kits-palette-and-assets.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,crud,video-studio,brand-kits",
