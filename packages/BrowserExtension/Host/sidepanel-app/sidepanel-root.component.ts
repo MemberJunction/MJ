@@ -110,6 +110,85 @@ import type {
 
 type SidePanelTabId = 'context' | 'chat' | 'playbooks';
 
+/** Name of the canonical `MJ: Templates` record holding active Side Panel instructions. */
+export const BROWSER_EXTENSION_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE_NAME =
+  'Browser Extension - Side Panel Active Instructions';
+
+/** Name of the canonical `MJ: Templates` record holding suppressed Side Panel instructions. */
+export const BROWSER_EXTENSION_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE_NAME =
+  'Browser Extension - Side Panel Suppressed Instructions';
+
+/**
+ * Built-in fallback matching
+ * `metadata/templates/templates/browser-extension-sidepanel-active-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE =
+  'You are {{ assistantDisplayName }}, operating inside the {{ brandName }} Side Panel alongside the user\'s active web browser tab. ' +
+  'Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and {{ matchedRecordContextKey }} below directly without asking the user what URL or page they are looking at. ' +
+  'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.';
+
+/**
+ * Built-in fallback matching
+ * `metadata/templates/templates/browser-extension-sidepanel-suppressed-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE =
+  'You are {{ assistantDisplayName }}, operating inside the {{ brandName }} Side Panel. {{ reasonSentence }}';
+
+/** Optional server-resolved template overrides for Side Panel base agent instructions. */
+export interface SidePanelInstructionTemplateOverrides {
+  ActiveTemplate?: string | null;
+  SuppressedTemplate?: string | null;
+}
+
+/** Inputs substituted into the Side Panel base instruction template. */
+export interface SidePanelBaseInstructionParams {
+  PerceptionSuppressed: boolean;
+  AssistantDisplayName: string;
+  BrandName: string;
+  MatchedRecordContextKey: string;
+  DisabledByPolicy: boolean;
+  DynamicInstructions?: readonly string[];
+}
+
+function renderSimpleMustache(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? '');
+}
+
+/**
+ * Renders the Side Panel base agent instructions using optional server-loaded `MJ: Templates`
+ * overrides, falling back to the parity-tested built-in templates when absent or blank.
+ */
+export function RenderSidePanelBasePromptInstructions(
+  params: SidePanelBaseInstructionParams,
+  overrides?: SidePanelInstructionTemplateOverrides
+): string {
+  const dynamicParts = params.DynamicInstructions ?? [];
+  if (params.PerceptionSuppressed) {
+    const trimmed = overrides?.SuppressedTemplate?.trim();
+    const template = trimmed && trimmed.length > 0 ? trimmed : FALLBACK_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE;
+    const reasonSentence = params.DisabledByPolicy
+      ? 'Browser tab perception and tools are currently disabled by Support Permission policy.'
+      : 'Browser tab perception and tools are currently paused by the user (Exposure: none).';
+    const rendered = renderSimpleMustache(template, {
+      assistantDisplayName: params.AssistantDisplayName,
+      brandName: params.BrandName,
+      reasonSentence,
+    });
+    return [rendered, ...dynamicParts].join(' ');
+  }
+
+  const trimmed = overrides?.ActiveTemplate?.trim();
+  const template = trimmed && trimmed.length > 0 ? trimmed : FALLBACK_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE;
+  const rendered = renderSimpleMustache(template, {
+    assistantDisplayName: params.AssistantDisplayName,
+    brandName: params.BrandName,
+    matchedRecordContextKey: params.MatchedRecordContextKey,
+  });
+  return [rendered, ...dynamicParts].join(' ');
+}
+
 interface PendingOAuthPkceFlow {
   provider: ExtensionOAuthProviderKind;
   clientId: string;
@@ -2019,6 +2098,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private dynamicContextRules: DynamicContextRuleEntry[] = [];
   private dynamicEntityFacets: DynamicEntityFacetEntry[] = [];
   private dynamicAgentPromptInstructions: string[] = [];
+  private instructionTemplateOverrides: SidePanelInstructionTemplateOverrides = {};
+
+  /**
+   * Applies optional server-resolved `MJ: Templates` overrides for Side Panel base instructions.
+   * Passing `null` or whitespace for either template restores its parity-tested built-in fallback.
+   */
+  public SetInstructionTemplateOverrides(overrides: SidePanelInstructionTemplateOverrides): void {
+    this.instructionTemplateOverrides = {
+      ActiveTemplate: overrides.ActiveTemplate ?? null,
+      SuppressedTemplate: overrides.SuppressedTemplate ?? null,
+    };
+  }
   private allConfiguredPlaybooks: DynamicPlaybookEntry[] = [];
   private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
   private boundForwardListener: ((ev: Event) => void) | null = null;
@@ -5994,20 +6085,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const sanitizedSnapUrl = snap?.Url ? this.sanitizeUrlForPrivacy(snap.Url) : '';
     const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
 
-    const basePromptInstructions = perceptionSuppressed
-      ? [
-          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel.`,
-          this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
-            ? 'Browser tab perception and tools are currently disabled by Support Permission policy.'
-            : 'Browser tab perception and tools are currently paused by the user (Exposure: none).',
-          ...this.dynamicAgentPromptInstructions,
-        ].join(' ')
-      : [
-          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel alongside the user's active web browser tab.`,
-          `Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and ${matchedRecordContextKey} below directly without asking the user what URL or page they are looking at.`,
-          'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.',
-          ...this.dynamicAgentPromptInstructions,
-        ].join(' ');
+    const basePromptInstructions = RenderSidePanelBasePromptInstructions(
+      {
+        PerceptionSuppressed: perceptionSuppressed,
+        AssistantDisplayName: this.BrandProfile.AssistantDisplayName,
+        BrandName: this.BrandProfile.BrandName,
+        MatchedRecordContextKey: matchedRecordContextKey,
+        DisabledByPolicy: this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled',
+        DynamicInstructions: this.dynamicAgentPromptInstructions,
+      },
+      this.instructionTemplateOverrides
+    );
 
     const additionalContext: Record<string, unknown> = {
       Surface: 'BrowserExtensionSidePanel',
