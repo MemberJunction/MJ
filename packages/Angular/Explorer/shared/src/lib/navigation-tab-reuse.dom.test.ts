@@ -198,18 +198,20 @@ function replaceTabAtomically(
   });
 }
 
-function textOf(fixture: ComponentFixture<unknown>, testId: string): string {
+function textOf<T>(fixture: ComponentFixture<T>, testId: string): string {
   const el = fixture.nativeElement.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
   return el?.textContent?.trim() ?? '';
 }
 
 function createAppManagerStub(): ApplicationManager {
   const apps = [HOME_APP, DASHBOARDS_APP];
-  return {
+  const manager = Object.create(ApplicationManager.prototype) as ApplicationManager;
+  Object.assign(manager, {
     GetAppByName: (name: string) => apps.find((app) => app.Name === name),
     GetAppById: (id: string) => apps.find((app) => app.ID.toLowerCase() === id.toLowerCase()),
     GetActiveApp: () => HOME_APP,
-  } as unknown as ApplicationManager;
+  });
+  return manager;
 }
 
 describe('ObserveTabQueryParams DOM integration (real NavigationService + WorkspaceStateManager)', () => {

@@ -81,16 +81,17 @@ function createService(): { service: NavigationService; manager: WorkspaceStateM
   manager.UpdateConfiguration(CreateDefaultWorkspaceConfiguration());
   const apps = [HOME, DASHBOARDS];
   const service = Object.create(NavigationService.prototype) as NavigationService;
-  const internals = service as unknown as Record<string, unknown>;
   // Object.create skips the field initializers
-  internals['dashboardEditModeRequests'] = new Subject<string>();
-  internals['workspaceManager'] = manager;
-  internals['appManager'] = {
-    GetAppByName: (name: string) => apps.find((a) => a.Name === name),
-    GetAppById: (id: string) => apps.find((a) => a.ID.toLowerCase() === id.toLowerCase()),
-    GetActiveApp: () => HOME,
-  };
-  internals['shiftKeyPressed'] = false;
+  Object.assign(service, {
+    dashboardEditModeRequests: new Subject<string>(),
+    workspaceManager: manager,
+    appManager: {
+      GetAppByName: (name: string) => apps.find((a) => a.Name === name),
+      GetAppById: (id: string) => apps.find((a) => a.ID.toLowerCase() === id.toLowerCase()),
+      GetActiveApp: () => HOME,
+    },
+    shiftKeyPressed: false,
+  });
   return { service, manager };
 }
 

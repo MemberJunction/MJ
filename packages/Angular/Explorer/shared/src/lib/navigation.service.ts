@@ -490,7 +490,7 @@ export class NavigationService implements OnDestroy {
   /**
    * Check if a tab request matches an existing tab's resource
    */
-  private isSameResource(tab: any, request: TabRequest): boolean {
+  private isSameResource(tab: WorkspaceTab, request: TabRequest): boolean {
     // Different apps = different resources
     if (tab.applicationId !== request.ApplicationId) {
       return false;
@@ -500,14 +500,14 @@ export class NavigationService implements OnDestroy {
     if (request.Configuration?.resourceType) {
       const requestRecordId = request.ResourceRecordId || '';
       const tabRecordId = tab.resourceRecordId || '';
-      return tab.configuration?.resourceType === request.Configuration.resourceType &&
+      return tab.configuration?.['resourceType'] === request.Configuration.resourceType &&
              tabRecordId === requestRecordId;
     }
 
     // For app nav items, compare appName and navItemName
     if (request.Configuration?.appName && request.Configuration?.navItemName) {
-      return tab.configuration?.appName === request.Configuration.appName &&
-             tab.configuration?.navItemName === request.Configuration.navItemName;
+      return tab.configuration?.['appName'] === request.Configuration.appName &&
+             tab.configuration?.['navItemName'] === request.Configuration.navItemName;
     }
 
     // Fallback to basic comparison
