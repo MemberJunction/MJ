@@ -62,24 +62,29 @@ async function initProvider() {
     });
     await pool.connect();
 
-    const provider = new SQLServerDataProvider();
-    const config = new SQLServerProviderConfigData(pool, '__mj', 0, undefined, false);
-    await provider.Config(config);
-    SetProvider(provider);
-    if (UserCache.Instance.Users.length === 0) {
-        await UserCache.Instance.Refresh(provider);
+    try {
+        const provider = new SQLServerDataProvider();
+        const config = new SQLServerProviderConfigData(pool, '__mj', 0, undefined, false);
+        await provider.Config(config);
+        SetProvider(provider);
+        if (UserCache.Instance.Users.length === 0) {
+            await UserCache.Instance.Refresh(provider);
+        }
+        LoadDefaultRuntimeActionBridgeBuilder();
+
+        const contextUser = UserCache.Instance.Users.find((u) => u.IsActive) ?? UserCache.Instance.Users[0];
+        if (!contextUser) {
+            throw new Error('No active user found in UserCache');
+        }
+
+        await AIEngine.Instance.Config(false, contextUser);
+        await ActionEngineServer.Instance.Config(false, contextUser);
+
+        return { pool, provider, contextUser };
+    } catch (initError) {
+        await pool.close().catch(() => {});
+        throw initError;
     }
-    LoadDefaultRuntimeActionBridgeBuilder();
-
-    const contextUser = UserCache.Instance.Users.find((u) => u.IsActive) ?? UserCache.Instance.Users[0];
-    if (!contextUser) {
-        throw new Error('No active user found in UserCache');
-    }
-
-    await AIEngine.Instance.Config(false, contextUser);
-    await ActionEngineServer.Instance.Config(false, contextUser);
-
-    return { pool, provider, contextUser };
 }
 
 function summarizeRun(label, result, elapsedMs) {
@@ -195,6 +200,13 @@ async function main() {
         console.log('\n=== DATABASE RESEARCH AGENT A/B BENCHMARK ===');
         console.table([armA.summary, armB.summary]);
         console.log(JSON.stringify({ armA: armA.summary, armB: armB.summary }, null, 2));
+
+        if (!armA.summary.success || !armB.summary.success) {
+            console.error(
+                `Benchmark arm failed (armA.success=${armA.summary.success}, armB.success=${armB.summary.success}).`,
+            );
+            process.exitCode = 1;
+        }
     } finally {
         try {
             if (tempAgentActionEntity) {

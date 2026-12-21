@@ -507,4 +507,35 @@ describe('WorkerPool', () => {
       expect.objectContaining({ type: 'execute' }),
     );
   });
+
+    it('dispatches only one successor after a shared abort', async () => {
+        pool = new WorkerPool({ poolSize: 1 });
+        await pool.Initialize();
+
+        const proc = Object.assign(mockProcesses[0], { connected: true });
+        const a = new AbortController();
+        const b = new AbortController();
+
+        const jobs = ['A', 'B', 'C', 'D'].map((code, i) =>
+            pool.Execute({
+                code,
+                language: 'javascript',
+                abortSignal: (i < 2 ? a : b).signal,
+            })
+        );
+
+        a.abort();
+
+        try {
+            expect(proc.send).not.toHaveBeenCalledWith(
+                expect.objectContaining({
+                    type: 'execute',
+                    params: expect.objectContaining({ code: 'D' }),
+                })
+            );
+        } finally {
+            b.abort();
+            await Promise.all(jobs);
+        }
+    });
 });
