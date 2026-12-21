@@ -20,10 +20,15 @@ import { REALTIME_RELAY_LIMITS, REALTIME_RELAY_MAX_CLIENT_FRAME_BYTES, type Real
 
 /** What Gemini's web SDK appends to the base URL it is given. */
 const SDK_SUFFIX = '/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent';
+/**
+ * Short deadlines for the relay, with pings too rare to fire during a test. With frequent pings a leg is dropped after
+ * two missed pongs, and a loaded CI runner can stall that long, so the relay would close the browser with 1014
+ * ("Upstream stopped answering") before whatever a test is checking for. Tests about pings opt in with PONG_LIMITS.
+ */
 const FAST_LIMITS: RealtimeRelayLimits = {
     FirstFrameTimeoutMs: 150,
     UpstreamOpenTimeoutMs: 300,
-    PingIntervalMs: 40,
+    PingIntervalMs: 10_000,
     MaxMissedPongs: 2,
     MaxPendingFrames: 512,
     MaxPendingBytes: 8 * 1024 * 1024,
@@ -32,14 +37,8 @@ const FAST_LIMITS: RealtimeRelayLimits = {
 };
 /** Pings every 100 ms, so a silent leg goes at the third tick (300 ms) and a late pong has 50 ms of margin each side. */
 const PONG_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, PingIntervalMs: 100 };
-/** A 1 MiB cap on the browser leg's queue, and pings too rare to interfere. */
-const SLOW_READER_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, PingIntervalMs: 10_000, MaxBrowserBufferedBytes: 1024 * 1024 };
-/**
- * Pings too rare to interfere, for tests that move multi-MiB frames. With FAST_LIMITS a leg is dropped after about
- * 120 ms without a pong, and a loaded CI runner can take that long to move 2 MiB, so the relay would close the browser
- * with 1014 ("Upstream stopped answering") before the frame-size close the test is checking for.
- */
-const LARGE_FRAME_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, PingIntervalMs: 10_000 };
+/** A 1 MiB cap on the browser leg's queue. */
+const SLOW_READER_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, MaxBrowserBufferedBytes: 1024 * 1024 };
 
 /** The real proxy server with short deadlines: its own singleton instance (keyed by this class's name). */
 class FastRelayServer extends RealtimeProxyServer {
@@ -572,12 +571,12 @@ describe('RealtimeProxyServer: the realtime relay', () => {
         });
 
         it('pings both legs', async () => {
+            FastRelayServer.Limits = PONG_LIMITS;
             const { Browser: browser, Upstream: connection } = await openFresh(issue(new FakePolicy()));
             await waitFor(() => browser.Pings >= 2 && connection.Pings >= 2, 'pings on both legs');
         });
 
         it('passes a 2 MiB client message and closes both legs (1009) on a larger one', async () => {
-            FastRelayServer.Limits = LARGE_FRAME_LIMITS;
             const { Browser: browser, Upstream: connection } = await openFresh(issue(new FakePolicy()));
             const envelope = '{"say":""}';
             const exact = `{"say":"${'x'.repeat(REALTIME_RELAY_MAX_CLIENT_FRAME_BYTES - envelope.length)}"}`;
