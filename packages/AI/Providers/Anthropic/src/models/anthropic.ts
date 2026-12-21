@@ -68,6 +68,7 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: number;
         cacheReadTokens: number;
         cacheWriteTokens: number;
+        thinkingTokens: number | undefined;
         /** The `stop_reason` from the stream's `message_delta` event, when one arrived. */
         stopReason: string | null;
     } = {
@@ -79,6 +80,7 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
+        thinkingTokens: undefined,
         stopReason: null
     };
 
@@ -944,11 +946,13 @@ export class AnthropicLLM extends BaseLLM {
             // captured.)
             const cacheReadTokens = result.usage.cache_read_input_tokens ?? 0;
             const cacheWriteTokens = result.usage.cache_creation_input_tokens ?? 0;
+            const thinkingOutputTokens = result.thinking_usage?.output_tokens;
             const usage = this.BuildNormalizedModelUsage({
                 rawPromptTokens: result.usage.input_tokens,
                 completionTokens: result.usage.output_tokens,
                 cacheReadTokens,
                 cacheWriteTokens,
+                thinkingTokens: typeof thinkingOutputTokens === 'number' ? thinkingOutputTokens : undefined,
                 promptTokensAlreadyExcludesCache: true,
             });
 
@@ -1051,6 +1055,7 @@ export class AnthropicLLM extends BaseLLM {
             outputTokens: 0,
             cacheReadTokens: 0,
             cacheWriteTokens: 0,
+            thinkingTokens: undefined,
             stopReason: null
         };
     }
@@ -1170,8 +1175,26 @@ export class AnthropicLLM extends BaseLLM {
             this._streamingState.cacheReadTokens = u.cache_read_input_tokens ?? 0;
             this._streamingState.cacheWriteTokens = u.cache_creation_input_tokens ?? 0;
         }
+        if (chunk && chunk.type === 'message_start') {
+            const startThinkingTokens =
+                chunk.message?.thinking_usage?.output_tokens ??
+                chunk.message?.usage?.thinking_usage?.output_tokens ??
+                chunk.thinking_usage?.output_tokens;
+            if (typeof startThinkingTokens === 'number') {
+                this._streamingState.thinkingTokens = Math.max(0, startThinkingTokens);
+            }
+        }
         if (chunk && chunk.type === 'message_delta' && chunk.usage?.output_tokens != null) {
             this._streamingState.outputTokens = chunk.usage.output_tokens;
+        }
+        if (chunk && chunk.type === 'message_delta') {
+            const deltaThinkingTokens =
+                chunk.message?.thinking_usage?.output_tokens ??
+                chunk.usage?.thinking_usage?.output_tokens ??
+                chunk.thinking_usage?.output_tokens;
+            if (typeof deltaThinkingTokens === 'number') {
+                this._streamingState.thinkingTokens = Math.max(0, deltaThinkingTokens);
+            }
         }
         if (chunk && chunk.type === 'message_delta' && typeof chunk.delta?.stop_reason === 'string') {
             this._streamingState.stopReason = chunk.delta.stop_reason;
@@ -1311,6 +1334,7 @@ export class AnthropicLLM extends BaseLLM {
         const completionTokens = this._streamingState.outputTokens;
         const cacheReadTokens = this._streamingState.cacheReadTokens;
         const cacheWriteTokens = this._streamingState.cacheWriteTokens;
+        const thinkingTokens = this._streamingState.thinkingTokens;
 
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -1327,6 +1351,7 @@ export class AnthropicLLM extends BaseLLM {
             completionTokens,
             cacheReadTokens,
             cacheWriteTokens,
+            thinkingTokens,
             promptTokensAlreadyExcludesCache: true,
         });
 
@@ -1353,6 +1378,17 @@ export class AnthropicLLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
+        if (thinkingTokens !== undefined) {
+            result.modelSpecificResponseDetails = {
+                provider: 'anthropic',
+                streaming: true,
+                usage: {
+                    cache_read_input_tokens: cacheReadTokens,
+                    cache_creation_input_tokens: cacheWriteTokens,
+                    thinking_tokens: thinkingTokens,
+                },
+            };
+        }
         
         return result;
     }

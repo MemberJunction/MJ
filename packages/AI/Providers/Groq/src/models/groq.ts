@@ -313,12 +313,17 @@ export class GroqLLM extends BaseLLM {
         // Normalize to the uniform ModelUsage contract: promptTokens must be UNCACHED/net-new only,
         // so subtract the cache-read count (clamped at 0) and record it disjointly. Groq does not
         // bill cache writes separately, so cacheWriteTokens stays 0.
-        const groqUsage = chatResponse.usage as typeof chatResponse.usage & { prompt_tokens_details?: { cached_tokens?: number } };
+        const groqUsage = chatResponse.usage as typeof chatResponse.usage & {
+            prompt_tokens_details?: { cached_tokens?: number };
+            completion_tokens_details?: { reasoning_tokens?: number };
+        };
         const groqCachedTokens = groqUsage.prompt_tokens_details?.cached_tokens ?? 0;
+        const groqReasoningTokens = groqUsage.completion_tokens_details?.reasoning_tokens;
         const usage = this.BuildNormalizedModelUsage({
             rawPromptTokens: chatResponse.usage.prompt_tokens ?? 0,
             completionTokens: chatResponse.usage.completion_tokens,
             cacheReadTokens: groqCachedTokens,
+            thinkingTokens: typeof groqReasoningTokens === 'number' ? groqReasoningTokens : undefined,
         });
         // Convert from seconds to milliseconds and truncate to integer.
         // Groq returns sub-second precision (e.g. 0.07161... s) which becomes
@@ -542,11 +547,19 @@ export class GroqLLM extends BaseLLM {
             }
         }
         
-        // Groq doesn't provide usage in streaming chunks
+        const rawUsage = chunk?.usage ?? chunk?.x_groq?.usage ?? null;
+        const streamReasoningTokens = rawUsage?.completion_tokens_details?.reasoning_tokens;
+        const streamUsage = rawUsage ? {
+            promptTokens: rawUsage.prompt_tokens ?? 0,
+            completionTokens: rawUsage.completion_tokens ?? 0,
+            cacheReadTokens: rawUsage.prompt_tokens_details?.cached_tokens ?? 0,
+            ...(typeof streamReasoningTokens === 'number' ? { thinkingTokens: Math.max(0, streamReasoningTokens) } : {}),
+        } : null;
+
         return {
             content,
             finishReason,
-            usage: null
+            usage: streamUsage
         };
     }
     
@@ -568,6 +581,14 @@ export class GroqLLM extends BaseLLM {
         // We'll use the accumulated ones or defaults
         const promptTokens = usage?.promptTokens || 0;
         const completionTokens = usage?.completionTokens || 0;
+        const cacheReadTokens = usage?.cacheReadTokens || 0;
+        const thinkingTokens = typeof usage?.thinkingTokens === 'number' ? usage.thinkingTokens : undefined;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            thinkingTokens,
+        });
         
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -588,7 +609,7 @@ export class GroqLLM extends BaseLLM {
                 finish_reason: finishReason,
                 index: 0
             }],
-            usage: new ModelUsage(promptTokens, completionTokens)
+            usage: modelUsage
         };
         
         result.statusText = 'success';
