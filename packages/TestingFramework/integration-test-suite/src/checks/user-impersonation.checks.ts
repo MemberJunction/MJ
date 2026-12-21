@@ -55,6 +55,7 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     CreateImpersonationHttpGuardMiddleware,
     EnsureImpersonationDataHooksRegistered,
@@ -358,8 +359,11 @@ async function withImpersonationFixture(
         });
         fixtureUserIds = [actor.ID, target.ID, ungrantedCaller.ID, protectedAdmin.ID, ownerTarget.ID, peerImpersonator.ID];
 
-        // Refresh provider metadata so the newly inserted Role & AuthorizationRole are visible to EvaluateUserImpersonationAuthorization
+        // Refresh provider metadata AND UserCache so newly inserted Role, AuthorizationRole, and fixture
+        // users (with their freshly assigned roles) are immediately visible to EvaluateUserImpersonationAuthorization
+        // and ValidateImpersonationWebSocketSubscribe live actor verification on both SQL Server and PostgreSQL.
         await dbProvider.Refresh();
+        await UserCache.Instance.Refresh(dbProvider);
 
         const fx: ImpersonationFixture = {
             runTag,
