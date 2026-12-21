@@ -14,6 +14,7 @@ import {
   LogStatus,
   RunView,
   UserInfo,
+  WellKnownUserSource,
 } from '@memberjunction/core';
 import type {
   MJCommunicationActivityEntity,
@@ -34,6 +35,7 @@ import {
   UUIDMap,
   UUIDsEqual,
 } from '@memberjunction/global';
+import { RunWithTrustedCommsErasure } from './CommsErasureScope';
 import { NotifyConsentBridgesBatch } from './ConsentService';
 import { CreatePrincipalDriver } from './PrincipalDriver';
 import {
@@ -1518,27 +1520,31 @@ export class CommsActivityWorker {
   }
 
   /**
-   * Clears personal data from every log tied to the endpoint: logs linked by
-   * `CommunicationEndpointID` (messages sent to it, and inbound messages it sent), plus, when the
-   * address is known, logs that carry the address as recipient or sender without the link
-   * (including classic sends that name the recipient only inside `MessageContent`). Only
-   * logs {@link BuildErasableLogFilter} still matches are read, so a repeat pass is cheap.
+   * Clears personal data from every log {@link BuildErasableLogFilter} ties to the endpoint, and
+   * only the columns that are the endpoint's on each (see {@link clearLogPersonalData}). Only logs
+   * the filter still matches are read, so a repeat pass is cheap.
+   *
+   * Logs are read and saved as the system user ({@link ResolveErasureLogUser}), each save inside
+   * the erasure scope for that log: an inbound log accepts no other write than the ingress
+   * pipeline's and this one, and erasure must reach every log of the endpoint whatever rows the
+   * caller's own role can see. The caller is authorized before this runs.
    */
   private async scrubLogsForEndpoint(
     endpointID: string,
     address: string | undefined,
     contextUser: UserInfo,
   ): Promise<number> {
+    const logUser = await ResolveErasureLogUser(this.getProvider(), contextUser);
     return this.scrubInPages<MJCommunicationLogEntity>(
       'MJ: Communication Logs',
       BuildErasableLogFilter(endpointID, address),
       'communication logs',
-      contextUser,
+      logUser,
       async (log) => {
         if (!clearLogPersonalData(log, endpointID, address)) {
           return false;
         }
-        if (!(await log.Save())) {
+        if (!(await RunWithTrustedCommsErasure(log, () => log.Save()))) {
           throw new Error(`Erasure could not scrub communication log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
         return true;
@@ -1627,41 +1633,54 @@ export class CommsActivityWorker {
 const ERASURE_PAGE_SIZE = 500;
 
 /**
- * `MJ: Communication Logs` columns erasure always nulls on a log it owns. `SenderAddress` is nulled
- * only where the endpoint was the sender, so it is handled separately in
- * {@link BuildErasableLogFilter}.
+ * The user erasure reads and scrubs communication logs as: the system user, or `caller` in a
+ * process that has none. Erasure is the server's own work once the caller is authorized, and it
+ * has to reach every log of the endpoint, including inbound logs only the system user may write
+ * and logs a row filter on the caller's role would hide. The dry-run count uses the same user so
+ * it counts the logs the real run will scrub.
  */
-const ALWAYS_ERASED_LOG_COLUMNS = ['RecipientAddress', 'CorrelationData', 'DeferredPayload', 'MessageContent'] as const;
+export async function ResolveErasureLogUser(provider: IMetadataProvider, caller: UserInfo): Promise<UserInfo> {
+  return WellKnownUserSource.Instance.GetSystemUserOr(provider, caller);
+}
+
+/**
+ * `MJ: Communication Logs` columns erasure nulls on a log whose content is the endpoint's: a
+ * message sent to it, or an inbound message it sent. `SenderAddress` is handled separately.
+ */
+const ERASED_CONTENT_LOG_COLUMNS = ['RecipientAddress', 'CorrelationData', 'DeferredPayload', 'MessageContent'] as const;
 
 /**
  * Filter for the logs an erasure of this endpoint has still to scrub. Used both to read the logs
- * erasure works on and for the dry-run count, so the two cannot drift. A log belongs to the
- * endpoint by ID or, when its address is known, by recipient or sender address. Classic sends
- * written before `StartLog` recorded `RecipientAddress` carry the recipient only as the `To` value
- * of their `MessageContent` JSON, so the address is also looked for there. A log matches when a column erasure always nulls is still populated, or when it still
- * holds a `SenderAddress` that is the endpoint's own (matched by address, or an inbound log linked
- * to the endpoint). The organization's sender address on a message sent to the endpoint is kept,
- * so it does not make a log match: an already-scrubbed outbound log is not read again on a
- * closing pass or a retry.
+ * erasure works on and for the dry-run count, so the two cannot drift. Each way a log can be the
+ * endpoint's is tied to the direction in which that makes the endpoint a party:
+ *
+ * - linked by `CommunicationEndpointID`: a message sent to the endpoint, or an inbound message
+ *   from it. Matches while a content column is populated or, on an inbound log, while it still
+ *   holds the sender address. The organization's sender address on an outbound log is kept, so
+ *   an already-scrubbed outbound log is not read again.
+ * - an outbound log (`Direction='Sending'`) addressed to the endpoint's address, in
+ *   `RecipientAddress` or, for a classic send written before `StartLog` recorded it, as the `To`
+ *   value of its `MessageContent` JSON. Matches while a content column is populated.
+ * - any log whose `SenderAddress` is the address. On an inbound log the whole message is the
+ *   endpoint's; on an outbound log only that address is, because the message went to someone else.
+ *
+ * An inbound message sent TO the address is another person's message and never matches.
  */
 export function BuildErasableLogFilter(endpointID: string, address: string | undefined): string {
   const linkedToEndpoint = `CommunicationEndpointID='${EscapeSQLString(endpointID)}'`;
-  const ownership = [linkedToEndpoint];
-  const endpointIsSender = [`(Direction='Receiving' AND ${linkedToEndpoint})`];
-  if (address) {
-    const quoted = `'${EscapeSQLString(address)}'`;
-    ownership.push(
-      `LOWER(RecipientAddress)=${quoted}`,
-      `LOWER(SenderAddress)=${quoted}`,
-      buildMessageContentRecipientClause(address),
-    );
-    endpointIsSender.push(`LOWER(SenderAddress)=${quoted}`);
+  const contentPopulated = ERASED_CONTENT_LOG_COLUMNS.map((column) => `${column} IS NOT NULL`).join(' OR ');
+  const linked = `(${linkedToEndpoint} AND (${contentPopulated} OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))`;
+  if (!address) {
+    return linked;
   }
-  const stillPopulated = [
-    ...ALWAYS_ERASED_LOG_COLUMNS.map((column) => `${column} IS NOT NULL`),
-    `(SenderAddress IS NOT NULL AND (${endpointIsSender.join(' OR ')}))`,
-  ];
-  return `(${ownership.join(' OR ')}) AND (${stillPopulated.join(' OR ')})`;
+  const quoted = `'${EscapeSQLString(address)}'`;
+  const sentToAddress = `(Direction='Sending' AND (LOWER(RecipientAddress)=${quoted} OR ${buildMessageContentRecipientClause(address)}) AND (${contentPopulated}))`;
+  return `${linked} OR ${sentToAddress} OR LOWER(SenderAddress)=${quoted}`;
+}
+
+/** `"to":"<address>"` as it appears in a lower-cased `MessageContent` written with `JSON.stringify`. */
+function messageContentRecipientNeedle(address: string): string {
+  return `"to":"${JSON.stringify(address.toLowerCase()).slice(1, -1)}"`;
 }
 
 /**
@@ -1670,9 +1689,8 @@ export function BuildErasableLogFilter(endpointID: string, address: string | und
  * comparison is lower-cased because an address is stored as the caller typed it.
  */
 function buildMessageContentRecipientClause(address: string): string {
-  const jsonAddress = JSON.stringify(address.toLowerCase()).slice(1, -1);
   // `!` is the LIKE escape character: it and the wildcards are escaped so they match literally.
-  const likeLiteral = `"to":"${jsonAddress}"`.replace(/[!%_[]/g, (wildcard) => `!${wildcard}`);
+  const likeLiteral = messageContentRecipientNeedle(address).replace(/[!%_[]/g, (wildcard) => `!${wildcard}`);
   return `LOWER(MessageContent) LIKE '%${EscapeSQLString(likeLiteral)}%' ESCAPE '!'`;
 }
 
@@ -1687,55 +1705,60 @@ export function BuildErasableActivityFilter(endpointID: string): string {
   return `CommunicationEndpointID='${EscapeSQLString(endpointID)}' AND (${stillPopulated.join(' OR ')})`;
 }
 
-/**
- * Whether the log's `SenderAddress` belongs to the endpoint being erased: it equals the address,
- * or the log is an inbound message linked to the endpoint (the link on a `Receiving` log is the
- * sender's endpoint). On a message sent TO the endpoint the sender is the organization, and its
- * address is kept.
- */
-function isEndpointTheSender(
+/** What of a log is the erased endpoint's, decided the same way {@link BuildErasableLogFilter} selects it. */
+function describeEndpointOwnership(
   log: MJCommunicationLogEntity,
   endpointID: string,
   address: string | undefined,
-): boolean {
-  // Only null means "nothing to clear": an empty string still matches the erasable filter
-  // (`SenderAddress IS NOT NULL`) and must be cleared, or the log is selected on every pass.
-  if (log.SenderAddress === null || log.SenderAddress === undefined) {
-    return false;
-  }
-  if (address && log.SenderAddress.trim().toLowerCase() === address) {
-    return true;
-  }
-  return (
-    log.Direction === 'Receiving' &&
-    Boolean(log.CommunicationEndpointID) &&
-    UUIDsEqual(log.CommunicationEndpointID, endpointID)
-  );
+): { Content: boolean; Sender: boolean } {
+  const linked = Boolean(log.CommunicationEndpointID) && UUIDsEqual(log.CommunicationEndpointID, endpointID);
+  const inbound = log.Direction === 'Receiving';
+  const matchesAddress = (value: string | null | undefined): boolean =>
+    Boolean(address) && typeof value === 'string' && value.trim().toLowerCase() === address;
+  const senderIsAddress = matchesAddress(log.SenderAddress);
+  const sentToAddress =
+    !inbound &&
+    Boolean(address) &&
+    (matchesAddress(log.RecipientAddress) ||
+      (log.MessageContent ?? '').toLowerCase().includes(messageContentRecipientNeedle(address ?? '')));
+  // Only null means "no sender to clear": an empty string still matches `SenderAddress IS NOT NULL`
+  // and must be cleared, or a linked inbound log is selected on every pass.
+  const hasSender = log.SenderAddress !== null && log.SenderAddress !== undefined;
+  return {
+    // A message sent to the endpoint, or an inbound message from it.
+    Content: linked || sentToAddress || (inbound && senderIsAddress),
+    // The address itself, or the sender of an inbound log linked to the endpoint. On a message
+    // sent TO the endpoint the sender is the organization, and its address is kept.
+    Sender: hasSender && (senderIsAddress || (inbound && linked)),
+  };
 }
 
-/** Nulls the log's personal-data columns in memory. Returns false when there was nothing to clear. */
+/**
+ * Nulls, in memory, the columns of the log that are the endpoint's. On a message the endpoint's
+ * address sent to someone else that is the sender address alone: the recipient, the content and a
+ * pending payload are the other person's. Returns false when there was nothing to clear.
+ */
 function clearLogPersonalData(
   log: MJCommunicationLogEntity,
   endpointID: string,
   address: string | undefined,
 ): boolean {
-  const clearSender = isEndpointTheSender(log, endpointID, address);
-  const hasData =
-    clearSender ||
-    log.RecipientAddress !== null ||
-    log.CorrelationData !== null ||
-    log.DeferredPayload !== null ||
-    log.MessageContent !== null;
-  if (!hasData) {
+  const owns = describeEndpointOwnership(log, endpointID, address);
+  const hasContent =
+    owns.Content &&
+    (log.RecipientAddress !== null || log.CorrelationData !== null || log.DeferredPayload !== null || log.MessageContent !== null);
+  if (!hasContent && !owns.Sender) {
     return false;
   }
-  log.RecipientAddress = null;
-  log.CorrelationData = null;
-  // A deferred message not yet sent holds its rendered body, which can carry personal data.
-  log.DeferredPayload = null;
-  // From / To / Subject / Body of the message as it was sent or received.
-  log.MessageContent = null;
-  if (clearSender) {
+  if (hasContent) {
+    log.RecipientAddress = null;
+    log.CorrelationData = null;
+    // A deferred message not yet sent holds its rendered body, which can carry personal data.
+    log.DeferredPayload = null;
+    // From / To / Subject / Body of the message as it was sent or received.
+    log.MessageContent = null;
+  }
+  if (owns.Sender) {
     log.SenderAddress = null;
   }
   return true;

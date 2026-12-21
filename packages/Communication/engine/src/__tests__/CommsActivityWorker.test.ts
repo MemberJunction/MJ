@@ -5,7 +5,7 @@ import {
   CommunicationEngineBase,
   NormalizedActivityEvent,
 } from '@memberjunction/communication-types';
-import { IMetadataProvider, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, RunView, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { LogError, LogStatus } from '@memberjunction/core';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -15,6 +15,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 import type { MJCommunicationSuppressionPolicyEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import { BuildErasableLogFilter, CommsActivityWorker } from '../CommsActivityWorker';
+import { IsTrustedCommsErasureActive } from '../CommsErasureScope';
+import type { MJCommunicationLogEntity } from '@memberjunction/core-entities';
+import { CompileExtraFilter } from './helpers/FakeCommsDb';
 
 interface MockRecord {
   ID: string;
@@ -178,6 +181,10 @@ function parseSimpleEqualityFilters(filter: string): Array<[string, string | nul
 
 function matchesFilter(row: MockRecord, filter?: string): boolean {
   if (!filter) return true;
+  // The erasure log filter nests AND inside OR, which the pattern matching below cannot read.
+  if (filter.includes("Direction='")) {
+    return CompileExtraFilter(filter)(row as Parameters<ReturnType<typeof CompileExtraFilter>>[0], new Date());
+  }
   // `(a OR b) AND (c OR d)`: the shape of the erasure log filter.
   const grouped = filter.match(/^\((.+)\) AND \((.+)\)$/);
   if (grouped) {
@@ -1250,6 +1257,77 @@ describe('CommsActivityWorker', () => {
       expect(unrelated.MessageContent).not.toBeNull();
     });
 
+    it('leaves a message the erased address sent to someone else intact, clearing only its sender address', async () => {
+      seedEndpoint();
+      // The erased person's address is the From of a scheduled message to a different recipient.
+      const sentToSomeoneElse = seedLog({
+        ID: 'log-sent-by-person',
+        CommunicationEndpointID: '44444444-4444-4444-4444-444444444444',
+        Direction: 'Sending',
+        Status: 'Pending',
+        RecipientAddress: 'someone-else@example.com',
+        SenderAddress: 'Person@Example.com',
+        CorrelationData: JSON.stringify({ Campaign: 'spring' }),
+        DeferredPayload: JSON.stringify({ Body: 'scheduled body' }),
+        MessageContent: JSON.stringify({ From: ADDRESS, To: 'someone-else@example.com', Body: 'hello' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(sentToSomeoneElse.SenderAddress).toBeNull();
+      expect(sentToSomeoneElse.RecipientAddress).toBe('someone-else@example.com');
+      expect(sentToSomeoneElse.DeferredPayload).toBe(JSON.stringify({ Body: 'scheduled body' }));
+      expect(sentToSomeoneElse.MessageContent).not.toBeNull();
+      expect(sentToSomeoneElse.CorrelationData).not.toBeNull();
+    });
+
+    it("leaves an inbound message sent to the erased address untouched: it is the other sender's message", async () => {
+      seedEndpoint();
+      const inboundToAddress = seedLog({
+        ID: 'log-in-to-address',
+        CommunicationEndpointID: '44444444-4444-4444-4444-444444444444',
+        Direction: 'Receiving',
+        RecipientAddress: 'Person@Example.com',
+        SenderAddress: 'customer@example.com',
+        MessageContent: JSON.stringify({ From: 'customer@example.com', To: ADDRESS, Body: 'a question' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(0);
+      expect(inboundToAddress.RecipientAddress).toBe('Person@Example.com');
+      expect(inboundToAddress.SenderAddress).toBe('customer@example.com');
+      expect(inboundToAddress.MessageContent).not.toBeNull();
+    });
+
+    it('reads and saves logs as the system user, each save inside the erasure scope for that log', async () => {
+      const systemUser = { ID: 'system-user', Name: 'System' } as UserInfo;
+      vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+      const readAs: Array<UserInfo | undefined> = [];
+      const provider = createMockProvider(store);
+      const runView = provider.RunView.bind(provider);
+      provider.RunView = (async (params: RunViewParams, user?: UserInfo) => {
+        if (params.EntityName === 'MJ: Communication Logs') readAs.push(user);
+        return runView(params, user);
+      }) as IMetadataProvider['RunView'];
+      vi.spyOn(CommunicationEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(provider);
+      seedEndpoint();
+      const inbound = seedLog({ ID: 'log-in', CommunicationEndpointID: EP_ID, Direction: 'Receiving', SenderAddress: ADDRESS });
+      let scopeActiveDuringSave = false;
+      inbound.Save = async function () {
+        scopeActiveDuringSave = IsTrustedCommsErasureActive(this as unknown as MJCommunicationLogEntity);
+        return true;
+      };
+
+      await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(readAs.length).toBeGreaterThan(0);
+      expect(readAs.every((user) => user === systemUser)).toBe(true);
+      expect(scopeActiveDuringSave).toBe(true);
+      expect(IsTrustedCommsErasureActive(inbound as unknown as MJCommunicationLogEntity)).toBe(false);
+    });
+
     it('scrubs a classic-send log that names the recipient only inside MessageContent', async () => {
       seedEndpoint();
       // Written by BaseEngine.StartLog before it recorded RecipientAddress: no endpoint link, no address column.
@@ -1650,5 +1728,15 @@ describe('BuildErasableLogFilter', () => {
 
   it('adds no address clause when the address is unknown', () => {
     expect(BuildErasableLogFilter('ep-1', undefined)).not.toContain('LIKE');
+  });
+
+  it('ties each address match to the direction in which the address is the endpoint', () => {
+    const filter = BuildErasableLogFilter('ep-1', 'a@example.com');
+    const populated = 'RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL';
+    expect(filter).toBe(
+      `(CommunicationEndpointID='ep-1' AND (${populated} OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))` +
+        ` OR (Direction='Sending' AND (LOWER(RecipientAddress)='a@example.com' OR LOWER(MessageContent) LIKE '%"to":"a@example.com"%' ESCAPE '!') AND (${populated}))` +
+        ` OR LOWER(SenderAddress)='a@example.com'`,
+    );
   });
 });

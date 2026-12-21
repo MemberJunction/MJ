@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WellKnownUserSource } from '@memberjunction/core';
 import type { BaseRemotableOperation, RemoteOpResult, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
@@ -1256,18 +1257,32 @@ describe('Communications.EraseEndpointPII', () => {
       ScrubbedAuditLogs: 0,
     });
     expect(state.eraseWorkerCalls).toHaveLength(0);
-    // The preview selects the logs the worker would scrub: tied to the endpoint by ID or address
-    // (for an older classic send, the address as the To value inside MessageContent),
-    // with an always-erased column populated, or a SenderAddress that is the endpoint's own.
+    // The preview selects the logs the worker would scrub, each address match tied to its
+    // direction: linked to the endpoint, an outbound log addressed to it (for an older classic
+    // send, as the To value inside MessageContent), or any log the address sent.
+    const populated = 'RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL';
     expect(views.CallsFor('MJ: Communication Logs')[0].Params).toMatchObject({
       ResultType: 'count_only',
       BypassCache: true,
       ExtraFilter:
-        "(CommunicationEndpointID='ep-1' OR LOWER(RecipientAddress)='alex.rivera@example.com' OR LOWER(SenderAddress)='alex.rivera@example.com'" +
-        ` OR LOWER(MessageContent) LIKE '%"to":"alex.rivera@example.com"%' ESCAPE '!')` +
-        ' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL' +
-        " OR (SenderAddress IS NOT NULL AND ((Direction='Receiving' AND CommunicationEndpointID='ep-1') OR LOWER(SenderAddress)='alex.rivera@example.com')))",
+        `(CommunicationEndpointID='ep-1' AND (${populated} OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))` +
+        ` OR (Direction='Sending' AND (LOWER(RecipientAddress)='alex.rivera@example.com' OR LOWER(MessageContent) LIKE '%"to":"alex.rivera@example.com"%' ESCAPE '!') AND (${populated}))` +
+        " OR LOWER(SenderAddress)='alex.rivera@example.com'",
     });
+  });
+
+  it('counts logs in DryRun mode as the system user the worker scrubs them as, and activities as the caller', async () => {
+    const systemUser = { ID: 'system-user', Name: 'System' } as UserInfo;
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+    seedEndpoint();
+    views.Serve('MJ: Communication Logs', [{ ID: 'l-1' }]);
+    views.Serve('MJ: Communication Activities', []);
+
+    const res = await erase('ep-1', true);
+
+    expect(res.Output).toMatchObject({ Success: true, ScrubbedLogs: 1 });
+    expect(views.CallsFor('MJ: Communication Logs')[0].User).toBe(systemUser);
+    expect(views.CallsFor('MJ: Communication Activities')[0].User).not.toBe(systemUser);
   });
 
   it('previews an already-erased endpoint (no address left) by endpoint link alone, escaping the address otherwise', async () => {
@@ -1276,9 +1291,9 @@ describe('Communications.EraseEndpointPII', () => {
     views.Serve('MJ: Communication Activities', []);
     await erase('ep-1', true);
     expect(views.CallsFor('MJ: Communication Logs')[0].Params.ExtraFilter).toBe(
-      "(CommunicationEndpointID='ep-1')" +
+      "(CommunicationEndpointID='ep-1'" +
         ' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL' +
-        " OR (SenderAddress IS NOT NULL AND ((Direction='Receiving' AND CommunicationEndpointID='ep-1'))))",
+        " OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))",
     );
 
     seedEndpoint({ NormalizedValue: " O'Brien@Example.com " });

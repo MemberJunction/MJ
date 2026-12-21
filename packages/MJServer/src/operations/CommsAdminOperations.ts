@@ -87,6 +87,7 @@ import {
 import {
   BuildErasableActivityFilter,
   BuildErasableLogFilter,
+  ResolveErasureLogUser,
   CommsActivityWorker,
   CommunicationEngine,
   ComplianceGate,
@@ -1413,23 +1414,29 @@ export class CommsEraseEndpointPIIServerOperation extends CommunicationsEraseEnd
     user: UserInfo,
   ): Promise<CommsEraseEndpointPIIOutput> {
     const rv = RunView.FromMetadataProvider(provider);
-    const [logsRes, actsRes] = await rv.RunViews(
-      [
+    // Two calls, not one RunViews batch: logs are counted as the user the worker scrubs them as,
+    // so the preview counts the logs the real run will scrub.
+    const logUser = await ResolveErasureLogUser(provider, user);
+    const [logsRes, actsRes] = await Promise.all([
+      rv.RunView(
         {
           EntityName: 'MJ: Communication Logs',
           ExtraFilter: BuildErasableLogFilter(endpointId, address),
           ResultType: 'count_only',
           BypassCache: true,
         },
+        logUser,
+      ),
+      rv.RunView(
         {
           EntityName: 'MJ: Communication Activities',
           ExtraFilter: BuildErasableActivityFilter(endpointId),
           ResultType: 'count_only',
           BypassCache: true,
         },
-      ],
-      user,
-    );
+        user,
+      ),
+    ]);
 
     if (!logsRes.Success) {
       return { Success: false, ErrorMessage: logsRes.ErrorMessage || 'Failed counting communication logs for erasure preview' };
