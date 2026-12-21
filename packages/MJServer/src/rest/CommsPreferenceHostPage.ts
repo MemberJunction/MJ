@@ -443,10 +443,6 @@ const PREFERENCE_BOOT_SCRIPT = `
       banner.appendChild(bannerTitle);
       var bannerText = document.createElement('span');
       var msg = 'Actions on this page are simulated. Saving preferences or unsubscribing will not modify any recipient consent or suppression records.';
-      var customUrl = safeUrl(data.CustomPreferenceCenterURL);
-      if (customUrl) {
-        msg += ' In live sends, recipients redirect to ' + customUrl + '.';
-      }
       bannerText.textContent = msg;
       banner.appendChild(bannerText);
       card.appendChild(banner);
@@ -491,10 +487,6 @@ const PREFERENCE_BOOT_SCRIPT = `
       banner.appendChild(bannerTitle);
       var bannerText = document.createElement('span');
       var msg = 'Actions on this page are simulated. Saving preferences or unsubscribing will not modify any recipient consent or suppression records.';
-      var customUrl = safeUrl(data.CustomPreferenceCenterURL);
-      if (customUrl) {
-        msg += ' In live sends, recipients redirect to ' + customUrl + '.';
-      }
       bannerText.textContent = msg;
       banner.appendChild(bannerText);
       card.appendChild(banner);

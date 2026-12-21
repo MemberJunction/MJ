@@ -131,7 +131,6 @@ describe('CommsPreferenceCenterComponent (DOM)', () => {
         json: async () => ({
           Token: 'preview',
           PreviewMode: true,
-          CustomPreferenceCenterURL: 'https://prefs.acme.example/manage',
           Sender: { ID: 's1', Name: 'Acme', TemplateContext: { BrandName: 'Acme Brand' } },
           Preferences: [
             { ID: 'p1', Name: 'Newsletter', MessageClass: 'Marketing', State: 'Opted In' },
@@ -163,7 +162,7 @@ describe('CommsPreferenceCenterComponent (DOM)', () => {
 
     const bannerText = query(f, '.mj-comms-pc__preview-banner')?.textContent ?? '';
     expect(bannerText).toContain('Test Send Preview');
-    expect(bannerText).toContain('https://prefs.acme.example/manage');
+    expect(bannerText).toContain('Actions on this page are simulated');
 
     click(f, '.mj-comms-pc__btn--danger');
     await vi.waitFor(() => {

@@ -29,7 +29,6 @@ export interface PreferenceCenterResponse {
   Preferences: PreferenceCenterItem[];
   CanUnsubscribeAll: boolean;
   PreviewMode?: boolean;
-  CustomPreferenceCenterURL?: string;
 }
 
 /**
@@ -95,7 +94,6 @@ export class CommsPreferenceCenterComponent implements OnInit {
   public PrimaryColor = '';
   public FooterText = '';
   public PreviewMode = false;
-  public CustomPreferenceCenterUrl = '';
   public Preferences: PreferenceCenterItem[] = [];
 
   public ngOnInit(): void {
@@ -169,7 +167,6 @@ export class CommsPreferenceCenterComponent implements OnInit {
     this.PrimaryColor = this.sanitizeColor(tc.PrimaryColor);
     this.FooterText = tc.FooterText ?? '';
     this.PreviewMode = data.PreviewMode === true;
-    this.CustomPreferenceCenterUrl = this.sanitizeUrl(data.CustomPreferenceCenterURL);
     this.Preferences = Array.isArray(data.Preferences)
       ? data.Preferences.map((p) => ({ ...p }))
       : [];

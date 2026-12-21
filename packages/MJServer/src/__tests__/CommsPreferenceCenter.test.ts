@@ -658,7 +658,7 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
             );
         });
 
-        it('returns static sample preferences for bare /preferences/preview without querying the database', async () => {
+        it('returns static sample preferences and a generic sender for bare /preferences/preview', async () => {
             await withServer({ GenerateNonce: () => 'preview-nonce' }, async (baseUrl) => {
                 const jsonRes = await fetch(`${baseUrl}/preferences/preview`, {
                     headers: { Accept: 'application/json' },
@@ -669,7 +669,6 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                 expect(payload.Sender).toEqual({ ID: '', Name: 'Communications', TemplateContext: {} });
                 expect(payload.Preferences.length).toBeGreaterThanOrEqual(2);
                 expect(payload.Preferences.every((p) => p.ID.startsWith('preview-pref-'))).toBe(true);
-                expect(payload.CustomPreferenceCenterURL).toBeUndefined();
             });
         });
     });

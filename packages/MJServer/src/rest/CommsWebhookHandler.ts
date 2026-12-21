@@ -97,7 +97,8 @@ const COMMS_PREVIEW_TOKEN_PREFIX = `${COMMS_PREVIEW_TOKEN}-`;
 
 /**
  * Builds the non-mutating preview token passed into the hosted preference center page.
- * Carries an optional sender UUID so the preview renders that sender's branding and topics.
+ * Carries an optional sender UUID so the preview renders that sender's name and branding. The
+ * topics shown are always the static samples.
  */
 export function BuildCommsPreviewToken(senderId?: string | null): string {
     const trimmed = senderId?.trim() ?? '';
@@ -214,8 +215,6 @@ export interface PreferenceCenterData {
     CanUnsubscribeAll: boolean;
     /** True when opened from a test-send preview link; actions are simulated without modifying records. */
     PreviewMode?: boolean;
-    /** Sender's external PreferenceCenterURL shown as informational context in preview mode. */
-    CustomPreferenceCenterURL?: string;
 }
 
 /** Input to saving a recipient's choices from the preference center. */
@@ -1415,8 +1414,8 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         };
     });
 
-    // A token on a log is always a real recipient's: test sends link to the /preview routes and
-    // carry no token. Nothing in the log's CorrelationData (caller data) can make this a preview.
+    // A token on a log is always a real recipient's: test sends link to the reserved `preview`
+    // token and their logs carry no token. Nothing in the log's CorrelationData (caller data) can make this a preview.
     return {
         Token: token,
         Sender: {
