@@ -183,7 +183,7 @@ export function AssertCanComputeSplitTestSnapshots(
         exactCompositeKeys.get(lowerKey) ??
         managedById.Get(key) ??
         managedByName.get(lowerKey);
-      if (!matchedName) {
+      if (!matchedName && (!variants || variants.length === 0)) {
         const suffixMatch = suffixPatterns.find((p) => lowerKey.endsWith(p.suffix));
         if (suffixMatch) {
           matchedName = suffixMatch.goalName;

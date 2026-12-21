@@ -174,7 +174,19 @@ async function loadAuthoritativeSnapshot(
         if (!res.Success || !res.Results || res.Results.length === 0) {
             return { ok: false };
         }
-        return { ok: true, row: res.Results[0] };
+        const row = res.Results[0];
+        // RunView silently omits FLS-denied fields even with explicit Fields + BypassCache: true.
+        // Require all three own properties so legitimate SQL NULL is distinguished from an omitted field.
+        if (
+            !row ||
+            typeof row !== 'object' ||
+            !Object.prototype.hasOwnProperty.call(row, 'SplitTestID') ||
+            !Object.prototype.hasOwnProperty.call(row, 'Configuration') ||
+            !Object.prototype.hasOwnProperty.call(row, 'EvaluatedDenominator')
+        ) {
+            return { ok: false };
+        }
+        return { ok: true, row };
     } catch {
         return { ok: false };
     }

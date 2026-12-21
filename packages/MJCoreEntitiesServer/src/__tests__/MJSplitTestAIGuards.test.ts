@@ -325,4 +325,74 @@ describe('MJSplitTestAIGuards.server (P1-02)', () => {
         expect(await snap.Delete()).toBe(false);
         expect(bypassCalls[1]?.['BypassCache']).toBe(true);
     });
+
+    it('P1-02c (FLS): fails closed when RunView omits any authoritative Snapshot field, while allowing explicit SQL NULL', async () => {
+        const user = makeUser();
+        const snapId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAA8';
+        const makeSnapshot = async () => {
+            const snap = new MJSplitTestSnapshotEntityServer(
+                makeEntityInfo('MJ: Split Test Snapshots', ['SplitTestID', 'EvaluatedDenominator']),
+            );
+            await snap.LoadFromData({
+                ID: snapId,
+                SplitTestID: 'st-plain',
+                Configuration: JSON.stringify({}),
+                EvaluatedDenominator: null,
+            });
+            snap.ContextCurrentUser = user;
+            return snap;
+        };
+
+        const baseProvider = {
+            Entities: [],
+            GetEntityObject: async () => ({
+                Load: async () => true,
+                Configuration: JSON.stringify({}),
+            }),
+        };
+
+        const incompleteRows: Array<Record<string, unknown>> = [
+            { SplitTestID: 'st-plain', EvaluatedDenominator: null }, // Configuration omitted
+            { SplitTestID: 'st-plain', Configuration: null }, // EvaluatedDenominator omitted
+            { Configuration: null, EvaluatedDenominator: null }, // SplitTestID omitted
+        ];
+
+        const superSave = vi.spyOn(Object.getPrototypeOf(MJSplitTestSnapshotEntityServer.prototype), 'Save').mockResolvedValue(true);
+        const superDelete = vi.spyOn(Object.getPrototypeOf(MJSplitTestSnapshotEntityServer.prototype), 'Delete').mockResolvedValue(true);
+
+        for (const row of incompleteRows) {
+            const snap = await makeSnapshot();
+            Object.defineProperty(snap, 'ProviderToUse', {
+                configurable: true,
+                value: {
+                    ...baseProvider,
+                    RunView: async () => ({ Success: true, Results: [row] }),
+                },
+            });
+            expect(await snap.Save()).toBe(false);
+            expect(await snap.Delete()).toBe(false);
+        }
+        expect(superSave).not.toHaveBeenCalled();
+        expect(superDelete).not.toHaveBeenCalled();
+
+        // Explicit SQL NULL on all three own properties is accepted for ordinary non-AI snapshot
+        const cleanSnap = await makeSnapshot();
+        Object.defineProperty(cleanSnap, 'ProviderToUse', {
+            configurable: true,
+            value: {
+                ...baseProvider,
+                RunView: async () => ({
+                    Success: true,
+                    Results: [{ SplitTestID: 'st-plain', Configuration: null, EvaluatedDenominator: null }],
+                }),
+            },
+        });
+        expect(await cleanSnap.Save()).toBe(true);
+        expect(await cleanSnap.Delete()).toBe(true);
+        expect(superSave).toHaveBeenCalledTimes(1);
+        expect(superDelete).toHaveBeenCalledTimes(1);
+
+        superSave.mockRestore();
+        superDelete.mockRestore();
+    });
 });

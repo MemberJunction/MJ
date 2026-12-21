@@ -220,6 +220,20 @@ describe('SplitTests AI-canary write guards (P1-02)', () => {
             variants,
           ),
         ).toThrow(/External ManualGoalMetrics/);
+
+        // Ordinary goal whose name shares a suffix with a managed goal is NOT falsely rejected when variants are supplied
+        expect(() =>
+          AssertCanComputeSplitTestSnapshots(
+            null,
+            [
+              { ID: goalId, Name: 'Rubric:Score', Configuration: JSON.stringify({ managedBy: 'AIExperimentScoring' }) },
+              { ID: '44444444-4444-4444-8444-444444444444', Name: 'Store:Rubric:Score', Configuration: JSON.stringify({}) },
+            ],
+            { ['treatment:Store:Rubric:Score']: { ConversionsCount: 5 } },
+            contextUser,
+            variants,
+          ),
+        ).not.toThrow();
       },
     );
 
