@@ -12,6 +12,8 @@ These rules are enforced on the server, in the entity classes for `MJ: Users`, `
 `CanUpdate` / `CanDelete` on the entity through one of their roles. The rules below only ever narrow
 what those permissions allow — they never grant anything.
 
+> **Related Unified Admin App Guides:** Looking for Agent Computer outbound network policies, Org Ceiling SSRF locks, upload quotas, or swarm dead-drop collusion guards? See the **[Agent Computer Egress Governance Operator Guide](AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md)** (`Admin → System & Dev → Governance & Schema → Agent Egress & Safety`).
+
 ---
 
 ## 1. The rules at a glance
