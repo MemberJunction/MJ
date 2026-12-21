@@ -90,16 +90,25 @@ function createMockControlClient(
             actors.set(`${input.atespace}/${input.name}`, actor);
             return actor;
         }),
-        ResumeActor: vi.fn(async (atespace: string, name: string) => {
-            calls.push({ method: 'ResumeActor', args: [atespace, name] });
+        ResumeActor: vi.fn(async (atespace: string, name: string, options?: { uid?: string; version?: number | string }) => {
+            calls.push({ method: 'ResumeActor', args: options ? [atespace, name, options] : [atespace, name] });
             const existing = actors.get(`${atespace}/${name}`);
+            if (existing && options) {
+                if (options.uid !== undefined && existing.metadata.uid !== options.uid) {
+                    throw new Error('409 ABORTED: uid mismatch');
+                }
+                if (options.version !== undefined && String(existing.metadata.version) !== String(options.version)) {
+                    throw new Error('409 ABORTED: version mismatch');
+                }
+            }
+            const nextVer = Number(existing?.metadata.version ?? 0) + 1;
             const actor: SubstrateActor = {
                 ...existing,
                 metadata: {
                     atespace,
                     name,
                     uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
-                    version: (existing?.metadata.version ?? 0) + 1,
+                    version: nextVer,
                 },
                 status: { state: 'ACTOR_STATE_RUNNING' },
                 state: 'RUNNING',
@@ -117,7 +126,7 @@ function createMockControlClient(
                         atespace,
                         name,
                         uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
-                        version: (existing?.metadata.version ?? 0) + 1,
+                        version: Number(existing?.metadata.version ?? 0) + 1,
                     },
                     status: { state: 'ACTOR_STATE_SUSPENDED' },
                     state: 'SUSPENDED',
@@ -135,7 +144,7 @@ function createMockControlClient(
                     atespace,
                     name,
                     uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
-                    version: (existing?.metadata.version ?? 0) + 1,
+                    version: Number(existing?.metadata.version ?? 0) + 1,
                 },
                 status: { state: 'ACTOR_STATE_SUSPENDED' },
                 state: 'SUSPENDED',
@@ -150,7 +159,7 @@ function createMockControlClient(
                 if (options.uid !== undefined && existing.metadata.uid !== options.uid) {
                     throw new Error(`412 FAILED_PRECONDITION: uid mismatch`);
                 }
-                if (options.version !== undefined && existing.metadata.version !== options.version) {
+                if (options.version !== undefined && String(existing.metadata.version) !== String(options.version)) {
                     throw new Error(`412 FAILED_PRECONDITION: version mismatch`);
                 }
             }
@@ -1342,5 +1351,165 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
 
         const h2 = await p2.Provision({ ...key, RunId: 'r2' }, { Concurrency: 'fail' });
         await p2.Finalize(h2, 'success');
+    });
+
+
+    it('preserves an already-running recovery', async () => {
+        const client = createMockControlClient();
+        const key = { Scope: 'agent', AgentId: 'a', RunId: 'r1' } as const;
+        const a = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+            executorFactory: () => {
+                throw Error('setup');
+            },
+        });
+
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(Error('503'));
+        await expect(a.Provision(key, {})).rejects.toThrow('setup');
+
+        // Upstream idempotent ResumeActor preserves the current version.
+        vi.mocked(client.ResumeActor).mockImplementationOnce(
+            async (ns, name) => client.actors.get(ns + '/' + name)!,
+        );
+
+        const b = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+        });
+        const h = await b.Provision({ ...key, RunId: 'r2' }, {});
+        await a.ReconcilePendingCleanups();
+
+        expect(client.actors.size).toBe(1);
+        await b.Finalize(h, 'success');
+    });
+
+    it('P1-03: distributed idle timer does not suspend workspace while another provider holds coordinator lease', async () => {
+        vi.useFakeTimers();
+        try {
+            const locks = new Set<string>();
+            const coordinator = {
+                Acquire: vi.fn(async (ns: string, name: string, _runId: string, mode: 'queue' | 'fail') => {
+                    const k = `${ns}/${name}`;
+                    if (locks.has(k) && mode === 'fail') {
+                        throw new Error('distributed lock held');
+                    }
+                    locks.add(k);
+                    return { LeaseToken: `${k}-${locks.size}` };
+                }),
+                Release: vi.fn(async (ns: string, name: string) => {
+                    locks.delete(`${ns}/${name}`);
+                }),
+            };
+            const client = createMockControlClient();
+            const pA = new SubstrateSandboxProvider({
+                defaults: { warmIdleTtlSeconds: 2 },
+                controlClient: client,
+                actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+                coordinationMode: 'distributed',
+                workspaceCoordinator: coordinator,
+            });
+            const pB = new SubstrateSandboxProvider({
+                defaults: { warmIdleTtlSeconds: 10 },
+                controlClient: client,
+                actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+                coordinationMode: 'distributed',
+                workspaceCoordinator: coordinator,
+            });
+
+            const key = { Scope: 'agent', AgentId: 'dist-idle', RunId: 'r1' } as const;
+            const hA = await pA.Provision(key, {});
+            await pA.Finalize(hA, 'success');
+
+            // Provider B acquires the distributed lease before A's 2s idle timer fires
+            const hB = await pB.Provision({ ...key, RunId: 'r2' }, {});
+            await vi.advanceTimersByTimeAsync(2500);
+            expect(client.SuspendActor).not.toHaveBeenCalled();
+
+            await pB.Finalize(hB, 'success');
+            pA.Dispose();
+            pB.Dispose();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('P1-04: retains updated cleanup compensation when a second failed provisioning attempt advances version before executor throws', async () => {
+        const client = createMockControlClient();
+        const key = { Scope: 'run', AgentId: 'a', RunId: 'r-mut-fail' } as const;
+        let failExec = false;
+        const p = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client,
+            actorRegistry: registry,
+            executorFactory: () => {
+                if (failExec) throw new Error('exec fail 2');
+                return { Run: vi.fn() };
+            },
+        });
+
+        // Attempt 1: CreateActor (v1) -> ResumeActor fails -> DeleteActor fails 503
+        vi.mocked(client.ResumeActor).mockRejectedValueOnce(new Error('resume 1'));
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(new Error('503 del 1'));
+        await expect(p.Provision(key, {})).rejects.toThrow('resume 1');
+        expect(p.GetPendingCleanups()).toHaveLength(1);
+
+        // Attempt 2: ResumeActor succeeds (advances version to v2), then executorFactory throws!
+        failExec = true;
+        await expect(p.Provision(key, {})).rejects.toThrow('exec fail 2');
+        expect(p.GetPendingCleanups()).toHaveLength(1);
+
+        // Reconcile deletes the stranded actor cleanly at v2!
+        const rec = await p.ReconcilePendingCleanups();
+        expect(rec).toEqual({ Reconciled: 1, Remaining: 0 });
+        expect(client.actors.size).toBe(0);
+    });
+
+    it('P1-05: rejects auto-created ActorTemplate whose returned fidelity conflicts with implicit DISK', async () => {
+        const client = createMockControlClient([], []);
+        vi.mocked(client.CreateActorTemplate!).mockResolvedValueOnce({
+            metadata: { atespace: 'mj-test', name: 'auto-mem-only' },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_MEMORY' },
+        });
+        const p = new SubstrateSandboxProvider({
+            defaults: {
+                atespace: 'mj-test',
+                actorTemplateName: 'auto-mem-only',
+                actorTemplateImage: 'localhost:5001/img@sha256:1234',
+            },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        await expect(p.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-auto-mem' }, {})).rejects.toThrow(
+            /conflicts with requested preferredFidelity=DISK/,
+        );
+        expect(client.CreateActor).not.toHaveBeenCalled();
+    });
+
+    it('P0-04: refuses to adopt replacement UID returned by ResumeActor and targets only created UID on compensation', async () => {
+        const client = createMockControlClient();
+        vi.mocked(client.CreateActor).mockResolvedValueOnce({
+            metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-swap' }), uid: 'uid-A', version: 1 },
+            status: { state: 'ACTOR_STATE_SUSPENDED' },
+        });
+        vi.mocked(client.ResumeActor).mockResolvedValueOnce({
+            metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-swap' }), uid: 'uid-B', version: 2 },
+            status: { state: 'ACTOR_STATE_RUNNING' },
+        });
+        const p = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        await expect(p.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-swap' }, {})).rejects.toThrow(
+            /UID changed from 'uid-A' to 'uid-B'/,
+        );
+        expect(client.DeleteActor).toHaveBeenCalledWith(
+            'mj-test',
+            BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-swap' }),
+            { uid: 'uid-A', version: 1 },
+        );
     });
 });
