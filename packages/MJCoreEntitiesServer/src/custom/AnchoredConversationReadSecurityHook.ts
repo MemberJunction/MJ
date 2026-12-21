@@ -30,20 +30,18 @@ import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { IsBalancedSQLFragment } from '@memberjunction/sql-parser';
 import {
     AndFilter,
-    BuildDirectlyReadablePredicate,
-    BuildReadablePredicate,
-    CountDirectlyReadableMatches,
-    CountReadableCheckedMatchesKeyset,
+    BuildCandidatePredicate,
+    BuildConversationReadScope,
+    BuildExactPredicate,
     GetAnchoredScopeState,
     IsInternalAnchoredQuery,
     MarkInternalAnchoredQuery,
-    MAX_INLINE_READABLE_CONVERSATION_IDS,
     PickCallerScope,
+    ScanCheckedConversations,
     SetAnchoredScopeState,
-    type AnchoredReadableResolution,
     type AnchoredScopeKind,
     type AnchoredScopeState,
-    type DirectReadOwner,
+    type ConversationReadScope,
     type ReadableConversationCheck
 } from './AnchoredConversationReadScope';
 
@@ -210,49 +208,76 @@ function wouldAuditStoredViewRun(params: RunViewParams, provider: IMetadataProvi
     return !hasFilter && namesView && Boolean(provider.EntityByName?.(entityName)?.AuditViewRuns);
 }
 
-/** A copy of `params` with `predicate` ANDed onto its ExtraFilter and `state` attached. */
+/** A copy of `params` with `predicate` ANDed onto its ExtraFilter and `state` (if any) attached. */
 function scopedParams(
     params: RunViewParams,
     provider: IMetadataProvider,
     entityName: string,
     predicate: string,
-    state: AnchoredScopeState
+    state: AnchoredScopeState | null
 ): RunViewParams {
     const scoped: RunViewParams = { ...params, ExtraFilter: AndFilter(params.ExtraFilter, predicate) };
     if (wouldAuditStoredViewRun(params, provider, entityName)) {
         scoped.ForceAuditLog = true;
     }
-    SetAnchoredScopeState(scoped, state);
+    if (state) {
+        SetAnchoredScopeState(scoped, state);
+    }
     return scoped;
 }
 
-/**
- * Whose unanchored conversations {@link readableUnanchoredConversationIds} always lets `user` read:
- * every one (`null`) when the owner rule does not apply to `user`, else `user`'s own.
- */
-function directReadOwner(user: UserInfo): DirectReadOwner {
-    return ownerRuleAppliesTo(user) ? user.ID : null;
+/** IDs of `typeId` resources shared with `user`, from the same engine the read rule asks. */
+async function sharedResourceIds(provider: IMetadataProvider, user: UserInfo, typeId: string): Promise<string[]> {
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(provider, ResourcePermissionEngine) as ResourcePermissionEngine;
+    await engine.Config(false, user);
+    return engine.GetUserAvailableResources(user, typeId).map((p) => p.ResourceRecordID);
 }
 
-/** The read rule's check over conversation IDs: their stored rows, read as the system user, through {@link readableConversationIds}. */
+/** IDs of the entities `user` may read, or null when that is every entity. */
+function readableEntityIds(provider: IMetadataProvider, user: UserInfo): string[] | null {
+    const entities = provider.Entities ?? [];
+    const readable = entities.filter((e) => e.ID && e.GetUserPermisions(user)?.CanRead).map((e) => e.ID);
+    return readable.length === entities.length ? null : readable;
+}
+
+/** The caller's {@link ConversationReadScope}, built from the same inputs {@link readableConversationIds} uses. */
+async function readScopeFor(provider: IMetadataProvider, user: UserInfo): Promise<ConversationReadScope> {
+    const owned = ownerRuleAppliesTo(user);
+    return BuildConversationReadScope(provider, {
+        OwnerUserID: owned ? user.ID : null,
+        SharedConversationIds: owned ? await sharedResourceIds(provider, user, CONVERSATIONS_RESOURCE_TYPE_ID) : [],
+        SharedFolderIds: owned ? await sharedResourceIds(provider, user, PROJECTS_RESOURCE_TYPE_ID) : [],
+        ReadableEntityIds: readableEntityIds(provider, user)
+    });
+}
+
+/**
+ * The read rule's check over conversation IDs: their stored rows, read as the system user (so the
+ * caller's field access never changes the decision), through {@link readableConversationIds}.
+ */
 function readableConversationCheck(provider: IMetadataProvider, user: UserInfo): ReadableConversationCheck {
     return async (conversationIds) =>
         readableConversationIds(provider, user, await fetchConversationsSecurityMetadataByIds(provider, user, conversationIds));
 }
 
-async function resolveOrIncomplete(
+/**
+ * The exact predicate for a run the provider counts in SQL, or null when the scan of its checked
+ * conversations does not finish or its result does not fit inline (logged when the scan fails).
+ */
+async function exactPredicateOrNull(
     provider: IMetadataProvider,
     contextUser: UserInfo,
     kind: AnchoredScopeKind,
-    callerScope: RunViewParams,
-    owner: DirectReadOwner
-): Promise<AnchoredReadableResolution> {
+    params: RunViewParams,
+    scope: ConversationReadScope
+): Promise<string | null> {
     const check = readableConversationCheck(provider, contextUser);
     try {
-        return await CountReadableCheckedMatchesKeyset(provider, contextUser, kind, callerScope, owner, check);
+        const scan = await ScanCheckedConversations(provider, contextUser, kind, PickCallerScope(params), scope, check);
+        return BuildExactPredicate(provider, kind, scope, scan);
     } catch (error) {
-        LogError(`AnchoredConversationPreRunViewHook could not resolve readable conversations: ${describeError(error)}`);
-        return { Ids: [], ReadableRowCount: 0, Complete: false };
+        LogError(`AnchoredConversationPreRunViewHook could not scan checked conversations: ${describeError(error)}`);
+        return null;
     }
 }
 
@@ -271,21 +296,20 @@ function runCountsInSql(params: RunViewParams): boolean {
 /**
  * Server-side `PreRunView` data hook that scopes reads of `MJ: Conversations` and
  * `MJ: Conversation Details` in SQL, so SQL paging, `count_only` and paged `TotalRowCount` cover
- * only the rows the caller may read. Ported from the `next` branch's `ConversationPreRunViewHook`.
+ * the rows the caller may read. Ported from the `next` branch's `ConversationPreRunViewHook` and
+ * `ConversationSqlPredicateBuilder`.
  *
- * - Acts only on runs the provider counts in SQL (`count_only`, or an OFFSET page that wants its
- *   total). Other runs keep their params; the PostRunView hook filters their rows.
- * - Counts the conversations the read rule always allows (unanchored and the caller's own, or
- *   every unanchored one for a caller the owner rule does not apply to) in SQL.
- * - Reads the run's other conversations in bounded keyset pages and keeps the ones
- *   {@link readableConversationIds} allows.
- * - When that resolution is complete and holds at most {@link MAX_INLINE_READABLE_CONVERSATION_IDS}
- *   IDs, ANDs an exact predicate onto `ExtraFilter`.
- * - Otherwise a `count_only` run is limited to the directly readable rows and
- *   {@link AnchoredConversationPostRunViewHook} adds the readable checked count; a data run keeps
- *   its rows, which the PostRunView hook filters and totals the same split way.
+ * - Every run is limited to the caller's direct and checked conversations
+ *   ({@link BuildConversationReadScope}), so other users' private conversations never take a row
+ *   or a page.
+ * - A run the provider counts in SQL (`count_only`, or an OFFSET page that wants its total) also
+ *   has its checked conversations scanned and checked by the read rule; when that finishes and fits
+ *   inline, the run is scoped exactly to the readable rows.
+ * - Otherwise its SQL total counts the same direct and checked rows its pages are cut from, so every
+ *   readable row stays on a page the total reaches.
  *
- * Runs the hook passes through (see `providerForGuardedRun`) are returned unchanged.
+ * The PostRunView hook filters every page's rows either way. Runs the hook passes through (see
+ * `providerForGuardedRun`) are returned unchanged.
  */
 export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
@@ -305,26 +329,21 @@ export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
     }
     const kind = scopeKindFor(entityName);
     const callerFilter = params.ExtraFilter ?? '';
-    if (!kind || typeof callerFilter !== 'string' || !runCountsInSql(params)) {
+    if (!kind || typeof callerFilter !== 'string') {
         return params;
     }
     assertCallerFilterBalanced(callerFilter, provider);
 
-    const callerScope = PickCallerScope(params);
-    const owner = directReadOwner(contextUser);
-    const resolution = await resolveOrIncomplete(provider, contextUser, kind, callerScope, owner);
-    if (resolution.Complete && resolution.Ids.length <= MAX_INLINE_READABLE_CONVERSATION_IDS) {
-        const predicate = BuildReadablePredicate(provider, kind, owner, resolution.Ids);
-        return scopedParams(params, provider, entityName, predicate, { Mode: 'exact' });
+    const scope = await readScopeFor(provider, contextUser);
+    const candidates = BuildCandidatePredicate(provider, kind, scope);
+    if (!runCountsInSql(params)) {
+        return scopedParams(params, provider, entityName, candidates, null);
     }
-    const split = { Mode: 'split', Kind: kind, Resolution: resolution, CallerScope: callerScope, Owner: owner } as const;
-    if (params.ResultType === 'count_only') {
-        const predicate = BuildDirectlyReadablePredicate(provider, kind, owner);
-        return scopedParams(params, provider, entityName, predicate, { ...split, MainIsDirectOnly: true });
+    const exact = await exactPredicateOrNull(provider, contextUser, kind, params, scope);
+    if (exact !== null) {
+        return scopedParams(params, provider, entityName, exact, { Mode: 'exact' });
     }
-    const unscoped: RunViewParams = { ...params };
-    SetAnchoredScopeState(unscoped, { ...split, MainIsDirectOnly: false });
-    return unscoped;
+    return scopedParams(params, provider, entityName, candidates, { Mode: 'candidates' });
 };
 
 /**
@@ -340,9 +359,8 @@ export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
  * - Other conversations, and their messages, that `contextUser` may not read: see
  *   {@link readableUnanchoredConversationIds}.
  *
- * `TotalRowCount` (and `RowCount` of a `count_only` run) counts only readable rows: it keeps the
- * SQL count of a run {@link AnchoredConversationPreRunViewHook} scoped exactly, adds the split
- * counts for a run it could not, and is clamped to the readable rows otherwise.
+ * `TotalRowCount` (and `RowCount` of a `count_only` run) is the SQL count of the rows
+ * {@link AnchoredConversationPreRunViewHook} scoped the run to; see {@link readableTotalRowCount}.
  *
  * A check that cannot finish returns no rows and a zero count.
  *
@@ -383,7 +401,7 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
                 : kind === 'conversations'
                     ? await readableConversationRows(provider, contextUser, rows)
                     : await readableConversationDetailRows(provider, contextUser, rows);
-        const total = await readableTotalRowCount(provider, contextUser, params, results, rows.length, kept.length);
+        const total = readableTotalRowCount(GetAnchoredScopeState(params), results, rows.length, kept.length);
         if (kept === rows && total === results.TotalRowCount) {
             return results;
         }
@@ -400,54 +418,25 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
 };
 
 /**
- * The total of readable rows for a run, from the state {@link AnchoredConversationPreRunViewHook}
- * left on `params`:
- * - exact, nothing removed: the SQL count already covers only readable rows;
- * - split: the directly readable SQL count plus the readable checked count;
- * - otherwise: never above the readable rows seen (zero for an empty or `count_only` run).
+ * A run's total, from how {@link AnchoredConversationPreRunViewHook} scoped it (`state`):
+ * - `candidates`: the SQL total, which counts the same rows the pages are cut from;
+ * - `exact`: the SQL total, less any row the check still removed from this page;
+ * - otherwise (a run the provider does not count in SQL): never above the readable rows seen
+ *   (zero for an empty run).
  */
-async function readableTotalRowCount(
-    provider: IMetadataProvider,
-    contextUser: UserInfo,
-    params: RunViewParams,
-    results: RunViewResult,
-    rowCount: number,
-    keptCount: number
-): Promise<number> {
+function readableTotalRowCount(state: AnchoredScopeState | undefined, results: RunViewResult, rowCount: number, keptCount: number): number {
     const reported = results.TotalRowCount ?? results.RowCount ?? rowCount;
-    const state = GetAnchoredScopeState(params);
-    if (state?.Mode === 'split') {
-        return splitTotalRowCount(provider, contextUser, state, reported, keptCount);
-    }
     const removed = rowCount - keptCount;
-    if (state?.Mode === 'exact' && removed === 0) {
-        return reported;
+    if (state?.Mode === 'candidates') {
+        return Math.max(keptCount, reported);
     }
-    if (!state && rowCount === 0) {
+    if (state?.Mode === 'exact') {
+        return Math.max(keptCount, reported - removed);
+    }
+    if (rowCount === 0) {
         return 0;
     }
     return reported > rowCount ? keptCount : Math.max(keptCount, reported - removed);
-}
-
-async function splitTotalRowCount(
-    provider: IMetadataProvider,
-    contextUser: UserInfo,
-    state: Extract<AnchoredScopeState, { Mode: 'split' }>,
-    reported: number,
-    keptCount: number
-): Promise<number> {
-    // A lower bound when the keyset resolution stopped at its page cap.
-    const checked = state.Resolution.ReadableRowCount;
-    if (state.MainIsDirectOnly) {
-        return reported + checked;
-    }
-    try {
-        const direct = await CountDirectlyReadableMatches(provider, contextUser, state.Kind, state.CallerScope, state.Owner);
-        return Math.max(keptCount, direct + checked);
-    } catch (error) {
-        LogError(`AnchoredConversationPostRunViewHook could not count directly readable rows: ${describeError(error)}`);
-        return keptCount;
-    }
 }
 
 /**

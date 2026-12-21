@@ -219,11 +219,61 @@ describe('AnchoredConversationSecurity', () => {
 
             const visibleToRestricted = await FilterAnchoredConversationsForUser(provider, restrictedUser, conversations);
             expect(visibleToRestricted.map(c => c.ID)).toEqual(['conv-public-field']);
-            // Deduplicated RLS checks: 1 for rec-allowed, 1 for rec-forbidden
-            expect(runViewSpy).toHaveBeenCalledTimes(2);
+            // One bulk read for both records, which finds only one of them, then one read each
+            expect(runViewSpy).toHaveBeenCalledTimes(3);
 
             const visibleToHR = await FilterAnchoredConversationsForUser(provider, allowedUser, conversations);
             expect(visibleToHR.map(c => c.ID)).toEqual(['conv-public-field', 'conv-restricted-salary-field']);
+        });
+
+        it('confirms the readable linked records of one entity in a single read', async () => {
+            const entity = makeEntityInfo({ id: 'entity-emp' });
+            const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;
+            const runViewSpy = vi.fn().mockImplementation(async (params: { ExtraFilter: string }) => ({
+                Success: true,
+                Results: [...params.ExtraFilter.matchAll(/'(rec-[^']+)'/g)].map((m) => ({ ID: m[1] }))
+            }));
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+            const conversations = Array.from({ length: 150 }, (_v, i) => ({
+                ID: `conv-${i}`,
+                LinkedEntityID: 'entity-emp',
+                LinkedRecordID: `rec-${i}`,
+                AnchorType: 'Record',
+                AnchorKey: null,
+                AnchorMetadata: null,
+                AnchorMetadataObject: null
+            })) as unknown as MJConversationEntity[];
+
+            const visible = await FilterAnchoredConversationsForUser(provider, allowedUser, conversations);
+
+            expect(visible).toHaveLength(150);
+            expect(runViewSpy).toHaveBeenCalledTimes(2); // 100 records, then 50
+        });
+
+        it('checks records one by one when a bulk read fails', async () => {
+            const entity = makeEntityInfo({ id: 'entity-emp' });
+            const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;
+            const runViewSpy = vi.fn().mockImplementation(async (params: { ExtraFilter: string }) =>
+                params.ExtraFilter.includes(' OR ')
+                    ? { Success: false, ErrorMessage: 'boom', Results: [] }
+                    : { Success: true, Results: params.ExtraFilter.includes("'rec-1'") ? [{ ID: 'rec-1' }] : [] }
+            );
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const conversations = ['rec-1', 'rec-2'].map((rec) => ({
+                ID: `conv-${rec}`,
+                LinkedEntityID: 'entity-emp',
+                LinkedRecordID: rec,
+                AnchorType: 'Record',
+                AnchorKey: null,
+                AnchorMetadata: null,
+                AnchorMetadataObject: null
+            })) as unknown as MJConversationEntity[];
+
+            const visible = await FilterAnchoredConversationsForUser(provider, allowedUser, conversations);
+
+            expect(visible.map((c) => c.ID)).toEqual(['conv-rec-1']);
+            expect(runViewSpy).toHaveBeenCalledTimes(3);
         });
 
         it('returns Allowed=false when user lacks entity-level CanRead', async () => {

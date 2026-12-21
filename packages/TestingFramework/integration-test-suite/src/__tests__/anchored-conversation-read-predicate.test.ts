@@ -6,11 +6,12 @@
 import { describe, expect, it } from 'vitest';
 import type { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import {
+    BuildCandidatePredicate,
     BuildCheckedPredicate,
-    BuildDirectlyReadablePredicate,
-    BuildReadablePredicate,
+    BuildConversationReadScope,
+    BuildExactPredicate,
     type AnchoredScopeKind,
-    type DirectReadOwner
+    type ConversationReadScope
 } from '@memberjunction/core-entities-server';
 import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
@@ -23,14 +24,18 @@ type ExtraFilterSurface = {
 };
 
 const READABLE_IDS = ['20000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000002'];
+const UNREADABLE_IDS = ['21000000-0000-4000-8000-000000000001', '21000000-0000-4000-8000-000000000002', '21000000-0000-4000-8000-000000000003'];
 const OWNER_ID = '30000000-0000-4000-8000-000000000001';
-const OWNERS: DirectReadOwner[] = [OWNER_ID, null];
+const SHARED_ID = '40000000-0000-4000-8000-000000000001';
+const FOLDER_ID = '50000000-0000-4000-8000-000000000001';
+const ENTITY_ID = '60000000-0000-4000-8000-000000000001';
+const OWNERS: Array<string | null> = [OWNER_ID, null];
 
 const CONVERSATIONS = {
     Name: 'MJ: Conversations',
     SchemaName: '__mj',
     BaseView: 'vwConversations',
-    Fields: ['ID', 'UserID', 'AnchorType', 'LinkedEntityID', 'LinkedRecordID'].map((Name) => ({ Name, TSType: 'string' }))
+    Fields: ['ID', 'UserID', 'AnchorType', 'LinkedEntityID', 'LinkedRecordID', 'ProjectID', 'AdditionalData'].map((Name) => ({ Name, TSType: 'string' }))
 } as unknown as EntityInfo;
 
 const DETAILS = {
@@ -59,10 +64,19 @@ describe('anchored conversation read predicates through the database providers',
         for (const [kind, entity, callerFilter] of CASES) {
             for (const [label, predicate] of OWNERS.flatMap((owner) => {
                 const who = owner ? 'owner' : 'every owner';
+                const scope: ConversationReadScope = BuildConversationReadScope(METADATA, {
+                    OwnerUserID: owner,
+                    SharedConversationIds: [SHARED_ID],
+                    SharedFolderIds: [FOLDER_ID],
+                    ReadableEntityIds: [ENTITY_ID]
+                });
+                const readable = BuildExactPredicate(METADATA, kind, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, Complete: true });
+                const unreadable = BuildExactPredicate(METADATA, kind, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, Complete: true });
                 return [
-                    [`readable (${who})`, BuildReadablePredicate(METADATA, kind, owner, READABLE_IDS)],
-                    [`directly readable (${who})`, BuildDirectlyReadablePredicate(METADATA, kind, owner)],
-                    [`checked (${who})`, BuildCheckedPredicate(METADATA, kind, owner)]
+                    [`readable (${who})`, readable ?? ''],
+                    [`readable by exclusion (${who})`, unreadable ?? ''],
+                    [`candidate (${who})`, BuildCandidatePredicate(METADATA, kind, scope)],
+                    [`checked (${who})`, BuildCheckedPredicate(METADATA, kind, scope)]
                 ] as const;
             })) {
                 it(`${platform}: the ${label} predicate on ${entity.Name} passes ExtraFilter preparation`, () => {
@@ -83,6 +97,9 @@ describe('anchored conversation read predicates through the database providers',
                     }
                     if (label.startsWith('readable')) {
                         expect(prepared).toContain(`'${READABLE_IDS[1]}'`);
+                    }
+                    if (label.includes('(owner)')) {
+                        expect(prepared).toMatch(/vwProjects/);
                     }
                 });
             }
