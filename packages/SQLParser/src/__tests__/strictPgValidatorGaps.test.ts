@@ -162,12 +162,21 @@ describe('StrictFragmentValidator — Issue #7602 PostgreSQL gaps', () => {
             ]);
         });
 
-        it('leaves an unclosed paren on rewrite when outer ON is missing (fail-closed)', () => {
+        it('leaves an unclosed paren on rewrite when outer ON is missing (direct parse still accepts via node-sql-parser)', () => {
             const sql = 'SELECT a.id FROM s.a a LEFT JOIN s.b b JOIN s.c c ON c.id = b.c_id';
             const rewritten = RewriteGrammarGaps(sql, pg);
             const opens = (rewritten.match(/\(/g) ?? []).length;
             const closes = (rewritten.match(/\)/g) ?? []).length;
             expect(opens).toBeGreaterThan(closes);
+
+            // RewriteGrammarGaps only runs when the direct parse fails; node-sql-parser accepts
+            // this malformed outer join directly, so ValidateReadOnlyStatement currently returns valid.
+            const direct = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+            expect(direct.IsValid).toBe(true);
+            // When the rewritten SQL itself is handed to the validator, the unclosed paren is refused.
+            const rewrittenResult = StrictFragmentValidator.ValidateReadOnlyStatement(rewritten, pg, { CollectReads: true });
+            expect(rewrittenResult.IsValid).toBe(false);
+            expect(rewrittenResult.Refusal).toBe('Unparseable');
         });
     });
 
