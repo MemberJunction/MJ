@@ -1,8 +1,8 @@
 import { BaseAgent, PayloadManager } from '@memberjunction/ai-agents';
 import { ExecuteAgentParams, BaseAgentNextStep, AgentSpec, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
 import { MJActionEntity } from "@memberjunction/core-entities";
-import { RunView } from '@memberjunction/core';
-import { RegisterClass, NormalizeUUID } from '@memberjunction/global';
+import { LogError, RunView } from '@memberjunction/core';
+import { RegisterClass, NormalizeUUID, IsValidUUID } from '@memberjunction/global';
 import { IsLoopStep, ValidateLoopStep } from '../flow-step-validation';
 
 /**
@@ -306,25 +306,34 @@ export class AgentArchitectAgent extends BaseAgent {
                 return { errors };
             }
 
-            // Query database for these action IDs
-            const filter = actionIds.map(id => `ID='${id}'`).join(' OR ');
-            const result = await rv.RunView<MJActionEntity>({
-                EntityName: 'MJ: Actions',
-                ExtraFilter: filter,
-                ResultType: 'entity_object'
-            }, params.contextUser);
+            // Only UUIDs go into the filter; other values are reported below
+            const uuidActionIds = actionIds.filter(id => IsValidUUID(id));
+            let foundIds = new Set<string>();
+            if (uuidActionIds.length > 0) {
+                const filter = uuidActionIds.map(id => `ID='${id}'`).join(' OR ');
+                const result = await rv.RunView<MJActionEntity>({
+                    EntityName: 'MJ: Actions',
+                    ExtraFilter: filter,
+                    ResultType: 'entity_object'
+                }, params.contextUser);
 
-            if (!result.Success) {
-                errors.push(`❌ Failed to validate actions: ${result.ErrorMessage}`);
-                return { errors };
+                if (!result.Success) {
+                    LogError(`Agent Architect: failed to validate actions: ${result.ErrorMessage}`);
+                    errors.push('❌ Failed to validate actions. Please try again.');
+                    return { errors };
+                }
+                foundIds = new Set(result.Results.map(a => NormalizeUUID(a.ID)));
             }
-
-            const foundIds = new Set(result.Results.map(a => NormalizeUUID(a.ID)));
 
             // Check which actions weren't found
             for (const action of actions) {
                 if (!action.ActionID) {
                     errors.push('❌ Action is missing ActionID field');
+                    continue;
+                }
+
+                if (!IsValidUUID(action.ActionID)) {
+                    errors.push(`❌ Action ID "${action.ActionID}" is not a valid UUID. Please use "Find Candidate Actions" or "List Actions" to get valid action IDs.`);
                     continue;
                 }
 

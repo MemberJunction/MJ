@@ -1,5 +1,24 @@
 # Change Log - @memberjunction/ng-code-editor
 
+## 6.1.13
+
+### Patch Changes
+
+- 3504ef6: Explorer shows user-supplied values as data. The entity data grid uses only plain CSS colours from a saved view's column styles and escapes every value it writes into an HTML attribute; a URL cell links with `http:` or `https:` only. `HighlightUtil.escapeHtml` escapes `&`, `<`, `>`, `"` and `'` in every environment, and entity cards use it for their text. The composition token tooltip in the code editor shows the query category as text. `CoerceImageSrc` reads a value's scheme the way a browser does and returns the cleaned value. The Component artifact viewer asks before it runs a component from a version that a different user wrote, and names that user; `IsArtifactVersionWrittenByUser` and `ArtifactVersionAuthorName` are exported from `@memberjunction/ng-artifacts`.
+- Updated dependencies [7f658bc]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-base-types@6.1.13
+  - @memberjunction/ng-container-directives@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

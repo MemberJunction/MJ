@@ -1,5 +1,12 @@
 # @memberjunction/esignature-pandadoc
 
+## 6.1.13
+
+### Patch Changes
+
+- @memberjunction/esignature@6.1.13
+- @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

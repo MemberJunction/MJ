@@ -1,5 +1,28 @@
 # @memberjunction/ng-clustering
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [7f658bc]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-entity-viewer@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ng-base-types@6.1.13
+  - @memberjunction/graphql-dataprovider@6.1.13
+  - @memberjunction/ai-vectors-memory@6.1.13
+  - @memberjunction/ng-entity-card@6.1.13
+  - @memberjunction/ng-ui-components@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes
