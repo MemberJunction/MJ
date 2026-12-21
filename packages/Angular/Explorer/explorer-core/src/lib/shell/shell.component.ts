@@ -4926,6 +4926,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public PauseLauncherTour(): void {
+    this.ToursMenuOpen = false;
+    this.cdr.markForCheck();
     void this.tourHost?.PauseActiveTour();
   }
 

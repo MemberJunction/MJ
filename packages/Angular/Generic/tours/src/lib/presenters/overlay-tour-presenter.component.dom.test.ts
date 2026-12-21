@@ -219,10 +219,12 @@ describe('OverlayTourPresenterComponent', () => {
   it('supports ArrowLeft/ArrowRight keyboard navigation while ignoring editable inputs and keeps mj-realtime-session-overlay active (non-inert)', async () => {
     const sibling = document.createElement('div');
     const realtimeOverlay = document.createElement('mj-realtime-session-overlay');
+    const headerTourControl = document.createElement('button');
+    headerTourControl.setAttribute('data-mj-tour-control', 'true');
     const target = document.createElement('button');
     const input = document.createElement('input');
     setElementRect(target, { left: 200, top: 180, width: 120, height: 40 });
-    document.body.append(sibling, realtimeOverlay, target, input);
+    document.body.append(sibling, realtimeOverlay, headerTourControl, target, input);
 
     const step = makeStep('Spotlight', 'bottom');
     const fixture = TestBed.createComponent(OverlayTourPresenterComponent);
@@ -233,9 +235,10 @@ describe('OverlayTourPresenterComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     fixture.detectChanges();
 
-    // Modal inert applies to normal sibling, NOT to mj-realtime-session-overlay
+    // Modal inert applies to normal sibling, NOT to mj-realtime-session-overlay or [data-mj-tour-control="true"]
     expect(sibling.inert).toBe(true);
     expect(Boolean(realtimeOverlay.inert)).toBe(false);
+    expect(Boolean(headerTourControl.inert)).toBe(false);
 
     const nextSpy = vi.fn();
     const backSpy = vi.fn();

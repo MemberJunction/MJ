@@ -399,6 +399,14 @@ export class MJTourHostComponent
       return;
     }
 
+    if (view.IsPaused) {
+      this.resolvedAnchorEl = null;
+      this.resolvedExtraAnchorEls = [];
+      this.syncPresenterInputs();
+      this.destroyPresenter();
+      return;
+    }
+
     if (view.CurrentStep) {
       await EnsureStepRendererLoaded(ResolveTourStepRendererKey(view.CurrentStep));
       if (seq !== this.viewSeq) {

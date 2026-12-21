@@ -557,7 +557,9 @@ export class OverlayTourPresenterComponent
     if (typeof document === 'undefined') {
       return [];
     }
-    const nodes = document.querySelectorAll<HTMLElement>('mj-realtime-session-overlay');
+    const nodes = document.querySelectorAll<HTMLElement>(
+      'mj-realtime-session-overlay, [data-mj-tour-control="true"]',
+    );
     const out: HTMLElement[] = [];
     for (let i = 0; i < nodes.length; i++) {
       out.push(nodes[i]);

@@ -181,6 +181,7 @@
         <button
           type="button"
           class="icon-btn tours-launcher-btn is-active-tour desktop-only"
+          data-mj-tour-control="true"
           aria-label="Active Tour Controls"
           title="Active Tour Controls"
           [attr.aria-expanded]="ToursMenuOpen"
@@ -315,7 +316,7 @@
         }
 
         @if (ToursMenuOpen) {
-          <div class="tours-launcher-popover" role="dialog" aria-label="Tours and Learning Paths" (click)="$event.stopPropagation()">
+          <div class="tours-launcher-popover" data-mj-tour-control="true" role="dialog" aria-label="Tours and Learning Paths" (click)="$event.stopPropagation()">
             <div class="tours-popover-header">
               <div class="tours-popover-title">
                 <i class="fa-solid fa-route" aria-hidden="true"></i>

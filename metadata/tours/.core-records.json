@@ -65,8 +65,8 @@
               "ShowProgress": true
             },
             "Anchor": {
-              "Strategy": "FormRailGroup",
-              "RailKey": "history"
+              "Strategy": "Registered",
+              "Key": "core.record.rail"
             },
             "Placement": "Right",
             "Mode": "Guide",

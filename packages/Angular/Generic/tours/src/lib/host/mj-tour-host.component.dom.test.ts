@@ -291,4 +291,34 @@ describe('MJTourHostComponent', () => {
     await fixture.componentInstance.Host.Stop('done');
     fixture.destroy();
   });
+
+  it('tears down presenter when paused while keeping ActiveSession alive, and remounts on Resume', async () => {
+    const fixture = TestBed.createComponent(HostWrapperTestComponent);
+    fixture.componentInstance.Definitions = [makeInlineTour()];
+    fixture.detectChanges();
+
+    await fixture.componentInstance.Host.Start('core.host-test');
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).not.toBeNull();
+
+    await fixture.componentInstance.Host.Pause();
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).toBeNull();
+    expect(fixture.componentInstance.Host.ActiveSession).not.toBeNull();
+    const lastView = fixture.componentInstance.SessionChanges[fixture.componentInstance.SessionChanges.length - 1];
+    expect(lastView?.IsPaused).toBe(true);
+
+    await fixture.componentInstance.Host.Resume();
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).not.toBeNull();
+
+    await fixture.componentInstance.Host.Stop('done');
+    fixture.destroy();
+  });
 });

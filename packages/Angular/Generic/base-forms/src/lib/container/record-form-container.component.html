@@ -245,6 +245,7 @@
          [class.mj-forms-layout--more]="IsChromeMoreActive">
       @if (ShowChromeRail) {
         <nav class="mj-forms-chrome-rail"
+             data-mj-tour-anchor="core.record.rail"
              [class.is-collapsed]="!IsPhoneRail && ChromeRailCollapsed"
              [class.is-resizing]="RailResizing"
              [style.width.px]="IsPhoneRail || ChromeRailCollapsed ? null : ChromeRailWidthPx"
