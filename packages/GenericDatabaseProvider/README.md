@@ -390,3 +390,10 @@ See the **[Native Database Row-Level Security (RLS) Guide](../../guides/NATIVE_R
 - `@memberjunction/query-processor` — Template rendering and parameter validation for queries
 - `sql-formatter` — SQL pretty-printing for log output
 - `uuid` — Session ID generation
+
+## Related Guides
+
+- [Transactions & Batching Guide](../../guides/TRANSACTIONS_AND_BATCHING_GUIDE.md)
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [UUID Comparison Guide](../../guides/UUID_COMPARISON_GUIDE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)

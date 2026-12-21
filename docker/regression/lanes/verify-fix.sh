@@ -82,7 +82,9 @@ echo "[$(date +%H:%M:%S)] Building the images of the fix branch..."
 "${COMPOSE[@]}" build > "$LOG" 2>&1 || { echo "ERROR: the image build failed — see $LOG" >&2; exit 2; }
 
 echo "[$(date +%H:%M:%S)] Starting the verify stack and the test..."
-export TEST_SUITE_NAME="MJ Explorer Regression Suite" TEST_NAMES="$TEST_NAME"
+export TEST_SUITE_NAME="MJ Explorer Regression Suite"
+TEST_NAMES="$(node "$LANES/../scripts/lib/test-names.cjs" --encode "$TEST_NAME")"
+export TEST_NAMES
 export CU_REPLAY_ALLOW_LLM_FALLBACK=true CU_RECORD_REPLAY_SCRIPT=false
 "${COMPOSE[@]}" up -d >> "$LOG" 2>&1 || { echo "ERROR: the verify stack did not start — see $LOG" >&2; remove_stack; exit 2; }
 "${COMPOSE[@]}" wait test-runner >> "$LOG" 2>&1

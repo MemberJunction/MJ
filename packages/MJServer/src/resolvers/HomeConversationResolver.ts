@@ -11,6 +11,8 @@ import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import type { AppContext } from '../types.js';
 import { GetReadOnlyProvider, GetReadWriteProvider } from '../util.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { GetImpersonationSession } from '../auth/impersonationGuard.js';
+import { ResolveUserImpersonationConfig } from '../userImpersonationConfigUnits.js';
 
 /** Result payload for Home Conversation GraphQL queries and mutations. */
 @ObjectType()
@@ -69,6 +71,13 @@ async function assertAgentActiveAndRunnable(
 @RefuseScopeLimitedPrincipals()
 @Resolver()
 export class HomeConversationResolver {
+    private isBlockedByImpersonation(contextUser: UserInfo): boolean {
+        return (
+            Boolean(GetImpersonationSession(contextUser)) &&
+            ResolveUserImpersonationConfig().blockUnanchoredConversations
+        );
+    }
+
     @Query(() => HomeConversationOutput)
     async GetHomeConversation(
         @Arg('agentID', () => String) agentID: string,
@@ -79,6 +88,14 @@ export class HomeConversationResolver {
             return {
                 Success: false,
                 Message: 'Authentication required to access primary conversation.',
+                ConversationID: null,
+                AgentID: agentID,
+            };
+        }
+        if (this.isBlockedByImpersonation(contextUser)) {
+            return {
+                Success: false,
+                Message: 'Private unanchored home conversations are prohibited during user impersonation sessions.',
                 ConversationID: null,
                 AgentID: agentID,
             };
@@ -129,6 +146,15 @@ export class HomeConversationResolver {
                 Created: false,
             };
         }
+        if (this.isBlockedByImpersonation(contextUser)) {
+            return {
+                Success: false,
+                Message: 'Private unanchored home conversations are prohibited during user impersonation sessions.',
+                ConversationID: null,
+                AgentID: agentID,
+                Created: false,
+            };
+        }
         try {
             const provider = GetReadWriteProvider(providers);
             await assertAgentActiveAndRunnable(agentID, contextUser, provider);
@@ -173,6 +199,14 @@ export class HomeConversationResolver {
             return {
                 Success: false,
                 Message: 'Authentication required to update primary conversation.',
+                ConversationID: null,
+                AgentID: agentID,
+            };
+        }
+        if (this.isBlockedByImpersonation(contextUser)) {
+            return {
+                Success: false,
+                Message: 'Private unanchored home conversations are prohibited during user impersonation sessions.',
                 ConversationID: null,
                 AgentID: agentID,
             };

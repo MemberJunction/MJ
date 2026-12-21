@@ -22,6 +22,8 @@ export * from './browser/HeadlessBrowserEngine.js';
 export * from './browser/NavigationGuard.js';
 export * from './browser/selector-resolution.js';
 export * from './browser/connect-endpoint.js';
+export * from './desktop/DesktopControlBackend.js';
+export * from './desktop/DesktopControlBrowserAdapter.js';
 export {
     ELEMENTATPOINTPROBE,
     INTERACTIVITYPROBE,
@@ -60,3 +62,8 @@ export * from './tools/ToolProvider.js';
 
 // ─── Utility Exports ───────────────────────────────────────
 export * from './utils/perceptual-hash.js';
+
+// ─── Shared Contracts, Controls & Sanitized Diagnostics ────
+export * from './contracts/index.js';
+export * from './controls/index.js';
+export * from './diagnostics/SanitizedTrajectoryWriter.js';

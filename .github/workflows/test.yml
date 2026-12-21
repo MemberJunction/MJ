@@ -156,6 +156,9 @@ jobs:
             .github/scripts/migration-validator-seeds-baseline.json
             # The dynamic-import gate runs in the Source guards job; an edit to it alone must run it and its suite.
             .github/scripts/check-dynamic-imports.mjs
+            # Same again for the ClassFactory base gate and its baseline.
+            .github/scripts/check-requires-subclass.mjs
+            .github/scripts/requires-subclass-baseline.json
             # The RunawayGuard limits-literals guard runs in Source guards; an edit to it alone must run it too.
             .github/scripts/sweep-limits-literals.mjs
             # Same again for the exact-pins guard: it runs in ci-exact-pins.yml, not here, but its
@@ -220,6 +223,10 @@ jobs:
             # that can introduce an inversion — never runs the guard.
             .github/scripts/check-ai-model-ranks.mjs
             metadata/ai-models/**
+            # Same for the shipped Entity Documents guard (guards job).
+            .github/scripts/check-entity-documents.mjs
+            metadata/entity-documents/**
+            metadata/entity-document-types/**
             # Same for the prompt-model route guard (guards job): it reads the prompt-model rows in
             # metadata/prompts, the routes in metadata/ai-models (above) and metadata/ai-vendors, and
             # its baseline sits next to the script. A PR that edits only a prompt must run it.
@@ -251,6 +258,8 @@ jobs:
             .github/workflows/build.yml
             .github/workflows/release-test.yml
             .github/workflows/publish.yml
+            .github/workflows/desktop-release.yml
+            .github/workflows/mobile-ci.yml
           PATHS
           # Glob -> anchored ERE: escape regex metacharacters, then `**` -> `.*` and `*` -> `[^/]*`.
           RE="$(sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' \
@@ -410,6 +419,13 @@ jobs:
       - name: AI model rank-lineage guard
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-ai-model-ranks.mjs
+
+      # Every shipped Active Search / Record Duplicate document needs a vector index, and an entity
+      # gets at most one Active Search document, or the daily vector sync fails on every install and
+      # entity search reads the wrong document (MJ#7923). Reads metadata/ only — no DB, no build.
+      - name: Shipped Entity Documents guard
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/check-entity-documents.mjs
 
       # Turbo caches a package's `test` result on that package's own files, so a test reading
       # repo-root data (e.g. migrations/, metadata/, metadata-optional/ and other repo-root
@@ -583,6 +599,13 @@ jobs:
       - name: Undeclared dynamic-import gate
         if: ${{ !cancelled() }}
         run: pnpm run check:dynamic-imports
+
+      # ClassFactory base gate (#7922). For an unregistered key the factory returns an instance of the base,
+      # and an abstract base has no members at runtime, so the caller fails later, after it has taken locks
+      # or written rows. A new abstract base must say what a missing key means. Source text only, no build.
+      - name: ClassFactory base marker gate
+        if: ${{ !cancelled() }}
+        run: pnpm run check:requires-subclass
 
       # Python dialect tests against the COMMITTED sqlglot pin (issue #3252 review): the
       # sqlglot-ts vitest suite auto-skips when Python/sqlglot is absent, so CI never

@@ -2534,7 +2534,10 @@
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T171 - MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts",
           "Sequence": 171,
-          "Status": "Active"
+          "Status": "Skip",
+          "Configuration": {
+            "skipReason": "Requires LiveKit media server and active WebRTC peer stats not provisioned in headless Docker"
+          }
         },
         "primaryKey": {
           "ID": "1BF0B8F2-A381-4B2C-AE31-D3ED44BE37AD"
@@ -2578,7 +2581,10 @@
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T175 - MJ Meet Instant Meet Now, External Guest /meet/:code, Waiting Room and Moderation",
           "Sequence": 175,
-          "Status": "Active"
+          "Status": "Skip",
+          "Configuration": {
+            "skipReason": "Requires LiveKit media server, Egress, and two concurrent browser contexts (host + guest) not provisioned in headless Docker"
+          }
         },
         "primaryKey": {
           "ID": "727ECF69-547F-410E-8F74-6E16B3176DBA"
@@ -2600,7 +2606,10 @@
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T177 - MJ Meet Meeting Controls, Hand Raise, and Agent State Flow",
           "Sequence": 177,
-          "Status": "Active"
+          "Status": "Skip",
+          "Configuration": {
+            "skipReason": "Requires LiveKit media server and LiveKit AI agent worker not provisioned in headless Docker"
+          }
         },
         "primaryKey": {
           "ID": "6B32E318-3C53-4DE3-9AE3-7746C6E09062"
@@ -2611,7 +2620,10 @@
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T178 - MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP",
           "Sequence": 178,
-          "Status": "Active"
+          "Status": "Skip",
+          "Configuration": {
+            "skipReason": "Requires LiveKit media server and media device streams not provisioned in headless Docker"
+          }
         },
         "primaryKey": {
           "ID": "5C6BF3D2-764E-4146-BF67-1856A54A8ED5"
@@ -2622,7 +2634,10 @@
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T179 - MJ Meet Screen Share Audio Policy Zoom Fit and Annotations",
           "Sequence": 179,
-          "Status": "Active"
+          "Status": "Skip",
+          "Configuration": {
+            "skipReason": "Requires LiveKit media server, getDisplayMedia screen capture, and multi-participant takeover not provisioned in headless Docker"
+          }
         },
         "primaryKey": {
           "ID": "08D5A30D-A6F5-49C4-8C81-DB3DEAAB13B1"
@@ -2633,7 +2648,10 @@
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T180 - MJ Meet Chat, Raise Hand, Reactions, Live Captions and Whiteboard",
           "Sequence": 180,
-          "Status": "Active"
+          "Status": "Skip",
+          "Configuration": {
+            "skipReason": "Requires LiveKit media server, live captions STT worker, and multi-participant DM session not provisioned in headless Docker"
+          }
         },
         "primaryKey": {
           "ID": "8A4ECB12-7669-409D-B98B-A28F4F0D7E5D"
@@ -2714,6 +2732,39 @@
         },
         "primaryKey": {
           "ID": "2569E9A7-A225-4B27-B6AD-7DF6D565055C"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T188 - MJ Docs Inline Track-Changes and Margin Comments",
+          "Sequence": 188,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "9701A7B2-D158-4470-9012-E5E9ED481C01"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T189 - Record Comment Mention Notification and Deep-Link Anchor Focus",
+          "Sequence": 189,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F5667608-4D8D-4005-8353-C28DF1C5A582"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T190 - Tab Reuse Return Same Query Params",
+          "Sequence": 190,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "5F82670E-4B2E-446D-A97B-5B920581CF3F"
         }
       }
     ]

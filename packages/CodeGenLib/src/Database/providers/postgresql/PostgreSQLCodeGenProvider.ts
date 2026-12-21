@@ -402,10 +402,17 @@ DO $vw_regen$
 DECLARE
   vsql CONSTANT TEXT := $vsql$${createOrReplaceSQL}$vsql$;
   v_target_reloptions TEXT[];
+  v_target_owner_oid OID;
+  v_target_owner_name TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
+  v_current_user_oid OID;
+  v_revoke_grantee OID;
+  v_unrestorable_owners TEXT;
+  v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions INTO v_target_reloptions
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '${schemaLit}'
@@ -423,16 +430,19 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
   -- that the wrapper for this entity doesn't know how to recreate, and
   -- those views stay permanently missing.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_deps (
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  CREATE TEMP TABLE _vw_regen_deps (
     schema_name TEXT,
     view_name   TEXT,
     relkind     CHAR(1),
+    relispop    BOOLEAN,
+    owner_oid   OID,
+    owner_name  TEXT,
     definition  TEXT,
-    grants_sql  TEXT,
+    grants_sql  TEXT[],
     reloptions  TEXT[],
     depth       INT
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_deps;
 
   -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
   -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
@@ -477,13 +487,18 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
   -- trailing semicolon; replaying them verbatim recreates the function
   -- with its original body, parameter list, and return type.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
-    schema_name TEXT,
-    fn_name     TEXT,
-    fn_oid      OID,
-    definition  TEXT
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+  CREATE TEMP TABLE _vw_regen_fn_deps (
+    schema_name   TEXT,
+    fn_name       TEXT,
+    fn_oid        OID,
+    identity_args TEXT,
+    prokind       CHAR(1),
+    owner_oid     OID,
+    owner_name    TEXT,
+    definition    TEXT,
+    grants_sql    TEXT[]
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_fn_deps;
 
   -- Capture dependents. NOTES on the grants_sql build:
   --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
@@ -505,21 +520,25 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
   SELECT
       dn.nspname,
       dc.relname,
       dc.relkind,
-      pg_get_viewdef(dc.oid),
-      (SELECT string_agg(
-          'GRANT ' || g.privilege || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
-          ' TO ' || (CASE WHEN g.grantee_oid = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee_oid)) END) || ';',
-          E'\n')
-       FROM (
-           SELECT (aclexplode(dc.relacl)).grantee AS grantee_oid,
-                  (aclexplode(dc.relacl)).privilege_type AS privilege
-       ) g
-       WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      dc.relispopulated,
+      dc.relowner,
+      pg_catalog.pg_get_userbyid(dc.relowner),
+      rtrim(btrim(pg_catalog.pg_get_viewdef(dc.oid), E' \\t\\r\\n'), ';'),
+      COALESCE((
+        SELECT array_agg(
+          'GRANT ' || g.privilege_type || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ORDER BY g.grantee, g.privilege_type
+        )
+        FROM pg_catalog.aclexplode(coalesce(dc.relacl, pg_catalog.acldefault('r', dc.relowner))) g
+        WHERE g.grantee <> dc.relowner
+      ), ARRAY[]::TEXT[]),
       dc.reloptions,
       o.depth
   FROM _vw_regen_dep_oids o
@@ -538,12 +557,33 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- functions all RETURNS SETOF the matching vwX).
   -- The set is the target view plus every view captured above, because CASCADE drops the
   -- functions of each of them, not only the target's.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
+  -- Capture effective target ACL via coalesce(pp.proacl, acldefault('f', pp.proowner))
+  -- so both explicit ACLs and proacl IS NULL get an exact target, and after recreate we
+  -- revoke all non-owner grantees added by ALTER DEFAULT PRIVILEGES before replaying.
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, identity_args, prokind, owner_oid, owner_name, definition, grants_sql)
   SELECT DISTINCT
       pn.nspname,
       pp.proname,
       pp.oid,
-      pg_get_functiondef(pp.oid)
+      pg_catalog.pg_get_function_identity_arguments(pp.oid),
+      pp.prokind,
+      pp.proowner,
+      pg_catalog.pg_get_userbyid(pp.proowner),
+      pg_catalog.pg_get_functiondef(pp.oid),
+      COALESCE((
+        SELECT array_agg(
+          'GRANT ' || g.privilege_type || ' ON ' ||
+          (CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END) ||
+          quote_ident(pn.nspname) || '.' || quote_ident(pp.proname) ||
+          '(' || pg_catalog.pg_get_function_identity_arguments(pp.oid) || ')' ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ORDER BY g.grantee, g.privilege_type
+        )
+        FROM pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
+        WHERE g.grantee <> pp.proowner
+          AND g.privilege_type IN ('EXECUTE')
+      ), ARRAY[]::TEXT[])
   FROM pg_proc pp
   JOIN pg_namespace pn ON pn.oid = pp.pronamespace
   WHERE pp.prokind IN ('f', 'p')
@@ -563,40 +603,132 @@ EXCEPTION WHEN invalid_table_definition THEN
                           AND d.refobjid = c.oid))
   );
 
+  -- Pre-flight ownership check: refuse 42P16 CASCADE before dropping anything if the
+  -- target view or any captured dependent view or routine is owned by a role whose
+  -- privileges current_user does not inherit (USAGE), so OWNER TO and subsequent
+  -- reloptions/REVOKE/GRANT statements succeed cleanly.
+  SELECT r.oid INTO v_current_user_oid
+  FROM pg_catalog.pg_roles r
+  WHERE r.rolname = current_user;
+
+  SELECT string_agg(label, ', ' ORDER BY label)
+    INTO v_unrestorable_owners
+  FROM (
+    SELECT format('view %I.%I (owner %I)', '${schemaLit}', '${viewNameLit}', v_target_owner_name) AS label
+    WHERE v_target_owner_oid IS NOT NULL
+      AND v_target_owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, v_target_owner_oid, 'USAGE')
+    UNION ALL
+    SELECT format('view %I.%I (owner %I)', v.schema_name, v.view_name, v.owner_name) AS label
+    FROM _vw_regen_deps v
+    WHERE v.owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'USAGE')
+    UNION ALL
+    SELECT format('%s %I.%I(%s) (owner %I)', CASE WHEN f.prokind = 'p' THEN 'procedure' ELSE 'function' END, f.schema_name, f.fn_name, f.identity_args, f.owner_name) AS label
+    FROM _vw_regen_fn_deps f
+    WHERE f.owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'USAGE')
+  ) u;
+
+  IF v_unrestorable_owners IS NOT NULL THEN
+    DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+    DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+    DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+    RAISE EXCEPTION 'vw_regen(%.%): refusing 42P16 CASCADE because current_user (%) cannot restore ownership for: %',
+      '${schemaLit}', '${viewNameLit}', current_user, v_unrestorable_owners;
+  END IF;
+
   DROP VIEW IF EXISTS ${quotedView} CASCADE;
-  EXECUTE vsql;${reassertTargetOptionsSQL}
+  EXECUTE vsql;
+  IF v_target_owner_oid IS NOT NULL AND v_target_owner_oid <> v_current_user_oid THEN
+    EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', '${schemaLit}', '${viewNameLit}', v_target_owner_name);
+  END IF;${reassertTargetOptionsSQL}
 
   -- Replay captured dependents. Best-effort: log + continue on failure.
-  -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
-  -- blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit savepoint
-  -- and rolls back EVERY statement in the block on any exception. If we
-  -- combined CREATE+GRANT in one block and a GRANT failed (e.g. role not
-  -- present in target environment), the just-recreated VIEW would also
-  -- get rolled back and stay missing — the exact failure mode this
-  -- wrapper exists to prevent.
-  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
+  -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
+  -- savepoint and rolls back EVERY statement in the block on any exception.
+  -- Ownership restoration runs unwrapped so failed ownership handover rolls
+  -- back loudly. Exact ACL replay revokes all non-owner grantees added by
+  -- default privileges (including PUBLIC) before replaying captured grants.
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
-        EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        -- When the matview belongs to another role, create it WITH NO DATA first,
+        -- restore ownership, then REFRESH MATERIALIZED VIEW so PostgreSQL executes
+        -- the matview query under the restored owner rather than current_user.
+        EXECUTE format(
+          'CREATE MATERIALIZED VIEW %I.%I AS %s%s',
+          rec.schema_name,
+          rec.view_name,
+          rec.definition,
+          CASE WHEN rec.relispop AND rec.owner_oid = v_current_user_oid THEN '' ELSE ' WITH NO DATA' END
+        );
       ELSE
-        EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        EXECUTE format('CREATE VIEW %I.%I AS %s', rec.schema_name, rec.view_name, rec.definition);
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+    END;
+
+    IF rec.owner_oid <> v_current_user_oid AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format(
+        'ALTER %s %I.%I OWNER TO %I',
+        CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END,
+        rec.schema_name,
+        rec.view_name,
+        rec.owner_name
+      );
+      IF rec.relkind = 'm' AND rec.relispop THEN
+        BEGIN
+          EXECUTE format('REFRESH MATERIALIZED VIEW %I.%I', rec.schema_name, rec.view_name);
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort refresh skipped dependent matview %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+        END;
+      END IF;
+    END IF;
+
+    IF rec.relkind = 'v' AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      BEGIN
         IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
           EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
         END IF;
         IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%_Unfiltered' THEN
           EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
         END IF;
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-    END;
-
-    IF rec.grants_sql IS NOT NULL THEN
-      BEGIN
-        EXECUTE rec.grants_sql;
       EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort grant restore skipped %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+        RAISE NOTICE 'Best-effort reloptions restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
       END;
+    END IF;
+
+    FOR v_revoke_grantee IN
+      SELECT DISTINCT g.grantee
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+      WHERE n.nspname = rec.schema_name
+        AND c.relname = rec.view_name
+        AND g.grantee <> c.relowner
+    LOOP
+      BEGIN
+        IF v_revoke_grantee = 0 THEN
+          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', rec.schema_name, rec.view_name);
+        ELSE
+          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', rec.schema_name, rec.view_name, pg_catalog.pg_get_userbyid(v_revoke_grantee));
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort revoke skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+      END;
+    END LOOP;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
     END IF;
   END LOOP;
 
@@ -605,17 +737,82 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- target view AND the dependent views in their bodies/return types.
   -- Wrapped per-function in its own savepoint so a single failure
   -- doesn't poison subsequent restores or the just-recreated target.
-  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
+  -- Ownership restoration runs without swallowing errors; exact ACL replay
+  -- revokes all non-owner grantees added by default privileges (including PUBLIC)
+  -- before replaying the captured target grants.
+  FOR rec IN SELECT schema_name, fn_name, identity_args, prokind, owner_oid, owner_name, definition, grants_sql FROM _vw_regen_fn_deps LOOP
     BEGIN
       EXECUTE rec.definition;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
     END;
+
+    IF rec.owner_oid <> v_current_user_oid AND EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_proc pp
+      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
+      WHERE pn.nspname = rec.schema_name
+        AND pp.proname = rec.fn_name
+        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
+    ) THEN
+      EXECUTE format(
+        'ALTER %s %I.%I(%s) OWNER TO %I',
+        CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+        rec.schema_name,
+        rec.fn_name,
+        rec.identity_args,
+        rec.owner_name
+      );
+    END IF;
+
+    FOR v_revoke_grantee IN
+      SELECT DISTINCT g.grantee
+      FROM pg_catalog.pg_proc pp
+      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
+      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
+      WHERE pn.nspname = rec.schema_name
+        AND pp.proname = rec.fn_name
+        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
+        AND g.grantee <> pp.proowner
+    LOOP
+      BEGIN
+        IF v_revoke_grantee = 0 THEN
+          EXECUTE format(
+            'REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC',
+            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            rec.schema_name,
+            rec.fn_name,
+            rec.identity_args
+          );
+        ELSE
+          EXECUTE format(
+            'REVOKE ALL ON %s %I.%I(%s) FROM %I',
+            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            rec.schema_name,
+            rec.fn_name,
+            rec.identity_args,
+            pg_catalog.pg_get_userbyid(v_revoke_grantee)
+          );
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort revoke skipped dependent function %.%(%): %', rec.schema_name, rec.fn_name, rec.identity_args, SQLERRM;
+      END;
+    END LOOP;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent function %.% (%): %', rec.schema_name, rec.fn_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
+    END IF;
   END LOOP;
 
-  DROP TABLE _vw_regen_deps;
-  DROP TABLE _vw_regen_dep_oids;
-  DROP TABLE _vw_regen_fn_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
 END $vw_regen$;
 `;
     }

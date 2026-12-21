@@ -860,3 +860,4 @@ Four integrations are explicit, not automatic:
 - [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md) — visitors, consent, `IsMachineEvent`, and the events goals count.
 - [Brand Kits & Brands Guide](./BRAND_KITS_AND_BRANDS_GUIDE.md) — pinned brand tokens that every arm renders with.
 - [Communications Guide](./COMMUNICATIONS_GUIDE.md) — sending to variant lists and attributing `Comms Activity` goals.
+- [`packages/Angular/Generic/pages/README.md`](../packages/Angular/Generic/pages/README.md) — page rendering surfaces consuming `VariantOverrides`.

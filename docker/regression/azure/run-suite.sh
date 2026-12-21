@@ -16,6 +16,8 @@
 #   peak-memory.txt            the highest memory sample
 #   disk-before.txt, disk-after.txt   df of /data and docker system df
 #   summary.md                 run-target.mjs summary
+#   index.html                 run-target.mjs report (self-contained interactive dashboard)
+#   report.json                run-target.mjs report (machine-readable run summary for agents)
 #   exit-code                  the exit code of the run (2 before 1 before 0), written last
 set -uo pipefail
 
@@ -100,8 +102,14 @@ kill "$SAMPLER" 2> /dev/null
 printf '%s\t%s\n' "$(now)" "$(used_memory_mib)" >> "$OUT/memory.tsv"
 sort -t "$(printf '\t')" -k2,2n "$OUT/memory.tsv" | tail -n 1 | awk -F '\t' '{ print "Peak used memory: " $2 " MiB at " $1 }' > "$OUT/peak-memory.txt"
 disk_report after
-node "$LANE_TOOLS/run-target.mjs" summary --dir "$OUT" > "$OUT/summary.md" \
+report_args=(--dir "$OUT")
+if [ -n "${GITHUB_RUN_ID:-}" ]; then
+    report_args+=(--run-id "$GITHUB_RUN_ID" --repo "${GITHUB_REPOSITORY:-MemberJunction/MJ}" --artifact-name "regression-${GITHUB_RUN_ID}")
+fi
+node "$LANE_TOOLS/run-target.mjs" summary "${report_args[@]}" > "$OUT/summary.md" \
     || echo "WARNING: no summary; see the messages above"
+node "$LANE_TOOLS/run-target.mjs" report "${report_args[@]}" \
+    || echo "WARNING: no HTML report; see the messages above"
 echo "$overall" > "$OUT/exit-code"
 echo "== $(now) run ended with exit code $overall"
 exit "$overall"

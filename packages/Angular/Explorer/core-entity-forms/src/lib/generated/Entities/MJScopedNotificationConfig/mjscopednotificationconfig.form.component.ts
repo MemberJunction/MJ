@@ -19,6 +19,7 @@ export class MJScopedNotificationConfigFormComponent extends BaseFormComponent {
             { sectionKey: 'scopeDefinition', sectionName: 'Scope Definition', isExpanded: true },
             { sectionKey: 'channelSettings', sectionName: 'Channel Settings', isExpanded: true },
             { sectionKey: 'resolutionRules', sectionName: 'Resolution Rules', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

@@ -13,7 +13,7 @@ const { mockRunView } = vi.hoisted(() => ({ mockRunView: vi.fn() }));
 const { mockUserInfoEngineInstance } = vi.hoisted(() => ({
   mockUserInfoEngineInstance: {
     Config: vi.fn().mockResolvedValue(undefined),
-    NotificationTypes: [] as Array<{ ID: string; Name: string; AllowUserPreference: boolean; DefaultInApp: boolean; DefaultEmail: boolean; DefaultSMS: boolean; DefaultMessaging?: boolean; EmailTemplateID: string | null; SMSTemplateID: string | null }>,
+    NotificationTypes: [] as Array<{ ID: string; Name: string; AllowUserPreference: boolean; DefaultInApp: boolean; DefaultEmail: boolean; DefaultSMS: boolean; DefaultMessaging?: boolean; DefaultPush?: boolean; EmailTemplateID: string | null; SMSTemplateID: string | null }>,
     GetUserPreferenceForType: vi.fn().mockReturnValue(null),
   },
 }));
@@ -90,6 +90,7 @@ vi.mock('@memberjunction/core-entities', () => ({
   MJUserNotificationEntity: class {},
   MJUserNotificationTypeEntity: class {},
   MJUserNotificationPreferenceEntity: class {},
+  MJUserPushDeviceEntity: class {},
   UserInfoEngine: {
     Instance: mockUserInfoEngineInstance,
   },
@@ -111,7 +112,7 @@ vi.mock('@memberjunction/communication-engine', () => ({
       Loaded: true,
       Config: vi.fn().mockResolvedValue(undefined),
       SendSingleMessage: vi.fn().mockResolvedValue({ Success: true }),
-      Providers: [{ Name: 'SendGrid' }, { Name: 'MSGraph' }, { Name: 'Twilio' }],
+      Providers: [{ Name: 'SendGrid' }, { Name: 'MSGraph' }, { Name: 'Twilio' }, { Name: 'Expo Push' }],
     },
   },
 }));
@@ -348,7 +349,7 @@ describe('NotificationEngine', () => {
       });
 
       const result = await send({ inApp: true, email: true, sms: true });
-      expect(result.deliveryChannels).toEqual({ inApp: false, email: false, sms: false, messaging: false });
+      expect(result.deliveryChannels).toEqual({ inApp: false, email: false, sms: false, messaging: false, push: false, desktopOS: false });
     });
 
     it('applies over forceDeliveryChannels too — a ceiling is a ceiling', async () => {
@@ -375,7 +376,7 @@ describe('NotificationEngine', () => {
 
     it('changes nothing when absent', async () => {
       const result = await send(undefined);
-      expect(result.deliveryChannels).toEqual({ inApp: true, email: true, sms: false, messaging: false });
+      expect(result.deliveryChannels).toEqual({ inApp: true, email: true, sms: false, messaging: false, push: false, desktopOS: false });
     });
   });
 });
@@ -717,5 +718,461 @@ describe('NotificationEngine — resolving the Messaging channel', () => {
 
     setScoped([scopedMessaging('Deny', true)]);
     expect((await send()).deliveryChannels.messaging).toBe(false);
+  });
+});
+
+describe('NotificationEngine — Push channel routing, ExpoPushProvider dispatch & deactivation', () => {
+  const callerUser = { ID: 'user-1' } as InstanceType<typeof import('@memberjunction/core').UserInfo>;
+  let engine: NotificationEngine;
+
+  const pushType = (over: { DefaultPush?: boolean; AllowUserPreference?: boolean } = {}) => ({
+    ID: 'type-push-1',
+    Name: 'Agent Completion',
+    AllowUserPreference: true,
+    DefaultInApp: false,
+    DefaultEmail: false,
+    DefaultSMS: false,
+    DefaultMessaging: false,
+    DefaultPush: false,
+    EmailTemplateID: null,
+    SMSTemplateID: null,
+    ...over,
+  });
+
+  const pushPreference = (PushEnabled: boolean | null) => ({
+    Enabled: true,
+    InAppEnabled: null,
+    EmailEnabled: null,
+    SMSEnabled: null,
+    MessagingEnabled: null,
+    PushEnabled,
+  });
+
+  const scopedPush = (Push: 'Allow' | 'Deny', IsLocked = false) => ({
+    ID: 'cfg-push',
+    NotificationTypeID: 'type-push-1',
+    PrimaryScopeEntityID: null,
+    PrimaryScopeRecordID: null,
+    SecondaryScopes: null,
+    InApp: null,
+    Email: null,
+    SMS: null,
+    Messaging: null,
+    Push,
+    IsLocked,
+    Priority: 0,
+    Status: 'Active',
+  });
+
+  const createMockDevice = (overrides: Partial<{
+    ID: string;
+    UserID: string;
+    Platform: import('@memberjunction/core-entities').MJUserPushDeviceEntity['Platform'];
+    Provider: import('@memberjunction/core-entities').MJUserPushDeviceEntity['Provider'];
+    DeviceToken: string;
+    IsActive: boolean;
+    LastError: string | null;
+    LastErrorAt: Date | null;
+    Save: ReturnType<typeof vi.fn>;
+  }> = {}) => ({
+    ID: 'dev-1',
+    UserID: 'user-1',
+    Platform: 'iOS' as const,
+    Provider: 'Expo' as const,
+    DeviceToken: 'ExponentPushToken[secret-device-token-1]',
+    IsActive: true,
+    LastError: null as string | null,
+    LastErrorAt: null as Date | null,
+    LatestResult: { CompleteMessage: '' },
+    Save: vi.fn().mockResolvedValue(true),
+    ...overrides,
+  });
+
+  const setScoped = (rows: unknown[]) => { (engine as unknown as { _scopedConfigs: unknown[] })._scopedConfigs = rows; };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    engine = new NotificationEngine();
+    (engine as unknown as Record<string, boolean>)['_loaded'] = true;
+    NotificationEngine.PushProviderName = undefined;
+    delete process.env.NOTIFICATION_PUSH_PROVIDER;
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(null);
+    mockUserInfoEngineInstance.NotificationTypes = [pushType()];
+    setScoped([]);
+    mockRunView.mockResolvedValue({ Success: true, Results: [] });
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    (CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ Success: true });
+  });
+
+  it('resolves push channel from type default, user preference, scoped Allow, and locked Deny', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [pushType({ DefaultPush: true })];
+    const fromDefault = await engine.SendNotification({ userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Done', message: 'Ready' }, callerUser);
+    expect(fromDefault.deliveryChannels.push).toBe(true);
+    expect(fromDefault.pushSent).toBe(true);
+
+    mockUserInfoEngineInstance.NotificationTypes = [pushType({ DefaultPush: false })];
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(pushPreference(true));
+    const fromPref = await engine.SendNotification({ userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Done', message: 'Ready' }, callerUser);
+    expect(fromPref.deliveryChannels.push).toBe(true);
+
+    // Locked Deny caps user preference
+    setScoped([scopedPush('Deny', true)]);
+    const lockedOut = await engine.SendNotification({ userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Done', message: 'Ready' }, callerUser);
+    expect(lockedOut.deliveryChannels.push).toBe(false);
+    expect(lockedOut.pushSent).toBeUndefined();
+
+    // Ceiling subtracts push even when type defaults it on
+    setScoped([]);
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(null);
+    mockUserInfoEngineInstance.NotificationTypes = [pushType({ DefaultPush: true })];
+    const capped = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Done', message: 'Ready', allowedDeliveryChannels: { push: false } },
+      callerUser,
+    );
+    expect(capped.deliveryChannels.push).toBe(false);
+  });
+
+  it('fails closed on push when role lookup fails for an uncached user with a role-scoped locked Deny', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [pushType({ DefaultPush: true })];
+    setScoped([{ ...scopedPush('Deny', true), PrimaryScopeEntityID: 'roles-entity-id', PrimaryScopeRecordID: 'role-restricted' }]);
+    mockRunView.mockResolvedValueOnce({ Success: false, Results: [], ErrorMessage: 'db down' });
+
+    const result = await engine.SendNotification({ userId: 'user-not-cached', typeNameOrId: 'Agent Completion', title: 'Done', message: 'Ready' }, callerUser);
+    expect(result.deliveryChannels.push).toBe(false);
+  });
+
+  it('dispatches via Expo Push for active Expo devices, skips non-Expo devices, and clears prior LastError on success', async () => {
+    const expoDevice = createMockDevice({
+      ID: 'dev-ios-1',
+      UserID: 'user-2',
+      Platform: 'iOS',
+      Provider: 'Expo',
+      DeviceToken: 'ExponentPushToken[user2-ios]',
+      LastError: 'Temporary 503',
+      LastErrorAt: new Date('2026-12-01T00:00:00Z'),
+    });
+    const webPushDevice = createMockDevice({
+      ID: 'dev-web-1',
+      UserID: 'user-2',
+      Platform: 'Web',
+      Provider: 'WebPush',
+      DeviceToken: 'https://push.example/sub/1',
+    });
+    mockRunView.mockResolvedValueOnce({ Success: true, Results: [expoDevice, webPushDevice] });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const dispatchResult = await engine.DispatchPushNotifications(
+      {
+        userId: 'user-2',
+        typeNameOrId: 'Agent Completion',
+        title: 'Task finished',
+        message: 'Your summary is ready.',
+        resourceEntityName: 'MJ: Conversations',
+        resourceRecordId: 'conv-42',
+        resourceConfiguration: { tab: 'artifacts' },
+      },
+      typeEntity,
+      mockSystemUser as unknown as import('@memberjunction/core').UserInfo,
+      'notif-99',
+    );
+
+    expect(dispatchResult).toEqual({
+      Attempted: 1,
+      Succeeded: 1,
+      Deactivated: 0,
+      LegacyFallbackAttempted: 0,
+      Errors: [],
+    });
+
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    expect(CommunicationEngine.Instance.SendSingleMessage).toHaveBeenCalledTimes(1);
+    expect(CommunicationEngine.Instance.SendSingleMessage).toHaveBeenCalledWith(
+      'Expo Push',
+      'Push',
+      expect.objectContaining({
+        To: 'ExponentPushToken[user2-ios]',
+        Subject: 'Task finished',
+        Body: 'Your summary is ready.',
+        ContextData: {
+          pushData: {
+            notificationType: 'Agent Completion',
+            notificationTypeId: 'type-push-1',
+            notificationId: 'notif-99',
+            resourceEntityName: 'MJ: Conversations',
+            resourceRecordId: 'conv-42',
+            resourceConfiguration: { tab: 'artifacts' },
+          },
+        },
+      }),
+      undefined,
+      false,
+      undefined,
+      mockSystemUser,
+    );
+    expect(expoDevice.LastError).toBeNull();
+    expect(expoDevice.LastErrorAt).toBeNull();
+    expect(expoDevice.Save).toHaveBeenCalledTimes(1);
+    expect(webPushDevice.Save).not.toHaveBeenCalled();
+  });
+
+  it('deactivates device (IsActive = false) and records LastError on DeviceNotRegistered while still delivering to other active devices', async () => {
+    const staleDevice = createMockDevice({
+      ID: 'dev-stale',
+      UserID: 'user-1',
+      Platform: 'iOS',
+      DeviceToken: 'ExponentPushToken[stale-token-xyz]',
+    });
+    const healthyDevice = createMockDevice({
+      ID: 'dev-healthy',
+      UserID: 'user-1',
+      Platform: 'Android',
+      DeviceToken: 'ExponentPushToken[healthy-token-abc]',
+    });
+    mockRunView.mockResolvedValueOnce({ Success: true, Results: [staleDevice, healthyDevice] });
+
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    const sendMock = CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>;
+    sendMock
+      .mockResolvedValueOnce({ Success: false, Error: 'Device not registered (DeviceNotRegistered)' })
+      .mockResolvedValueOnce({ Success: true });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const summary = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Alert', message: 'Check in' },
+      typeEntity,
+      callerUser,
+    );
+
+    expect(summary.Attempted).toBe(2);
+    expect(summary.Succeeded).toBe(1);
+    expect(summary.Deactivated).toBe(1);
+    expect(summary.Errors).toHaveLength(1);
+
+    // Stale device deactivated & error recorded
+    expect(staleDevice.IsActive).toBe(false);
+    expect(staleDevice.LastError).toContain('DeviceNotRegistered');
+    expect(staleDevice.LastErrorAt).toBeInstanceOf(Date);
+    expect(staleDevice.Save).toHaveBeenCalledTimes(1);
+
+    // Healthy device stays active and clean (no unnecessary save)
+    expect(healthyDevice.IsActive).toBe(true);
+    expect(healthyDevice.LastError).toBeNull();
+    expect(healthyDevice.Save).not.toHaveBeenCalled();
+
+    // Ensure raw push tokens are never written to logs
+    const { LogStatus, LogError } = await import('@memberjunction/core');
+    const allLogs = [
+      ...(LogStatus as unknown as ReturnType<typeof vi.fn>).mock.calls.flat(),
+      ...(LogError as unknown as ReturnType<typeof vi.fn>).mock.calls.flat(),
+    ].map(String);
+    expect(allLogs.some((msg) => msg.includes('stale-token-xyz') || msg.includes('healthy-token-abc'))).toBe(false);
+  });
+
+  it('records LastError without deactivating device on transient push delivery errors', async () => {
+    const device = createMockDevice({ ID: 'dev-transient', UserID: 'user-1' });
+    mockRunView.mockResolvedValueOnce({ Success: true, Results: [device] });
+
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    (CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      Success: false,
+      Error: 'Expo Push API returned HTTP 429 Too Many Requests',
+    });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const summary = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Alert', message: 'Check in' },
+      typeEntity,
+      callerUser,
+    );
+
+    expect(summary.Deactivated).toBe(0);
+    expect(device.IsActive).toBe(true);
+    expect(device.LastError).toContain('429');
+    expect(device.LastErrorAt).toBeInstanceOf(Date);
+    expect(device.Save).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back gracefully to legacy MJ: User Settings mobile.pushDeviceToken when no MJ: User Push Devices exist', async () => {
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [] })
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [
+          {
+            Value: JSON.stringify({
+              'install-a': { token: 'ExponentPushToken[legacy-a]', platform: 'ios', updatedAt: '2026-12-01T00:00:00Z' },
+              'install-b': { token: 'ExponentPushToken[legacy-b]', platform: 'android', updatedAt: '2026-12-02T00:00:00Z' },
+            }),
+          },
+        ],
+      });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const summary = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Legacy Push', message: 'Still works' },
+      typeEntity,
+      callerUser,
+    );
+
+    expect(summary).toEqual({
+      Attempted: 2,
+      Succeeded: 2,
+      Deactivated: 0,
+      LegacyFallbackAttempted: 2,
+      Errors: [],
+    });
+    expect(mockRunView).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        EntityName: 'MJ: User Settings',
+        Fields: ['Value'],
+        ResultType: 'simple',
+      }),
+      callerUser,
+    );
+  });
+
+  it('enforces recipient scoping and ignores any device rows belonging to another user', async () => {
+    const otherUsersDevice = createMockDevice({
+      ID: 'dev-other-user',
+      UserID: 'user-2',
+      DeviceToken: 'ExponentPushToken[other-user-token]',
+    });
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [otherUsersDevice] })
+      .mockResolvedValueOnce({ Success: true, Results: [] });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const summary = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: 'Private', message: 'Scoped' },
+      typeEntity,
+      callerUser,
+    );
+
+    expect(summary.Attempted).toBe(0);
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    expect(CommunicationEngine.Instance.SendSingleMessage).not.toHaveBeenCalled();
+  });
+
+  it('does NOT resurrect a deactivated DeviceNotRegistered token from legacy MJ: User Settings on subsequent sends', async () => {
+    const staleToken = 'ExponentPushToken[migrated-then-uninstalled]';
+    const device = createMockDevice({
+      ID: 'dev-1',
+      UserID: 'user-1',
+      Provider: 'Expo',
+      DeviceToken: staleToken,
+      IsActive: true,
+    });
+
+    mockRunView.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+      if (params.EntityName === 'MJ: User Push Devices') {
+        const rows = params.ExtraFilter?.includes('IsActive=1') ? [device].filter((d) => d.IsActive) : [device];
+        return { Success: true, Results: rows };
+      }
+      if (params.EntityName === 'MJ: User Settings') {
+        return {
+          Success: true,
+          Results: [
+            {
+              Value: JSON.stringify({
+                'install-1': { token: staleToken, platform: 'ios', updatedAt: '2026-12-01T00:00:00Z' },
+              }),
+            },
+          ],
+        };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    const sendMock = CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>;
+    sendMock.mockResolvedValue({ Success: false, Error: 'Device not registered (DeviceNotRegistered)' });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const first = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: '1', message: '1' },
+      typeEntity,
+      callerUser,
+    );
+    expect(first.Deactivated).toBe(1);
+    expect(device.IsActive).toBe(false);
+
+    sendMock.mockClear();
+    const second = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: '2', message: '2' },
+      typeEntity,
+      callerUser,
+    );
+    expect(second.LegacyFallbackAttempted).toBe(0);
+    expect(second.Attempted).toBe(0);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('returns all 6 canonical DeliveryChannels keys from resolveDeliveryChannels (CM5 seam contract)', () => {
+    const channelEngine = engine as unknown as {
+      resolveDeliveryChannels(
+        p: { forceDeliveryChannels?: { inApp: boolean; email: boolean; sms: boolean; messaging?: boolean; push?: boolean; desktopOS?: boolean } },
+        prefs: unknown,
+        type: unknown,
+        roleIds?: string[],
+      ): unknown;
+    };
+    const out = channelEngine.resolveDeliveryChannels(
+      { forceDeliveryChannels: { inApp: false, email: true, sms: true } },
+      { Enabled: false },
+      { ID: 'type-1', AllowUserPreference: true, DefaultInApp: true, DefaultEmail: false, DefaultSMS: false, DefaultPush: false },
+      [],
+    );
+    expect(JSON.stringify(out)).toBe(
+      JSON.stringify({ inApp: false, email: true, sms: true, messaging: false, push: false, desktopOS: false }),
+    );
+  });
+
+  it('supports desktopOS dispatcher registration hook for Slice 1B and respects ceiling', async () => {
+    const dispatcher = {
+      Name: 'WebSocketPushBridge',
+      Dispatch: vi.fn().mockResolvedValue(true),
+    };
+    engine.RegisterDesktopOSDispatcher(dispatcher);
+    expect(engine.DesktopOSDispatchers).toHaveLength(1);
+
+    const result = await engine.SendNotification(
+      {
+        userId: 'user-1',
+        typeNameOrId: 'Agent Completion',
+        title: 'Desktop Alert',
+        message: 'Review draft',
+        forceDeliveryChannels: { inApp: false, email: false, sms: false, desktopOS: true },
+      },
+      callerUser,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(result.deliveryChannels.desktopOS).toBe(true);
+    expect(result.desktopOSSent).toBe(true);
+    expect(dispatcher.Dispatch).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ Title: 'Desktop Alert', Message: 'Review draft', TypeName: 'Agent Completion' }),
+      callerUser,
+    );
+
+    // Ceiling turns off desktopOS
+    dispatcher.Dispatch.mockClear();
+    const capped = await engine.SendNotification(
+      {
+        userId: 'user-1',
+        typeNameOrId: 'Agent Completion',
+        title: 'Desktop Alert',
+        message: 'Review draft',
+        forceDeliveryChannels: { inApp: false, email: false, sms: false, desktopOS: true },
+        allowedDeliveryChannels: { desktopOS: false },
+      },
+      callerUser,
+    );
+    expect(capped.deliveryChannels.desktopOS).toBe(false);
+    expect(dispatcher.Dispatch).not.toHaveBeenCalled();
+
+    engine.UnregisterDesktopOSDispatcher('WebSocketPushBridge');
+    expect(engine.DesktopOSDispatchers).toHaveLength(0);
   });
 });

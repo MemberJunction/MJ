@@ -83,6 +83,9 @@ export class RealtimeComposerComponent {
    */
   @Input() ShowEnd = true;
 
+  /** True while the call teardown is in flight so End call disables immediately on the first click. */
+  @Input() Ending = false;
+
   /**
    * Whether the Captions toggle renders in every layout. This hides the control only; the
    * caption state itself (`CaptionsOn`) is unaffected. Default `true`.

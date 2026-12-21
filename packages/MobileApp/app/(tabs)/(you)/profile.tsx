@@ -1,65 +1,62 @@
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
 import { Metadata } from '@memberjunction/core';
 import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
 import { AgentPicker } from '@/components/AgentPicker';
 import { Env } from '@/config/env';
+import { FormatAppVersionFooter } from '@/config/app-version';
 import {
     PrefsStorage,
     PrefKeys,
     APPEARANCE_LABEL,
-    CycleAppearance,
     SetDefaultAgent,
-    type AppearanceMode,
+    SetVoiceResponses,
 } from '@/data/preferences';
 import { IsBiometricAvailable } from '@/auth/biometric';
 import { RegisterForPushNotifications, UnregisterDeviceToken } from '@/data/services/notifications';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
+
+function formatConnectionStatus(status: ReturnType<typeof useMJ>['status']): string {
+    switch (status) {
+        case 'ready':
+            return 'Connected';
+        case 'loading':
+            return 'Connecting…';
+        case 'error':
+            return 'Connection error';
+        case 'no-token':
+        default:
+            return 'Signed out';
+    }
+}
 
 /**
  * Profile & settings screen.
  *
- * Route: `/profile` (Expo Router, `app/profile.tsx`).
- * Purpose: show the signed-in user's identity, expose per-user preferences, and
- *   provide sign-out.
- * Data:
- *   - Identity: `Metadata().CurrentUser` from `@memberjunction/core` (name,
- *     email, title, initials), gated on `useMJ().status === 'ready'`;
- *     workspace host derived from `Env.graphqlUrl`.
- *   - Preferences: MMKV-backed via `react-native-mmkv` hooks
- *     (`useMMKVString`/`useMMKVBoolean` over `PrefsStorage`/`PrefKeys`) —
- *     appearance, default agent, voice/push/Face-ID toggles. Writes go through
- *     the `@/data/preferences` helpers (`CycleAppearance`, `SetDefaultAgent`).
- *   - `useAgents()` populates the default-agent picker.
- *   - `useMJ()` provides `signOut` and `authMethod`.
- *   Note: the Push (P2.3) and Face ID (P2.4) toggles are now wired to their
- *   underlying device features — Face ID only enables when biometrics are
- *   available, and Push requests permission + (un)registers the device token on
- *   toggle. The Voice toggle still only persists its state; full dark rendering
- *   for the Appearance choice is likewise a later task.
- * Interactions: open the default-agent picker ({@link AgentPicker}), cycle
- *   appearance, flip toggles, sign out (-> `/login`).
- * Mockup: `plans/mobile-app-react-native/html/profile.html`.
+ * Route: `/profile` (Expo Router, `app/(tabs)/(you)/profile.tsx`).
+ * Displays the signed-in user's identity, reactive ThemeEngine appearance toggle,
+ * UserInfoEngine-synced preferences (default agent, appearance, voice responses),
+ * device push & Face ID toggles, live connected workspace details, and sign-out.
  */
 export default function ProfileScreen() {
+    const { Colors, Appearance, CycleAppearance } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { signOut, authMethod, status } = useMJ();
     const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
-    // Reactive preferences — writing the same key elsewhere re-renders this screen.
-    const [appearanceRaw] = useMMKVString(PrefKeys.appearance, PrefsStorage);
+    // Reactive preferences — synced with UserInfoEngine (`MJ: User Settings`) via preferences.ts.
     const [defaultAgentName] = useMMKVString(PrefKeys.defaultAgentName, PrefsStorage);
-    const [voiceOn, setVoiceOn] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const [voiceOn] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
     const [pushOn, setPushOn] = useMMKVBoolean(PrefKeys.pushNotifications, PrefsStorage);
     const [faceIdOn, setFaceIdOn] = useMMKVBoolean(PrefKeys.faceIdLock, PrefsStorage);
 
-    const appearance = (appearanceRaw as AppearanceMode | undefined) ?? 'system';
-
-    // Face ID app lock (P2.4) — the toggle is only usable when the device can
-    // actually do biometrics (hardware present + a face/fingerprint enrolled).
+    // Face ID app lock — usable only when biometrics hardware is present and enrolled.
     const [biometricAvailable, setBiometricAvailable] = useState(false);
     useEffect(() => {
         let active = true;
@@ -76,9 +73,7 @@ export default function ProfileScreen() {
         setFaceIdOn(!faceIdOn);
     };
 
-    // Push notifications (P2.3) — turning ON requests permission + registers the
-    // device token; turning OFF unregisters. All paths degrade cleanly on a
-    // simulator (permission may be granted but no real token is minted).
+    // Push notifications — registers/deactivates device row in `MJ: User Push Devices`.
     const handlePushToggle = async () => {
         if (pushOn) {
             setPushOn(false);
@@ -91,7 +86,7 @@ export default function ProfileScreen() {
 
     const user = useMemo(() => {
         if (status !== 'ready') return null;
-        return new Metadata().CurrentUser ?? null;
+        return new Metadata().CurrentUser ?? null;  // global-provider-ok: single-provider mobile client
     }, [status]);
 
     const displayName = user?.Name || [user?.FirstName, user?.LastName].filter(Boolean).join(' ') || 'MJ User';
@@ -103,7 +98,24 @@ export default function ProfileScreen() {
         const fromName = (user?.Name ?? '').trim().charAt(0);
         return (f + l).toUpperCase() || fromName.toUpperCase() || 'MJ';
     })();
-    const workspaceHost = Env.graphqlUrl.replace(/^https?:\/\//, '').replace(/\/graphql\/?$/, '');
+    const workspaceUrl = Env.graphqlUrl;
+    const connectionLabel = formatConnectionStatus(status);
+
+    const handleWorkspacePress = () => {
+        Alert.alert(
+            'Connected workspace',
+            `Endpoint: ${workspaceUrl}\nStatus: ${connectionLabel}${authMethod ? `\nAuth: ${authMethod}` : ''}`,
+            [
+                {
+                    text: 'Copy API URL',
+                    onPress: () => {
+                        void Clipboard.setStringAsync(workspaceUrl);
+                    },
+                },
+                { text: 'OK', style: 'cancel' },
+            ],
+        );
+    };
 
     const handleSignOut = async () => {
         await signOut();
@@ -137,13 +149,15 @@ export default function ProfileScreen() {
                         icon={<Icons.Sparkle size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Default agent"
                         sub="Who answers when you don't @mention"
-                        value={defaultAgentName || 'Sage'}
+                        value={defaultAgentName || 'Auto'}
                         onPress={() => setAgentPickerOpen(true)}
                     />
                     <SettingRow
+                        testID="setting-appearance"
                         icon={<Icons.Sliders size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Appearance"
-                        value={APPEARANCE_LABEL[appearance]}
+                        sub="Follows system or pins light / dark palette"
+                        value={APPEARANCE_LABEL[Appearance]}
                         onPress={() => CycleAppearance()}
                     />
                     <ToggleRow
@@ -151,7 +165,7 @@ export default function ProfileScreen() {
                         label="Voice responses"
                         sub="Speak agent replies aloud"
                         value={!!voiceOn}
-                        onToggle={() => setVoiceOn(!voiceOn)}
+                        onToggle={() => SetVoiceResponses(!voiceOn)}
                     />
                     <ToggleRow
                         icon={<Icons.Plus size={16} color={Colors.ink2} strokeWidth={2} />}
@@ -172,8 +186,13 @@ export default function ProfileScreen() {
                         disabled={!biometricAvailable}
                         onToggle={handleFaceIdToggle}
                     />
-                    <SettingRow icon={<Icons.Database size={16} color={Colors.ink2} strokeWidth={2} />} label="Connected workspace" sub={workspaceHost} arrow />
-                    <SettingRow icon={<Icons.Search size={16} color={Colors.ink2} strokeWidth={2} />} label="Help & feedback" arrow />
+                    <SettingRow
+                        icon={<Icons.Database size={16} color={Colors.ink2} strokeWidth={2} />}
+                        label="Connected workspace"
+                        sub={workspaceUrl}
+                        value={connectionLabel}
+                        onPress={handleWorkspacePress}
+                    />
                 </View>
 
                 <Pressable style={styles.signOut} onPress={handleSignOut}>
@@ -181,7 +200,7 @@ export default function ProfileScreen() {
                 </Pressable>
 
                 <Text style={styles.versionFooter}>
-                    MJ Mobile · v0.1.0 · Phase 1{authMethod ? ` · ${authMethod}` : ''}
+                    {FormatAppVersionFooter(authMethod)}
                 </Text>
             </ScrollView>
 
@@ -200,31 +219,39 @@ export default function ProfileScreen() {
     );
 }
 
-/**
- * Tappable settings row: icon + label + optional sub-label, with an optional
- * trailing `value` and/or chevron `arrow`. Inert (non-pressable) when `onPress`
- * is omitted.
- */
-function SettingRow({ icon, label, sub, value, arrow, onPress }: { icon: React.ReactNode; label: string; sub?: string; value?: string; arrow?: boolean; onPress?: () => void }) {
+function SettingRow({ icon, label, sub, value, arrow, onPress, testID }: {
+    icon: React.ReactNode;
+    label: string;
+    sub?: string;
+    value?: string;
+    arrow?: boolean;
+    onPress?: () => void;
+    testID?: string;
+}) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
-        <Pressable style={styles.row} onPress={onPress} disabled={!onPress}>
+        <Pressable testID={testID} style={styles.row} onPress={onPress} disabled={!onPress}>
             <View style={styles.rowIcon}>{icon}</View>
             <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>{label}</Text>
-                {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
+                {sub ? <Text style={styles.rowSub} numberOfLines={1}>{sub}</Text> : null}
             </View>
             {value ? <Text style={styles.rowValue}>{value}</Text> : null}
-            {(value || arrow) ? <Icons.ChevronRight size={14} color={Colors.ink3} strokeWidth={2} /> : null}
+            {(value || arrow) && onPress ? <Icons.ChevronRight size={14} color={Colors.ink3} strokeWidth={2} /> : null}
         </Pressable>
     );
 }
 
-/**
- * Settings row with a trailing on/off switch; the whole row toggles `value` via
- * `onToggle`. When `disabled`, the row is dimmed and non-interactive (used when
- * a feature — e.g. Face ID — isn't available on the device).
- */
-function ToggleRow({ icon, label, sub, value, onToggle, disabled }: { icon: React.ReactNode; label: string; sub?: string; value: boolean; onToggle: () => void; disabled?: boolean }) {
+function ToggleRow({ icon, label, sub, value, onToggle, disabled }: {
+    icon: React.ReactNode;
+    label: string;
+    sub?: string;
+    value: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+}) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable style={[styles.row, disabled && styles.rowDisabled]} onPress={onToggle} disabled={disabled}>
             <View style={styles.rowIcon}>{icon}</View>
@@ -239,7 +266,7 @@ function ToggleRow({ icon, label, sub, value, onToggle, disabled }: { icon: Reac
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
@@ -265,7 +292,7 @@ const styles = StyleSheet.create({
     rowValue: { fontSize: 13, color: Colors.ink3 },
 
     toggle: { width: 42, height: 26, borderRadius: 13, backgroundColor: Colors.brand, padding: 2 },
-    toggleOff: { backgroundColor: 'rgba(7,25,39,0.15)' },
+    toggleOff: { backgroundColor: Colors.line3 },
     toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: Colors.surface, alignSelf: 'flex-end', ...Shadow.card },
     toggleKnobOff: { alignSelf: 'flex-start' },
 
@@ -273,19 +300,4 @@ const styles = StyleSheet.create({
     signOutText: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.danger },
 
     versionFooter: { textAlign: 'center', fontSize: 11, color: Colors.ink3, marginTop: 8 },
-
-    modalBackdrop: { flex: 1, backgroundColor: 'rgba(7,25,39,0.35)', justifyContent: 'flex-end' },
-    modalSheet: { backgroundColor: Colors.bg, borderTopLeftRadius: Radius.xxl, borderTopRightRadius: Radius.xxl, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 28, maxHeight: '70%' },
-    modalHandle: { alignSelf: 'center', width: 38, height: 4, borderRadius: 2, backgroundColor: Colors.line2, marginBottom: 12 },
-    modalTitle: { fontSize: 18, fontWeight: '700', color: Colors.ink },
-    modalSub: { fontSize: 13, color: Colors.ink3, marginTop: 2, marginBottom: 10 },
-    modalLoading: { paddingVertical: 28, alignItems: 'center' },
-    modalList: { flexGrow: 0 },
-    agentRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11 },
-    agentAv: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-    agentAvText: { color: Colors.inverse, fontSize: 14, fontWeight: '700' },
-    agentName: { flex: 1, fontSize: 15, color: Colors.ink, fontWeight: Type.medium },
-    agentCheck: { fontSize: 16, color: Colors.brand, fontWeight: '700' },
-    modalClose: { marginTop: 12, padding: 13, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, alignItems: 'center' },
-    modalCloseText: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.ink },
 });

@@ -17,7 +17,7 @@ import { RegisterClass } from '@memberjunction/global';
 /**
  * A `BaseDecision` driver for Google's Gemini Decisions API
  * (`POST https://generativelanguage.googleapis.com/v1beta/decisions`), served by Gemini Decision 1
- * (`gemini-decision-1`). The model scores closed-set questions in one forward pass instead of
+ * (`gemini-decision-1`) and Gemini Decision 2 (`gemini-decision-2`). The model scores closed-set questions in one forward pass instead of
  * generating text, so a call bills input tokens only.
  *
  * Gemini's wire is the System One format with three differences, which this class handles; the
@@ -75,7 +75,7 @@ export class GeminiDecision extends BaseHostedSystemOneDecision {
         return 'AI_VENDOR_API_KEY__GEMINIDECISION';
     }
 
-    /** Gemini Decision 1 reads images, audio, video and PDFs alongside the text state. */
+    /** Gemini Decision 1 and 2 read images, audio, video and PDFs alongside the text state. */
     public override get SupportedMediaTypes(): readonly DecisionMediaType[] {
         return GEMINI_DECISION_MEDIA_TYPES;
     }
@@ -149,7 +149,7 @@ export class GeminiDecision extends BaseHostedSystemOneDecision {
     }
 }
 
-/** The media types Gemini Decision 1 reads. */
+/** The media types Gemini Decision 1 and 2 read. */
 const GEMINI_DECISION_MEDIA_TYPES: readonly DecisionMediaType[] = Object.freeze(['image', 'audio', 'video', 'document']);
 
 /** One media item as a Gemini `Content` block: `{ type, mime_type, data | uri }`. */

@@ -109,8 +109,9 @@
 .dashboard-editor-gallery {
   display: flex;
   flex-direction: column;
-  width: min(860px, 100%);
-  max-height: 82vh;
+  width: min(1120px, 100%);
+  height: min(690px, 84vh);
+  max-height: 86vh;
   overflow: hidden;
   background: var(--mj-bg-surface);
   border: 1px solid var(--mj-border-default);
@@ -251,7 +252,18 @@
 }
 
 .dashboard-editor-main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.dashboard-editor-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.dashboard-editor-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.dashboard-editor-palette {
+  width: 288px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  overflow: hidden;
+}
+.dashboard-editor-body { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 
 /* Card style: a padded body with the dashboard in a card. Golden Layout sizes itself from the body, so it needs a definite height. */
 .dashboard-editor-main.is-card { padding: var(--mj-space-4) var(--mj-space-8) var(--mj-space-8); }
@@ -283,4 +295,11 @@
   .gallery-type-pill { min-height: 36px; padding: var(--mj-space-1) var(--mj-space-3); }
   .gallery-grid { grid-template-columns: 1fr; }
   .gallery-add-btn { min-height: 44px; }
+  .dashboard-editor-workspace { flex-direction: column; }
+  .dashboard-editor-palette {
+    width: 100%;
+    max-height: 280px;
+    border-right: none;
+    border-bottom: 1px solid var(--mj-border-default);
+  }
 }

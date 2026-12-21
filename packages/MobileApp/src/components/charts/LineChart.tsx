@@ -7,7 +7,8 @@
  */
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Path, Text as SvgText } from 'react-native-svg';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import type { ChartDatum } from './chart-spec';
 
 /** Props for {@link LineChart}. */
@@ -43,6 +44,8 @@ const PAD_BOTTOM = 22;
  * @returns A `<View>` wrapping the title and the `react-native-svg` plot.
  */
 export function LineChart({ Data: data, Width: width, height = 150, title }: LineChartProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const plotW = Math.max(1, width - PAD_LEFT - PAD_RIGHT);
     const plotH = Math.max(1, height - PAD_TOP - PAD_BOTTOM);
     const values = data.map((d) => d.value);
@@ -102,7 +105,7 @@ function formatValue(value: number): string {
     return String(Math.round(value));
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     title: {
         fontSize: Type.small,
         fontWeight: Type.semibold,

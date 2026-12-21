@@ -6,7 +6,8 @@ import { AttachmentChip } from '@/components/AttachmentChip';
 import { AttachmentPicker } from '@/components/AttachmentPicker';
 import { ComposeMessageWithAttachment, type CapturedAttachment } from '@/data/services/attachments';
 import { GetDefaultAgentId } from '@/data/preferences';
-import { ChatColors, Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileChatColorPalette, type MobileColorPalette } from '@/theme/tokens';
 import {
     FindActiveTrigger,
     ApplyMention,
@@ -87,6 +88,8 @@ export function MJComposer({
     EnableRealtime = true,
     SubmitOnEnter = 'hardware-keyboard',
 }: MJComposerProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [text, setText] = useState('');
     const [attachment, setAttachment] = useState<CapturedAttachment | null>(null);
     const [pickerVisible, setPickerVisible] = useState(false);
@@ -348,7 +351,7 @@ export function MJComposer({
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPalette) => StyleSheet.create({
     composerWrap: { paddingHorizontal: 12, paddingBottom: 10, paddingTop: 4, backgroundColor: Colors.bg },
     attachRow: { paddingBottom: 6 },
     // Explorer's composer is a plain bordered box, not a pill.

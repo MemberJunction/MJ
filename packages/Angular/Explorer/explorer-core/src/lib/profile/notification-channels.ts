@@ -22,18 +22,18 @@ export async function SubmitPreferenceSaves(
  * A delivery channel that the profile dialog shows as one switch for every notification type.
  * `Messaging` is chat app direct messages, labeled "Chat Apps".
  */
-export type ProfileNotificationChannelKey = 'InApp' | 'Email' | 'SMS' | 'Messaging';
+export type ProfileNotificationChannelKey = 'InApp' | 'Email' | 'SMS' | 'Messaging' | 'Push';
 
 /** The preference fields that the channel switches read and write. */
 export type ChannelPreferenceFlags = Pick<
     MJUserNotificationPreferenceEntity,
-    'InAppEnabled' | 'EmailEnabled' | 'SMSEnabled' | 'MessagingEnabled' | 'Enabled'
+    'InAppEnabled' | 'EmailEnabled' | 'SMSEnabled' | 'MessagingEnabled' | 'PushEnabled' | 'Enabled'
 >;
 
 /** The notification type defaults that a new preference starts from. */
 export type ChannelTypeDefaults = Pick<
     MJUserNotificationTypeEntity,
-    'DefaultInApp' | 'DefaultEmail' | 'DefaultSMS' | 'DefaultMessaging'
+    'DefaultInApp' | 'DefaultEmail' | 'DefaultSMS' | 'DefaultMessaging' | 'DefaultPush'
 >;
 
 /** Gives a new preference the channel defaults of its notification type. */
@@ -42,6 +42,7 @@ export function SetPreferenceDefaults(pref: ChannelPreferenceFlags, type: Channe
     pref.EmailEnabled = type.DefaultEmail ?? false;
     pref.SMSEnabled = type.DefaultSMS ?? false;
     pref.MessagingEnabled = type.DefaultMessaging ?? false;
+    pref.PushEnabled = type.DefaultPush ?? false;
 }
 
 /** Turns one channel on or off in a preference, and sets `Enabled` when any channel is on. */
@@ -59,8 +60,13 @@ export function ApplyChannelSwitch(pref: ChannelPreferenceFlags, key: ProfileNot
         case 'Messaging':
             pref.MessagingEnabled = on;
             break;
+        case 'Push':
+            pref.PushEnabled = on;
+            break;
     }
-    pref.Enabled = pref.InAppEnabled || pref.EmailEnabled || pref.SMSEnabled || pref.MessagingEnabled;
+    pref.Enabled = Boolean(
+        pref.InAppEnabled || pref.EmailEnabled || pref.SMSEnabled || pref.MessagingEnabled || pref.PushEnabled
+    );
 }
 
 /**
@@ -77,6 +83,7 @@ export function ComputeChannelStates(
             Email: types.some(t => t.DefaultEmail ?? false),
             SMS: types.some(t => t.DefaultSMS ?? false),
             Messaging: types.some(t => t.DefaultMessaging ?? false),
+            Push: types.some(t => t.DefaultPush ?? false),
         };
     }
     return {
@@ -84,5 +91,6 @@ export function ComputeChannelStates(
         Email: preferences.some(p => p.EmailEnabled),
         SMS: preferences.some(p => p.SMSEnabled),
         Messaging: preferences.some(p => p.MessagingEnabled),
+        Push: preferences.some(p => p.PushEnabled === true),
     };
 }

@@ -11,11 +11,40 @@ import type {
     ElectronShellExternalHost,
 } from '../contracts/electron-host.js';
 
-/** Custom URI protocol scheme handled by the desktop shell. */
+/** Custom URI protocol scheme handled by the desktop shell by default. */
 export const MJ_DEEP_LINK_SCHEME = 'mj' as const;
 
+const VALID_PROTOCOL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
+
+function stripTrailingColons(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === ':') {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
+function normalizeProtocolScheme(rawScheme?: string): string {
+    const cleaned = typeof rawScheme === 'string' ? stripTrailingColons(rawScheme.trim().toLowerCase()) : '';
+    return cleaned && VALID_PROTOCOL_SCHEME_REGEX.test(cleaned) ? cleaned : MJ_DEEP_LINK_SCHEME;
+}
+
+function resolveAllowedSchemes(allowedSchemes?: readonly string[]): readonly string[] {
+    if (!allowedSchemes || allowedSchemes.length === 0) {
+        return [MJ_DEEP_LINK_SCHEME];
+    }
+    const normalized = new Set<string>();
+    for (const scheme of allowedSchemes) {
+        const cleaned = typeof scheme === 'string' ? stripTrailingColons(scheme.trim().toLowerCase()) : '';
+        if (cleaned && VALID_PROTOCOL_SCHEME_REGEX.test(cleaned)) {
+            normalized.add(cleaned);
+        }
+    }
+    return normalized.size > 0 ? Array.from(normalized) : [MJ_DEEP_LINK_SCHEME];
+}
+
 /** Supported `mj://` deep-link route targets. */
-export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'approval' | 'notetaker';
+export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker' | 'auth';
 
 /** Parsed `mj://chat/:id` route. */
 export interface MjChatDeepLink {
@@ -40,6 +69,13 @@ export interface MjRecordDeepLink {
     readonly RecordId: string;
 }
 
+/** Parsed `mj://app/:slug` route. */
+export interface MjAppDeepLink {
+    readonly Kind: 'app';
+    readonly RawUrl: string;
+    readonly AppSlug: string;
+}
+
 /** Parsed `mj://approval/:id` route. */
 export interface MjApprovalDeepLink {
     readonly Kind: 'approval';
@@ -54,13 +90,25 @@ export interface MjNotetakerDeepLink {
     readonly SessionId: string;
 }
 
+/** Parsed `mj://auth/callback?code=...&state=...` OAuth 2.0 PKCE callback route (main-process only). */
+export interface MjAuthCallbackDeepLink {
+    readonly Kind: 'auth';
+    readonly RawUrl: string;
+    readonly Code?: string;
+    readonly State?: string;
+    readonly Error?: string;
+    readonly ErrorDescription?: string;
+}
+
 /** Discriminated union of all valid `mj://` deep-link routes. */
 export type ParsedMjDeepLink =
     | MjChatDeepLink
     | MjDashboardDeepLink
     | MjRecordDeepLink
+    | MjAppDeepLink
     | MjApprovalDeepLink
-    | MjNotetakerDeepLink;
+    | MjNotetakerDeepLink
+    | MjAuthCallbackDeepLink;
 
 /** Action button declaration attached to a desktop OS notification. */
 export interface DesktopNotificationActionItem {
@@ -208,10 +256,11 @@ export class DesktopNotificationManager {
 }
 
 /**
- * Strictly parses an `mj://` deep-link URL (`chat`, `dashboard`, `record`, `approval`),
- * rejecting foreign schemes, path traversal (`..`, `\`, `%2e`), and empty segments.
+ * Strictly parses a desktop deep-link URL (`chat`, `dashboard`, `record`, `app`, `approval`,
+ * `notetaker`, `auth`) for the allowed custom scheme(s) (default `mj://`), rejecting foreign
+ * schemes, path traversal (`..`, `\`, `%2e`), and empty segments.
  */
-export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
+export function ParseMjDeepLink(rawUrl: string, allowedSchemes?: readonly string[]): ParsedMjDeepLink | null {
     if (typeof rawUrl !== 'string') {
         return null;
     }
@@ -226,7 +275,9 @@ export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
     } catch {
         return null;
     }
-    if (parsed.protocol !== `${MJ_DEEP_LINK_SCHEME}:`) {
+    const schemes = resolveAllowedSchemes(allowedSchemes);
+    const allowedProtocols = new Set(schemes.map((s) => `${s}:`));
+    if (!allowedProtocols.has(parsed.protocol.toLowerCase())) {
         return null;
     }
 
@@ -270,6 +321,15 @@ export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
                 EntityName: rawSegments[0],
                 RecordId: rawSegments[1],
             };
+        case 'app':
+            if (rawSegments.length !== 1) {
+                return null;
+            }
+            return {
+                Kind: 'app',
+                RawUrl: trimmed,
+                AppSlug: rawSegments[0],
+            };
         case 'approval':
             if (rawSegments.length !== 1) {
                 return null;
@@ -288,16 +348,51 @@ export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
                 RawUrl: trimmed,
                 SessionId: rawSegments[0],
             };
+        case 'auth':
+            return parseAuthCallbackDeepLink(trimmed, rawSegments, parsed.searchParams);
         default:
             return null;
     }
 }
 
-/** Extracts the first valid `mj://` deep-link URL from an OS argv list (Windows/Linux `second-instance`). */
-export function ExtractMjDeepLinkFromArgv(argv: readonly string[]): string | null {
+function parseAuthCallbackDeepLink(
+    rawUrl: string,
+    rawSegments: readonly string[],
+    searchParams: URLSearchParams
+): MjAuthCallbackDeepLink | null {
+    if (rawSegments.length !== 1 || rawSegments[0].toLowerCase() !== 'callback') {
+        return null;
+    }
+    const code = searchParams.get('code')?.trim() || undefined;
+    const state = searchParams.get('state')?.trim() || undefined;
+    const error = searchParams.get('error')?.trim() || undefined;
+    const errorDescription = searchParams.get('error_description')?.trim() || undefined;
+    if (!error && (!code || !state)) {
+        return null;
+    }
+    return {
+        Kind: 'auth',
+        RawUrl: rawUrl,
+        ...(code ? { Code: code } : {}),
+        ...(state ? { State: state } : {}),
+        ...(error ? { Error: error } : {}),
+        ...(errorDescription ? { ErrorDescription: errorDescription } : {}),
+    };
+}
+
+/** Extracts the first valid deep-link URL for the allowed scheme(s) from an OS argv list (Windows/Linux `second-instance`). */
+export function ExtractMjDeepLinkFromArgv(
+    argv: readonly string[],
+    allowedSchemes?: readonly string[]
+): string | null {
+    const schemes = resolveAllowedSchemes(allowedSchemes);
     for (const arg of argv) {
-        if (typeof arg === 'string' && arg.trim().toLowerCase().startsWith(`${MJ_DEEP_LINK_SCHEME}://`)) {
-            if (ParseMjDeepLink(arg)) {
+        if (typeof arg !== 'string') {
+            continue;
+        }
+        const lower = arg.trim().toLowerCase();
+        if (schemes.some((scheme) => lower.startsWith(`${scheme}://`))) {
+            if (ParseMjDeepLink(arg, schemes)) {
                 return arg.trim();
             }
         }
@@ -305,7 +400,7 @@ export function ExtractMjDeepLinkFromArgv(argv: readonly string[]): string | nul
     return null;
 }
 
-/** Route handler invoked by {@link DesktopDeepLinkRouter} after validating a `mj://` URL. */
+/** Route handler invoked by {@link DesktopDeepLinkRouter} after validating a deep-link URL. */
 export type MjDeepLinkHandler = (link: ParsedMjDeepLink) => Promise<void> | void;
 
 /** Configuration options for {@link DesktopDeepLinkRouter}. */
@@ -313,16 +408,19 @@ export interface DesktopDeepLinkRouterOptions {
     readonly AppHost: ElectronAppHost;
     readonly ShellExternalHost?: ElectronShellExternalHost;
     readonly OnRoute: MjDeepLinkHandler;
+    /** Active brand URL protocol scheme (e.g. `'acmemembers'`); defaults to `'mj'`. */
+    readonly ProtocolScheme?: string;
 }
 
 /**
- * Registers the `mj://` OS protocol client, listens for `open-url` (macOS) and
- * `second-instance` (Windows/Linux) events, and routes validated links cleanly.
+ * Registers the active brand OS protocol client (default `mj://`), listens for `open-url` (macOS)
+ * and `second-instance` (Windows/Linux) events, and routes validated links cleanly.
  */
 export class DesktopDeepLinkRouter {
     private readonly appHost: ElectronAppHost;
     private readonly shellExternalHost?: ElectronShellExternalHost;
     private readonly onRoute: MjDeepLinkHandler;
+    private readonly protocolScheme: string;
     private readonly unsubscribers: Array<() => void> = [];
     private protocolRegistered = false;
 
@@ -330,16 +428,22 @@ export class DesktopDeepLinkRouter {
         this.appHost = options.AppHost;
         this.shellExternalHost = options.ShellExternalHost;
         this.onRoute = options.OnRoute;
+        this.protocolScheme = normalizeProtocolScheme(options.ProtocolScheme);
     }
 
-    /** Returns `true` when `mj://` protocol registration succeeded on the OS host. */
+    /** Active OS protocol scheme registered and accepted by this router (e.g. `'mj'` or `'acmemembers'`). */
+    public get ProtocolScheme(): string {
+        return this.protocolScheme;
+    }
+
+    /** Returns `true` when protocol registration succeeded on the OS host. */
     public get IsProtocolRegistered(): boolean {
         return this.protocolRegistered;
     }
 
-    /** Registers the `mj` protocol client and subscribes to OS deep-link events. */
+    /** Registers the configured protocol client and subscribes to OS deep-link events. */
     public Register(): boolean {
-        this.protocolRegistered = this.appHost.SetAsDefaultProtocolClient(MJ_DEEP_LINK_SCHEME);
+        this.protocolRegistered = this.appHost.SetAsDefaultProtocolClient(this.protocolScheme);
         this.unsubscribers.push(
             this.appHost.On('open-url', (payload) => {
                 if (payload?.Url) {
@@ -347,7 +451,9 @@ export class DesktopDeepLinkRouter {
                 }
             }),
             this.appHost.On('second-instance', (payload) => {
-                const found = payload?.Argv ? ExtractMjDeepLinkFromArgv(payload.Argv) : null;
+                const found = payload?.Argv
+                    ? ExtractMjDeepLinkFromArgv(payload.Argv, [this.protocolScheme])
+                    : null;
                 if (found) {
                     void this.HandleIncomingUrl(found);
                 }
@@ -356,9 +462,9 @@ export class DesktopDeepLinkRouter {
         return this.protocolRegistered;
     }
 
-    /** Parses and dispatches an incoming `mj://` deep-link URL. Returns `false` if invalid. */
+    /** Parses and dispatches an incoming deep-link URL for the active scheme. Returns `false` if invalid. */
     public async HandleIncomingUrl(rawUrl: string): Promise<boolean> {
-        const parsed = ParseMjDeepLink(rawUrl);
+        const parsed = ParseMjDeepLink(rawUrl, [this.protocolScheme]);
         if (!parsed) {
             return false;
         }

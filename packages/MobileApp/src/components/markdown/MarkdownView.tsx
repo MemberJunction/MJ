@@ -19,7 +19,8 @@ import {
     type MathToken,
     type SvgCodeBlockToken,
 } from '@memberjunction/markdown-core';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { HighlightCode } from './highlight';
 import { DecodeEntities } from './decode-entities';
 
@@ -48,6 +49,7 @@ import { DecodeEntities } from './decode-entities';
 const engine = new MarkdownEngine();
 
 export function MarkdownView({ value, style }: { value: string; style?: StyleProp<ViewStyle> }) {
+    const styles = UseThemedStyles(createStyles);
     const tokens = useMemo<Token[] | null>(() => {
         if (!value) return [];
         try {
@@ -62,18 +64,20 @@ export function MarkdownView({ value, style }: { value: string; style?: StylePro
         return <Text style={styles.paragraph}>{value}</Text>;
     }
 
-    return <View style={style}>{renderBlocks(tokens, 'b')}</View>;
+    return <View style={style}>{renderBlocks(tokens, 'b', styles)}</View>;
 }
 
 // ---------------------------------------------------------------------------
 // Block-level rendering
 // ---------------------------------------------------------------------------
 
-function renderBlocks(tokens: Token[], keyPrefix: string): React.ReactNode[] {
-    return tokens.map((token, i) => renderBlock(token, `${keyPrefix}-${i}`));
+type MarkdownStyles = ReturnType<typeof createStyles>;
+
+function renderBlocks(tokens: Token[], keyPrefix: string, styles: MarkdownStyles): React.ReactNode[] {
+    return tokens.map((token, i) => renderBlock(token, `${keyPrefix}-${i}`, styles));
 }
 
-function renderBlock(token: Token, key: string): React.ReactNode {
+function renderBlock(token: Token, key: string, styles: MarkdownStyles): React.ReactNode {
     switch (token.type) {
         case 'space':
             return null;
@@ -82,7 +86,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const h = token as Tokens.Heading;
             return (
                 <View key={key} style={styles.headingWrap}>
-                    <Text style={[styles.heading, headingSize(h.depth)]}>{renderInline(h.tokens, key)}</Text>
+                    <Text style={[styles.heading, headingSize(h.depth, styles)]}>{renderInline(h.tokens, key, styles)}</Text>
                 </View>
             );
         }
@@ -91,7 +95,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const p = token as Tokens.Paragraph;
             return (
                 <Text key={key} style={styles.paragraph}>
-                    {renderInline(p.tokens, key)}
+                    {renderInline(p.tokens, key, styles)}
                 </Text>
             );
         }
@@ -100,7 +104,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const t = token as Tokens.Text;
             return (
                 <Text key={key} style={styles.paragraph}>
-                    {t.tokens ? renderInline(t.tokens, key) : DecodeEntities(t.text)}
+                    {t.tokens ? renderInline(t.tokens, key, styles) : DecodeEntities(t.text)}
                 </Text>
             );
         }
@@ -114,7 +118,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const bq = token as Tokens.Blockquote;
             return (
                 <View key={key} style={styles.blockquote}>
-                    {renderBlocks(bq.tokens, key)}
+                    {renderBlocks(bq.tokens, key, styles)}
                 </View>
             );
         }
@@ -157,7 +161,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
 // Inline rendering
 // ---------------------------------------------------------------------------
 
-function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.ReactNode {
+function renderInline(tokens: Token[] | undefined, keyPrefix: string, styles: MarkdownStyles): React.ReactNode {
     if (!tokens) return null;
     return tokens.map((token, i) => {
         const key = `${keyPrefix}-i${i}`;
@@ -165,15 +169,15 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.Rea
             case 'text': {
                 const t = token as Tokens.Text;
                 return t.tokens
-                    ? <Text key={key}>{renderInline(t.tokens, key)}</Text>
+                    ? <Text key={key}>{renderInline(t.tokens, key, styles)}</Text>
                     : DecodeEntities(t.text);
             }
             case 'strong':
-                return <Text key={key} style={styles.bold}>{renderInline((token as Tokens.Strong).tokens, key)}</Text>;
+                return <Text key={key} style={styles.bold}>{renderInline((token as Tokens.Strong).tokens, key, styles)}</Text>;
             case 'em':
-                return <Text key={key} style={styles.italic}>{renderInline((token as Tokens.Em).tokens, key)}</Text>;
+                return <Text key={key} style={styles.italic}>{renderInline((token as Tokens.Em).tokens, key, styles)}</Text>;
             case 'del':
-                return <Text key={key} style={styles.del}>{renderInline((token as Tokens.Del).tokens, key)}</Text>;
+                return <Text key={key} style={styles.del}>{renderInline((token as Tokens.Del).tokens, key, styles)}</Text>;
             case 'codespan':
                 return <Text key={key} style={styles.codespan}>{DecodeEntities((token as Tokens.Codespan).text)}</Text>;
             case 'math':
@@ -183,7 +187,7 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.Rea
                 const l = token as Tokens.Link;
                 return (
                     <Text key={key} style={styles.link} onPress={() => openUrl(l.href)}>
-                        {renderInline(l.tokens, key)}
+                        {renderInline(l.tokens, key, styles)}
                     </Text>
                 );
             }
@@ -208,6 +212,8 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.Rea
 // ---------------------------------------------------------------------------
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [copied, setCopied] = useState(false);
 
     const onCopy = useCallback(async () => {
@@ -230,7 +236,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
             </View>
             <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false}>
                 <Text style={styles.codeText}>
-                    {HighlightCode(code, lang).map((run, i) => (
+                    {HighlightCode(code, lang, Colors).map((run, i) => (
                         <Text key={i} style={{ color: run.Color }}>{run.Text}</Text>
                     ))}
                 </Text>
@@ -240,6 +246,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 }
 
 function ListView({ list, keyPrefix }: { list: Tokens.List; keyPrefix: string }) {
+    const styles = UseThemedStyles(createStyles);
     const start = typeof list.start === 'number' ? list.start : 1;
     return (
         <View style={styles.list}>
@@ -251,7 +258,7 @@ function ListView({ list, keyPrefix }: { list: Tokens.List; keyPrefix: string })
                     <View key={`${keyPrefix}-li${i}`} style={styles.listItem}>
                         <Text style={styles.listMarker}>{marker}</Text>
                         <View style={styles.listItemBody}>
-                            {renderBlocks(item.tokens, `${keyPrefix}-li${i}`)}
+                            {renderBlocks(item.tokens, `${keyPrefix}-li${i}`, styles)}
                         </View>
                     </View>
                 );
@@ -261,13 +268,14 @@ function ListView({ list, keyPrefix }: { list: Tokens.List; keyPrefix: string })
 }
 
 function TableView({ table, keyPrefix }: { table: Tokens.Table; keyPrefix: string }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.tableScroll}>
             <View style={styles.table}>
                 <View style={[styles.tableRow, styles.tableHeaderRow]}>
                     {table.header.map((cell, c) => (
                         <View key={`${keyPrefix}-h${c}`} style={styles.tableCell}>
-                            <Text style={[styles.tableCellText, styles.bold]}>{renderInline(cell.tokens, `${keyPrefix}-h${c}`)}</Text>
+                            <Text style={[styles.tableCellText, styles.bold]}>{renderInline(cell.tokens, `${keyPrefix}-h${c}`, styles)}</Text>
                         </View>
                     ))}
                 </View>
@@ -275,7 +283,7 @@ function TableView({ table, keyPrefix }: { table: Tokens.Table; keyPrefix: strin
                     <View key={`${keyPrefix}-r${r}`} style={styles.tableRow}>
                         {row.map((cell, c) => (
                             <View key={`${keyPrefix}-r${r}c${c}`} style={styles.tableCell}>
-                                <Text style={styles.tableCellText}>{renderInline(cell.tokens, `${keyPrefix}-r${r}c${c}`)}</Text>
+                                <Text style={styles.tableCellText}>{renderInline(cell.tokens, `${keyPrefix}-r${r}c${c}`, styles)}</Text>
                             </View>
                         ))}
                     </View>
@@ -286,6 +294,7 @@ function TableView({ table, keyPrefix }: { table: Tokens.Table; keyPrefix: strin
 }
 
 function SvgBlock({ xml }: { xml: string }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.svgBlock}>
             <SvgXml xml={xml} width="100%" />
@@ -304,7 +313,7 @@ function openUrl(href: string | null | undefined): void {
     });
 }
 
-function headingSize(depth: number) {
+function headingSize(depth: number, styles: MarkdownStyles) {
     switch (depth) {
         case 1: return styles.h1;
         case 2: return styles.h2;
@@ -313,7 +322,7 @@ function headingSize(depth: number) {
     }
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     headingWrap: {
         marginTop: Spacing.lg,
         marginBottom: Spacing.xs,

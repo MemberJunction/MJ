@@ -1,0 +1,46 @@
+@if (Open) {
+  <div class="mj-transfer-backdrop" (click)="Close()" data-testid="artifact-transfer-dialog-backdrop">
+    <div
+      class="mj-transfer-modal"
+      role="dialog"
+      aria-modal="true"
+      [attr.aria-label]="Title"
+      (click)="$event.stopPropagation()"
+      data-testid="artifact-transfer-dialog"
+    >
+      <header class="mj-transfer-modal-header">
+        <div class="mj-transfer-modal-title">
+          <i class="fa-solid fa-right-left" aria-hidden="true"></i>
+          <span>{{ Title }}</span>
+        </div>
+        <button
+          type="button"
+          class="mj-transfer-close-btn"
+          aria-label="Close dialog"
+          (click)="Close()"
+          data-testid="artifact-transfer-dialog-close"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </header>
+
+      <div class="mj-transfer-modal-body">
+        <mj-library-transfer-panel
+          [Provider]="ProviderToUse"
+          [Mode]="Mode"
+          [TargetCollectionID]="TargetCollectionID"
+          [TargetCollectionName]="TargetCollectionName"
+          [ArtifactID]="ArtifactID"
+          [ArtifactName]="ArtifactName"
+          [ArtifactTypeName]="ArtifactTypeName"
+          [SelectedArtifactIDs]="SelectedArtifactIDs"
+          [ExportScope]="ExportScope"
+          [ShowModeTabs]="ShowModeTabs"
+          [AutoDownload]="AutoDownload"
+          (TransferCompleted)="OnCompleted($event)"
+          (CloseRequested)="Close()"
+        ></mj-library-transfer-panel>
+      </div>
+    </div>
+  </div>
+}

@@ -16,6 +16,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brands&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.607Z",
+            "checksum": "80fdf6138802a828bc0413462d2b7fa94ed4e35db67830a24002cee0e6a88e78"
           }
         }
       ]
@@ -38,6 +42,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brand Kits&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.626Z",
+            "checksum": "4665c9fe7efc6cd92977e20782e2ea615bc13492ede96bb0b93e59e1eb625467"
           }
         }
       ]
@@ -60,6 +68,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brand Kit Assets&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.643Z",
+            "checksum": "c0f585f07f33d030f1e635f7685efe76545d980518c0453dd2c86fc251a2af8e"
           }
         }
       ]
@@ -82,6 +94,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brand Kit Versions&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.660Z",
+            "checksum": "968c6b488bbee86d0b87199384c297d4833023bb07ce1aebe2bc9c283956f8b6"
           }
         },
         {
@@ -92,6 +108,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brand Kit Versions&Name=AssetSnapshot"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.687Z",
+            "checksum": "c5184c165fd460b466cce409eed1474ee554aff3f90e7d7ec882503748758a07"
           }
         }
       ]
@@ -114,6 +134,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Public Endpoints&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.708Z",
+            "checksum": "fa6af4cac6bde346d84860c63d6ce36a0227a2f03876a0549290a2ba3e1c99a4"
           }
         }
       ]
@@ -136,6 +160,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Visitors&Name=EnrichmentProfile"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.723Z",
+            "checksum": "c2b85718efed4866f29647cdeb0f6d2bcf564d4ae610bbe771bc36ae594ae25a"
           }
         },
         {
@@ -146,6 +174,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Visitors&Name=FirstTouchAttribution"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.737Z",
+            "checksum": "054c9718d9b0d59a824537dbd2f856f8426a166306551bbe2f80d146f3b4d355"
           }
         },
         {
@@ -156,6 +188,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Visitors&Name=LastTouchAttribution"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.750Z",
+            "checksum": "054c9718d9b0d59a824537dbd2f856f8426a166306551bbe2f80d146f3b4d355"
           }
         },
         {
@@ -166,6 +202,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Visitors&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.764Z",
+            "checksum": "04d6e08fcee9a2628ebdbd48c8bc8de47b35f2f78157a788b58898baec62b3ef"
           }
         }
       ]
@@ -188,6 +228,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Groups&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.785Z",
+            "checksum": "431f188113d215c72f7d1b1b2cf01165afe3bfdbfd46b78ab34cee3e818c77fc"
           }
         }
       ]
@@ -210,6 +254,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Tests&Name=AudienceSourceJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.803Z",
+            "checksum": "8cd1402fb661a54942fdb460975bb07a1f44f314ea6f08f5451bee3001549566"
           }
         },
         {
@@ -220,6 +268,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Tests&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.817Z",
+            "checksum": "0f02dcce866d04a2b6ca345b05a0a649a15c84a852a9887264bcbf10e0d41eb7"
           }
         }
       ]
@@ -242,6 +294,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Variants&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.835Z",
+            "checksum": "e67eee4647c32bb996337b21cbdb5e5fdfff652d0ba33a85ac616677779787c2"
           }
         }
       ]
@@ -264,6 +320,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Goals&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.852Z",
+            "checksum": "6890827c56407e5ba3cabfd4da255c70e8f04c5274b7b3139a61d716703d5c97"
           }
         }
       ]
@@ -286,6 +346,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Endpoints&Name=AgentMetadataJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.867Z",
+            "checksum": "2ca218527f60b4d58be710335b7c8ca458ff73f802af8bf0b4ddd48ed568d563"
           }
         }
       ]
@@ -308,6 +372,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Workflow Enrollments&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.884Z",
+            "checksum": "9a5ed2fdeb38fca9f5975963454faed7f6465a56451bbf28c0a0b6bb157eeae7"
           }
         }
       ]
@@ -330,6 +398,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Page Domains&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.902Z",
+            "checksum": "bdbb996a54cf44a77485f6923878eec432b6152bb159f6f99a55dc629389fea5"
           }
         }
       ]
@@ -352,6 +424,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Pages&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.919Z",
+            "checksum": "f063789988346e23006d87c19a6b403fed180b20da8e163c7b849a2c38b8ffd4"
           }
         }
       ]
@@ -374,6 +450,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Page Versions&Name=SpecJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.934Z",
+            "checksum": "887e9193d9a4d9dec89ed37f1f4180724dae8e63fc2c9072a998bff691d052dd"
           }
         },
         {
@@ -384,6 +464,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Page Versions&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.949Z",
+            "checksum": "817681eb8f45d0326de425cf232fc3a90ad6ff9f042c31bc3e9782e801a2aaae"
           }
         }
       ]

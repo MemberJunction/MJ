@@ -287,7 +287,7 @@ export class ResourceResolver implements Resolve<void> {
       switch (resourceType) {
         case 'dashboard': {
           // /app/:appName/dashboard/:dashboardId
-          this.openDashboardRoute(app.ID, appName, param1, md);
+          this.openDashboardRoute(app.ID, app.Name, param1, md);
           return;
         }
 
@@ -324,7 +324,7 @@ export class ResourceResolver implements Resolve<void> {
               isNew: isNew || undefined,
               NewRecordValues: newRecordValues,
               ...RecordTabQueryParams(route.queryParams),
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: isNew ? '' : recordId,
@@ -353,7 +353,7 @@ export class ResourceResolver implements Resolve<void> {
                 AlternateBaseView: alternateBaseView,
                 isDynamic: true,
                 recordId: 'dynamic',
-                appName: appName,
+                appName: app.Name,
                 appId: app.ID
               },
               ResourceRecordId: 'dynamic',
@@ -370,7 +370,7 @@ export class ResourceResolver implements Resolve<void> {
                 resourceType: 'MJ: User Views',
                 viewId,
                 recordId: viewId,
-                appName: appName,
+                appName: app.Name,
                 appId: app.ID
               },
               ResourceRecordId: viewId,
@@ -391,7 +391,7 @@ export class ResourceResolver implements Resolve<void> {
               resourceType: 'Queries',
               queryId,
               recordId: queryId,
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: queryId,
@@ -411,7 +411,7 @@ export class ResourceResolver implements Resolve<void> {
               resourceType: 'Artifacts',
               artifactId,
               recordId: artifactId,
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: artifactId,
@@ -433,7 +433,7 @@ export class ResourceResolver implements Resolve<void> {
               Entity: entityName,
               SearchInput: searchInput,
               recordId: searchInput,
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: searchInput,
@@ -716,7 +716,7 @@ export class ResourceResolver implements Resolve<void> {
     }
 
     let targetApp = app;
-    let targetAppName = appName;
+    let targetAppName = app.Name;
     let movedQueryParams: Record<string, string> | undefined;
     let navItem = navItems.find(item =>
       item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()

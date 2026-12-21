@@ -250,3 +250,14 @@ Suggested order, from where code runs in production to where it does not:
 | A Renovate PR is behind `next` and Renovate has not rebuilt it | By design. Renovate rebuilds a Tier 1 or Tier 2 PR only when it conflicts, because each rebuild runs the full CI suite. Tick the rebase box in the PR body and it is rebuilt on the next run. Tier 0 PRs are kept current so they can merge themselves. |
 | A Dependency Dashboard checkbox was ticked but no PR opened yet | Renovate runs on a 4-hour schedule; wait for the next run or trigger `Renovate` manually via `workflow_dispatch`. |
 | A governed package shows in the report | It is fixed through its pinning model (an MJ, Open App or Angular upgrade), not by Renovate. |
+
+---
+
+## Related Guides & Package References
+
+- [Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md) — Release flow, publish rails, and branch governance
+- [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) — PR checks, rulesets, and automated Renovate/CI alignment
+- [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) — Build caching across CI workflows
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Running deterministic and live integration checks
+- [`@memberjunction/open-app` README](../packages/OpenApp/README.md) — Open App packaging and dependency pinning model
+- [`MJAPI CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — Server runtime packaging and configuration notes

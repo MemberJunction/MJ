@@ -1,17 +1,11 @@
 /**
- * The live sync counters were DEAD. SyncProgressSnapshot declared RecordsCreated / RecordsUpdated /
- * RecordsErrored, OperationProgressOutput exposed them, and IntegrationGetSyncProgress returned
- * them — but nothing ever assigned them. They were initialised to 0 and stayed 0 for the whole run.
+ * Verifies the live sync-progress contract across SyncProgress, SyncProgressSnapshot,
+ * SyncProgressAggregator, and IntegrationEngine:
  *
- * That is the actual cause of thing.txt's "created shows just a plus, updated is just ~, breakdown,
- * nothing even showing up": the numbers were always zero, not mis-rendered.
- *
- * They cannot be fed from the progress tick, because SyncProgress carries only POSITION
- * (EntityMapIndex, RecordsProcessedInCurrentMap, PercentComplete) and no outcome at all. MergeResult
- * is the one place a map's real outcome is folded into the run, so that is where the snapshot is fed.
- *
- * plan.md also requires Skipped alongside them: "it must show the number of NEW records or update
- * records are being done ... and also how many are skipped".
+ * - SyncProgressSnapshot exposes every outcome counter (Created, Updated, Deleted, Skipped, Errored).
+ * - SyncProgress carries optional per-map outcome counters so live snapshots update mid-batch.
+ * - mergeResult() stays pure and never mutates the run-level progress snapshot directly.
+ * - applyRunProgress() feeds SyncProgressAggregator and persists via RunOwnershipService.WriteProgress().
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -20,48 +14,55 @@ import { join } from 'node:path';
 const ENGINE = readFileSync(join(__dirname, '..', 'IntegrationEngine.ts'), 'utf-8');
 const TYPES = readFileSync(join(__dirname, '..', 'types.ts'), 'utf-8');
 
-function snapshotType(): string {
-  const i = TYPES.indexOf('export interface SyncProgressSnapshot');
+function interfaceBody(name: string): string {
+  const i = TYPES.indexOf(`export interface ${name}`);
+  expect(i, `${name} not found`).toBeGreaterThan(-1);
   return TYPES.slice(i, TYPES.indexOf('}', i));
 }
 
-function mergeResultBody(): string {
-  const i = ENGINE.indexOf('private mergeResult(');
-  expect(i, 'mergeResult not found').toBeGreaterThan(-1);
+function methodBody(sig: string): string {
+  const i = ENGINE.indexOf(sig);
+  expect(i, `${sig} not found`).toBeGreaterThan(-1);
   return ENGINE.slice(i, ENGINE.indexOf('\n    }', i));
 }
 
 describe('the live snapshot carries every outcome counter', () => {
-  it('declares all four, including Skipped', () => {
-    const t = snapshotType();
-    for (const f of ['RecordsCreated', 'RecordsUpdated', 'RecordsErrored', 'RecordsSkipped']) {
+  it('declares all outcome counters on SyncProgressSnapshot, including Skipped and Deleted', () => {
+    const t = interfaceBody('SyncProgressSnapshot');
+    for (const f of ['RecordsCreated', 'RecordsUpdated', 'RecordsDeleted', 'RecordsErrored', 'RecordsSkipped']) {
       expect(t).toContain(f);
     }
   });
 
-  it('SyncProgress still carries no outcome counts, which is why the tick cannot feed them', () => {
-    const i = TYPES.indexOf('export interface SyncProgress ');
-    const t = TYPES.slice(i, TYPES.indexOf('}', i));
-    expect(t).not.toContain('RecordsCreated');
-    expect(t).not.toContain('RecordsSkipped');
+  it('exposes optional per-map outcome counters on SyncProgress for live mid-batch reporting', () => {
+    const t = interfaceBody('SyncProgress ');
+    for (const f of [
+      'EntityMapID',
+      'EntityName',
+      'Phase',
+      'RecordsCreatedInCurrentMap',
+      'RecordsUpdatedInCurrentMap',
+      'RecordsDeletedInCurrentMap',
+      'RecordsSkippedInCurrentMap',
+      'RecordsErroredInCurrentMap',
+      'MapCompleted',
+    ]) {
+      expect(t).toContain(f);
+    }
   });
 });
 
-describe('MergeResult feeds the snapshot', () => {
-  it('assigns all four counters from the aggregate', () => {
-    const body = mergeResultBody();
-    for (const f of ['RecordsCreated', 'RecordsUpdated', 'RecordsErrored', 'RecordsSkipped']) {
-      expect(body).toMatch(new RegExp(`snap\\.${f}\\s*=\\s*aggregate\\.${f}`));
-    }
+describe('SyncProgressAggregator feeds the snapshot while mergeResult stays pure', () => {
+  it('applyRunProgress updates the per-run aggregator and persists via WriteProgress', () => {
+    const body = methodBody('private applyRunProgress(');
+    expect(body).toContain('progressAggregator.Apply(');
+    expect(body).toContain('progressAggregator.WriteInto(');
+    expect(body).toContain('WriteProgress(');
   });
 
-  it('reads the snapshot off the current run context, not a field on the engine', () => {
-    // the engine is a singleton across concurrent runs; a per-engine field would cross runs
-    expect(mergeResultBody()).toMatch(/currentRunContext\?\.progressSnapshot/);
-  });
-
-  it('persists after the update, so the final map count reaches another process', () => {
-    // the last map has no progress tick after it; without this its counts never leave the process
-    expect(mergeResultBody()).toMatch(/WriteProgress\(/);
+  it('mergeResult does not mutate progressSnapshot (prevents bidirectional single-map clobber)', () => {
+    const body = methodBody('private mergeResult(');
+    expect(body).not.toContain('progressSnapshot');
+    expect(body).not.toContain('WriteProgress(');
   });
 });

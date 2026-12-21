@@ -1369,10 +1369,11 @@ export class EntityVectorSyncer extends VectorBase {
    * type (e.g. `'Search'` for the search-tier vector pool that backs
    * `Provider.SearchEntity`).
    *
-   * When multiple active EntityDocuments exist for the same entity (e.g. for
-   * different content variants), only the first row encountered is kept — the
-   * one-doc-per-entity restriction matches what existing vectorize callers
-   * already expect.
+   * Every Active document of the type is returned, so an entity with two of them gets both
+   * vectorized; the default `hash` vector ID includes the document ID, so their vectors do not
+   * collide. Keeping only one per entity would leave the other's vectors stale with nothing in the
+   * log to say so (#7923). A document whose vectors another subsystem writes belongs in that
+   * subsystem's own Entity Document Type, not in one this is called for.
    *
    * **Cache source.** Reads from `KnowledgeHubMetadataEngine`'s cached
    * EntityDocuments array (already loaded by `Config()` above) — no fresh
@@ -1389,7 +1390,7 @@ export class EntityVectorSyncer extends VectorBase {
    *
    * @param entityNames If provided, only Entity Documents for the specified entities will be returned.
    * @param entityDocumentType Name of the EntityDocumentType to filter by. Defaults to 'Record Duplicate'. Pass 'Search' for the search-tier pool.
-   * @returns Active, de-duped-per-entity Entity Documents of the given type; `[]` when none match.
+   * @returns Every Active Entity Document of the given type; `[]` when none match.
    */
   public async GetActiveEntityDocuments(entityNames?: string[], entityDocumentType: string = 'Record Duplicate'): Promise<MJEntityDocumentEntity[]> {
     // Ensure the engine is loaded (idempotent — Config() above already ran it,
@@ -1425,18 +1426,8 @@ export class EntityVectorSyncer extends VectorBase {
       if (!typeExists) {
         LogStatus(`GetActiveEntityDocuments: no EntityDocuments reference type "${entityDocumentType}" (the type name may be misspelled, or no documents of this type exist yet). Returning empty set.`);
       }
-      return [];
     }
-
-    // Dedupe per EntityID — preserve the existing "one doc per entity" contract.
-    const seen = new Set<string>();
-    const out: MJEntityDocumentEntity[] = [];
-    for (const doc of filtered) {
-      if (seen.has(doc.EntityID)) continue;
-      seen.add(doc.EntityID);
-      out.push(doc);
-    }
-    return out;
+    return filtered;
   }
 
   /**
