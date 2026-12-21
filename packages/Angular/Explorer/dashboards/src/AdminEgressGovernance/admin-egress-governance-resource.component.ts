@@ -25,18 +25,26 @@ import {
     IsValidAdminEgressGovernanceTab,
 } from './admin-egress-governance-agent-context';
 import { SimulatorRunResult } from './admin-egress-governance-panel.component';
+import {
+    AdminEgressGovernanceUiPrefs,
+    CreateDefaultAdminEgressUiPrefs,
+    EGRESS_GOVERNANCE_UI_PREFS_KEY,
+    ParseAdminEgressUiPrefs,
+    SerializeAdminEgressUiPrefs,
+} from './admin-egress-governance-ui-prefs';
 
 /**
  * Admin -> System & Dev -> Agent Egress & Safety (`BaseResourceComponent`, `'AdminEgressGovernanceResource'`).
  *
  * Thin Explorer resource shell wrapping the composable `<mj-admin-egress-governance-panel>`:
  * - Renders `<mj-page-header-interior>` (sub-page inside Admin's left-nav shell — never doubled chrome)
- * - Persists hierarchical egress policy JSON via `UserInfoEngine.Instance` (`MJ: User Settings`)
+ * - Persists hierarchical egress policy JSON AND all per-user UI preferences (active tab, selected tier,
+ *   search/alert filters, simulator inputs, collapsed invariants) via `UserInfoEngine.Instance` (`MJ: User Settings`)
  * - Round-trips `?tab=` query params via `OnQueryParamsChanged`
  * - Publishes read-only Admin agent context and navigational client tools
  *
  * 🚨 SAFETY BOUNDARY: AI agent tools registered by this Admin surface are strictly read-only
- * and navigational (SwitchTab, InspectTier). Policy saves, preset resets, and ceiling changes
+ * and navigational (SwitchEgressGovernanceTab). Policy saves, preset resets, and ceiling changes
  * require explicit human operator confirmation in the UI.
  */
 @RegisterClass(BaseResourceComponent, 'AdminEgressGovernanceResource')
@@ -51,6 +59,7 @@ export class AdminEgressGovernanceResourceComponent
     extends BaseResourceComponent
     implements OnInit, AfterViewInit, OnDestroy
 {
+    public UiPrefs: AdminEgressGovernanceUiPrefs = CreateDefaultAdminEgressUiPrefs();
     public ActiveTab: AdminEgressGovernanceTab = 'hierarchy';
     public SelectedTier: EgressPolicyTier = 'user-agent';
     public Bundle: EgressGovernanceBundle = CreatePresetGovernanceBundle('permissive-research-cos');
@@ -75,6 +84,7 @@ export class AdminEgressGovernanceResourceComponent
     public override ngOnInit(): void {
         super.ngOnInit();
         this.loadPersistedBundle();
+        this.loadPersistedUiPrefs();
         this.applyQueryParams(this.GetQueryParams());
         queueMicrotask(() => {
             if (!this.isDestroyed) {
@@ -105,6 +115,8 @@ export class AdminEgressGovernanceResourceComponent
     public OnTabChange(tab: AdminEgressGovernanceTab): void {
         if (this.ActiveTab !== tab) {
             this.ActiveTab = tab;
+            this.UiPrefs = { ...this.UiPrefs, ActiveTab: tab };
+            this.persistUiPrefs();
             this.UpdateQueryParams({ tab });
             this.publishAgentContext();
             this.cdr.markForCheck();
@@ -113,6 +125,17 @@ export class AdminEgressGovernanceResourceComponent
 
     public OnSelectedTierChange(tier: EgressPolicyTier): void {
         this.SelectedTier = tier;
+        this.UiPrefs = { ...this.UiPrefs, SelectedTier: tier };
+        this.persistUiPrefs();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    public OnUiPrefsChange(prefs: AdminEgressGovernanceUiPrefs): void {
+        this.UiPrefs = { ...prefs };
+        this.ActiveTab = prefs.ActiveTab;
+        this.SelectedTier = prefs.SelectedTier;
+        this.persistUiPrefs();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
@@ -174,10 +197,34 @@ export class AdminEgressGovernanceResourceComponent
         }
     }
 
+    private loadPersistedUiPrefs(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(EGRESS_GOVERNANCE_UI_PREFS_KEY);
+            this.UiPrefs = ParseAdminEgressUiPrefs(raw);
+        } catch {
+            this.UiPrefs = CreateDefaultAdminEgressUiPrefs();
+        }
+        this.ActiveTab = this.UiPrefs.ActiveTab;
+        this.SelectedTier = this.UiPrefs.SelectedTier;
+        this.LastSimulatedUrl = this.UiPrefs.SimTargetUrl;
+    }
+
+    private persistUiPrefs(): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(
+                EGRESS_GOVERNANCE_UI_PREFS_KEY,
+                SerializeAdminEgressUiPrefs(this.UiPrefs),
+            );
+        } catch {
+            // Non-fatal in offline/test shells without UserInfoEngine backing store
+        }
+    }
+
     private applyQueryParams(params: Record<string, string>): void {
         const tab = params['tab'];
         if (tab && IsValidAdminEgressGovernanceTab(tab)) {
             this.ActiveTab = tab;
+            this.UiPrefs = { ...this.UiPrefs, ActiveTab: tab };
         }
     }
 

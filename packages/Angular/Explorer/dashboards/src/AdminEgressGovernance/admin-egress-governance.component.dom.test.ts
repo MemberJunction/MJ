@@ -22,6 +22,12 @@ import {
 } from './admin-egress-governance-agent-context';
 import { AdminEgressGovernancePanelComponent } from './admin-egress-governance-panel.component';
 import { AdminEgressGovernanceResourceComponent } from './admin-egress-governance-resource.component';
+import {
+    CreateDefaultAdminEgressUiPrefs,
+    EGRESS_GOVERNANCE_UI_PREFS_KEY,
+    ParseAdminEgressUiPrefs,
+    SerializeAdminEgressUiPrefs,
+} from './admin-egress-governance-ui-prefs';
 
 function makeNavStub() {
     return {
@@ -228,5 +234,81 @@ describe('AdminEgressGovernanceResourceComponent & AdminSystemDev integration (D
         expect(ctx['Surface']).toBe('AdminEgressGovernance');
         expect(ctx['CollusionGuardEnabled']).toBe(true);
         expect(ctx['AuditorFailClosed']).toBe(true);
+    });
+});
+
+describe('UserInfoEngine UI preferences persistence (DOM)', () => {
+    it('restores all persisted UI preferences from UserInfoEngine and saves updates debounced on change', async () => {
+        const savedBundle = CreatePresetGovernanceBundle('permissive-research-cos');
+        const savedPrefs = {
+            ...CreateDefaultAdminEgressUiPrefs(),
+            ActiveTab: 'safety' as const,
+            SelectedTier: 'agent' as const,
+            RulesSearchQuery: 'github',
+            AlertSeverityFilter: 'critical' as const,
+            InvariantsCollapsed: true,
+            ExplainerTargetUrl: 'https://api.linear.app/graphql',
+            SimTargetUrl: 'https://example.org/test',
+            SimUploadKb: 256,
+        };
+
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation((key: string) => {
+            if (key === EGRESS_GOVERNANCE_SETTINGS_KEY) return SerializeEgressGovernanceBundle(savedBundle);
+            if (key === EGRESS_GOVERNANCE_UI_PREFS_KEY) return SerializeAdminEgressUiPrefs(savedPrefs);
+            return undefined;
+        });
+        const debouncedSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockReturnValue(undefined);
+
+        const fixture = await renderComponentFixture(AdminEgressGovernanceResourceComponent, {
+            imports: [CommonModule, FormsModule, MJButtonDirective],
+            declarations: [AdminEgressGovernancePanelComponent],
+            providers: [{ provide: NavigationService, useValue: makeNavStub() }],
+        });
+        const component = fixture.componentInstance;
+        fixture.detectChanges();
+
+        // Restored from UserInfoEngine
+        expect(component.ActiveTab).toBe('safety');
+        expect(component.SelectedTier).toBe('agent');
+        expect(component.UiPrefs.RulesSearchQuery).toBe('github');
+        expect(component.UiPrefs.AlertSeverityFilter).toBe('critical');
+        expect(component.UiPrefs.InvariantsCollapsed).toBe(true);
+        expect(component.UiPrefs.SimUploadKb).toBe(256);
+
+        // Critical severity filter narrows sample alerts table to only critical rows
+        const rows = queryAll(fixture, '[data-testid="collusion-alerts-table"] tbody tr');
+        expect(rows.length).toBe(2);
+
+        // Changing tab & UI prefs persists via UserInfoEngine.Instance.SetSettingDebounced
+        component.OnTabChange('rules');
+        expect(debouncedSpy).toHaveBeenCalledWith(
+            EGRESS_GOVERNANCE_UI_PREFS_KEY,
+            expect.stringContaining('"ActiveTab":"rules"'),
+        );
+
+        component.OnUiPrefsChange({
+            ...component.UiPrefs,
+            RulesSearchQuery: 'ngrok',
+            InvariantsCollapsed: false,
+        });
+        expect(debouncedSpy).toHaveBeenLastCalledWith(
+            EGRESS_GOVERNANCE_UI_PREFS_KEY,
+            expect.stringContaining('"RulesSearchQuery":"ngrok"'),
+        );
+    });
+
+    it('falls back cleanly on corrupt or unknown UI preference JSON', () => {
+        const fallback = ParseAdminEgressUiPrefs('{not valid json');
+        expect(fallback.ActiveTab).toBe('hierarchy');
+        expect(fallback.SelectedTier).toBe('user-agent');
+        expect(fallback.AlertSeverityFilter).toBe('all');
+
+        const sanitized = ParseAdminEgressUiPrefs(
+            JSON.stringify({ ActiveTab: 'invalid-tab', SelectedTier: 'bogus', AlertSeverityFilter: 'noop', SimUploadKb: -5 }),
+        );
+        expect(sanitized.ActiveTab).toBe('hierarchy');
+        expect(sanitized.SelectedTier).toBe('user-agent');
+        expect(sanitized.AlertSeverityFilter).toBe('all');
+        expect(sanitized.SimUploadKb).toBe(12);
     });
 });

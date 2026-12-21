@@ -887,8 +887,8 @@ export function CreatePresetGovernanceBundle(
                 },
                 UserAgentGrant: {
                     Tier: 'user-agent',
-                    ScopeLabel: 'Amith × Engineering Agent',
-                    ScopeId: 'ua-amith-swe',
+                    ScopeLabel: 'Alex Rivera × Engineering Agent',
+                    ScopeId: 'ua-alex-swe',
                     AllowRules: [
                         { Action: 'allow', Pattern: 'api.github.com', Reason: 'Scoped PR review and issue triage' },
                     ],
@@ -945,15 +945,15 @@ export function CreatePresetGovernanceBundle(
             UserOverride: {
                 Tier: 'user',
                 ScopeLabel: 'Executive Operator',
-                ScopeId: 'user-amith',
+                ScopeId: 'user-alex-rivera',
                 AllowRules: [
                     { Action: 'allow', Pattern: '*.sec.gov', Reason: 'Public filings research' },
                 ],
             },
             UserAgentGrant: {
                 Tier: 'user-agent',
-                ScopeLabel: 'Amith × Chief of Staff',
-                ScopeId: 'ua-amith-cos',
+                ScopeLabel: 'Alex Rivera × Chief of Staff',
+                ScopeId: 'ua-alex-cos',
                 AllowRules: [
                     { Action: 'allow', Pattern: 'api.github.com', Reason: 'Executive engineering digest and PR status' },
                     { Action: 'allow', Pattern: 'api.linear.app', Reason: 'Roadmap and sprint rollup' },

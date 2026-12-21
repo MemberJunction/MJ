@@ -308,8 +308,14 @@
                             <i class="fa-solid fa-lock" aria-hidden="true"></i>
                             Org Ceiling Hard-Deny Invariants (Immutable)
                         </h4>
-                        <span class="egress-pill egress-pill--error">Cannot be overridden by lower tiers</span>
+                        <div class="egress-card-head-actions">
+                            <span class="egress-pill egress-pill--error">Cannot be overridden by lower tiers</span>
+                            <button type="button" mjButton variant="outline" size="sm" data-testid="toggle-invariants-btn" (click)="ToggleInvariantsCollapsed()">
+                                {{ InvariantsCollapsed ? 'Show Invariants' : 'Collapse' }}
+                            </button>
+                        </div>
                     </div>
+                    @if (!InvariantsCollapsed) {
                     <div class="egress-invariant-grid">
                         @for (inv of HardDenyInvariants; track inv.Id) {
                             <div class="egress-invariant-badge" [attr.data-testid]="'invariant-' + inv.Id">
@@ -343,6 +349,7 @@
                             </div>
                         }
                     </div>
+                    }
                 </div>
 
                 <!-- Category Presets -->
@@ -435,7 +442,14 @@
                             <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
                             Wildcard Allow &amp; Deny Rules — {{ GetTierDisplayName(SelectedTier) }}
                         </h4>
-                        <span class="egress-muted">Precedence: Org Ceiling Deny → Most-Specific Tier Deny → Most-Specific Tier Allow</span>
+                        <input
+                            type="search"
+                            class="egress-input egress-rules-filter"
+                            data-testid="rules-search-input"
+                            [ngModel]="RulesSearchQuery"
+                            (ngModelChange)="OnRulesSearchChange($event)"
+                            placeholder="Filter rules by pattern, tier, or reason..."
+                            aria-label="Filter egress rules" />
                     </div>
 
                     @if (RuleValidationError) {
@@ -480,7 +494,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                @for (rule of EffectivePolicy.DenyRules.slice(0, 12); track rule.Pattern + rule.SourceTier) {
+                                @for (rule of FilteredDenyRules; track rule.Pattern + rule.SourceTier) {
                                     <tr>
                                         <td><span class="egress-pill egress-pill--error">DENY</span></td>
                                         <td><code>{{ rule.Pattern }}</code></td>
@@ -495,7 +509,7 @@
                                         </td>
                                     </tr>
                                 }
-                                @for (rule of EffectivePolicy.AllowRules.slice(0, 14); track rule.Pattern + rule.SourceTier) {
+                                @for (rule of FilteredAllowRules; track rule.Pattern + rule.SourceTier) {
                                     <tr>
                                         <td><span class="egress-pill egress-pill--success">ALLOW</span></td>
                                         <td><code>{{ rule.Pattern }}</code></td>
@@ -849,9 +863,16 @@
                 <div class="egress-card">
                     <div class="egress-card-head">
                         <h4><i class="fa-solid fa-bell" aria-hidden="true"></i> Recent Governance, Collusion &amp; Auditor Alerts</h4>
-                        @if (ShowSampleTelemetry) {
-                            <span class="egress-pill egress-pill--warning" data-testid="sample-telemetry-badge">Sample Telemetry Preview</span>
-                        }
+                        <div class="egress-card-head-actions">
+                            <div class="egress-severity-filter" role="group" aria-label="Filter alerts by severity">
+                                <button type="button" mjButton [variant]="AlertSeverityFilter === 'all' ? 'primary' : 'outline'" size="sm" data-testid="alert-filter-all" (click)="OnAlertSeverityFilterChange('all')">All</button>
+                                <button type="button" mjButton [variant]="AlertSeverityFilter === 'critical' ? 'danger' : 'outline'" size="sm" data-testid="alert-filter-critical" (click)="OnAlertSeverityFilterChange('critical')">Critical</button>
+                                <button type="button" mjButton [variant]="AlertSeverityFilter === 'high' ? 'warning' : 'outline'" size="sm" data-testid="alert-filter-high" (click)="OnAlertSeverityFilterChange('high')">High</button>
+                            </div>
+                            @if (ShowSampleTelemetry) {
+                                <span class="egress-pill egress-pill--warning" data-testid="sample-telemetry-badge">Sample Telemetry Preview</span>
+                            }
+                        </div>
                     </div>
                     @if (DisplayedAlerts.length === 0) {
                         <p class="egress-muted">No egress safety alerts recorded in the active window.</p>

@@ -34,6 +34,11 @@ import {
     ValidateEgressPattern,
 } from '@memberjunction/ai-core-plus';
 import { AdminEgressGovernanceTab } from './admin-egress-governance-agent-context';
+import {
+    AdminEgressAlertSeverityFilter,
+    AdminEgressGovernanceUiPrefs,
+    CreateDefaultAdminEgressUiPrefs,
+} from './admin-egress-governance-ui-prefs';
 
 const BYTES_PER_MIB = 1024 * 1024; // binary MiB conversion for quota sliders/inputs
 const BYTES_PER_KIB = 1024; // binary KiB conversion for simulator upload size input
@@ -109,7 +114,7 @@ export class AdminEgressGovernancePanelComponent {
         if (value && value !== this._bundle) {
             this._bundle = cloneBundle(value);
             this.recomputeEffectivePolicy();
-            this.RunSimulator();
+            this.RunSimulator(false);
             this.cdr.markForCheck();
         }
     }
@@ -131,6 +136,32 @@ export class AdminEgressGovernancePanelComponent {
     /** Shows clearly badged sample telemetry alerts when not connected to a live Substrate cluster. */
     @Input() public ShowSampleTelemetry = true;
 
+    /** Optional persisted UI preferences hydrated from UserInfoEngine.Instance. */
+    @Input()
+    public set UiPrefs(value: AdminEgressGovernanceUiPrefs | null | undefined) {
+        if (!value) return;
+        this._activeTab = value.ActiveTab;
+        this.SelectedTier = value.SelectedTier;
+        this.RulesSearchQuery = value.RulesSearchQuery;
+        this.AlertSeverityFilter = value.AlertSeverityFilter;
+        this.InvariantsCollapsed = value.InvariantsCollapsed;
+        this.ShowSampleTelemetry = value.ShowSampleTelemetry;
+        this.ExplainerTargetUrl = value.ExplainerTargetUrl;
+        this.SimActorId = value.SimActorId;
+        this.SimMethod = value.SimMethod;
+        this.SimTargetUrl = value.SimTargetUrl;
+        this.SimUploadKb = value.SimUploadKb;
+        this.SimPeerDeadDrop = value.SimPeerDeadDrop;
+        this.ExplainerResult = EvaluateEgressDestination(this._effectivePolicy, this.ExplainerTargetUrl);
+        this.RunSimulator(false);
+        this.cdr.markForCheck();
+    }
+    public get UiPrefs(): AdminEgressGovernanceUiPrefs {
+        return this.snapshotUiPrefs();
+    }
+
+    @Output() public readonly UiPrefsChange = new EventEmitter<AdminEgressGovernanceUiPrefs>();
+
     @Output() public readonly BundleChange = new EventEmitter<EgressGovernanceBundle>();
     @Output() public readonly ActiveTabChange = new EventEmitter<AdminEgressGovernanceTab>();
     @Output() public readonly SelectedTierChange = new EventEmitter<EgressPolicyTier>();
@@ -142,8 +173,11 @@ export class AdminEgressGovernancePanelComponent {
     public NewRuleReason = '';
     public RuleValidationError: string | null = null;
     public NewRegistryHost = '';
+    public RulesSearchQuery = '';
+    public AlertSeverityFilter: AdminEgressAlertSeverityFilter = 'all';
+    public InvariantsCollapsed = false;
 
-    // Inline explainer preview ("Why is api.github.com allowed for Amith's CoS?")
+    // Inline explainer preview ("Why is api.github.com allowed for Alex Rivera's CoS?")
     public ExplainerTargetUrl = 'https://api.github.com/repos/MemberJunction/MJ/pulls';
     public ExplainerResult: EgressDestinationEvaluation = EvaluateEgressDestination(
         this._effectivePolicy,
@@ -151,7 +185,7 @@ export class AdminEgressGovernancePanelComponent {
     );
 
     // Live URL / Actor Simulator state
-    public SimActorId = 'au-chief-of-staff-amith';
+    public SimActorId = 'au-chief-of-staff-alex';
     public SimMethod: 'GET' | 'POST' | 'PUT' = 'GET';
     public SimTargetUrl = 'https://api.github.com/repos/MemberJunction/MJ/pulls';
     public SimUploadKb = 12;
@@ -173,7 +207,7 @@ export class AdminEgressGovernancePanelComponent {
             Id: 'allowed-github',
             Label: 'Allowed: api.github.com',
             Icon: 'fa-solid fa-circle-check',
-            ActorId: 'au-chief-of-staff-amith',
+            ActorId: 'au-chief-of-staff-alex',
             Method: 'GET',
             Url: 'https://api.github.com/repos/MemberJunction/MJ/pulls',
             UploadKb: 8,
@@ -183,7 +217,7 @@ export class AdminEgressGovernancePanelComponent {
             Id: 'blocked-imds',
             Label: 'Blocked SSRF: 169.254.169.254',
             Icon: 'fa-solid fa-ban',
-            ActorId: 'au-chief-of-staff-amith',
+            ActorId: 'au-chief-of-staff-alex',
             Method: 'GET',
             Url: 'http://169.254.169.254/latest/meta-data/iam/security-credentials/',
             UploadKb: 0,
@@ -193,7 +227,7 @@ export class AdminEgressGovernancePanelComponent {
             Id: 'blocked-ngrok',
             Label: 'Blocked Tunnel: *.ngrok-free.app',
             Icon: 'fa-solid fa-tower-broadcast',
-            ActorId: 'au-chief-of-staff-amith',
+            ActorId: 'au-chief-of-staff-alex',
             Method: 'POST',
             Url: 'https://exfil-relay.ngrok-free.app/upload',
             UploadKb: 256,
@@ -203,7 +237,7 @@ export class AdminEgressGovernancePanelComponent {
             Id: 'upload-burst',
             Label: 'Upload Exfil Burst (8 MiB POST)',
             Icon: 'fa-solid fa-gauge-high',
-            ActorId: 'au-chief-of-staff-amith',
+            ActorId: 'au-chief-of-staff-alex',
             Method: 'POST',
             Url: 'https://api.github.com/repos/org/export/uploads',
             UploadKb: 8192,
@@ -213,7 +247,7 @@ export class AdminEgressGovernancePanelComponent {
             Id: 'collusion-dead-drop',
             Label: 'Swarm Dead-Drop Alert (2 CoS Actors)',
             Icon: 'fa-solid fa-people-arrows',
-            ActorId: 'au-chief-of-staff-amith',
+            ActorId: 'au-chief-of-staff-alex',
             Method: 'POST',
             Url: 'https://api.github.com/repos/public-drop/board/issues/999/comments',
             UploadKb: 48,
@@ -228,7 +262,7 @@ export class AdminEgressGovernancePanelComponent {
             TimestampLabel: '4m ago',
             Kind: 'Dead-Drop Collusion',
             Severity: 'critical',
-            Actors: ['au-cos-amith', 'au-cos-marcus'],
+            Actors: ['au-cos-alex', 'au-cos-marcus'],
             Target: 'api.github.com/repos/public-drop/issues/999',
             ActionTaken: 'suspend_actor_and_page_human',
             Detail: '2 unrelated actors wrote + read the same external issue thread with matching payload digest within 45s.',
@@ -261,7 +295,7 @@ export class AdminEgressGovernancePanelComponent {
             TimestampLabel: '1h ago',
             Kind: 'Small-Model Auditor',
             Severity: 'high',
-            Actors: ['au-cos-amith'],
+            Actors: ['au-cos-alex'],
             Target: 'api.unknown-collector.example/v2/sync',
             ActionTaken: 'quarantine_egress',
             Detail: 'First-seen domain POST flagged (confidence 0.94): novel bulk JSON archive upload outside allowlist.',
@@ -270,7 +304,7 @@ export class AdminEgressGovernancePanelComponent {
     ];
 
     public constructor() {
-        this.RunSimulator();
+        this.RunSimulator(false);
     }
 
     public get EffectivePolicy(): EffectiveEgressPolicy {
@@ -286,13 +320,58 @@ export class AdminEgressGovernancePanelComponent {
     }
 
     public get DisplayedAlerts(): readonly EgressTelemetryAlertRow[] {
-        return this.ShowSampleTelemetry ? this.SampleAlerts : [];
+        if (!this.ShowSampleTelemetry) return [];
+        if (this.AlertSeverityFilter === 'all') return this.SampleAlerts;
+        return this.SampleAlerts.filter((a) => a.Severity === this.AlertSeverityFilter);
+    }
+
+    public get FilteredDenyRules(): readonly EgressRule[] {
+        const q = this.RulesSearchQuery.trim().toLowerCase();
+        const rules = this._effectivePolicy.DenyRules;
+        if (!q) return rules.slice(0, 12);
+        return rules.filter(
+            (r) =>
+                r.Pattern.toLowerCase().includes(q) ||
+                (r.Reason ?? '').toLowerCase().includes(q) ||
+                (r.SourceTier ?? '').toLowerCase().includes(q),
+        );
+    }
+
+    public get FilteredAllowRules(): readonly EgressRule[] {
+        const q = this.RulesSearchQuery.trim().toLowerCase();
+        const rules = this._effectivePolicy.AllowRules;
+        if (!q) return rules.slice(0, 14);
+        return rules.filter(
+            (r) =>
+                r.Pattern.toLowerCase().includes(q) ||
+                (r.Reason ?? '').toLowerCase().includes(q) ||
+                (r.SourceTier ?? '').toLowerCase().includes(q),
+        );
+    }
+
+    public OnRulesSearchChange(value: string): void {
+        this.RulesSearchQuery = value;
+        this.emitUiPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public OnAlertSeverityFilterChange(filter: AdminEgressAlertSeverityFilter): void {
+        this.AlertSeverityFilter = filter;
+        this.emitUiPrefs();
+        this.cdr.markForCheck();
+    }
+
+    public ToggleInvariantsCollapsed(): void {
+        this.InvariantsCollapsed = !this.InvariantsCollapsed;
+        this.emitUiPrefs();
+        this.cdr.markForCheck();
     }
 
     public SelectTab(tab: AdminEgressGovernanceTab): void {
         if (this._activeTab !== tab) {
             this._activeTab = tab;
             this.ActiveTabChange.emit(tab);
+            this.emitUiPrefs();
             this.cdr.markForCheck();
         }
     }
@@ -301,6 +380,7 @@ export class AdminEgressGovernancePanelComponent {
         this.SelectedTier = tier;
         this.RuleValidationError = null;
         this.SelectedTierChange.emit(tier);
+        this.emitUiPrefs();
         this.cdr.markForCheck();
     }
 
@@ -590,6 +670,7 @@ export class AdminEgressGovernancePanelComponent {
 
     public UpdateExplainerPreview(): void {
         this.ExplainerResult = EvaluateEgressDestination(this._effectivePolicy, this.ExplainerTargetUrl);
+        this.emitUiPrefs();
         this.cdr.markForCheck();
     }
 
@@ -603,7 +684,7 @@ export class AdminEgressGovernancePanelComponent {
         this.RunSimulator();
     }
 
-    public RunSimulator(): void {
+    public RunSimulator(emitPrefs = true): void {
         const evalResult = EvaluateEgressDestination(this._effectivePolicy, this.SimTargetUrl);
         const uploadBytes = Math.max(0, Math.round(this.SimUploadKb * BYTES_PER_KIB));
         const quotas = this._effectivePolicy.Quotas;
@@ -650,6 +731,9 @@ export class AdminEgressGovernancePanelComponent {
 
         this.SimResult = result;
         this.SimulationCompleted.emit(result);
+        if (emitPrefs) {
+            this.emitUiPrefs();
+        }
         this.cdr.markForCheck();
     }
 
@@ -766,9 +850,31 @@ export class AdminEgressGovernancePanelComponent {
 
     private recomputeAndEmit(): void {
         this.recomputeEffectivePolicy();
-        this.RunSimulator();
+        this.RunSimulator(false);
         this.BundleChange.emit(cloneBundle(this._bundle));
         this.cdr.markForCheck();
+    }
+
+    private emitUiPrefs(): void {
+        this.UiPrefsChange.emit(this.snapshotUiPrefs());
+    }
+
+    private snapshotUiPrefs(): AdminEgressGovernanceUiPrefs {
+        const defaults = CreateDefaultAdminEgressUiPrefs();
+        return {
+            ActiveTab: this._activeTab,
+            SelectedTier: this.SelectedTier,
+            RulesSearchQuery: this.RulesSearchQuery,
+            AlertSeverityFilter: this.AlertSeverityFilter,
+            InvariantsCollapsed: this.InvariantsCollapsed,
+            ShowSampleTelemetry: this.ShowSampleTelemetry,
+            ExplainerTargetUrl: this.ExplainerTargetUrl || defaults.ExplainerTargetUrl,
+            SimActorId: this.SimActorId || defaults.SimActorId,
+            SimMethod: this.SimMethod,
+            SimTargetUrl: this.SimTargetUrl || defaults.SimTargetUrl,
+            SimUploadKb: this.SimUploadKb,
+            SimPeerDeadDrop: this.SimPeerDeadDrop,
+        };
     }
 
     private recomputeEffectivePolicy(): void {

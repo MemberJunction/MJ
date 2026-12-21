@@ -39,7 +39,7 @@ Policies resolve across five tiers from broadest authority to most specific scop
 | 2 | `org-default` | **Org Default** | Baseline posture for all agents across the organization (`none`, `mcp-only`, `allowlist`, or `open`). |
 | 3 | `agent` | **Agent Policy** | Per-agent categories, wildcards, and quotas (e.g., Chief of Staff vs. Software Engineering Agent). |
 | 4 | `user` | **User Override** | Per-user or operator-role adjustments. |
-| 5 | `user-agent` | **User × Agent Grant** | Most-specific scoped grant (e.g., *Amith × Chief of Staff* accessing `api.github.com`). |
+| 5 | `user-agent` | **User × Agent Grant** | Most-specific scoped grant (e.g., *Alex Rivera × Chief of Staff* accessing `api.github.com`). |
 
 ### Deterministic Evaluation Precedence
 

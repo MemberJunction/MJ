@@ -79,10 +79,10 @@ describe('EgressQuotaTracker & EvaluateEgressQuota', () => {
         expect(blockedFollowUp.BreachedDimension).toBe('already_quarantined');
 
         // Operator releases quarantine with audit record -> resumes cleanly
-        const release = tracker.ReleaseQuarantine('actor-cos', 'amith@org.com', 'Verified false alarm after review', {
+        const release = tracker.ReleaseQuarantine('actor-cos', 'demo.admin@example.com', 'Verified false alarm after review', {
             ResetWindowCounters: true,
         });
-        expect(release.OperatorId).toBe('amith@org.com');
+        expect(release.OperatorId).toBe('demo.admin@example.com');
         expect(release.PreviousQuarantineReason).toContain('exfiltration');
 
         const resumed = tracker.RecordAndEvaluate({

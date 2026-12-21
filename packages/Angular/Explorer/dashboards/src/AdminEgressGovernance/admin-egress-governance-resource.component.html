@@ -9,7 +9,7 @@
             </span>
         } @else {
             <span class="egress-res-pill egress-res-pill--success">
-                <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
                 Org Ceiling enforced
             </span>
         }
@@ -43,9 +43,11 @@
 
     <mj-admin-egress-governance-panel
         [Bundle]="Bundle"
+        [UiPrefs]="UiPrefs"
         [ActiveTab]="ActiveTab"
-        [ShowSampleTelemetry]="true"
+        [ShowSampleTelemetry]="UiPrefs.ShowSampleTelemetry"
         (BundleChange)="OnBundleChange($event)"
+        (UiPrefsChange)="OnUiPrefsChange($event)"
         (ActiveTabChange)="OnTabChange($event)"
         (SelectedTierChange)="OnSelectedTierChange($event)"
         (SimulationCompleted)="OnSimulationCompleted($event)">

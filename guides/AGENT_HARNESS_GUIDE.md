@@ -1,5 +1,7 @@
 # External Agent Harness Guide
 
+> **Agent Computer Egress Governance & Swarm-Collusion Guard:** For 5-tier hierarchical egress policy resolution (`Org Ceiling → Org Default → Agent → User → User×Agent`), asymmetric upload quotas, cross-actor dead-drop detection, out-of-band small-model auditing, and the Unified Admin app panel (`Admin → System & Dev → Agent Egress & Safety`), see [`AGENT_COMPUTER_EGRESS_GOVERNANCE.md`](AGENT_COMPUTER_EGRESS_GOVERNANCE.md) and [`AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md`](AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md).
+
 **Read this before implementing, configuring, or reviewing anything that runs an MJ agent on an
 external harness.**
 

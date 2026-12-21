@@ -7,11 +7,18 @@ This guide walks platform administrators and security engineers through configur
 
 ---
 
-## 1. Panel Location & Architecture
+## 1. Where It Lives in MemberJunction Explorer (Left-Rail Navigation)
 
-The **Agent Computer Egress & Safety** workspace is a composable Admin panel embedded in the Unified Admin application under **System & Dev → Governance & Schema** (right beside **Execution Limits**). Because the core panel (`<mj-admin-egress-governance-panel>`) is self-contained, it behaves identically regardless of which Admin container hosts it.
+Open the **Admin** application from the top app switcher, select the **System & Dev** top-nav workspace, and choose **Agent Egress & Safety** inside the **Governance & Schema** group of the left navigation rail (`<mj-left-nav>`), right next to **Execution Limits** and **Metadata Overrides**:
 
-- **Persistence:** Policy bundles serialize as `mj-egress-governance/v1` JSON into `MJ: User Settings` (`mj.admin.agent-egress-governance.v1`) via `UserInfoEngine.Instance` — click **Save Policy** in the header after making edits, or **Discard** to revert unsaved changes.
+![MemberJunction Explorer — Admin → System & Dev → Governance & Schema → Agent Egress & Safety](images/egress-governance/00-admin-app-location-overview.png)
+
+### How the Navigation & Sub-Views Fit Together
+
+- **Outer Admin Shell (`AdminSystemDevComponent` / `<mj-left-nav>`):** The collapsible accordion left rail ties together **Health & Telemetry** (*Health & Probes*, *Runtime Telemetry & OTEL*, *Share Layer & Privacy*, *SQL Logging*), **Governance & Schema** (*Execution Limits*, ***Agent Egress & Safety***, *Metadata Overrides*, *Database Designer*), and **Developer Tools** (*GraphQL Console*, *Event Monitor*, *Settings Explorer*, *Runtime Inspector*). Deep links use `?section=agent-egress-governance`.
+- **Single Page with 5 In-Page Views (not separate dashboards):** Inside **Agent Egress & Safety**, the five pill tabs (**Policy Hierarchy**, **Categories & Rules**, **Quotas & Breakers**, **Collusion & Auditor**, and **Live Simulator**) are views of one composable component (`<mj-admin-egress-governance-panel>`). The cropped close-ups in Section 2 walk through each tab (with two scenarios shown on the Live Simulator tab).
+- **Composable by Design:** Because `<mj-admin-egress-governance-panel>` is self-contained and wrapped by `<mj-page-header-interior>`, it embeds cleanly in `AdminSystemDevComponent` and can be moved between Admin containers with zero rework.
+- **Persistence via `UserInfoEngine.Instance` (`MJ: User Settings`):** Both the 5-tier policy bundle (`mj.admin.agent-egress-governance.v1`) and all per-user UI preferences (`mj.admin.agent-egress-governance.ui-prefs.v1` — active tab, selected tier, rule search query, alert severity filter, invariants collapse state, explainer URL, and simulator inputs) persist via `UserInfoEngine.Instance` — never `localStorage` or `sessionStorage`. Click **Save Policy** to commit policy edits or **Discard** to revert.
 - **Safety Boundary:** AI assistant tools exposed by this Admin surface are strictly read-only/navigational (`SwitchEgressGovernanceTab`). Policy saves, recipe changes, and ceiling edits always require explicit human action in the UI.
 
 ---
@@ -26,7 +33,7 @@ Select **Policy Hierarchy** to inspect and edit the 5-tier inheritance chain (`O
 
 1. **Tier 1 (`Org Ceiling`) is locked as the immutable authority floor.** Lower tiers can narrow access or grant non-conflicting domains, but can **never** disable Org Ceiling hard denies, re-enable banned categories, or raise quotas above ceiling caps.
 2. **Click any tier card** to edit its scope label, base network posture (`none`, `mcp-only`, `allowlist`, `open`), rules, and quotas.
-3. **Use the Effective-Policy Explainer** on the right to answer *"Why is `api.github.com` allowed (or denied) for Amith × Chief of Staff?"* with a step-by-step normalization and tier-matching trace.
+3. **Use the Effective-Policy Explainer** on the right to answer *"Why is `api.github.com` allowed (or denied) for Alex Rivera × Chief of Staff?"* with a step-by-step normalization and tier-matching trace.
 4. Any lower-tier override rejected or clamped by Org Ceiling appears immediately in the **Org Ceiling Clamps & Blocks** audit box.
 
 ---

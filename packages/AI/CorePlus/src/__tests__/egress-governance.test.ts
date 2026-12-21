@@ -207,7 +207,7 @@ describe('ResolveEffectiveEgressPolicy — 5-Tier Precedence & Ceiling Bypass Re
             },
             UserAgentGrant: {
                 Tier: 'user-agent',
-                ScopeLabel: 'Amith × Research',
+                ScopeLabel: 'Alex Rivera × Research',
                 AllowRules: [{ Action: 'allow', Pattern: 'docs.example.org', Reason: 'Explicit User×Agent grant' }],
             },
         });
@@ -305,6 +305,6 @@ describe('Preset Governance Bundles & Persistence Store', () => {
 
         const store = new InMemoryEgressPolicyStore(bundle);
         const loaded = await store.LoadBundle();
-        expect(loaded.Hierarchy.UserAgentGrant?.ScopeLabel).toBe('Amith × Chief of Staff');
+        expect(loaded.Hierarchy.UserAgentGrant?.ScopeLabel).toBe('Alex Rivera × Chief of Staff');
     });
 });

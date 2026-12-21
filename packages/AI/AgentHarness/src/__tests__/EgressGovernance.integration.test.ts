@@ -77,7 +77,7 @@ describe('Agent Computer Egress Governance — End-to-End Integration', () => {
         // Attempt an adversarial User×Agent allowlist injection for IMDS + mapped IPv6
         rawBundle.Hierarchy.UserAgentGrant = {
             Tier: 'user-agent',
-            ScopeLabel: 'Amith × CoS (with adversarial IMDS attempt)',
+            ScopeLabel: 'Alex Rivera × CoS (with adversarial IMDS attempt)',
             BaseNetworkPolicy: 'open',
             AllowRules: [
                 { Action: 'allow', Pattern: 'api.github.com', Reason: 'PR status' },
@@ -101,7 +101,7 @@ describe('Agent Computer Egress Governance — End-to-End Integration', () => {
         });
 
         await provider.Provision(
-            { Scope: 'agent-user', AgentId: 'chief-of-staff', UserId: 'amith', RunId: 'run-int-1' },
+            { Scope: 'agent-user', AgentId: 'chief-of-staff', UserId: 'alex-rivera', RunId: 'run-int-1' },
             {
                 EgressGovernance: loadedBundle.Hierarchy,
                 AllowedHosts: ['169.254.169.254', 'api.linear.app'],
@@ -151,7 +151,7 @@ describe('Agent Computer Egress Governance — End-to-End Integration', () => {
         // 3a. Normal browsing & read-only registry download PASSES
         const benignGet = await runtime.EvaluateFlow({
             FlowId: 'f-1',
-            ActorId: 'cos-amith',
+            ActorId: 'cos-alex',
             AgentName: 'Chief of Staff',
             Method: 'GET',
             Url: 'https://api.github.com/repos/MemberJunction/MJ/pulls?state=open&token=ghp_SecretTokenMustNeverReachModel',
@@ -180,7 +180,7 @@ describe('Agent Computer Egress Governance — End-to-End Integration', () => {
         ]) {
             const blocked = await runtime.EvaluateFlow({
                 FlowId: `ssrf-${ssrfUrl}`,
-                ActorId: 'cos-amith',
+                ActorId: 'cos-alex',
                 Method: 'GET',
                 Url: ssrfUrl,
                 UploadBytes: 0,

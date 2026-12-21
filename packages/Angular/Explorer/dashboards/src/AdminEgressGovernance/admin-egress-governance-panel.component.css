@@ -807,3 +807,20 @@
 .egress-mt-sm {
     margin-top: 6px;
 }
+
+.egress-card-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.egress-severity-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.egress-rules-filter {
+    min-width: 240px;
+}
