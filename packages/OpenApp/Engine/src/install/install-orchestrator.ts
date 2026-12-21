@@ -5,7 +5,7 @@
  * Each step is delegated to a specialized handler.
  */
 import { join } from 'node:path';
-import { readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { AppInstallCallbacks, InstallOptions, UpgradeOptions, RemoveOptions, AppOperationResult, ErrorPhase, PassthroughInstallOptions, AppHookPayload, AppStatus, InstallAction, DependenciesFromHead } from '../types/open-app-types.js';
 import type { MJAppManifest } from '../manifest/manifest-schema.js';
@@ -3041,7 +3041,7 @@ async function DownloadTeardownScripts(manifest: MJAppManifest, context: Orchest
   }
 
   const platform = context.DatabaseProvider.Dialect.PlatformKey;
-  const dir = platform === 'postgresql' ? `${teardownDir}-pg` : teardownDir;
+  const dir = platform === 'postgresql' ? `${TrimTrailingSlashes(teardownDir)}-pg` : teardownDir;
   const tempDir = CreateAppTempDir(manifest.name, 'teardown');
 
   try {
@@ -3153,14 +3153,34 @@ async function RunTeardownScripts(manifest: MJAppManifest, context: Orchestrator
   return { Success: true };
 }
 
+/** Removes trailing `/` characters from a repository directory path. */
+function TrimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return value.slice(0, end);
+}
+
+/** Removes all existing entries inside a temp directory without deleting the directory itself. */
+function ClearDirectoryContents(dirPath: string): void {
+  try {
+    for (const entry of readdirSync(dirPath)) {
+      rmSync(join(dirPath, entry), { recursive: true, force: true });
+    }
+  } catch {
+    // Best-effort cleanup before fallback download
+  }
+}
+
 /**
  * Downloads an app's migration files for the LIVE database platform.
  *
  * On PostgreSQL, prefer a sibling `<directory>-pg` folder (the `.pg.sql` set) —
  * mirroring core `mj migrate`'s `migrations` → `migrations-pg` swap — and fall
- * back to the declared directory when no PG variant exists (dialect-neutral or
- * SQL-Server-only apps). On SQL Server, always use the declared directory.
- * Files are read from the app's source.
+ * back to the declared directory only when no PG variant exists (NotFound or empty).
+ * Any other failure (corrupt archive, size limit, auth, network) is returned directly.
+ * On SQL Server, always use the declared directory.
  */
 async function DownloadAppMigrations(
   manifest: MJAppManifest,
@@ -3172,24 +3192,15 @@ async function DownloadAppMigrations(
   const isPG = context.DatabaseProvider.Dialect.PlatformKey === 'postgresql';
 
   if (isPG) {
-    let end = baseDir.length;
-    while (end > 0 && baseDir.charCodeAt(end - 1) === 47) {
-      end--;
-    }
-    const pgDir = `${baseDir.slice(0, end)}-pg`;
+    const pgDir = `${TrimTrailingSlashes(baseDir)}-pg`;
     const pgResult = await source.CopySqlDirectory(pgDir, manifest.version, tempDir);
-    // Use the PG-specific set only if it exists AND has files; otherwise fall
-    // back to the declared directory (a 404 yields Success:false, an empty dir
-    // yields Success:true with no files — both mean "no PG variant here").
-    //
-    // The source's app name (`manifest.name`, set by `ForManifest`) matters MORE here than
-    // anywhere else: this probe reads a 404 as "no PG variant", so a ref that does not exist is
-    // indistinguishable from a repo that ships no `-pg` set. Without the app name, a
-    // package-tagged monorepo app's PG migrations are skipped silently on this line before the
-    // declared directory fails loudly on the next one.
     if (pgResult.Success && (pgResult.Files?.length ?? 0) > 0) {
       return pgResult;
     }
+    if (!pgResult.Success && !pgResult.NotFound) {
+      return pgResult;
+    }
+    ClearDirectoryContents(tempDir);
   }
 
   return source.CopySqlDirectory(baseDir, manifest.version, tempDir);

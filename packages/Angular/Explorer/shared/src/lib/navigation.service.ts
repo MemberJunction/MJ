@@ -6,13 +6,27 @@ import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsReco
 import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
 import { fromEvent, BehaviorSubject, Subject, Subscription, Observable, combineLatest } from 'rxjs';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
-import { map, distinctUntilChanged, filter } from 'rxjs/operators';
+import { map, distinctUntilChanged, filter, scan } from 'rxjs/operators';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import type { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from './base-resource-component';
 import { ResolveMovedNavItem, ResolveRetiredApplication } from './moved-nav-items';
 import { RecordTabShowsRecord } from './record-delete';
 import { ExtractPrimaryKeyDisplayValue, FormatEntityRecordDisplayTitle, IsRawUUIDString } from './record-tab-title';
+
+/** Internal snapshot emitted before per-subscription tab-visibility state tracking. */
+interface TabQueryParamSnapshot {
+  shows: boolean;
+  params: Record<string, string>;
+}
+
+/** Internal per-subscription state for {@link NavigationService.ObserveTabQueryParams}. */
+interface TabQueryParamEmissionState {
+  prevShows: boolean | undefined;
+  hadNonEmptyParams: boolean;
+  emit: boolean;
+  params: Record<string, string>;
+}
 
 /**
  * Event emitted when query params change on a tab (e.g., from browser back/forward).
@@ -78,6 +92,44 @@ export interface TabQueryParamUpdateGuard {
     entity?: string | null;
 }
 
+/** Kinds of navigation targets emitted through {@link NavigationService.BeforeNavigate$}. */
+export type BeforeNavigateTargetKind =
+  | 'nav-item'
+  | 'entity-record'
+  | 'view'
+  | 'dashboard'
+  | 'artifact'
+  | 'dynamic-view'
+  | 'query'
+  | 'new-entity-record'
+  | 'search'
+  | 'nav-item-by-name'
+  | 'user-menu'
+  | 'mobile-nav'
+  | 'logo';
+
+/** Typed metadata describing a pending navigation emitted on {@link NavigationService.BeforeNavigate$}. */
+export interface BeforeNavigateTarget {
+  Kind: BeforeNavigateTargetKind;
+  AppId?: string;
+  EntityName?: string;
+  RecordId?: string;
+  NavItemName?: string;
+  Label?: string;
+  Options?: NavigationOptions | DashboardNavigationOptions;
+  Configuration?: Record<string, unknown>;
+}
+
+/**
+ * Synchronous cancelable event emitted before navigation proceeds.
+ * Subscribers may set `Cancel = true` (and optionally `Reason`) to block navigation.
+ */
+export interface BeforeNavigateEvent {
+  Target: BeforeNavigateTarget;
+  Cancel: boolean;
+  Reason?: string;
+}
+
 /**
  * System application ID for non-app-specific resources (fallback only)
  * Uses double underscore prefix to indicate system-level resource
@@ -123,6 +175,11 @@ export function FindNavItemByLabel<T extends { Label: string }>(navItems: readon
 })
 export class NavigationService implements OnDestroy {
   private shiftKeyPressed = false;
+  /**
+   * When `false`, holding Shift during a click no longer forces navigation into a new tab.
+   * Explicit `options.forceNewTab` overrides still win. Defaults to `true`.
+   */
+  public ShiftClickOpensNewTab = true;
   private subscriptions: Subscription[] = [];
 
   private queryParamChanged$ = new Subject<QueryParamChangeEvent>();
@@ -130,6 +187,36 @@ export class NavigationService implements OnDestroy {
   public QueryParamChanged$ = this.queryParamChanged$.asObservable();
 
   private dashboardEditModeRequests = new Subject<string>();
+
+  private beforeNavigate$ = new Subject<BeforeNavigateEvent>();
+  /**
+   * Synchronous cancelable stream emitted before navigation proceeds.
+   * Subscribers may set `event.Cancel = true` (and optionally `event.Reason`) to abort navigation.
+   */
+  public get BeforeNavigate$(): Observable<BeforeNavigateEvent> {
+    return this.beforeNavigate$.asObservable();
+  }
+
+  /**
+   * Dispatches a synchronous {@link BeforeNavigate$} event for shell click paths that bypass
+   * the `Open*` methods directly. Returns `true` when navigation may proceed, `false` if canceled.
+   */
+  public CheckBeforeNavigate(target: BeforeNavigateTarget): boolean {
+    return this.allowNavigation({ Target: target });
+  }
+
+  /**
+   * Centralized dispatch helper for {@link BeforeNavigate$}.
+   * Returns `false` when any subscriber sets `event.Cancel = true`.
+   */
+  protected allowNavigation(event: Omit<BeforeNavigateEvent, 'Cancel'>): boolean {
+    if (!this.beforeNavigate$) {
+      return true;
+    }
+    const payload: BeforeNavigateEvent = { ...event, Cancel: false };
+    this.beforeNavigate$.next(payload);
+    return !payload.Cancel;
+  }
 
   /** Cached Home app ID (null means not found, undefined means not checked) */
   private _homeAppId: string | null | undefined = undefined;
@@ -437,12 +524,18 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Determine if a new tab should be forced based on options and shift key state
+   * Determine if a new tab should be forced based on options and shift key state.
+   * Explicit `options.forceNewTab` always wins over {@link ShiftClickOpensNewTab}.
    */
-  private shouldForceNewTab(options?: NavigationOptions): boolean {
+  protected shouldForceNewTab(options?: NavigationOptions): boolean {
     // If forceNewTab is explicitly set, use that
     if (options?.forceNewTab !== undefined) {
       return options.forceNewTab;
+    }
+
+    // Respect the shell chrome policy opt-out (strict === false preserves default true for uninitialized mocks)
+    if (this.ShiftClickOpensNewTab === false) {
+      return false;
     }
 
     // Otherwise, use global shift key detection
@@ -476,7 +569,7 @@ export class NavigationService implements OnDestroy {
   /**
    * Check if a tab request matches an existing tab's resource
    */
-  private isSameResource(tab: any, request: TabRequest): boolean {
+  private isSameResource(tab: WorkspaceTab, request: TabRequest): boolean {
     // Different apps = different resources
     if (tab.applicationId !== request.ApplicationId) {
       return false;
@@ -486,14 +579,14 @@ export class NavigationService implements OnDestroy {
     if (request.Configuration?.resourceType) {
       const requestRecordId = request.ResourceRecordId || '';
       const tabRecordId = tab.resourceRecordId || '';
-      return tab.configuration?.resourceType === request.Configuration.resourceType &&
+      return tab.configuration?.['resourceType'] === request.Configuration.resourceType &&
              tabRecordId === requestRecordId;
     }
 
     // For app nav items, compare appName and navItemName
     if (request.Configuration?.appName && request.Configuration?.navItemName) {
-      return tab.configuration?.appName === request.Configuration.appName &&
-             tab.configuration?.navItemName === request.Configuration.navItemName;
+      return tab.configuration?.['appName'] === request.Configuration.appName &&
+             tab.configuration?.['navItemName'] === request.Configuration.navItemName;
     }
 
     // Fallback to basic comparison
@@ -503,7 +596,31 @@ export class NavigationService implements OnDestroy {
   /**
    * Open a navigation item within an app
    */
-  public OpenNavItem(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
+  public OpenNavItem(
+    appId: string,
+    navItem: NavItem,
+    appColor: string,
+    options?: NavigationOptions,
+    kind: BeforeNavigateTargetKind = 'nav-item'
+  ): string {
+    if (!options?.skipBeforeNavigate && !this.allowNavigation({
+      Target: {
+        Kind: kind,
+        AppId: appId,
+        NavItemName: navItem.Label,
+        Label: navItem.Label,
+        RecordId: navItem.RecordID,
+        Options: options,
+        Configuration: navItem.Configuration
+      }
+    })) {
+      return '';
+    }
+    return this.openNavItemInternal(appId, navItem, appColor, options);
+  }
+
+  /** Shared implementation used by {@link OpenNavItem} and {@link OpenNavItemByName} so `BeforeNavigate$` fires once. */
+  private openNavItemInternal(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
     let forceNew = this.shouldForceNewTab(options);
 
     // Get the app to find its name
@@ -577,6 +694,18 @@ export class NavigationService implements OnDestroy {
 
     const recordId = recordPkey.ToURLSegment();
 
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'entity-record',
+        AppId: appId,
+        EntityName: entityName,
+        RecordId: recordId,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+
     // Browser-style dedup: if this exact record is already open in a tab,
     // focus that tab instead of opening a second copy
     if (tabsMode) {
@@ -588,7 +717,10 @@ export class NavigationService implements OnDestroy {
         // (possibly days ago, possibly under an older origin schema).
         this.refreshSourceContext(existing.id, options);
         // Before activation, so the URL synced for the focused tab already
-        // carries it; the mounted record switches via OnQueryParamsChanged.
+        // carries them; the mounted record switches via OnQueryParamsChanged.
+        if (options?.queryParams) {
+          this.applyQueryParamsToTab(existing.id, options.queryParams);
+        }
         this.applyFormMode(existing.id, options);
         // The activation assert applies to RE-opens too — the same-click
         // stale-stomp that motivated it for fresh opens is equally possible
@@ -648,6 +780,9 @@ export class NavigationService implements OnDestroy {
       tabId = this.workspaceManager.OpenTabForced(request, appColor);
     } else {
       tabId = this.workspaceManager.OpenTab(request, appColor);
+    }
+    if (options?.queryParams) {
+      this.applyQueryParamsToTab(tabId, options.queryParams);
     }
     this.applyFormMode(tabId, options);
 
@@ -846,17 +981,20 @@ export class NavigationService implements OnDestroy {
    * The origin crumb's APP segment uses this: classic breadcrumb semantics,
    * each level goes to that level's home.
    */
-  async SwitchToAppHome(appId: string): Promise<void> {
+  async SwitchToAppHome(appId: string): Promise<boolean> {
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
     if (!app) {
-      return;
+      return false;
     }
     const navItems = await app.GetNavItems();
     const home = navItems.find(i => i.isDefault) ?? navItems[0];
-    await this.SwitchToApp(appId, home?.Label);
+    const switched = await this.SwitchToApp(appId, home?.Label);
+    if (!switched) {
+      return false;
+    }
     const tabId = this.workspaceManager.GetActiveTabId();
     if (!tabId) {
-      return;
+      return true;
     }
     const tab = this.workspaceManager.GetTab(tabId);
     const current = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
@@ -868,21 +1006,21 @@ export class NavigationService implements OnDestroy {
       this.applyQueryParamsToTab(tabId, clear);
     }
     this.NotifyQueryParamsChanged(tabId, {}, true);
+    return true;
   }
 
   /**
    * Go to the Home app's landing dashboard. Used where there is nowhere more
    * specific to return to — e.g. a record loaded straight from a URL is
    * deleted. Returns false when the deployment has no Home app (or the user
-   * cannot see it), so the caller can choose its own fallback.
+   * cannot see it), or when `BeforeNavigate$` cancels the switch.
    */
   async OpenHomeDashboard(): Promise<boolean> {
     const homeApp = this.appManager.GetAppByName('Home');
     if (!homeApp) {
       return false;
     }
-    await this.SwitchToAppHome(homeApp.ID);
-    return true;
+    return this.SwitchToAppHome(homeApp.ID);
   }
 
   /**
@@ -908,6 +1046,17 @@ export class NavigationService implements OnDestroy {
         sourceTab.configuration?.['Entity'] === origin.sourceRecordEntity &&
         sourceTab.resourceRecordId === origin.sourceRecordId;
       if (sourceTab && stillParent) {
+        if (!this.allowNavigation({
+          Target: {
+            Kind: 'entity-record',
+            AppId: sourceTab.applicationId,
+            EntityName: origin.sourceRecordEntity,
+            RecordId: origin.sourceRecordId,
+            Label: sourceTab.title
+          }
+        })) {
+          return;
+        }
         this.workspaceManager.SetActiveTab(sourceTab.id);
         return;
       }
@@ -945,6 +1094,17 @@ export class NavigationService implements OnDestroy {
         (!origin.sourceAppId || UUIDsEqual(sourceTab.applicationId, origin.sourceAppId)) &&
         samePage;
       if (sourceTab && stillSourcePage) {
+        if (!this.allowNavigation({
+          Target: {
+            Kind: 'nav-item',
+            AppId: sourceTab.applicationId,
+            NavItemName: origin.sourceNavItemName ?? origin.sourceNavLabel,
+            Label: origin.sourceNavLabel ?? sourceTab.title,
+            Options: origin.sourceQueryParams ? { queryParams: origin.sourceQueryParams } : undefined
+          }
+        })) {
+          return;
+        }
         // Restore the tab's query params to the capture-time snapshot BEFORE
         // activating, so a cached resource component reattaches against the
         // right config (see SwitchToApp's queryParams doc). REPLACE
@@ -978,7 +1138,10 @@ export class NavigationService implements OnDestroy {
     // Re-resolve by the CANONICAL nav-item name when we have it — the label
     // is a display title that may have mutated into something SwitchToApp's
     // nav-item lookup can't match (e.g. a drilled entity name).
-    await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
+    const switched = await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
+    if (!switched) {
+      return;
+    }
     // Same drift-proofing as the exact-tab path: force the delivery so the
     // restore can't be deduped away.
     if (origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0) {
@@ -1000,6 +1163,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'view',
+        AppId: appId,
+        RecordId: viewId,
+        Label: viewName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const request: TabRequest = {
@@ -1043,6 +1217,17 @@ export class NavigationService implements OnDestroy {
     const app = options?.applicationId ? this.appManager.GetAppById(options.applicationId) : undefined;
     const appId = app ? app.ID : this.getDefaultApplicationId();
     const appColor = app ? app.GetColor() : this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'dashboard',
+        AppId: appId,
+        RecordId: dashboardId,
+        Label: dashboardName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const request: TabRequest = {
@@ -1138,7 +1323,31 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'artifact',
+        AppId: appId,
+        RecordId: artifactId,
+        Label: artifactName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
+
+    // Dedup across open artifact tabs (case-insensitive UUID match) so deep-link
+    // query params land synchronously on the existing tab before activation.
+    if (!forceNew) {
+      const existing = this.findOpenArtifactTab(artifactId);
+      if (existing) {
+        if (options?.queryParams) {
+          this.applyQueryParamsToTab(existing.id, options.queryParams);
+        }
+        this.workspaceManager.SetActiveTab(existing.id);
+        return existing.id;
+      }
+    }
 
     const request: TabRequest = {
       ApplicationId: appId,
@@ -1155,11 +1364,32 @@ export class NavigationService implements OnDestroy {
     // Handle transition from single-resource mode
     forceNew = this.handleSingleResourceModeTransition(forceNew, request);
 
-    if (forceNew) {
-      return this.workspaceManager.OpenTabForced(request, appColor);
-    } else {
-      return this.workspaceManager.OpenTab(request, appColor);
+    const tabId = forceNew
+      ? this.workspaceManager.OpenTabForced(request, appColor)
+      : this.workspaceManager.OpenTab(request, appColor);
+    if (options?.queryParams) {
+      this.applyQueryParamsToTab(tabId, options.queryParams);
     }
+    return tabId;
+  }
+
+  /**
+   * Find an already-open tab displaying the given artifact ID (case-insensitive UUID match).
+   */
+  private findOpenArtifactTab(artifactId: string): { id: string } | null {
+    const config = this.workspaceManager.GetConfiguration?.();
+    const match = config?.tabs.find(t => {
+      const resType = (t.configuration?.['resourceType'] as string | undefined)?.trim().toLowerCase();
+      if (resType !== 'artifacts') {
+        return false;
+      }
+      const tabRecordId = t.resourceRecordId
+        || (t.configuration?.['recordId'] as string | undefined)
+        || (t.configuration?.['artifactId'] as string | undefined)
+        || '';
+      return UUIDsEqual(tabRecordId, artifactId);
+    });
+    return match ? { id: match.id } : null;
   }
 
   /**
@@ -1174,9 +1404,19 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
-    let forceNew = this.shouldForceNewTab(options);
-
     const filterSuffix = extraFilter ? ' (Filtered)' : '';
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'dynamic-view',
+        AppId: appId,
+        EntityName: entityName,
+        Label: `${entityName}${filterSuffix}`,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+    let forceNew = this.shouldForceNewTab(options);
     const request: TabRequest = {
       ApplicationId: appId,
       Title: `${entityName}${filterSuffix}`,
@@ -1213,6 +1453,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'query',
+        AppId: appId,
+        RecordId: queryId,
+        Label: queryName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const request: TabRequest = {
@@ -1257,6 +1508,17 @@ export class NavigationService implements OnDestroy {
     const activeApp = this.appManager.GetActiveApp();
     const appId = tabsMode && activeApp ? activeApp.ID : this.getDefaultApplicationId();
     const appColor = tabsMode && activeApp ? activeApp.GetColor() : this.getDefaultAppColor();
+
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'new-entity-record',
+        AppId: appId,
+        EntityName: entityName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
 
     // A NEW record keeps forcing its own tab under the records style: it is
     // unsaved work from the moment it opens, so it must never land on top of
@@ -1336,6 +1598,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'search',
+        AppId: appId,
+        Label: query,
+        Options: options,
+        Configuration: searchOptions ? { ...searchOptions } : undefined
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const config: Record<string, unknown> = {
@@ -1414,8 +1687,22 @@ export class NavigationService implements OnDestroy {
       }
     };
 
-    // Use existing OpenNavItem
-    return this.OpenNavItem(targetAppId, mergedNavItem, app.GetColor(), options);
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item-by-name',
+        AppId: targetAppId,
+        NavItemName: navItemName,
+        Label: navItem.Label,
+        RecordId: navItem.RecordID,
+        Options: options,
+        Configuration: mergedNavItem.Configuration
+      }
+    })) {
+      return null;
+    }
+
+    // Use internal helper so BeforeNavigate$ is emitted exactly once
+    return this.openNavItemInternal(targetAppId, mergedNavItem, app.GetColor(), options);
   }
 
   /**
@@ -1432,25 +1719,39 @@ export class NavigationService implements OnDestroy {
    *                    BEFORE the tab-container reattaches the cached component, otherwise the cache
    *                    restores its own (stale) saved params and the navigation intent is lost.
    */
-  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<void> {
-    // Resolved before SetActiveApp, so the app the nav item moved from never activates.
+  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<boolean> {
+    // Resolved before BeforeNavigate$/SetActiveApp, so the app the nav item moved from never activates
+    // and BeforeNavigate$ fires once for the real destination.
     const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
     const moved = await this.resolveMovedNavItem(appId, navItemName, undefined, incomingSection);
     if (moved) {
       if (!moved.TargetNavItem) {
-        return;
+        return false;
       }
       const mergedParams = moved.ToQueryParams
         ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
         : queryParams;
       return this.SwitchToApp(moved.AppId, moved.NavItemName, mergedParams);
     }
-    await this.appManager.SetActiveApp(appId);
 
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
-    if (!app) {
-      return;
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item',
+        AppId: appId,
+        NavItemName: navItemName,
+        Label: navItemName ?? app?.Name,
+        Options: queryParams ? { queryParams } : undefined
+      }
+    })) {
+      return false;
     }
+
+    if (!app) {
+      return false;
+    }
+
+    await this.appManager.SetActiveApp(appId);
 
     // Records style: record tabs are ASSIGNED to apps but live in their own
     // region — switching to an app must surface its NAV pages, so records
@@ -1490,8 +1791,8 @@ export class NavigationService implements OnDestroy {
           // Switch to existing tab
           this.workspaceManager.SetActiveTab(existingTab.id);
         } else {
-          // Open new tab for this nav item
-          this.OpenNavItem(appId, navItem, app.GetColor());
+          // Open new tab for this nav item via internal path so BeforeNavigate$ emits once
+          this.openNavItemInternal(appId, navItem, app.GetColor());
         }
         // Apply the requested query params to whichever tab is now active — synchronously,
         // so they're present before the (possibly cached) resource component reattaches.
@@ -1501,7 +1802,7 @@ export class NavigationService implements OnDestroy {
             this.applyQueryParamsToTab(targetTabId, queryParams);
           }
         }
-        return;
+        return true;
       }
       // Nav item not found, fall through to default behavior
     }
@@ -1532,6 +1833,7 @@ export class NavigationService implements OnDestroy {
         this.applyQueryParamsToTab(targetTabId, queryParams);
       }
     }
+    return true;
   }
 
   /**
@@ -1853,18 +2155,63 @@ export class NavigationService implements OnDestroy {
    *
    * With `owner`, the params arrive only while the tab shows that resource (see
    * {@link IsTabShowingResource}). A tab can be reused for another resource while the
-   * owner stays alive in the component cache, still bound to the tab's ID.
+   * owner stays alive in the component cache, still bound to the tab's ID. Consecutive
+   * identical param emissions for the same visible owner are deduplicated, while
+   * switching away to another resource (or temporarily removing the tab) and returning
+   * re-emits the current params even when they are unchanged.
+   *
+   * Exception: when a visible owner previously had non-empty params and becomes visible
+   * again with an empty `{}` object (a plain tab switch before the tab container restores
+   * `savedQueryParams`), that transient empty emission is skipped so cached component
+   * state is not reset. Returning with non-empty params still emits immediately, clearing
+   * params while the owner remains visible still emits `{}`, and explicit resets still
+   * flow through {@link SwitchToAppHome} (which calls {@link NotifyQueryParamsChanged}
+   * with `force = true`). State is tracked per subscription via `scan` so observers do
+   * not share it.
    */
   public ObserveTabQueryParams(tabId: string, owner?: ResourceData): Observable<Record<string, string>> {
+    const initialState: TabQueryParamEmissionState = {
+      prevShows: undefined,
+      hadNonEmptyParams: false,
+      emit: false,
+      params: {}
+    };
     return this.workspaceManager.Configuration.pipe(
-      map(config => {
+      map((config): TabQueryParamSnapshot => {
         const tab = config?.tabs?.find(t => t.id === tabId);
-        return { tab, params: (tab?.configuration?.['queryParams'] || {}) as Record<string, string> };
+        const shows = !owner || (!!tab && this.tabShowsResource(tab, owner));
+        const params = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
+        return { shows, params };
       }),
-      distinctUntilChanged((a, b) => this.shallowParamsEqual(a.params, b.params)),
-      filter(({ tab }) => !owner || (!!tab && this.tabShowsResource(tab, owner))),
-      map(({ params }) => params)
+      distinctUntilChanged((a, b) => a.shows === b.shows && this.shallowParamsEqual(a.params, b.params)),
+      scan<TabQueryParamSnapshot, TabQueryParamEmissionState>(
+        (state, next) => this.nextQueryParamEmissionState(state, next),
+        initialState
+      ),
+      filter(state => state.emit),
+      map(state => state.params)
     );
+  }
+
+  /**
+   * Advances per-subscription visibility/params state for {@link ObserveTabQueryParams},
+   * suppressing a transient empty `{}` placeholder when an owner that previously had
+   * non-empty params becomes visible again.
+   */
+  private nextQueryParamEmissionState(
+    state: TabQueryParamEmissionState,
+    next: TabQueryParamSnapshot
+  ): TabQueryParamEmissionState {
+    const isEmpty = Object.keys(next.params).length === 0;
+    const isReturning = next.shows && state.prevShows === false;
+    const skipEmptyReturn = isReturning && isEmpty && state.hadNonEmptyParams;
+    const emit = next.shows && !skipEmptyReturn;
+    return {
+      prevShows: next.shows,
+      hadNonEmptyParams: emit ? !isEmpty : state.hadNonEmptyParams,
+      emit,
+      params: next.params
+    };
   }
 
   /**

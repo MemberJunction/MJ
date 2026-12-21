@@ -80,10 +80,33 @@ export interface BedrockAnthropicRequestBody {
   stop_sequences?: string[];
 }
 
+/**
+ * Narrow shape for Anthropic-on-Bedrock `usage`, including `output_tokens_details.thinking_tokens`.
+ */
+interface AnthropicUsageWithDetails {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  output_tokens_details?: {
+    thinking_tokens?: number | null;
+  } | null;
+}
+
+/** Reads `usage.output_tokens_details.thinking_tokens` when present and finite numeric. */
+function readAnthropicThinkingTokens(usage: AnthropicUsageWithDetails | null | undefined): number | undefined {
+  const raw = usage?.output_tokens_details?.thinking_tokens;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
 @RegisterClass(BaseLLM, "BedrockLLM")
 export class BedrockLLM extends BaseLLM {
   private _client: BedrockRuntimeClient;
   private _region: string;
+  // Retained across chunks because `BaseLLM.processStreamingChunk(chunk)` receives no previous usage
+  // and `handleStreamingChatCompletion` replaces `usage` whenever a chunk reports one. Cleared in
+  // `resetStreamingState()` before and after each stream (called from BaseLLM's finally block).
+  private _streamingThinkingTokens: number | undefined = undefined;
 
   constructor(apiKey: string, region: string = 'us-east-1') {
     super(apiKey);
@@ -429,22 +452,31 @@ export class BedrockLLM extends BaseLLM {
       // Parse response body based on model provider.
       // cacheReadTokens / cacheWriteTokens default to 0; only Anthropic-on-Bedrock reports caching.
       let content = '';
-      let tokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      let tokenUsage: {
+        promptTokens: number;
+        completionTokens: number;
+        totalTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+        thinkingTokens?: number;
+      } = { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
       // Each model family names its stop reason differently; NormalizeFinishReason maps them.
       let rawStopReason: string | undefined;
 
       if (this.isAnthropicModel(modelId)) {
         content = responseBody.content?.[0]?.text || '';
         rawStopReason = responseBody.stop_reason;
+        const rawThinkingTokens = readAnthropicThinkingTokens(responseBody.usage as AnthropicUsageWithDetails | undefined);
         // Anthropic-style usage: input_tokens EXCLUDES cached tokens, so it is already the net-new
         // (uncached) prompt count — assign through. Cache reads/writes are reported separately and
-        // are DISJOINT from input_tokens.
+        // are DISJOINT from input_tokens. Thinking tokens (when reported) are a subset of output_tokens.
         tokenUsage = {
           promptTokens: responseBody.usage?.input_tokens || 0,
           completionTokens: responseBody.usage?.output_tokens || 0,
           totalTokens: (responseBody.usage?.input_tokens || 0) + (responseBody.usage?.output_tokens || 0),
           cacheReadTokens: responseBody.usage?.cache_read_input_tokens || 0,
-          cacheWriteTokens: responseBody.usage?.cache_creation_input_tokens || 0
+          cacheWriteTokens: responseBody.usage?.cache_creation_input_tokens || 0,
+          ...(rawThinkingTokens !== undefined ? { thinkingTokens: Math.max(0, rawThinkingTokens) } : {})
         };
       } else if (modelId.startsWith('ai21.')) {
         content = responseBody.completions?.[0]?.data?.text || '';
@@ -496,6 +528,9 @@ export class BedrockLLM extends BaseLLM {
       const usage = new ModelUsage(tokenUsage.promptTokens, tokenUsage.completionTokens);
       usage.cacheReadTokens = tokenUsage.cacheReadTokens;
       usage.cacheWriteTokens = tokenUsage.cacheWriteTokens;
+      if (typeof tokenUsage.thinkingTokens === 'number') {
+        usage.thinkingTokens = Math.max(0, tokenUsage.thinkingTokens);
+      }
 
       return {
         success: true,
@@ -535,10 +570,16 @@ export class BedrockLLM extends BaseLLM {
     }
   }
   
+  protected override resetStreamingState(): void {
+    super.resetStreamingState();
+    this._streamingThinkingTokens = undefined;
+  }
+
   /**
    * Create a streaming request for Bedrock
    */
   protected async createStreamingRequest(params: ChatParams): Promise<unknown> {
+    this.resetStreamingState();
     // Map provider-agnostic params to Bedrock-specific format
     const bedrockParams = this.mapToBedrockParams(params);
     
@@ -639,6 +680,11 @@ export class BedrockLLM extends BaseLLM {
         finishReason = chunkData.stop_reason;
       }
       
+      const chunkThinkingTokens = readAnthropicThinkingTokens(chunkData.usage as AnthropicUsageWithDetails | undefined);
+      if (chunkThinkingTokens !== undefined) {
+        this._streamingThinkingTokens = Math.max(0, chunkThinkingTokens);
+      }
+
       if (chunkData.usage) {
         // Anthropic-style: input_tokens already EXCLUDES cached tokens (net-new). Cache
         // reads/writes are reported separately and are DISJOINT from input_tokens.
@@ -648,6 +694,9 @@ export class BedrockLLM extends BaseLLM {
         );
         usage.cacheReadTokens = chunkData.usage.cache_read_input_tokens || 0;
         usage.cacheWriteTokens = chunkData.usage.cache_creation_input_tokens || 0;
+        if (this._streamingThinkingTokens !== undefined) {
+          usage.thinkingTokens = this._streamingThinkingTokens;
+        }
       }
     }
     
@@ -674,6 +723,9 @@ export class BedrockLLM extends BaseLLM {
     
     // Set all properties
     const finalUsage: ModelUsage = usage || new ModelUsage(0, 0);
+    if (this._streamingThinkingTokens !== undefined) {
+      finalUsage.thinkingTokens = this._streamingThinkingTokens;
+    }
     result.data = {
       choices: [{
         message: {

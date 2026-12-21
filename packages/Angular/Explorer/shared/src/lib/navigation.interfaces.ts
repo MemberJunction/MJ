@@ -63,6 +63,12 @@ export interface NavigationOptions {
    * to use when opening a dynamic view via `OpenDynamicView`.
    */
   alternateBaseView?: string;
+
+  /**
+   * Skip emitting `BeforeNavigate$` inside `OpenNavItem`. Reserved for callers that have
+   * already emitted and honored `BeforeNavigate$` for the same navigation.
+   */
+  skipBeforeNavigate?: boolean;
 }
 
 /**

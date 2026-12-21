@@ -198,7 +198,7 @@ With one unpinned tab, opening another app replaces that tab in place and keeps 
 
 So `BaseResourceComponent` passes its own `Data` as the owner on both delivery paths:
 
-- `NavigationService.ObserveTabQueryParams(tabId, owner)` emits only while the tab shows `owner`.
+- `NavigationService.ObserveTabQueryParams(tabId, owner)` emits only while the tab shows `owner`. Consecutive identical param emissions for the same visible owner are deduplicated, while switching away to another resource and back re-emits the current params even if they are unchanged (and ownerless observers deduplicate purely by params). One exception protects cached state during plain tab switches: if an owner previously had non-empty params and becomes visible again with an empty `{}` object before the tab container restores `savedQueryParams`, that transient empty emission is skipped. Returning with non-empty params still emits immediately, clearing params while the owner stays visible still emits `{}`, and explicit resets still flow through `SwitchToAppHome` (which calls `NotifyQueryParamsChanged(tabId, {}, true)`). State is kept per subscription so observers do not interfere with each other.
 - The back/forward path checks `NavigationService.IsTabShowingResource(tabId, owner)`.
 
 A tab shows `owner` when the app, resource type, driver class, entity and record match the `ResourceData` the tab container gave the component. This is the read-side match to the write guard in `UpdateTabQueryParams`. A child that a host stamps with `ParentTabId` has no owner, so it still receives its host tab's params.
@@ -623,3 +623,16 @@ Fix: Call `this.NotifyLoadComplete()` at the end of `ngOnInit()` (or after `load
 | `base-navigation-component.ts` | `@memberjunction/ng-shared` | Thin base class above `BaseResourceComponent` that extends `BaseAngularComponent`. |
 | `workspace-state-manager.ts` | `@memberjunction/ng-base-application` | Manages workspace state (tabs, active tab, configuration). `Configuration` is the `BehaviorSubject<WorkspaceConfiguration | null>` the shell subscribes to. `UpdateTabConfiguration` merges partial config updates into a tab and triggers emission. |
 | `tab.service.ts` | `@memberjunction/ng-base-application` | Queues `TabRequest`s from `ResourceResolver` for the shell to process. `SuppressNextResolve` / `ShouldSuppressResolve` prevent double-processing when the shell syncs the URL. |
+
+---
+
+## Related Guides & Package References
+
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — Why only L3 Explorer surfaces import `@angular/router` or `NavigationService`
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Query-param round-trips and `NotifyLoadComplete` in dashboards
+- [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) — Record opening and tab state for entity forms
+- [MJ Meet Guide](MJ_MEET_GUIDE.md) — Deep-linking `MeetingsResource` and disambiguating nav labels
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Driving `NavigationService` safely from client-side agent tools
+- [`packages/Angular/Explorer/CLAUDE.md`](../packages/Angular/Explorer/CLAUDE.md) — Explorer routing conventions
+- [`packages/Angular/Explorer/explorer-core/README.md`](../packages/Angular/Explorer/explorer-core/README.md) — Shell navigation, tab lifecycle, and resource resolver
+- [`packages/Angular/Generic/CLAUDE.md`](../packages/Angular/Generic/CLAUDE.md) — No-Router rule for Generic Angular packages

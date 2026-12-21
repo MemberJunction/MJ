@@ -138,3 +138,7 @@ if (pageState.Success && pageState.Data) {
 
 Before executing any verb adapter, `LocalBrowserChannel.ApplyVerb()` constructs a strictly sanitized `PreActSupervisorContext` via `BuildPreActSupervisorContext()` containing only the verb name, actor (`user | agent`), target URL/hostname, boolean selector/index presence indicators, active `ControlBackend`, `EffectiveSupportPermission`, `RunPrivacyMode` (`'EphemeralPayload'`), `TenantOrganizationID`, and redaction markers for sensitive input fields (`FillInput` values are never forwarded). Raw DOM nodes, HTML excerpts, and screenshot pixel buffers never cross the supervisor boundary. `LocalBrowserChannel` captures the authorization epoch before supervision, tracks page-read supersession across `GetPageContext`, `GetPageText`, and `DescribePage` (rejecting stale completions after snapshot clear, newer page commit, or adapter swap), passes a downgrade-aware `BrowserExecutionGuard` to adapters, revalidates `SupportPermissionLadder`, exposure restrictions, and originating tab/page identity (`ExpectedTabId`, normalized `ExpectedUrl`, `IsCancelled`, `IsCompletionCancelled`), and both `ChromeDebuggerBrowserAdapter` and `ContentScriptBrowserAdapter` enforce page identity via `IsExecutionIdentityBlocked` (`ExecutionGuardHelper`) while preserving `mouseReleased` and `keyUp` cleanup for already-dispatched CDP presses.
 
+## Related Guides
+
+- [Browser Extension Guide](../../../guides/BROWSER_EXTENSION_GUIDE.md)
+- [Remote Browser Guide](../../../guides/REMOTE_BROWSER_GUIDE.md)

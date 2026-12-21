@@ -698,3 +698,10 @@ npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Conversations UX Stack Guide](../../../../guides/CONVERSATIONS_UX_STACK_GUIDE.md)
+- [Chat Extensibility Guide](../../../../guides/CHAT_EXTENSIBILITY_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)

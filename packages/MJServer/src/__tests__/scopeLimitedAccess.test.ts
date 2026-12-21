@@ -296,6 +296,7 @@ const METHOD_GUARDED: Record<string, Record<string, string[]>> = {
             'CreateMeetingGuestInvite',
         ],
     },
+    'CommentAgentResolver.ts': { CommentAgentResolver: ['InvokeAgentInCommentThread'] },
     'RunAIAgentResolver.ts': { RunAIAgentResolver: ['RunAIAgent', 'RespondToAgentRequest', 'ReassignAgentRequest'] },
 };
 

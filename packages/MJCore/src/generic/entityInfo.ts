@@ -6225,7 +6225,69 @@ export class EntityInfo extends BaseInfo {
         if (keyClause && keyClause.length > 0) {
             layers.push(`(${keyClause})`);
         }
+        // Always evaluate the actor ceiling when targetWithinActor is active — even when
+        // options?.SkipRoleClause is true — because native DB RLS stamps the target user,
+        // never the impersonating actor.
+        if (user?.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorClause = this.getImpersonationActorCeilingClause(user, type, binder, platform, options);
+            if (actorClause === '(1=0)') {
+                return '(1=0)';
+            }
+            if (actorClause && actorClause.length > 0) {
+                layers.push(`(${actorClause})`);
+            }
+        }
         return layers.join(' AND ');
+    }
+
+    /**
+     * Evaluates the impersonating actor's effective RLS ceiling for `targetWithinActor` sessions.
+     * Fails closed to `'(1=0)'` when the actor user reference is missing, carries its own nested
+     * impersonation context, or lacks permission for `type` on this entity.
+     */
+    private getImpersonationActorCeilingClause(
+        targetUser: UserInfo,
+        type: EntityPermissionType,
+        binder: RowFilterParameterBinder | null,
+        platform?: DatabasePlatform,
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
+    ): string {
+        const actorUser = targetUser.ImpersonationActorUser;
+        if (!actorUser || actorUser.ImpersonationContext) {
+            return '(1=0)';
+        }
+        if (!this.userHasActorPermissionForType(actorUser, type)) {
+            return '(1=0)';
+        }
+        return this.effectiveRowFilterClause(
+            actorUser,
+            type,
+            binder,
+            platform,
+            options?.HasNativePolicy !== undefined ? { HasNativePolicy: options.HasNativePolicy } : undefined
+        );
+    }
+
+    private userHasActorPermissionForType(actorUser: UserInfo, type: EntityPermissionType): boolean {
+        if (!this.Permissions || this.Permissions.length === 0) {
+            return true;
+        }
+        const perms = this.GetUserPermisions(actorUser);
+        if (!perms) {
+            return false;
+        }
+        switch (type) {
+            case EntityPermissionType.Read:
+                return perms.CanRead;
+            case EntityPermissionType.Create:
+                return perms.CanCreate;
+            case EntityPermissionType.Update:
+                return perms.CanUpdate;
+            case EntityPermissionType.Delete:
+                return perms.CanDelete;
+            default:
+                return false;
+        }
     }
 
     /**

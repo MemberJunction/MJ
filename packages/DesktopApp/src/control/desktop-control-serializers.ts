@@ -73,6 +73,14 @@ export function SerializeDesktopControlState(snapshot: DesktopControlStateSnapsh
         RemainingMs: snapshot.RemainingMs,
         PendingAuditCount: snapshot.PendingAuditCount,
     };
+    if (snapshot.SharedDisplayBounds) {
+        obj.SharedDisplayBounds = {
+            X: snapshot.SharedDisplayBounds.X,
+            Y: snapshot.SharedDisplayBounds.Y,
+            Width: snapshot.SharedDisplayBounds.Width,
+            Height: snapshot.SharedDisplayBounds.Height,
+        };
+    }
     if (snapshot.LastTransitionReason !== undefined) {
         obj.LastTransitionReason = snapshot.LastTransitionReason;
     }
@@ -234,6 +242,14 @@ export function SerializeDesktopControlActionResult(result: DesktopControlAction
     }
     if (result.AccessibilityTree !== undefined) {
         obj.AccessibilityTree = result.AccessibilityTree ? serializeAccessibilityNode(result.AccessibilityTree) : null;
+    }
+    if (result.SharedDisplayBounds) {
+        obj.SharedDisplayBounds = {
+            X: result.SharedDisplayBounds.X,
+            Y: result.SharedDisplayBounds.Y,
+            Width: result.SharedDisplayBounds.Width,
+            Height: result.SharedDisplayBounds.Height,
+        };
     }
     return obj;
 }

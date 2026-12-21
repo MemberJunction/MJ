@@ -78,3 +78,7 @@ const decrypted = await DecryptDiagnosticBundle(encryptedBytes, {
 ## Documentation
 
 For complete architecture, deployment, security posture, and MJAPI collector intake setup (`MJStorage` Quarantine-then-Promote and malware scanning), see the **[Diagnostic Bundles Guide](../../../guides/DIAGNOSTIC_BUNDLES_GUIDE.md)**.
+
+## Related Guides
+
+- [Diagnostic Bundles Guide](../../../guides/DIAGNOSTIC_BUNDLES_GUIDE.md)

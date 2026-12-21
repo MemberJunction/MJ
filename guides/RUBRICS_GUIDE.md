@@ -1186,3 +1186,12 @@ Each agent's link names its own judge prompt, so the eight agents that share *Re
 by what a good result means for each of them: the Database Research Agent's judge checks that figures came from
 queries it ran, the Web Research Agent's that claims trace to pages it cited. The full list is in
 [The shipped judges](#the-shipped-judges).
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Evaluating agent outputs with structured rubrics
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Running automated evals and integration suites
+- [`packages/Rubrics/Base/README.md`](../packages/Rubrics/Base/README.md) — Core rubric types and evaluation contracts
+- [`packages/Rubrics/Engine/README.md`](../packages/Rubrics/Engine/README.md) — Rubric execution and scoring engine

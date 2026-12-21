@@ -259,12 +259,17 @@ async function createPersonalChiefOfStaff(user: UserInfo, conversationId?: strin
 
 ---
 
-## Related Guides
+## Related Guides & Package References
 
+- [Building AI Agents Guide](./BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring custom agents
 - [Agent Administrator Guide](./AGENT_ADMINISTRATOR_GUIDE.md) — full security & governance reference, 3-table `IAgentConfiguration` cascade, `v6.x` → `v7.0` deprecation roadmap, liveness watchdog & `StuckDetector`
 - [Agent Builder & Extension Guide](./AGENT_BUILDER_EXTENSION_GUIDE.md) — refactored `BaseAgent` architecture, 13 helper seams, and Four Extension Points
 - [Agent End-User Guide](./AGENT_END_USER_GUIDE.md) — plain-language guide to personal instances, personas, memory, and policy controls
+- [Agent Memory Guide](./AGENT_MEMORY_GUIDE.md) — agent notes, examples, and Memory Manager
+- [User Routines Guide](./USER_ROUTINES_GUIDE.md) — scheduled and recurring agent runs scoped to user permissions
 - [BaseAgent Rebase Map](./BASE_AGENT_REBASE_MAP.md) — 1-to-1 map of all 494 legacy `BaseAgent` methods
 - [Built-In Agents Guide (including Chief of Staff Architecture)](./BUILT_IN_AGENTS_GUIDE.md#4-chief-of-staff-agent-core-and-extensions)
 - [Recursive Foreign Keys & Hierarchies Guide](./RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md)
 - [Agent Skills & Plan Mode Guide](./AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md)
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent runtime and validation
+- [`@memberjunction/ai-agent-manager` README](../packages/AI/AgentManager/README.md) — Agent management and lifecycle services
