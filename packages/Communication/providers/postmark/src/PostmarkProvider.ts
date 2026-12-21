@@ -111,6 +111,10 @@ const DEFAULT_RETURN_PATH_CNAME = 'pm.mtasv.net';
 const INBOUND_BODY_TRUNCATION_BYTES = 180_000;
 // Postmark GET /domains max page size per API docs.
 const POSTMARK_DOMAINS_PAGE_SIZE = 500;
+// Upper bound on GET /domains pages scanned when looking up an already-existing domain.
+const POSTMARK_DOMAINS_MAX_PAGES = 20;
+// Prefix on `ProviderDomainID` marking a Postmark domain MJ connected to but did not create.
+const POSTMARK_ADOPTED_DOMAIN_PREFIX = 'adopted:';
 
 /**
  * Implementation of the Postmark transactional email provider as a full peer of SendGrid.
@@ -442,6 +446,11 @@ export class PostmarkProvider extends BaseCommunicationProvider {
     /**
      * Registers a sending domain with Postmark (`POST /domains`) and returns the required
      * DKIM TXT and Return-Path CNAME DNS records.
+     *
+     * When the domain already exists in the Postmark account it is ADOPTED rather than created:
+     * the returned `ProviderDomainID` carries the `adopted:` prefix so that
+     * {@link DeleteDomainAuthentication} never deletes a Postmark domain MJ did not create, and a
+     * Return-Path is added only when the existing domain has none (an existing one is never changed).
      */
     public override async CreateDomainAuthentication(
         params: CreateDomainAuthParams,
@@ -468,12 +477,13 @@ export class PostmarkProvider extends BaseCommunicationProvider {
             if (!resp.ok) {
                 if (isPostmarkDuplicateDomainError(resp.status, text)) {
                     const existing = await this.lookupExistingDomain(params.Domain, headers);
-                    if (existing) {
-                        return {
-                            Success: true,
-                            ProviderDomainID: existing.ID !== undefined ? String(existing.ID) : undefined,
-                            DNSRecords: mapPostmarkDnsRecords(existing),
-                        };
+                    if (existing && existing.ID !== undefined) {
+                        return this.adoptExistingDomain(
+                            existing,
+                            returnPathDomain,
+                            headers,
+                            params.ExistingProviderDomainID
+                        );
                     }
                 }
                 return {
@@ -515,7 +525,8 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         }
         try {
             const accountToken = this.resolveAccountToken(credentials);
-            const domainBase = `${POSTMARK_API_BASE}/domains/${encodeURIComponent(params.ProviderDomainID)}`;
+            const { DomainID: postmarkDomainId } = parsePostmarkProviderDomainId(params.ProviderDomainID);
+            const domainBase = `${POSTMARK_API_BASE}/domains/${encodeURIComponent(postmarkDomainId)}`;
             const headers = buildPostmarkHeaders('account', accountToken);
 
             const [dkimResp, returnPathResp] = await Promise.all([
@@ -566,6 +577,11 @@ export class PostmarkProvider extends BaseCommunicationProvider {
 
     /**
      * Deletes a sending domain registration from Postmark (`DELETE /domains/:id`). Idempotent on 404.
+     *
+     * A domain that was adopted (it already existed in the Postmark account when MJ connected it,
+     * marked by the `adopted:` prefix on `ProviderDomainID`) is NOT deleted from Postmark: it may be
+     * in use by other applications on the same account. The call succeeds without a network request
+     * so MJ can still release its own record.
      */
     public override async DeleteDomainAuthentication(
         params: DeleteDomainAuthParams,
@@ -574,9 +590,13 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         if (!params.ProviderDomainID) {
             return { Success: false, ErrorMessage: 'DeleteDomainAuthentication requires ProviderDomainID' };
         }
+        const { DomainID: postmarkDomainId, Adopted } = parsePostmarkProviderDomainId(params.ProviderDomainID);
+        if (Adopted) {
+            return { Success: true };
+        }
         try {
             const accountToken = this.resolveAccountToken(credentials);
-            const url = `${POSTMARK_API_BASE}/domains/${encodeURIComponent(params.ProviderDomainID)}`;
+            const url = `${POSTMARK_API_BASE}/domains/${encodeURIComponent(postmarkDomainId)}`;
             const resp = await fetch(url, {
                 method: 'DELETE',
                 headers: buildPostmarkHeaders('account', accountToken),
@@ -864,18 +884,27 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         headers: Record<string, string>
     ): Promise<PostmarkDomainResponse | undefined> {
         const target = domain.trim().toLowerCase();
-        const listResp = await fetch(
-            `${POSTMARK_API_BASE}/domains?count=${POSTMARK_DOMAINS_PAGE_SIZE}&offset=0`,
-            { method: 'GET', headers }
-        );
-        if (!listResp.ok) {
-            await DrainResponseBody(listResp);
-            return undefined;
+        let match: { ID?: number | string; Name?: string } | undefined;
+        for (let page = 0; page < POSTMARK_DOMAINS_MAX_PAGES && !match; page++) {
+            const offset = page * POSTMARK_DOMAINS_PAGE_SIZE;
+            const listResp = await fetch(
+                `${POSTMARK_API_BASE}/domains?count=${POSTMARK_DOMAINS_PAGE_SIZE}&offset=${offset}`,
+                { method: 'GET', headers }
+            );
+            if (!listResp.ok) {
+                await DrainResponseBody(listResp);
+                return undefined;
+            }
+            const listData = safeParseJsonObject(await listResp.text()) as
+                | { TotalCount?: number; Domains?: Array<{ ID?: number | string; Name?: string }> }
+                | undefined;
+            const domains = listData?.Domains ?? [];
+            match = domains.find((d) => d.Name?.trim().toLowerCase() === target);
+            const total = typeof listData?.TotalCount === 'number' ? listData.TotalCount : 0;
+            if (domains.length === 0 || offset + domains.length >= total) {
+                break;
+            }
         }
-        const listData = safeParseJsonObject(await listResp.text()) as
-            | { Domains?: Array<{ ID?: number | string; Name?: string }> }
-            | undefined;
-        const match = listData?.Domains?.find((d) => d.Name?.trim().toLowerCase() === target);
         if (!match || match.ID === undefined) {
             return undefined;
         }
@@ -888,6 +917,56 @@ export class PostmarkProvider extends BaseCommunicationProvider {
             return undefined;
         }
         return safeParseJsonObject(await detailResp.text()) as PostmarkDomainResponse | undefined;
+    }
+
+    /**
+     * Connects a domain that already exists in the Postmark account. Marks the returned
+     * `ProviderDomainID` as adopted, and adds a Return-Path (`PUT /domains/:id`) only when the
+     * existing domain has none, since verification requires one. An existing Return-Path is left
+     * untouched because other applications on the account may depend on it.
+     */
+    private async adoptExistingDomain(
+        existing: PostmarkDomainResponse,
+        requestedReturnPathDomain: string,
+        headers: Record<string, string>,
+        existingProviderDomainId?: string
+    ): Promise<CreateDomainAuthResult> {
+        const domainId = String(existing.ID);
+        // A re-run for a domain MJ already tracks keeps its recorded created/adopted status, so a
+        // domain MJ created is not relabelled as adopted just because Postmark reports a duplicate.
+        const tracked = existingProviderDomainId
+            ? parsePostmarkProviderDomainId(existingProviderDomainId)
+            : undefined;
+        const providerDomainId =
+            tracked && tracked.DomainID === domainId && !tracked.Adopted
+                ? domainId
+                : `${POSTMARK_ADOPTED_DOMAIN_PREFIX}${domainId}`;
+        let domain = existing;
+        if (!existing.ReturnPathDomain || existing.ReturnPathDomain.trim().length === 0) {
+            const putResp = await fetch(`${POSTMARK_API_BASE}/domains/${encodeURIComponent(domainId)}`, {
+                method: 'PUT',
+                headers,
+                body: JSON.stringify({ ReturnPathDomain: requestedReturnPathDomain }),
+            });
+            const putText = await putResp.text();
+            if (!putResp.ok) {
+                return {
+                    Success: false,
+                    ErrorMessage: `Postmark domain '${existing.Name ?? domainId}' already exists but has no Return-Path, and setting one failed: ${putResp.status} ${putText}`,
+                    DNSRecords: [],
+                };
+            }
+            const updated = safeParseJsonObject(putText) as PostmarkDomainResponse | undefined;
+            domain = { ...existing, ...updated };
+            if (!domain.ReturnPathDomain) {
+                domain.ReturnPathDomain = requestedReturnPathDomain;
+            }
+        }
+        return {
+            Success: true,
+            ProviderDomainID: providerDomainId,
+            DNSRecords: mapPostmarkDnsRecords(domain),
+        };
     }
 }
 
@@ -1363,12 +1442,34 @@ function buildAuthenticatedInboundUrl(
     } catch {
         return { ErrorMessage: 'NotificationUrl is not a valid URL' };
     }
-    if (parsed.username && parsed.password) {
-        return { Url: parsed.toString() };
-    }
-
     const basicUser = credentials?.webhookBasicAuthUsername?.trim();
     const basicPass = credentials?.webhookBasicAuthPassword;
+
+    if (parsed.username || parsed.password) {
+        // Userinfo already in the URL is only usable if the inbound handler can verify it. Accepting
+        // an unverifiable secret would report the subscription as active while every inbound POST
+        // is rejected with 401.
+        const urlUser = safeDecodeUriComponent(parsed.username);
+        const urlPass = safeDecodeUriComponent(parsed.password);
+        const sharedSecrets = [credentials?.webhookSecret, credentials?.inboundSharedSecret, clientState]
+            .map((v) => v?.trim() ?? '')
+            .filter((v) => v.length > 0);
+        const matchesBasic =
+            Boolean(basicUser) &&
+            typeof basicPass === 'string' &&
+            basicPass.trim().length > 0 &&
+            urlUser === basicUser &&
+            urlPass === basicPass;
+        const matchesShared = urlPass.length > 0 && sharedSecrets.includes(urlPass);
+        if (matchesBasic || matchesShared) {
+            return { Url: parsed.toString() };
+        }
+        return {
+            ErrorMessage:
+                'NotificationUrl contains Basic Auth userinfo that does not match any webhook secret on the credential (webhookBasicAuthUsername/webhookBasicAuthPassword, webhookSecret) or ClientState, so inbound requests would be rejected. Remove the userinfo from the URL and configure the secret on the credential instead.',
+        };
+    }
+
     if (basicUser && typeof basicPass === 'string' && basicPass.trim().length > 0) {
         parsed.username = basicUser;
         parsed.password = basicPass;
@@ -1390,6 +1491,14 @@ function buildAuthenticatedInboundUrl(
         ErrorMessage:
             'CreateSubscription requires webhook Basic Auth credentials, webhookSecret, or ClientState so Postmark can authenticate InboundHookUrl',
     };
+}
+
+function safeDecodeUriComponent(value: string): string {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
+    }
 }
 
 interface PostmarkServerResponse {
@@ -1430,6 +1539,18 @@ function detectServerInboundConflict(
         }
     }
     return undefined;
+}
+
+/**
+ * Splits an MJ `ProviderDomainID` into the Postmark domain ID and whether the domain was adopted
+ * (pre-existing in the Postmark account) rather than created by MJ.
+ */
+function parsePostmarkProviderDomainId(providerDomainId: string): { DomainID: string; Adopted: boolean } {
+    const trimmed = providerDomainId.trim();
+    if (trimmed.toLowerCase().startsWith(POSTMARK_ADOPTED_DOMAIN_PREFIX)) {
+        return { DomainID: trimmed.slice(POSTMARK_ADOPTED_DOMAIN_PREFIX.length).trim(), Adopted: true };
+    }
+    return { DomainID: trimmed, Adopted: false };
 }
 
 function isPostmarkDuplicateDomainError(status: number, responseText: string): boolean {

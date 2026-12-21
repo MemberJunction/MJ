@@ -1,5 +1,6 @@
 ---
 "@memberjunction/communication-postmark": minor
+"@memberjunction/communication-types": patch
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/ng-dashboards": minor

@@ -95,13 +95,17 @@ Postmark's Inbound Webhook (`InboundHookUrl`) does **not** support custom HTTP h
 https://postmark:<secret>@<your-mjapi-host>/comms/inbound/postmark/<credentialId>
 ```
 
-Where `<secret>` matches either the subscription's `ClientStateHash` or the credential's `webhookSecret` / `webhookBasicAuthPassword`. Requests with a `:credentialId` never fall back to global environment variables (`disableEnvironmentFallback: true`).
+Where `<secret>` matches either the subscription's `ClientStateHash` or the credential's `webhookSecret` / `webhookBasicAuthPassword`.
+
+This URL form is what you paste into the Postmark UI when configuring the hook by hand. When MJ provisions the hook for you (a `MJ: Communication Subscriptions` row), leave the secret **out** of `WebhookCallbackURL` and configure it on the credential; `CreateSubscription` embeds it for you. `CreateSubscription` refuses a URL whose userinfo matches no secret on the credential, because Postmark would then be sending a secret MJ cannot verify and every inbound email would be rejected with 401. Requests with a `:credentialId` never fall back to global environment variables (`disableEnvironmentFallback: true`).
 
 **Sender authentication limitation:** Postmark's Inbound Webhook does not supply a tamper-proof `Authentication-Results` header (any `Authentication-Results` header in `Headers` can be injected by the sender). To prevent sender spoofing, `PostmarkProvider` never hoists `Authentication-Results` from inbound headers, so Postmark inbound messages are always treated as unverified (`SenderAuthVerified = false`). Bodies exceeding 180,000 characters are truncated to stay within WorkQueue's 256 KB envelope limit (`RawData.bodyTruncated = true`).
 
 ## Sending Domain Authentication
 
-Requires `accountToken` (`X-Postmark-Account-Token`):
+Requires `accountToken` (`X-Postmark-Account-Token`). A sending domain linked to a credential uses only that credential's `accountToken`; the `COMMUNICATION_VENDOR_ACCOUNT_TOKEN__POSTMARK` environment token is used only for domains with no credential.
+
+**Domains that already exist in Postmark** are adopted rather than created: `CreateDomainAuthentication` returns their DNS records and a `ProviderDomainID` prefixed with `adopted:`. For an adopted domain, MJ adds a Return-Path only if the domain has none (an existing Return-Path is never changed), and `DeleteDomainAuthentication` does **not** delete the domain from Postmark, since other applications on the account may be using it.
 
 ```typescript
 const created = await provider.CreateDomainAuthentication({ Domain: 'example.org' }, credentials);

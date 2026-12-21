@@ -204,6 +204,67 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         });
     });
 
+    it('CreateSubscription refuses URL userinfo that matches no secret the inbound handler can verify', async () => {
+        const url = 'https://postmark:S3cret@api.example.com/comms/inbound/postmark/cred-1';
+        const base = { Identifier: 'inbound.example.com', NotificationUrl: url, ChangeTypes: ['created' as const] };
+
+        // serverToken-only credential and no ClientState: the embedded secret is unverifiable.
+        const unverifiable = await provider.CreateSubscription(
+            { ...base, ClientState: '' },
+            { serverToken: 'tok' }
+        );
+        expect(unverifiable.Success).toBe(false);
+        expect(unverifiable.ErrorMessage).toContain('does not match any webhook secret');
+
+        // A different secret on the credential does not vouch for the one in the URL.
+        const mismatch = await provider.CreateSubscription(
+            { ...base, ClientState: '' },
+            { serverToken: 'tok', webhookSecret: 'other-secret' }
+        );
+        expect(mismatch.Success).toBe(false);
+
+        // Basic Auth credentials must match on both username and password.
+        const wrongUser = await provider.CreateSubscription(
+            { ...base, ClientState: '' },
+            { serverToken: 'tok', webhookBasicAuthUsername: 'hook', webhookBasicAuthPassword: 'S3cret' }
+        );
+        expect(wrongUser.Success).toBe(false);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        const okResponses = (): void => {
+            fetchMock
+                .mockResolvedValueOnce(
+                    new Response(JSON.stringify({ ID: 1, InboundDomain: '', InboundHookUrl: '' }), { status: 200 })
+                )
+                .mockResolvedValueOnce(
+                    new Response(JSON.stringify({ ID: 1, InboundDomain: 'inbound.example.com' }), { status: 200 })
+                );
+        };
+
+        okResponses();
+        const viaSecret = await provider.CreateSubscription(
+            { ...base, ClientState: '' },
+            { serverToken: 'tok', webhookSecret: 'S3cret' }
+        );
+        expect(viaSecret.Success).toBe(true);
+
+        okResponses();
+        const viaBasic = await provider.CreateSubscription(
+            { ...base, ClientState: '' },
+            { serverToken: 'tok', webhookBasicAuthUsername: 'postmark', webhookBasicAuthPassword: 'S3cret' }
+        );
+        expect(viaBasic.Success).toBe(true);
+
+        okResponses();
+        const viaClientState = await provider.CreateSubscription(
+            { ...base, ClientState: 'S3cret' },
+            { serverToken: 'tok' }
+        );
+        expect(viaClientState.Success).toBe(true);
+        const [, init] = fetchMock.mock.calls[5] as [string, RequestInit];
+        expect(JSON.parse(init.body as string).InboundHookUrl).toBe(url);
+    });
+
     it('CreateSubscription validates Identifier and https NotificationUrl before network calls', async () => {
         const missingId = await provider.CreateSubscription({
             Identifier: '',

@@ -486,9 +486,166 @@ describe('PostmarkProvider — Domain Authentication & Suppression Sync', () => 
 
         const res = await provider.CreateDomainAuthentication({ Domain: 'example.com' });
         expect(res.Success).toBe(true);
-        expect(res.ProviderDomainID).toBe('81605');
+        // A pre-existing Postmark domain is marked adopted so MJ never deletes it from the account.
+        expect(res.ProviderDomainID).toBe('adopted:81605');
         expect(res.DNSRecords).toHaveLength(2);
         expect(res.DNSRecords[0].Validated).toBe(true);
+        // An existing Return-Path is left untouched: POST, list, detail and no PUT.
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    const duplicateDomainResponse = (): Response =>
+        new Response(JSON.stringify({ ErrorCode: 512, Message: 'Domain already exists' }), { status: 422 });
+    const domainListResponse = (): Response =>
+        new Response(JSON.stringify({ TotalCount: 1, Domains: [{ ID: 81605, Name: 'example.com' }] }), {
+            status: 200,
+        });
+
+    it('CreateDomainAuthentication adds a Return-Path to an adopted domain that has none', async () => {
+        fetchMock
+            .mockResolvedValueOnce(duplicateDomainResponse())
+            .mockResolvedValueOnce(domainListResponse())
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        ID: 81605,
+                        Name: 'example.com',
+                        DKIMVerified: true,
+                        DKIMHost: '2026pm._domainkey.example.com',
+                        DKIMTextValue: 'k=rsa; p=EXISTING',
+                        ReturnPathDomain: '',
+                        ReturnPathDomainVerified: false,
+                    }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        ID: 81605,
+                        Name: 'example.com',
+                        DKIMVerified: true,
+                        DKIMHost: '2026pm._domainkey.example.com',
+                        DKIMTextValue: 'k=rsa; p=EXISTING',
+                        ReturnPathDomain: 'pm-bounces.example.com',
+                        ReturnPathDomainVerified: false,
+                        ReturnPathDomainCNAMEValue: 'pm.mtasv.net',
+                    }),
+                    { status: 200 }
+                )
+            );
+
+        const res = await provider.CreateDomainAuthentication({ Domain: 'example.com' });
+        expect(res.Success).toBe(true);
+        expect(res.ProviderDomainID).toBe('adopted:81605');
+        expect(res.DNSRecords).toContainEqual({
+            Type: 'CNAME',
+            Purpose: 'ReturnPath',
+            Host: 'pm-bounces.example.com',
+            Value: 'pm.mtasv.net',
+            Validated: false,
+        });
+        const [url, init] = fetchMock.mock.calls[3] as [string, RequestInit];
+        expect(url).toBe('https://api.postmarkapp.com/domains/81605');
+        expect(init.method).toBe('PUT');
+        expect(JSON.parse(init.body as string)).toEqual({ ReturnPathDomain: 'pm-bounces.example.com' });
+    });
+
+    it('CreateDomainAuthentication fails when an adopted domain has no Return-Path and setting one is rejected', async () => {
+        fetchMock
+            .mockResolvedValueOnce(duplicateDomainResponse())
+            .mockResolvedValueOnce(domainListResponse())
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ID: 81605, Name: 'example.com', DKIMVerified: true }), { status: 200 })
+            )
+            .mockResolvedValueOnce(new Response('{"ErrorCode":505,"Message":"invalid"}', { status: 422 }));
+
+        const res = await provider.CreateDomainAuthentication({ Domain: 'example.com' });
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).toContain('no Return-Path');
+        expect(res.ProviderDomainID).toBeUndefined();
+    });
+
+    it('CreateDomainAuthentication keeps created status when re-run for a domain MJ already created', async () => {
+        const existingDetail = (): Response =>
+            new Response(
+                JSON.stringify({
+                    ID: 81605,
+                    Name: 'example.com',
+                    ReturnPathDomain: 'pm-bounces.example.com',
+                }),
+                { status: 200 }
+            );
+        fetchMock
+            .mockResolvedValueOnce(duplicateDomainResponse())
+            .mockResolvedValueOnce(domainListResponse())
+            .mockResolvedValueOnce(existingDetail());
+        const created = await provider.CreateDomainAuthentication({
+            Domain: 'example.com',
+            ExistingProviderDomainID: '81605',
+        });
+        expect(created.ProviderDomainID).toBe('81605');
+
+        fetchMock
+            .mockResolvedValueOnce(duplicateDomainResponse())
+            .mockResolvedValueOnce(domainListResponse())
+            .mockResolvedValueOnce(existingDetail());
+        const adopted = await provider.CreateDomainAuthentication({
+            Domain: 'example.com',
+            ExistingProviderDomainID: 'adopted:81605',
+        });
+        expect(adopted.ProviderDomainID).toBe('adopted:81605');
+
+        // A tracked ID for a different Postmark domain does not vouch for this one.
+        fetchMock
+            .mockResolvedValueOnce(duplicateDomainResponse())
+            .mockResolvedValueOnce(domainListResponse())
+            .mockResolvedValueOnce(existingDetail());
+        const other = await provider.CreateDomainAuthentication({
+            Domain: 'example.com',
+            ExistingProviderDomainID: '999',
+        });
+        expect(other.ProviderDomainID).toBe('adopted:81605');
+    });
+
+    it('CreateDomainAuthentication pages through GET /domains to find an existing domain', async () => {
+        const filler = Array.from({ length: 500 }, (_, i) => ({ ID: i + 1, Name: `d${i}.example.net` }));
+        fetchMock
+            .mockResolvedValueOnce(duplicateDomainResponse())
+            .mockResolvedValueOnce(new Response(JSON.stringify({ TotalCount: 501, Domains: filler }), { status: 200 }))
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({ TotalCount: 501, Domains: [{ ID: 81605, Name: 'example.com' }] }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({ ID: 81605, Name: 'example.com', ReturnPathDomain: 'pm-bounces.example.com' }),
+                    { status: 200 }
+                )
+            );
+
+        const res = await provider.CreateDomainAuthentication({ Domain: 'example.com' });
+        expect(res.Success).toBe(true);
+        expect(res.ProviderDomainID).toBe('adopted:81605');
+        expect((fetchMock.mock.calls[2] as [string])[0]).toBe(
+            'https://api.postmarkapp.com/domains?count=500&offset=500'
+        );
+    });
+
+    it('DeleteDomainAuthentication never deletes an adopted domain from Postmark', async () => {
+        const res = await provider.DeleteDomainAuthentication({ ProviderDomainID: 'adopted:81605' });
+        expect(res.Success).toBe(true);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('VerifyDomainAuthentication uses the Postmark domain ID of an adopted domain', async () => {
+        fetchMock.mockResolvedValue(new Response('{"ErrorCode":510,"Message":"nope"}', { status: 422 }));
+        await provider.VerifyDomainAuthentication({ ProviderDomainID: 'adopted:81605', Domain: 'example.com' });
+        const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
+        expect(urls).toContain('https://api.postmarkapp.com/domains/81605/verifyDKIM');
+        expect(urls).toContain('https://api.postmarkapp.com/domains/81605/verifyReturnPath');
     });
 
     it('VerifyDomainAuthentication verifies DKIM, Return-Path, and _dmarc TXT record', async () => {
