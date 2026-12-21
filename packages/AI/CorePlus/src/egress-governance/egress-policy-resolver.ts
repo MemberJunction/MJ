@@ -423,9 +423,17 @@ export interface EgressPatternValidationResult {
     Error?: string;
 }
 
+function stripTrailingDots(value: string): string {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 46 /* '.' */) {
+        end -= 1;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
 /** Validates an allow/deny hostname or wildcard pattern before saving or compiling. */
 export function ValidateEgressPattern(rawPattern: string): EgressPatternValidationResult {
-    const trimmed = rawPattern.trim().toLowerCase().replace(/\.+$/, '');
+    const trimmed = stripTrailingDots(rawPattern.trim().toLowerCase());
     if (!trimmed) {
         return { Valid: false, Error: 'Pattern cannot be empty.' };
     }
@@ -460,8 +468,8 @@ export function ValidateEgressPattern(rawPattern: string): EgressPatternValidati
  * - exact pattern matches case-insensitively after normalization
  */
 export function MatchesEgressPattern(normalizedHost: string, rawPattern: string): boolean {
-    const host = normalizedHost.trim().toLowerCase().replace(/\.+$/, '');
-    const pattern = rawPattern.trim().toLowerCase().replace(/\.+$/, '');
+    const host = stripTrailingDots(normalizedHost.trim().toLowerCase());
+    const pattern = stripTrailingDots(rawPattern.trim().toLowerCase());
     if (!host || !pattern) {
         return false;
     }

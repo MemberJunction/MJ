@@ -393,7 +393,11 @@ function normalizePathPrefix(rawPath: string): string {
     }
     const withoutQuery = trimmed.split(/[?#]/)[0];
     const withLeadingSlash = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
-    return withLeadingSlash.replace(/\/+$/, '') || '/';
+    let end = withLeadingSlash.length;
+    while (end > 0 && withLeadingSlash.charCodeAt(end - 1) === 47 /* '/' */) {
+        end -= 1;
+    }
+    return (end === withLeadingSlash.length ? withLeadingSlash : withLeadingSlash.slice(0, end)) || '/';
 }
 
 function allShareNonEmptyGroup(records: NormalizedFlowRecord[]): boolean {

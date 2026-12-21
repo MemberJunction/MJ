@@ -131,11 +131,19 @@ export function CompileHierarchicalEgressRules(
     };
 }
 
+function stripTrailingDots(value: string): string {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 46 /* '.' */) {
+        end -= 1;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
 function collectOrderedDenyPatterns(effective: EffectiveEgressPolicy): string[] {
     const seen = new Set<string>();
     const out: string[] = [];
     for (const rule of effective.DenyRules) {
-        const normalized = rule.Pattern.trim().toLowerCase().replace(/\.+$/, '');
+        const normalized = stripTrailingDots(rule.Pattern.trim().toLowerCase());
         if (normalized && !seen.has(normalized)) {
             seen.add(normalized);
             out.push(normalized);
@@ -165,7 +173,7 @@ function collectSurvivingAllowPatterns(
     const surviving = new Set<string>();
 
     for (const rule of effective.AllowRules) {
-        const pattern = rule.Pattern.trim().toLowerCase().replace(/\.+$/, '');
+        const pattern = stripTrailingDots(rule.Pattern.trim().toLowerCase());
         if (!pattern) continue;
 
         if (pattern.startsWith('*.')) {
@@ -198,7 +206,7 @@ function collectSurvivingAllowPatterns(
     }
 
     for (const rawHost of additionalHosts) {
-        const cleaned = rawHost.trim().toLowerCase().replace(/\.+$/, '');
+        const cleaned = stripTrailingDots(rawHost.trim().toLowerCase());
         if (!cleaned) continue;
 
         if (cleaned.startsWith('*.')) {
