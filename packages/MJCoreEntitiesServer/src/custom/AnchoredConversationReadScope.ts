@@ -46,9 +46,13 @@ export interface ConversationReadScopeInputs {
     readonly SharedConversationIds: readonly string[];
     /** Folders shared with the caller. */
     readonly SharedFolderIds: readonly string[];
-    /** Entities whose records the caller may read; null when they may read every entity. */
-    readonly ReadableEntityIds: readonly string[] | null;
+    /** Entities whose records the caller may read, and the rest. */
+    readonly ReadableEntityIds: readonly string[];
+    readonly UnreadableEntityIds: readonly string[];
 }
+
+/** The caller's entity read access, by entity ID. */
+export type EntityAccess = Pick<ConversationReadScopeInputs, 'ReadableEntityIds' | 'UnreadableEntityIds'>;
 
 /**
  * The read rule's own check: the normalized IDs, among `conversationIds`, of the conversations
@@ -177,17 +181,19 @@ function inlineIdList(column: string, ids: readonly string[]): string | null {
 }
 
 /**
- * Anchored threads the rule's check may let the caller read: every anchored thread when they may
- * read every entity, else those on records of entities they may read, plus threads with no linked
- * record (which the check lets through).
+ * Anchored threads the rule's check may let the caller read: those on records of entities they may
+ * read (naming the smaller of the readable and unreadable entity sets), plus threads with no linked
+ * record, which the check lets through.
  */
-function anchoredCandidateSQL(readableEntityIds: readonly string[] | null): string {
-    if (readableEntityIds === null) {
+function anchoredCandidateSQL(access: EntityAccess): string {
+    if (access.UnreadableEntityIds.length === 0) {
         return '[AnchorType] IS NOT NULL';
     }
+    const byReadable = access.ReadableEntityIds.length <= access.UnreadableEntityIds.length;
+    const named = BuildChunkedUuidInClause('[LinkedEntityID]', byReadable ? access.ReadableEntityIds : access.UnreadableEntityIds);
+    const linkedOk = named ? (byReadable ? named : `NOT ${named}`) : null;
     const unlinked = `[LinkedEntityID] IS NULL OR [LinkedRecordID] IS NULL OR [LinkedRecordID] = ''`;
-    const entityIn = BuildChunkedUuidInClause('[LinkedEntityID]', readableEntityIds);
-    return `([AnchorType] IS NOT NULL AND (${entityIn ? `${unlinked} OR ${entityIn}` : unlinked}))`;
+    return `([AnchorType] IS NOT NULL AND (${linkedOk ? `${unlinked} OR ${linkedOk}` : unlinked}))`;
 }
 
 /**
@@ -196,19 +202,18 @@ function anchoredCandidateSQL(readableEntityIds: readonly string[] | null): stri
  * rule's check. Any folder when the shared folders do not fit inline.
  */
 function folderCandidateSQL(provider: IMetadataProvider, ownerUserId: string, sharedFolderIds: readonly string[]): string {
-    const inFolder = '[ProjectID] IS NOT NULL AND [AdditionalData] IS NOT NULL';
     if (sharedFolderIds.length > MAX_INLINE_CONVERSATION_IDS) {
-        return `(${inFolder})`;
+        return '[ProjectID] IS NOT NULL';
     }
     const projects = entityViewSQL(provider, 'MJ: Projects', 'vwProjects');
     const ownOrPublic = `[ProjectID] IN (SELECT [ID] FROM ${projects} WHERE [OwnerUserID] IS NULL OR [OwnerUserID] = ${userLiteral(ownerUserId)})`;
     const sharedIn = BuildChunkedUuidInClause('[ProjectID]', sharedFolderIds);
-    return `(${inFolder} AND (${sharedIn ? `${ownOrPublic} OR ${sharedIn}` : ownOrPublic}))`;
+    return `(${sharedIn ? `${ownOrPublic} OR ${sharedIn}` : ownOrPublic})`;
 }
 
 /** The caller's {@link ConversationReadScope}. */
 export function BuildConversationReadScope(provider: IMetadataProvider, inputs: ConversationReadScopeInputs): ConversationReadScope {
-    const anchored = anchoredCandidateSQL(inputs.ReadableEntityIds);
+    const anchored = anchoredCandidateSQL(inputs);
     if (inputs.OwnerUserID === null) {
         return { DirectSQL: '[AnchorType] IS NULL', CheckedSQL: anchored };
     }
@@ -268,8 +273,9 @@ function conversationIdOf(kind: AnchoredScopeKind, row: ScanRow): string {
 }
 
 /**
- * Pages by `ID` (at most {@link CONVERSATION_SCAN_MAX_PAGES} pages of {@link CONVERSATION_SCAN_PAGE_SIZE})
- * through the caller's own run limited to rows of checked conversations, run as the caller, and
+ * Counts the caller's own run limited to rows of checked conversations, then, when they fit, pages
+ * by `ID` (at most {@link CONVERSATION_SCAN_MAX_PAGES} pages of {@link CONVERSATION_SCAN_PAGE_SIZE})
+ * through them, run as the caller, and
  * splits the conversations those rows belong to with `check`. Built
  * from {@link PickCallerScope}, so it carries no side-effecting params. Throws when a page fails.
  */
@@ -287,6 +293,14 @@ export async function ScanCheckedConversations(
         Fields: kind === 'conversations' ? ['ID'] : ['ID', 'ConversationID']
     };
     const rv = RunView.FromMetadataProvider(provider);
+    // A scan that cannot finish within its pages is not started.
+    const counted = await rv.RunView(MarkInternalAnchoredQuery({ ...base, Fields: undefined, ResultType: 'count_only' }), user);
+    if (!counted?.Success) {
+        throw new Error(`checked conversation count failed: ${counted?.ErrorMessage ?? 'no result'}`);
+    }
+    if ((counted.TotalRowCount ?? counted.RowCount ?? 0) > CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES) {
+        return { Readable: [], Unreadable: [], Complete: false };
+    }
     const readable = new Map<string, string>();
     const unreadable = new Map<string, string>();
     let afterKey: CompositeKey | undefined;

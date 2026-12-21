@@ -42,6 +42,7 @@ import {
     type AnchoredScopeKind,
     type AnchoredScopeState,
     type ConversationReadScope,
+    type EntityAccess,
     type ReadableConversationCheck
 } from './AnchoredConversationReadScope';
 
@@ -233,11 +234,16 @@ async function sharedResourceIds(provider: IMetadataProvider, user: UserInfo, ty
     return engine.GetUserAvailableResources(user, typeId).map((p) => p.ResourceRecordID);
 }
 
-/** IDs of the entities `user` may read, or null when that is every entity. */
-function readableEntityIds(provider: IMetadataProvider, user: UserInfo): string[] | null {
-    const entities = provider.Entities ?? [];
-    const readable = entities.filter((e) => e.ID && e.GetUserPermisions(user)?.CanRead).map((e) => e.ID);
-    return readable.length === entities.length ? null : readable;
+/** The entities `user` may read and may not read, by ID. */
+function entityAccess(provider: IMetadataProvider, user: UserInfo): EntityAccess {
+    const readable: string[] = [];
+    const unreadable: string[] = [];
+    for (const entity of provider.Entities ?? []) {
+        if (entity.ID) {
+            (entity.GetUserPermisions(user)?.CanRead ? readable : unreadable).push(entity.ID);
+        }
+    }
+    return { ReadableEntityIds: readable, UnreadableEntityIds: unreadable };
 }
 
 /** The caller's {@link ConversationReadScope}, built from the same inputs {@link readableConversationIds} uses. */
@@ -247,7 +253,7 @@ async function readScopeFor(provider: IMetadataProvider, user: UserInfo): Promis
         OwnerUserID: owned ? user.ID : null,
         SharedConversationIds: owned ? await sharedResourceIds(provider, user, CONVERSATIONS_RESOURCE_TYPE_ID) : [],
         SharedFolderIds: owned ? await sharedResourceIds(provider, user, PROJECTS_RESOURCE_TYPE_ID) : [],
-        ReadableEntityIds: readableEntityIds(provider, user)
+        ...entityAccess(provider, user)
     });
 }
 
@@ -301,7 +307,8 @@ function runCountsInSql(params: RunViewParams): boolean {
  *
  * - Every run is limited to the caller's direct and checked conversations
  *   ({@link BuildConversationReadScope}), so other users' private conversations never take a row
- *   or a page.
+ *   or a page. A run that is not counted, by a caller who reads every unanchored conversation, is
+ *   left as it is.
  * - A run the provider counts in SQL (`count_only`, or an OFFSET page that wants its total) also
  *   has its checked conversations scanned and checked by the read rule; when that finishes and fits
  *   inline, the run is scoped exactly to the readable rows.
@@ -334,9 +341,13 @@ export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
     }
     assertCallerFilterBalanced(callerFilter, provider);
 
+    const counted = runCountsInSql(params);
+    if (!counted && !ownerRuleAppliesTo(contextUser)) {
+        return params; // reads every unanchored conversation; the PostRunView hook filters threads
+    }
     const scope = await readScopeFor(provider, contextUser);
     const candidates = BuildCandidatePredicate(provider, kind, scope);
-    if (!runCountsInSql(params)) {
+    if (!counted) {
         return scopedParams(params, provider, entityName, candidates, null);
     }
     const exact = await exactPredicateOrNull(provider, contextUser, kind, params, scope);

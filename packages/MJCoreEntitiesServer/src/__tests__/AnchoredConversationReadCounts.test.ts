@@ -310,7 +310,7 @@ describe('Anchored conversation read hooks — counts and paged totals', () => {
 
     it('passes its own internal queries through when they run as the caller', async () => {
         await runThroughHooks(store, { EntityName: 'MJ: Conversations', ExtraFilter: `UserID='${U1}'`, ResultType: 'count_only' }, CALLER);
-        const internal = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && q.OrderBy === 'ID ASC');
+        const internal = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && (q.OrderBy === 'ID ASC' || q.Fields === undefined) && q !== store.Queries[store.Queries.length - 1]);
         expect(internal.length).toBeGreaterThan(0);
         for (const query of internal) {
             expect(String(query.ExtraFilter)).not.toContain(`'${A1}'`);
@@ -424,7 +424,7 @@ describe('Anchored conversation read hooks — work done per run', () => {
         expect(store.Queries).toHaveLength(0);
     });
 
-    it("reads only the caller's own anchored matches: a count with none runs two queries", async () => {
+    it("reads only the caller's own anchored matches: a count with none runs three queries", async () => {
         const store = smallStore();
         for (let i = 0; i < 300; i++) {
             const id = uuid('8', i);
@@ -438,7 +438,7 @@ describe('Anchored conversation read hooks — work done per run', () => {
             CALLER
         );
         expect(result.TotalRowCount).toBe(0);
-        expect(store.Queries).toHaveLength(2);
+        expect(store.Queries).toHaveLength(3);
     });
 });
 
@@ -504,7 +504,7 @@ describe('Anchored conversation read hooks — scan cap', () => {
         ClearPostRunViewProtectedEntities();
     });
 
-    it('reads at most the capped number of pages, then totals the candidate rows its pages are cut from', async () => {
+    it('skips a scan that cannot finish within its pages, then totals the candidate rows its pages are cut from', async () => {
         const total = CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES + 10;
         const conversations: Row[] = [];
         for (let i = 0; i < total; i++) {
@@ -515,7 +515,7 @@ describe('Anchored conversation read hooks — scan cap', () => {
 
         const count = await runThroughHooks(store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, CALLER);
         const pages = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && q.MaxRows === CONVERSATION_SCAN_PAGE_SIZE);
-        expect(pages).toHaveLength(CONVERSATION_SCAN_MAX_PAGES);
+        expect(pages).toHaveLength(0);
         expect(count.TotalRowCount).toBe(total);
 
         const last = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: total - 5, MaxRows: 100 }, CALLER);
@@ -628,7 +628,8 @@ describe('Conversation read hooks — page through every readable conversation',
 
     for (const orderBy of ['ID ASC', 'ID DESC']) {
         it(`reaches every readable conversation and message, with exact counts, among many other conversations (${orderBy})`, async () => {
-            const fixture = walkFixture(3000);
+            // 11,000 messages in other users' private chats.
+            const fixture = walkFixture(5500);
             installStore(fixture.Store);
 
             const conversations = await walkPages(fixture.Store, 'MJ: Conversations', orderBy, CALLER);
@@ -643,7 +644,7 @@ describe('Conversation read hooks — page through every readable conversation',
         });
     }
 
-    it("reads none of the other user's private chats while counting", async () => {
+    it('scans only threads and conversations in readable folders while counting', async () => {
         const fixture = walkFixture(3000);
         installStore(fixture.Store);
         await runThroughHooks(fixture.Store, { EntityName: 'MJ: Conversation Details', ResultType: 'count_only' }, CALLER);
@@ -694,6 +695,15 @@ describe('Conversation read hooks — page through every readable conversation',
         expect(walk.Seen.sort()).toEqual(readable.sort());
     });
 
+    it("leaves a Developer's uncounted reads as they are", async () => {
+        const store = smallStore();
+        installStore(store);
+        const developer = makeUser(U3, ['Developer']);
+        const params: RunViewParams = { EntityName: 'MJ: Conversation Details', ExtraFilter: `[ConversationID]='${A1}'` };
+        expect(await AnchoredConversationPreRunViewHook(params, developer)).toBe(params);
+        expect(store.Queries).toHaveLength(0);
+    });
+
     it('checks the linked records of many threads in a few reads per entity', async () => {
         const store: Store = { Conversations: [], Details: [], ReadableRecords: new Set(), Queries: [] };
         for (let i = 0; i < 250; i++) {
@@ -717,7 +727,7 @@ describe('Conversation read hooks — page through every readable conversation',
         const result = await runThroughHooks(fixture.Store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, caller);
         expect(result.TotalRowCount).toBe(fixture.ReadableConversations.size);
         const scan = fixture.Store.Queries.find((q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount);
-        expect(String(scan?.ExtraFilter)).toContain(`[LinkedEntityID] IN ('${EMPLOYEES_ID}'`);
+        expect(String(scan?.ExtraFilter)).toContain(`NOT [LinkedEntityID] IN ('${secretsId}')`);
     });
 });
 

@@ -68,7 +68,8 @@ describe('anchored conversation read predicates through the database providers',
                     OwnerUserID: owner,
                     SharedConversationIds: [SHARED_ID],
                     SharedFolderIds: [FOLDER_ID],
-                    ReadableEntityIds: [ENTITY_ID]
+                    ReadableEntityIds: [ENTITY_ID],
+                    UnreadableEntityIds: [OWNER_ID, SHARED_ID]
                 });
                 const readable = BuildExactPredicate(METADATA, kind, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, Complete: true });
                 const unreadable = BuildExactPredicate(METADATA, kind, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, Complete: true });
