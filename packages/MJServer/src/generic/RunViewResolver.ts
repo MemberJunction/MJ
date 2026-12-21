@@ -1,7 +1,7 @@
 import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase } from './ResolverBase.js';
-import { LogError, LogStatus, EntityInfo, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
+import { LogError, LogStatus, EntityInfo, IMetadataProvider, UserInfo, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
 import { GetReadOnlyProvider } from '../util.js';
@@ -1117,8 +1117,8 @@ export class RunViewResolver extends ResolverBase {
 
       const response = await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord);
 
-      // Transform results to include processed data rows
-      const transformedResults: RunViewWithCacheCheckResultOutput[] = response.results.map((result, index) => {
+      // Transform results to include processed data rows, with the API encrypted-field rule applied to copies
+      const transformedResults: RunViewWithCacheCheckResultOutput[] = await Promise.all(response.results.map(async (result, index) => {
         const inputItem = input[index];
         const entity = inputItem.params.EntityName ? provider.EntityByName(inputItem.params.EntityName) : undefined;
 
@@ -1132,8 +1132,9 @@ export class RunViewResolver extends ResolverBase {
 
         if (result.status === 'differential' && result.differentialData && entity) {
           // Process differential data into GraphQL-compatible format
+          const updatedRows = await this.filterCacheCheckRows(entity, result.differentialData.updatedRows as Record<string, unknown>[], userPayload.userRecord, provider);
           const processedUpdatedRows = this.processRawData(
-            result.differentialData.updatedRows as Record<string, unknown>[],
+            updatedRows,
             entity.ID,
             entity
           );
@@ -1153,7 +1154,8 @@ export class RunViewResolver extends ResolverBase {
 
         if (result.status === 'stale' && result.results && entity) {
           // Process raw data into GraphQL-compatible format (full refresh)
-          const processedRows = this.processRawData(result.results as Record<string, unknown>[], entity.ID, entity);
+          const rows = await this.filterCacheCheckRows(entity, result.results as Record<string, unknown>[], userPayload.userRecord, provider);
+          const processedRows = this.processRawData(rows, entity.ID, entity);
           return {
             viewIndex: result.viewIndex,
             status: result.status,
@@ -1176,7 +1178,7 @@ export class RunViewResolver extends ResolverBase {
           rowCount: result.rowCount,
           errorMessage: result.errorMessage,
         };
-      });
+      }));
 
       return {
         success: response.success,
@@ -1192,6 +1194,24 @@ export class RunViewResolver extends ResolverBase {
         errorMessage,
       };
     }
+  }
+
+  /**
+   * Copies of `rows` with the API encrypted-field rule applied, as the other view resolvers send
+   * them. The provider's rows are not modified.
+   */
+  private async filterCacheCheckRows(
+    entity: EntityInfo,
+    rows: Record<string, unknown>[],
+    user: UserInfo,
+    provider: IMetadataProvider
+  ): Promise<Record<string, unknown>[]> {
+    if (!rows.length || !entity.EncryptedFields.some((field) => !field.AllowDecryptInAPI)) {
+      return rows;
+    }
+    const copies = rows.map((row) => ({ ...row }));
+    await this.ArrayFilterEncryptedFieldsForAPI(entity.Name, copies, user, provider, 'Name');
+    return copies;
   }
 
   protected processRawData(rawData: any[], entityId: string, entityInfo: EntityInfo): RunViewResultRow[] {

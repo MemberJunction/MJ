@@ -1,4 +1,5 @@
-import { EntityPermissionType, IsPlatformSQL, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { EntityPermissionType, GetSystemUserLookup, IsPlatformSQL, IsRecordChangesEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 
@@ -339,15 +340,29 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Whether `user` is the MJ system user the server registered with `SetSystemUserLookup`. False
+     * when no lookup is registered, it has no user, or it does not answer synchronously.
+     */
+    public static IsSystemUser(user: UserInfo): boolean {
+        const systemUser = GetSystemUserLookup()?.();
+        if (!systemUser || systemUser instanceof Promise) return false;
+        return UUIDsEqual(systemUser.ID, user.ID);
+    }
+
+    /**
      * Refuses an entity whose read `user` holds under a row filter (role row-level security). SQL
      * that reads the entity's base view directly, such as a subquery in a client clause or an ad-hoc
      * query, does not apply it; RunView on that entity does. For any other entity, a granted read
-     * covers every row and field of its base view.
+     * covers every row and field of its base view. `MJ: Record Changes` is read with RunView by
+     * every caller except the system user.
      *
      * lts/5: row-level security is the only read narrowing on this line (no field-level security and
      * no API-key row filters), so GetUserRowLevelSecurityWhereClause is the full read filter.
      */
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
+        if (IsRecordChangesEntity(entity) && !ClientClauseScreen.IsSystemUser(user)) {
+            throw new Error(`Invalid ${label}: entity '${entity.Name}' must be read with RunView`);
+        }
         if (entity.GetUserRowLevelSecurityWhereClause(user, EntityPermissionType.Read, '').length > 0) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' is row-level-security filtered for you — SQL that reads its base view directly cannot apply that filter; read that entity with RunView`,
