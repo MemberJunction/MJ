@@ -1,5 +1,23 @@
 # Change Log - @memberjunction/core-entities
 
+## 6.2.7
+
+### Patch Changes
+
+- 28a448c: Security fix in artifact, collection and dashboard sharing.
+- c654894: Security fix in view and query reads.
+- 0bae0ca: Security fix in owner checks for user routines and resource permissions (#6782).
+- 561bb66: Security fix in the Execute Agent action.
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+  - @memberjunction/core@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/theme-engine@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

@@ -5,6 +5,7 @@ import { CompositeKeyInputType, CompositeKeyOutputType } from '../generic/KeyInp
 import { z } from 'zod';
 import { GetReadOnlyProvider, GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 
 @ObjectType()
 export class EntityDependencyResult {
@@ -27,6 +28,9 @@ export class EntityDependencyResolver {
     @PubSub() pubSub: PubSubEngine
   ) {
     try {
+      if (IsScopeLimitedPrincipal(userPayload?.userRecord)) {
+        throw new Error('GetEntityDependencies is not permitted for scope-limited sessions');
+      }
       const md = GetReadOnlyProvider(providers);
       return md.GetEntityDependencies(entityName);
     } catch (err) {
@@ -89,9 +93,12 @@ export class RecordDependencyResolver {
     @Arg('options', () => RecordDependencyOptionsInput, { nullable: true }) options?: RecordDependencyOptionsInput
   ) {
     try {
+      const contextUser = userPayload?.userRecord;
+      if (IsScopeLimitedPrincipal(contextUser)) {
+        throw new Error('GetRecordDependencies is not permitted for scope-limited sessions');
+      }
       const md = GetReadOnlyProvider(providers);
       const ck = new CompositeKey(ckInput.KeyValuePairs);
-      const contextUser = userPayload?.userRecord;
       const result =
         options !== undefined || contextUser !== undefined
           ? await md.GetRecordDependencies(entityName, ck, contextUser, options)
@@ -206,6 +213,9 @@ export class RecordMergeResolver extends ResolverBase {
     @Ctx() { dataSource, userPayload, providers }: AppContext,
     @PubSub() pubSub: PubSubEngine
   ) {
+    if (IsScopeLimitedPrincipal(userPayload?.userRecord)) {
+      throw new Error('MergeRecords is not permitted for scope-limited sessions');
+    }
     // Check API key scope authorization for entity merge operation
     await this.CheckAPIKeyScopeAuthorization('entity:merge', request.EntityName, userPayload);
 

@@ -1,5 +1,41 @@
 # @memberjunction/generic-database-provider
 
+## 6.2.7
+
+### Patch Changes
+
+- b691091: Security fix in conversation and artifact queries (backport #6671).
+- c654894: Security fix in view and query reads.
+- d72e4c2: Security fix in MCP server sessions (#7432).
+  - Clients must send credentials on every request to `/mcp` and `/mcp/messages`, as the MCP authorization spec requires.
+  - A request for a session ID the server does not have gets HTTP 404 (the Streamable HTTP signal to start a new session) instead of 400.
+  - New setting `mcpServerSettings.userCacheMaxAgeSeconds` (default 60, `0` turns it off): before authenticating, the server compares its cached users and roles with the database when that cache is older than this. `UserCache.RefreshIfChangedInDatabase` takes a `force` argument for this.
+  - Messages on the legacy SSE transport (`/mcp/messages`) no longer fail with `400 Invalid message` when the OAuth proxy is enabled.
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [60a2e0d]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [9ab5902]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/sql-parser@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/queue@6.2.7
+  - @memberjunction/query-processor@6.2.7
+  - @memberjunction/geo-core@6.2.7
+  - @memberjunction/ai-vectors-memory@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

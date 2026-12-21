@@ -210,6 +210,7 @@ export function ParseTaskInputPayload(taskID: string, raw: string | null | undef
     }
 }
 import { IsReinvokeCapReached, MAX_REINVOKE_DEPTH, ParseTaskGraphParentMetadata, TASK_TYPE_NAME, type TaskGraphParentMetadata } from './TaskGraphService';
+import { SaveAsTaskGraph } from './TaskGraphWriteScope';
 import {
     DEFAULT_DISPATCHER_CONFIG,
     ProviderFactory,
@@ -1366,7 +1367,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (pendingHumanTasks.length > 0) {
                 await this.expireOverdueRequests(provider, parentID, pendingHumanTasks);
                 const settledHumanCount = await this.settleAnsweredHumanTasks(provider, parentID, pendingHumanTasks);
-                await this.reconcileWaitingHumanTasks(provider, parentID, pendingHumanTasks);
+                await this.reconcileWaitingHumanTasks(provider, parentID, pendingHumanTasks, graph.parent);
                 if (settledHumanCount > 0) {
                     // Re-evaluate conditional edges and skip/block cascades now that a human step's
                     // answer and status have landed, reusing the already-loaded parent task.
@@ -1436,7 +1437,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 const entity = graph.entityById.get(taskID);
                 if (!entity) continue;
                 entity.Status = 'Blocked';
-                if (await entity.Save()) {
+                if (await SaveAsTaskGraph(entity)) {
                     const node = graph.nodes.find((n) => n.id === taskID);
                     if (node) node.status = 'Blocked';
                     LogStatus(`[TaskGraphDispatcher] Blocked '${entity.Name}' (${taskID}) — a dependency can never be satisfied.`);
@@ -2985,7 +2986,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 task.ErrorMessage = 'Nobody answered this step before its request expired.';
             }
 
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 LogError(
                     `[TaskGraphDispatcher] Could not settle human task ${task.ID}: ` +
                     `${task.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -3033,6 +3034,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         provider: IMetadataProvider,
         graphID: string,
         pendingHumanTasks?: readonly MJTaskEntity[],
+        preloadedParent?: MJTaskEntity | null,
     ): Promise<void> {
         let tasksToInspect: readonly MJTaskEntity[];
         if (pendingHumanTasks) {
@@ -3075,13 +3077,18 @@ export class TaskGraphDispatcher implements IShutdownable {
                 continue;
             }
             if (await this.answeredRequestFor(provider, task.ID)) continue;
+            // No owning agent means no request was ever raised, so there is nothing to ask again:
+            // the marker is the permanent-failure stop from `notifyHumanTaskReady`. Clearing it would
+            // rewrite the step on every poll, and that full-row save of the row as loaded at the
+            // start of the pass would overwrite an assignee who completed the step in the meantime.
+            if (!(await this.owningAgentOf(provider, task, preloadedParent))) continue;
 
             LogStatus(
                 `[TaskGraphDispatcher] The request for '${task.Name}' was cancelled and nothing ` +
                 `replaced it; asking again.`,
             );
             task.ClaimedBy = null;
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 LogError(
                     `[TaskGraphDispatcher] Could not re-open cancelled human task ${task.ID}: ` +
                     `${task.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -5058,7 +5065,7 @@ export class TaskGraphDispatcher implements IShutdownable {
 
             await Promise.all(
                 tasksToSave.map(async (task) => {
-                    if (!(await task.Save())) {
+                    if (!(await SaveAsTaskGraph(task))) {
                         LogError(`[TaskGraphDispatcher] Could not save computed layout for ${task.ID}: ${task.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                     }
                 }),
