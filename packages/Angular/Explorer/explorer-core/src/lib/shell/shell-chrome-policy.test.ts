@@ -16,7 +16,10 @@ import { ShellComponent } from './shell.component';
 
 const allOn: ShellChromeFlags = {
   searchBar: true, searchPreview: true, notifications: true, appSwitcher: true,
-  appSwitcherStyle: 'auto', navBarApps: true, appNav: true, chatOverlay: true, recordOpenStyle: 'records'
+  appSwitcherStyle: 'auto', navBarApps: true, appNav: true, chatOverlay: true,
+  activity: true, mobileNavActions: true, tabStrip: true, appConfigure: true,
+  shiftClickOpensNewTab: true,
+  recordOpenStyle: 'records'
 };
 
 class NoSearchPolicy extends BaseShellChromePolicy {
@@ -125,6 +128,47 @@ describe('BaseShellChromePolicy', () => {
     expect(flags.navBarApps).toBe(false);
   });
 
+  it.each(['activity', 'mobileNavActions', 'tabStrip', 'appConfigure', 'shiftClickOpensNewTab'] as const)(
+    '%s is narrow-only, defaults to true when omitted by older policies, and narrows on undefined',
+    (flag) => {
+      // Narrow to false
+      class NarrowPolicy extends BaseShellChromePolicy {
+        public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+          return { ...flags, [flag]: false };
+        }
+      }
+      expect(ApplyShellChromePolicy(allOn, new NarrowPolicy())[flag]).toBe(false);
+
+      // Cannot widen back to true when baseline is false
+      class WidenPolicy extends BaseShellChromePolicy {
+        public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+          return { ...flags, [flag]: true };
+        }
+      }
+      expect(ApplyShellChromePolicy({ ...allOn, [flag]: false }, new WidenPolicy())[flag]).toBe(false);
+
+      // Legacy policy omitting the key keeps baseline true
+      class LegacyPolicy extends BaseShellChromePolicy {
+        public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+          const answer: ShellChromeFlags = { ...flags };
+          Reflect.deleteProperty(answer, flag);
+          return answer;
+        }
+      }
+      expect(ApplyShellChromePolicy(allOn, new LegacyPolicy())[flag]).toBe(true);
+
+      // Explicit undefined narrows to false
+      class UndefinedPolicy extends BaseShellChromePolicy {
+        public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+          const answer: ShellChromeFlags = { ...flags };
+          Reflect.set(answer, flag, undefined);
+          return answer;
+        }
+      }
+      expect(ApplyShellChromePolicy(allOn, new UndefinedPolicy())[flag]).toBe(false);
+    },
+  );
+
   it('recordOpenStyle is not the policy\'s to change; appSwitcherStyle is', () => {
     class StylePolicy extends BaseShellChromePolicy {
       public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
@@ -195,11 +239,19 @@ describe('ShellComponent — the cached flags follow the policy', () => {
     expect(shell.ChromeFlags.chatOverlay).toBe(true);
   });
 
-  it('Changed drops the cache and asks for a repaint', () => {
+  it('Changed drops the cache, syncs ShiftClickOpensNewTab, and asks for a repaint', () => {
     const shell = createShell();
     const open = shell as unknown as Record<string, unknown>;
+    const nav = { ShiftClickOpensNewTab: true };
+    open['navigationService'] = nav;
+    Reflect.set(shell, 'chromePolicy', {
+      Resolve: (flags: ShellChromeFlags) => ({ ...flags, shiftClickOpensNewTab: false }),
+    });
+    Reflect.set(shell, 'authBase', { GetSessionScope: () => undefined });
+    Reflect.set(shell, 'shellChromePolicyService', null);
     (shell as unknown as { onChromePolicyChanged(): void }).onChromePolicyChanged();
     expect(open['_chromeFlags']).toBeNull();
+    expect(nav.ShiftClickOpensNewTab).toBe(false);
     expect((open['cdr'] as { markForCheck: ReturnType<typeof vi.fn> }).markForCheck).toHaveBeenCalled();
   });
 });
@@ -278,5 +330,32 @@ describe('the user menu fits the viewport', () => {
 
   it('never runs wider than the viewport', () => {
     expect(block).toMatch(/max-width:\s*min\(360px, calc\(100vw/);
+  });
+});
+
+describe('ShellComponent — activity, mobileNavActions, tabStrip, appConfigure DOM gates', () => {
+  const html = readFileSync(join(__dirname, 'shell.component.html'), 'utf8');
+
+  it('gates activity, mobileNavActions, tabStrip, and appConfigure in shell.component.html', () => {
+    expect(html).toContain('@if (ShowActivity && activityItems.length > 0)');
+    expect(html).toContain('@if (ShowMobileNavActions)');
+    expect(html).toContain('[class.tabs-visible]="tabBarVisible && ShowTabStrip && !IsMeetImmersiveMode"');
+    expect(html).toContain('[class.hide-tab-bar]="!tabBarVisible || !ShowTabStrip || TabStripHidden || IsMeetImmersiveMode"');
+    expect(html).toContain('[ShowConfigure]="ShowAppConfigure"');
+  });
+
+  it('exposes getters mirroring the resolved ChromeFlags', () => {
+    const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+    Reflect.set(shell, '_chromeFlags', {
+      ...allOn,
+      activity: false,
+      mobileNavActions: false,
+      tabStrip: false,
+      appConfigure: false,
+    });
+    expect(shell.ShowActivity).toBe(false);
+    expect(shell.ShowMobileNavActions).toBe(false);
+    expect(shell.ShowTabStrip).toBe(false);
+    expect(shell.ShowAppConfigure).toBe(false);
   });
 });

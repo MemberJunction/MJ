@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T190 - Tab Reuse Return Same Query Params",
+    "Description": "Verifies returning to Data Explorer with non-empty query params (?entity=MJ%3A%20AI%20Agents) after switching the same workspace tab to Dashboards and back (A -> B -> A) re-activates Data Explorer cleanly with its query params preserved.",
+    "InputDefinition": "{\n  \"goal\": \"You are already logged in at http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents. Wait until Data Explorer finishes loading the MJ: AI Agents grid and confirm the URL contains the entity query parameter for MJ: AI Agents. Open the application switcher dropdown as the only action of that step. On the next step, click the 'Dashboards' application to reuse the active workspace tab and show the Dashboards Library. Wait until the Dashboards Library finishes loading. On the next step, open the application switcher dropdown again as the only action of that step. On the next step, click the 'Data Explorer' application to return the reused tab back to Data Explorer. SUCCESS is this state: Data Explorer is active again displaying the MJ: AI Agents grid with its non-empty entity query parameter preserved in the URL, there is no stale Dashboards Library content stuck in view, and the page stays responsive with no error messages. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t190@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer.*[?&]entity=MJ(?:%3A|:)(?:%20|\\\\+)AI(?:%20|\\\\+)Agents\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer initially loaded displaying the MJ: AI Agents grid with a non-empty entity query parameter in the URL\",\n    \"Switching from Data Explorer to Dashboards replaced the active workspace view and rendered the Dashboards Library\",\n    \"Switching back from Dashboards to Data Explorer re-activated Data Explorer with the MJ: AI Agents grid visible, the non-empty entity query parameter preserved in the URL, and no stale Dashboards Library content stuck in view\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 30,
+      "maxExecutionTime": 360000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 30
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,navigation",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "277B78D7-46C6-4BE6-B12E-5933CFFEFE7F"
+  }
+}

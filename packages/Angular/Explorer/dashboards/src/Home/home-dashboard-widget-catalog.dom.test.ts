@@ -476,7 +476,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
             OpenQuery: vi.fn(() => 'query-tab'),
             OpenView: vi.fn(() => 'view-tab'),
             OpenDynamicView: vi.fn(() => 'dyn-tab'),
-            SwitchToApp: vi.fn(async () => undefined),
+            SwitchToApp: vi.fn(async () => true),
             SetAgentContext: vi.fn(),
             SetAgentClientTools: vi.fn(),
         };
