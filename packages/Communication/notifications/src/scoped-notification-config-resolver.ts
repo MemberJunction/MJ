@@ -36,6 +36,10 @@ export interface ScopedNotificationConfigRow {
   InApp: ChannelAccess;
   Email: ChannelAccess;
   SMS: ChannelAccess;
+  /** The Messaging channel: a direct message from each registered chat app, such as Microsoft Teams. */
+  Messaging: ChannelAccess;
+  /** The Push channel: mobile/web push notifications sent to registered `MJ: User Push Devices`. */
+  Push?: ChannelAccess;
   IsLocked: boolean;
   /**
    * Reserved. Rows are sorted by it inside a specificity level, but `decide()` gives Deny the win over Allow at
@@ -64,6 +68,8 @@ export interface ScopedChannelDecisions {
   inApp: ScopedChannelDecision;
   email: ScopedChannelDecision;
   sms: ScopedChannelDecision;
+  messaging: ScopedChannelDecision;
+  push: ScopedChannelDecision;
   /** The rows that took part, most specific first, for logging and tests. */
   rows: ScopedNotificationConfigRow[];
 }
@@ -109,6 +115,8 @@ export class ScopedNotificationConfigResolver {
       inApp: this.decide(inScope, (c) => c.InApp),
       email: this.decide(inScope, (c) => c.Email),
       sms: this.decide(inScope, (c) => c.SMS),
+      messaging: this.decide(inScope, (c) => c.Messaging),
+      push: this.decide(inScope, (c) => c.Push ?? null),
       rows: inScope,
     };
   }
@@ -207,6 +215,78 @@ export interface ChannelLevels {
   scoped: ScopedChannelDecision;
   /** The recipient's own preference for the channel, when the type allows preferences and one is set. */
   userPreference: boolean | null;
+}
+
+/**
+ * One row of `MJ: Scoped Notification Targets`, as the target matcher reads it.
+ */
+export interface ScopedNotificationTargetRow {
+  ID: string;
+  NotificationTypeID: string;
+  PrimaryScopeEntityID: string | null;
+  PrimaryScopeRecordID: string | null;
+  SecondaryScopes: string | null;
+  MessagingAppID: string;
+  ExternalTargetID: string;
+  DisplayName?: string | null;
+  Status: string;
+}
+
+/**
+ * Matches channel notification destinations for a notification type and scope.
+ * Record-specific targets override global targets (highest primary-scope specificity wins);
+ * all matching targets at that winning specificity level are returned.
+ */
+export function MatchScopedNotificationTargets(
+  targets: readonly ScopedNotificationTargetRow[],
+  notificationTypeId: string,
+  scope: NotificationScope | undefined,
+): ScopedNotificationTargetRow[] {
+  const candidates = targets
+    .filter((t) => UUIDsEqual(t.NotificationTypeID, notificationTypeId) && RESOLVABLE_STATUSES.has(t.Status))
+    .filter((t) => isTargetInScope(t, scope));
+  if (candidates.length === 0) {
+    return [];
+  }
+  const hasRecordSpecific = candidates.some((t) => !!t.PrimaryScopeRecordID);
+  return hasRecordSpecific ? candidates.filter((t) => !!t.PrimaryScopeRecordID) : candidates;
+}
+
+function isTargetInScope(target: ScopedNotificationTargetRow, scope: NotificationScope | undefined): boolean {
+  if (target.PrimaryScopeRecordID) {
+    if (!scope?.primaryScopeRecordId) {
+      return false;
+    }
+    if (target.PrimaryScopeRecordID.toLowerCase() !== scope.primaryScopeRecordId.toLowerCase()) {
+      return false;
+    }
+    if (target.PrimaryScopeEntityID && scope.primaryScopeEntityId && !UUIDsEqual(target.PrimaryScopeEntityID, scope.primaryScopeEntityId)) {
+      return false;
+    }
+  } else if (target.PrimaryScopeEntityID) {
+    if (!scope?.primaryScopeEntityId || !UUIDsEqual(target.PrimaryScopeEntityID, scope.primaryScopeEntityId)) {
+      return false;
+    }
+  }
+  const rowScopes = ParseSecondaryScopes(target.SecondaryScopes);
+  if (rowScopes === null) {
+    return false;
+  }
+  for (const key of Object.keys(rowScopes)) {
+    const sent = scope?.secondaryScopes?.[key];
+    if (sent === undefined) {
+      return false;
+    }
+    const expected = rowScopes[key];
+    if (Array.isArray(expected)) {
+      if (!expected.some((item) => String(item).toLowerCase() === String(sent).toLowerCase())) {
+        return false;
+      }
+    } else if (String(sent).toLowerCase() !== String(expected).toLowerCase()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

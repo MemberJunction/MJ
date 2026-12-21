@@ -78,7 +78,10 @@ export interface ConnectedAccountTypeCatalogItem {
     EnabledForOrg: boolean;
     Configured: boolean;
     Available: boolean;
+    /** True when live server availability was fetched from `/oauth/connected-accounts/providers`; false on metadata-only fallback. */
+    ServerAvailabilityKnown?: boolean;
     FieldSchema: ConnectedAccountFieldSchema | null;
+    DefaultScopes?: readonly string[];
     AvailableScopes: readonly ConnectedAccountScopeOption[];
     Status: ConnectedAccountTypeStatus;
     SetupHint: ConnectedAccountSetupHint | null;
@@ -101,6 +104,7 @@ export interface RawConnectedAccountProviderAvailability {
     configured?: boolean;
     available?: boolean;
     fieldSchema?: ConnectedAccountFieldSchema | null;
+    defaultScopes?: string | null;
     availableScopes?: ConnectedAccountScopeOption[];
 }
 
@@ -443,6 +447,121 @@ export function FormatAccountIdentityBadge(
     return expiry ? `${prefix} · ${expiry}` : prefix;
 }
 
+/** Identity/refresh OAuth scopes that should remain selected on reconnect when present in defaults. */
+const REQUIRED_IDENTITY_DEFAULT_SCOPES = new Set<string>([
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'user.read',
+    'user:read',
+]);
+
+/** Splits a space- or comma-delimited OAuth scope string (or array) into deduplicated tokens. */
+export function ParseOAuthScopeTokens(raw: string | readonly string[] | null | undefined): string[] {
+    if (!raw) {
+        return [];
+    }
+    const parts = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+    const seen = new Set<string>();
+    const tokens: string[] = [];
+    for (const part of parts) {
+        const trimmed = typeof part === 'string' ? part.trim() : '';
+        if (!trimmed) {
+            continue;
+        }
+        const lower = trimmed.toLowerCase();
+        if (!seen.has(lower)) {
+            seen.add(lower);
+            tokens.push(trimmed);
+        }
+    }
+    return tokens;
+}
+
+/**
+ * Returns non-toggleable base OAuth scopes (e.g. `openid`, `profile`, `email`, `offline_access`)
+ * that are present in `DefaultScopes` but not listed as checkboxes in `AvailableScopes`.
+ */
+export function ExtractRequiredBaseOAuthScopes(
+    type: Pick<ConnectedAccountTypeCatalogItem, 'DefaultScopes' | 'AvailableScopes'>
+): string[] {
+    const availableLower = new Set(type.AvailableScopes.map((opt) => opt.scope.trim().toLowerCase()));
+    return ParseOAuthScopeTokens(type.DefaultScopes).filter((s) => !availableLower.has(s.toLowerCase()));
+}
+
+/** Extracts a lowercase lookup set of currently granted OAuth scopes from an existing account record. */
+export function ExtractCurrentlyGrantedScopeSet(
+    existingAccount: Pick<MJUserConnectedAccountEntity, 'GrantedScopes'> | null | undefined
+): Set<string> {
+    return new Set(ParseOAuthScopeTokens(existingAccount?.GrantedScopes).map((s) => s.toLowerCase()));
+}
+
+/**
+ * Computes the initial checked subset of `AvailableScopes` for the OAuth Connect / Reconnect wizard:
+ * - On reconnect (when `existingAccount.GrantedScopes` has known scopes): union of currently granted
+ *   scopes and required identity defaults (`User.Read`, `user:read`), preserving canonical casing.
+ * - On new connect (or when `GrantedScopes` is empty): `DefaultScopes` intersecting `AvailableScopes`,
+ *   falling back to all `AvailableScopes` if no defaults are configured.
+ */
+export function BuildInitialSelectedOAuthScopes(
+    type: Pick<ConnectedAccountTypeCatalogItem, 'DefaultScopes' | 'AvailableScopes'>,
+    existingAccount?: Pick<MJUserConnectedAccountEntity, 'GrantedScopes'> | null
+): string[] {
+    if (type.AvailableScopes.length === 0) {
+        return [];
+    }
+    const availableByLower = new Map<string, string>();
+    for (const opt of type.AvailableScopes) {
+        const clean = opt.scope.trim();
+        if (clean && !availableByLower.has(clean.toLowerCase())) {
+            availableByLower.set(clean.toLowerCase(), clean);
+        }
+    }
+
+    const defaultTokens = ParseOAuthScopeTokens(type.DefaultScopes);
+    const grantedTokens = ParseOAuthScopeTokens(existingAccount?.GrantedScopes);
+    const matchedGranted = grantedTokens
+        .map((s) => availableByLower.get(s.toLowerCase()))
+        .filter((s): s is string => Boolean(s));
+
+    if (existingAccount && matchedGranted.length > 0) {
+        const selected = new Set<string>(matchedGranted);
+        for (const def of defaultTokens) {
+            const lower = def.toLowerCase();
+            const canonical = availableByLower.get(lower);
+            if (canonical && REQUIRED_IDENTITY_DEFAULT_SCOPES.has(lower)) {
+                selected.add(canonical);
+            }
+        }
+        return Array.from(selected);
+    }
+
+    const matchedDefaults = defaultTokens
+        .map((s) => availableByLower.get(s.toLowerCase()))
+        .filter((s): s is string => Boolean(s));
+    if (matchedDefaults.length > 0) {
+        return matchedDefaults;
+    }
+
+    return Array.from(availableByLower.values());
+}
+
+/**
+ * Combines required non-toggleable base scopes (`openid`, `profile`, `email`, `offline_access`)
+ * with the user's selected `AvailableScopes` into the final ordered scope list sent to `/start`.
+ */
+export function BuildSubmittedOAuthScopes(
+    type: Pick<ConnectedAccountTypeCatalogItem, 'DefaultScopes' | 'AvailableScopes'>,
+    selectedAvailableScopes: readonly string[]
+): string[] {
+    if (type.AvailableScopes.length === 0) {
+        return [];
+    }
+    const baseScopes = ExtractRequiredBaseOAuthScopes(type);
+    return ParseOAuthScopeTokens([...baseScopes, ...selectedAvailableScopes]);
+}
+
 /** Safely parses `MJUserConnectedAccountBindingEntity.AllowedScopesJSON` into a string array (empty => no scopes). */
 export function ParseBindingAllowedScopes(raw: string | null | undefined): string[] {
     if (!raw || !raw.trim()) {
@@ -567,6 +686,7 @@ export function MergeConnectedAccountTypeCatalog(
         const fieldSchema =
             server?.fieldSchema ??
             (e.FieldSchemaJSON ? SafeJSONParse<ConnectedAccountFieldSchema>(e.FieldSchemaJSON) ?? null : null);
+        const defaultScopes = ParseOAuthScopeTokens(server?.defaultScopes ?? oauthCfg?.defaultScopes);
         const availableScopes =
             server?.availableScopes ?? oauthCfg?.availableScopes ?? fieldSchema?.availableScopes ?? [];
         const enabledForOrg = server?.enabledForOrg ?? Boolean(e.IsEnabledForOrg);
@@ -586,7 +706,9 @@ export function MergeConnectedAccountTypeCatalog(
             EnabledForOrg: enabledForOrg,
             Configured: configured,
             Available: server?.available ?? (enabledForOrg && configured),
+            ServerAvailabilityKnown: Boolean(server),
             FieldSchema: fieldSchema,
+            DefaultScopes: defaultScopes,
             AvailableScopes: availableScopes,
             Status: e.Status,
             SetupHint: ExtractConnectedAccountTypeSetupHint(e),
@@ -605,6 +727,8 @@ export interface ConnectedAccountsAgentContextInput {
     ActiveAccounts: readonly MJUserConnectedAccountEntity[];
     AttentionAccountCount?: number;
     EnabledBindingCount: number;
+    EnabledWorkSurfaceCount?: number;
+    TotalWorkSurfaceCount?: number;
     VisibleTypeNames: readonly string[];
     SelectedAccountForBindingsLabel: string | null;
 }
@@ -633,6 +757,8 @@ export function BuildConnectedAccountsAgentContext(
         ConnectedAccountCount: input.ActiveAccounts.length,
         AttentionAccountCount: input.AttentionAccountCount ?? 0,
         EnabledBindingCount: input.EnabledBindingCount,
+        EnabledWorkSurfaceCount: input.EnabledWorkSurfaceCount ?? 0,
+        TotalWorkSurfaceCount: input.TotalWorkSurfaceCount ?? 0,
         VisibleTypes: visibleTypes,
         VisibleTypesTruncated: input.VisibleTypeNames.length > visibleTypes.length,
         ConnectedAccounts: connectedNames,

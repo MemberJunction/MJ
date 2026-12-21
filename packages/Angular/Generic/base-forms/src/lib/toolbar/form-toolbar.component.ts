@@ -198,6 +198,10 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   @Input() ShowEmptyFields = false;
   @Input() WidthMode: FormWidthMode = 'centered';
   @Input() HasCustomSectionOrder = false;
+  /** Whether empty (0-count) sections are currently hidden across the left rail. */
+  @Input() HideEmptySections = true;
+  /** Count of hideable empty (0-count) sections across the rail; 0 omits the toggle. */
+  @Input() HideableEmptyCount = 0;
 
   /**
    * Form chrome layout. Expand/collapse-all only render for accordion.
@@ -332,6 +336,8 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   @Output() WidthModeChange = new EventEmitter<FormWidthMode>();
   @Output() ResetSectionOrderRequested = new EventEmitter<void>();
   @Output() ManageSectionsRequested = new EventEmitter<void>();
+  @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+  @Output() ResetViewRequested = new EventEmitter<void>();
 
   /** Emitted before the clone slide-in opens. Set `Cancel` to handle cloning yourself. */
   @Output() BeforeClone = new EventEmitter<BeforeCloneEventArgs>();
@@ -914,7 +920,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
         Icon: 'fa-regular fa-comment-dots',
         Badge: this.CommentCount > 0 ? this.CommentCount : undefined,
         Variant: 'default',
-        Mode: 'read',
+        Mode: 'both',
         Placement: 'actions',
         Order: 62,
         Visible: this.Config.ShowCommentsButton !== false && (this.Record?.IsSaved ?? false) && (this.EntityInfo?.AllowRecordComments !== false),
@@ -1500,16 +1506,21 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
     this._unlistenDocument = [];
   }
 
-  /** Whether the View menu has anything to show. */
-  public get ShowViewMenu(): boolean {
-    const sections = !!this.Config.ShowSectionControls && (
+  /** True when any section or layout control inside View is active, so "Reset view to defaults" has something to reset. */
+  public get ShowResetViewAction(): boolean {
+    return !!this.Config.ShowSectionControls && (
       !!this.Config.ShowSectionFilter ||
       this.ShowExpandCollapseAll ||
       !!this.Config.ShowSectionManager ||
       this.HasCustomSectionOrder ||
+      this.HideableEmptyCount > 0 ||
       !!this.Config.ShowWidthToggle
     );
-    return sections || this.ShowVariantPickerButton;
+  }
+
+  /** Whether the View menu has anything to show. */
+  public get ShowViewMenu(): boolean {
+    return this.ShowResetViewAction || this.ShowVariantPickerButton;
   }
 
   /** Switch between the entity's custom view and its CodeGen standard form from the More menu. */
@@ -1987,6 +1998,14 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
 
   OnResetSectionOrder(): void {
     this.ResetSectionOrderRequested.emit();
+  }
+
+  OnToggleHideEmptySections(): void {
+    this.HideEmptySectionsChange.emit(!this.HideEmptySections);
+  }
+
+  OnResetView(): void {
+    this.ResetViewRequested.emit();
   }
 
   /** "Reorder sections" in the View panel: close it properly (listeners, focus on View), then open the manager. */

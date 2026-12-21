@@ -1,0 +1,264 @@
+{
+  "TestId": "DABE4B5A-608A-4C9B-BA3A-412FF1EDF4F9",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "82258aa4",
+  "RecordedAt": "2026-12-02T08:44:03.397Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown next to the logo to switch to the File Browser application.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and File Browser is in the interactive elements list at index 38. I will click it to switch to File Browser.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "File Browser",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[34]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 1167,
+            "XMax": 492,
+            "YMax": 1246
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+      }
+    },
+    {
+      "Instruction": "File Browser -> Browse Files is open and the three-panel Finder shell (storage accounts sidebar, folders panel, and file listing area) is rendered. Setting checkpointReached to 'finder-layout' and typ",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "type",
+        "Text": "test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search files...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 586,
+            "YMin": 75,
+            "XMax": 736,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+      },
+      "CheckpointsSeen": [
+        "finder-layout"
+      ]
+    },
+    {
+      "Instruction": "Typed 'test' into 'Search files...', and the listing responded ('0 items (filtered)') with the 'Clear search' (x) button appearing at index 16. Setting checkpointReached to 'name-filter', clicking 'Cl",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Clear search",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 719,
+            "YMin": 79,
+            "XMax": 736,
+            "YMax": 93
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+      },
+      "CheckpointsSeen": [
+        "name-filter"
+      ]
+    },
+    {
+      "Instruction": "Typed 'test' into 'Search files...', and the listing responded ('0 items (filtered)') with the 'Clear search' (x) button appearing at index 16. Setting checkpointReached to 'name-filter', clicking 'Cl",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create New Folder",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 1054,
+            "YMin": 72,
+            "XMax": 1166,
+            "YMax": 101
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'Create New Folder' dialog is open with the folder name input and Create/Cancel buttons. Setting checkpointReached to 'new-folder-dialog', clicking Cancel (index 25) to close the dialog, and then ",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[2]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 691,
+            "YMin": 423,
+            "XMax": 758,
+            "YMax": 452
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+      }
+    },
+    {
+      "Instruction": "The 'Create New Folder' dialog is open with the folder name input and Create/Cancel buttons. Setting checkpointReached to 'new-folder-dialog', clicking Cancel (index 25) to close the dialog, and then ",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Search across all storage accounts",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 857,
+            "YMin": 72,
+            "XMax": 972,
+            "YMax": 101
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' list. Setting checkpointReached to 'multi-provider-search', closing the panel ",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close search",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1227,
+            "YMin": 136,
+            "XMax": 1247,
+            "YMax": 162
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files"
+      }
+    },
+    {
+      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' list. Setting checkpointReached to 'multi-provider-search', closing the panel ",
+      "UrlBefore": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Grid View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 1014,
+            "YMin": 74,
+            "XMax": 1043,
+            "YMax": 99
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/file-browser/Browse%20Files",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "view-toggle",
+    "new-folder-dialog",
+    "multi-provider-search"
+  ]
+}

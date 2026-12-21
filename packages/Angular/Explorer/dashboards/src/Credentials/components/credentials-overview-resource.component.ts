@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrateg
 import { Subject } from 'rxjs';
 import { ResourceData, MJCredentialEntity, MJCredentialTypeEntity, MJCredentialCategoryEntity, MJAuditLogEntity } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
 interface CategoryStat {
     category: string;
@@ -48,6 +48,8 @@ interface UsageTrendPoint {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CredentialsOverviewResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.credentials.overview.prefs.v1';
+
     public isLoading = true;
 
     // Summary stats
@@ -184,13 +186,38 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     ngOnInit(): void {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ CategoryFilter?: string }>(
+            CredentialsOverviewResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => (typeof raw['CategoryFilter'] === 'string')
+                ? { CategoryFilter: String(raw['CategoryFilter']) }
+                : {},
+        );
+        const qp = this.GetQueryParams();
+        if (qp['category'] || prefs.CategoryFilter) {
+            WriteUserJsonSettingDebounced(CredentialsOverviewResourceComponent.PREFS_SETTING, {
+                CategoryFilter: qp['category'] || prefs.CategoryFilter,
+            });
+        }
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.loadData();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CredentialsOverviewResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
         this.destroy$.next();
         this.destroy$.complete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if ('category' in params) {
+            WriteUserJsonSettingDebounced(CredentialsOverviewResourceComponent.PREFS_SETTING, {
+                CategoryFilter: params['category'] || '',
+            });
+            this.cdr.markForCheck();
+        }
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -308,9 +335,46 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
             console.error('Error loading credentials overview:', error);
         } finally {
             this.isLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Overview',
+            TotalCredentials: this.TotalCredentials,
+            ActiveCredentials: this.ActiveCredentials,
+            ExpiredCredentials: this.ExpiredCredentials,
+            CategoryCount: this.CategoryStats.length,
+            TypeCount: this.TypeStats.length,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_credentials_overview',
+                Description: 'Reload aggregate credential counts and category statistics (metadata-only, never exposes secrets).',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadData();
+                    return {
+                        Success: true,
+                        Data: { TotalCredentials: this.TotalCredentials, ActiveCredentials: this.ActiveCredentials },
+                    };
+                },
+            },
+        ]);
     }
 
     private processCredentialStats(): void {
@@ -487,9 +551,19 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     // === Navigation Actions ===
 
+    private navigateToChild(navName: string, adminSectionId: string, params?: Record<string, unknown>): void {
+        const cfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        const navFn = cfg?.['navigateToSection'];
+        if (typeof navFn === 'function') {
+            (navFn as (id: string, c?: Record<string, unknown>) => void)(adminSectionId, params);
+            return;
+        }
+        this.navigationService.OpenNavItemByName(navName, params);
+    }
+
     public CreateNewCredential(): void {
         // Navigate to Credentials tab with openCreatePanel flag to show the slide-in editor
-        this.navigationService.OpenNavItemByName('Credentials', {
+        this.navigateToChild('Credentials', 'credentials-list', {
             openCreatePanel: true
         });
     }
@@ -510,7 +584,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     public OnCategoryClick(category: CategoryStat): void {
         // Navigate to types nav item with category filter
-        this.navigationService.OpenNavItemByName('Types', {
+        this.navigateToChild('Types', 'credentials-types', {
             categoryFilter: category.category
         });
     }
@@ -522,7 +596,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     public OnTypeClick(typeStat: TypeStat): void {
         // Navigate to credentials nav item with type filter
-        this.navigationService.OpenNavItemByName('Credentials', {
+        this.navigateToChild('Credentials', 'credentials-list', {
             typeId: typeStat.typeId
         });
     }
@@ -544,7 +618,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAllCredentials(): void {
-        this.navigationService.OpenNavItemByName('Credentials');
+        this.navigateToChild('Credentials', 'credentials-list');
     }
 
     /** @deprecated Use {@link ViewAllCredentials}. */
@@ -553,7 +627,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAuditLog(): void {
-        this.navigationService.OpenNavItemByName('Audit Log');
+        this.navigateToChild('Audit Log', 'credentials-audit');
     }
 
     /** @deprecated Use {@link ViewAuditLog}. */
@@ -562,7 +636,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAllTypes(): void {
-        this.navigationService.OpenNavItemByName('Types');
+        this.navigateToChild('Types', 'credentials-types');
     }
 
     /** @deprecated Use {@link ViewAllTypes}. */
@@ -571,7 +645,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAllCategories(): void {
-        this.navigationService.OpenNavItemByName('Categories');
+        this.navigateToChild('Categories', 'credentials-categories');
     }
 
     /** @deprecated Use {@link ViewAllCategories}. */
@@ -580,7 +654,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewExpiringCredentials(): void {
-        this.navigationService.OpenNavItemByName('Credentials', {
+        this.navigateToChild('Credentials', 'credentials-list', {
             filter: 'expiring'
         });
     }

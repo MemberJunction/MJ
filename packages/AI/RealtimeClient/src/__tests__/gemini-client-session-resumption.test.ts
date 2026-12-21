@@ -767,6 +767,24 @@ describe('GeminiRealtimeClient session resumption', () => {
     });
 
     describe('long-call reconnects, 600s/120s ceiling, token refresh, and history seeding (#6460)', () => {
+        it('uses the Live 1 user-only history flag for direct reconnects', async () => {
+            const live = new MultiConnectionClient();
+            await live.Connect(
+                { ...sessionConfig({ model: 'gemini-live-1', userOnlyHistory: true }), TrustNativeResumption: false },
+                new FakeMediaStream([new FakeTrack()])
+            );
+            live.EmitOn(0, HEARD('Check order 9'));
+            live.EmitOn(0, SAID('Checking now.'));
+            live.EmitOn(0, TURN_COMPLETE);
+            await live.TriggerReconnect('duration-expiry');
+
+            const text = `${REALTIME_MEMORY_CONTINUITY_PREAMBLE}\nUser: Check order 9\nAssistant: Checking now.`;
+            expect(live.Connections[1].Session.ClientContents).toEqual([
+                { turns: [{ role: 'user', parts: [{ text }] }], turnComplete: false },
+            ]);
+            await live.Disconnect();
+        });
+
         it('proactively reconnects before the 600s ceiling, refreshes the single-use token, omits handle, and seeds conversation memory', async () => {
             const devClient = new MultiConnectionClient();
             const devEmitted = collect(devClient);

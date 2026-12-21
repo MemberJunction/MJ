@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Test MCP Connection",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Tests connectivity to an MCP server and retrieves server information including name, version, capabilities, and connection latency. Use this action to verify an MCP server is reachable and responding correctly before attempting to execute tools.",
       "DriverClass": "Test MCP Connection",
       "Type": "Custom",
@@ -169,13 +172,16 @@
       "ID": "19641143-90A9-48F7-9A9F-05FB94014161"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:11.718Z",
-      "checksum": "0ce1b02c613d09939c01c05906f4b12c838913737ea0f2315a76fd77b93078bc"
+      "lastModified": "2026-12-10T03:03:51.054Z",
+      "checksum": "2a852e14772300bd3a95071518bd8130caae320503f856a76a7870b554e7fb4e"
     }
   },
   {
     "fields": {
       "Name": "List MCP Tools",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves the list of available tools from an MCP server connection. Returns tool names, descriptions, and input schemas for each tool. Use this action for discovery to understand what tools are available on a server before executing them.",
       "DriverClass": "List MCP Tools",
       "Type": "Custom",
@@ -307,8 +313,8 @@
       "ID": "17F31736-218E-4996-BF9C-E0A43DA5165F"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:11.720Z",
-      "checksum": "ac109470d60f70142d103459c3e238a11e76cdbb6d91e3ce9e93dc92f1cbf40f"
+      "lastModified": "2026-12-10T03:03:51.071Z",
+      "checksum": "a945deaf27c1611547f51e6f112502025cb71f6d3aa9e6053036ce139194c143"
     }
   },
   {

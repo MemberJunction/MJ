@@ -157,6 +157,21 @@ export interface RawDocumentExtractionOutput {
     readonly Sections: readonly RawSectionExtractionOutput[];
 }
 
+/** Summary of a persisted `MJ: Graph Extraction Evaluation Runs` record created by {@link RunRealPipelineExtraction}. */
+export interface PersistedExtractionEvaluationSummary {
+    readonly EvaluationRunID: string;
+    readonly ItemCount: number;
+    readonly Tier: 'Strong' | 'Draft' | 'Replay';
+    readonly PromptID: string | null;
+    readonly AIConfigurationID: string | null;
+    readonly EffortLevel: number | null;
+    readonly PromptHash: string;
+    readonly ModelCallCount: number;
+    readonly TotalCostUSD: number | null;
+    readonly CostUnknown: boolean;
+    readonly PromptRunIDs: readonly string[];
+}
+
 /** Candidate extraction run over a full corpus. */
 export interface CandidateExtractionSet {
     readonly ExtractorName: string;
@@ -164,6 +179,8 @@ export interface CandidateExtractionSet {
     readonly GlobalSameAsLinks?: readonly GoldSameAsLink[];
     /** Raw section-level model outputs kept strictly separate from converted `Documents` (Finding 129). */
     readonly RawModelOutputs?: readonly RawDocumentExtractionOutput[];
+    /** Present when the extraction runner persisted this run to `MJ: Graph Extraction Evaluation Runs` (A68). */
+    readonly PersistedEvaluation?: PersistedExtractionEvaluationSummary;
 }
 
 /** Connected component of equivalent labels resolved via synonyms and transitive `Same As` links. */

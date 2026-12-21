@@ -18,6 +18,9 @@ export const DEFAULT_SUBSTRATE_ATESPACE = 'mj-default';
 /** Default Golden Snapshot ActorTemplate for harness workloads. */
 export const DEFAULT_SUBSTRATE_ACTOR_TEMPLATE = 'mj-harness-sandbox';
 
+/** Default warm idle TTL budget in seconds (5–10 min Day-1 baseline before suspend). */
+export const DEFAULT_SUBSTRATE_WARM_IDLE_TTL_SECONDS = 300; // 5-minute default warm idle TTL budget
+
 /** Active status of an MJ Agent Run bound to a Substrate Actor. */
 export type SubstrateActorRunStatus = 'Running' | 'Suspended' | 'Completed' | 'Failed' | 'Cancelled';
 
@@ -132,7 +135,11 @@ export interface SubstrateSandboxProviderOptions {
  * Actors running under `gVisor` or microVMs:
  * - Enforces `none`, `mcp-only`, and `allowlist` network policies via `atenet-egress`.
  * - Hydrates Actors from Golden Snapshot `ActorTemplate`s and suspends durable Actors on
- *   `Finalize()` (`SuspendActor`), freeing worker pods while preserving full RAM + rootfs state.
+ *   `Finalize()` (`SuspendActor`), freeing worker pods while preserving state.
+ * - Day-1 baseline defaults to `preferredFidelity: 'DISK'` (portable disk/workspace +
+ *   browser-profile persistence across GKE/EKS/AKS/`kind`/arm64 with a 5–10 min warm idle TTL
+ *   and 15–30s cold wake budget). `'MEMORY'` is an optional turbo fast-path when supported by
+ *   the underlying runtime.
  * - Tracks Actor-to-Run bindings in {@link SubstrateActorRegistry} for zero-credential egress
  *   attestation and `actorJwt` verification.
  */
@@ -269,7 +276,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const meta = this.parseCleanupToken(handle);
         const client = this.getControlClient(meta.ateApiAddress);
         const tagName = finalizeDnsLabel(`step-${normalizeSegment(stepId, 50)}`);
-        await client.SuspendActor(meta.atespace, meta.actorName);
+        await client.SuspendActor(meta.atespace, meta.actorName, {
+            durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
+        });
         await client.CreateTag(meta.atespace, meta.actorName, tagName);
         return tagName;
     }
@@ -284,7 +293,12 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     private mergeOptions(override?: SubstrateSandboxOptions): Required<
         Pick<
             SubstrateSandboxOptions,
-            'atespace' | 'actorTemplateName' | 'ateApiAddress' | 'ateRouterAddress' | 'preferredFidelity'
+            | 'atespace'
+            | 'actorTemplateName'
+            | 'ateApiAddress'
+            | 'ateRouterAddress'
+            | 'preferredFidelity'
+            | 'warmIdleTtlSeconds'
         >
     > &
         SubstrateSandboxOptions {
@@ -307,7 +321,11 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 this.defaults.ateRouterAddress ??
                 process.env.SUBSTRATE_ATE_ROUTER_URL ??
                 'http://127.0.0.1:8000',
-            preferredFidelity: override?.preferredFidelity ?? this.defaults.preferredFidelity ?? 'MEMORY',
+            preferredFidelity: override?.preferredFidelity ?? this.defaults.preferredFidelity ?? 'DISK',
+            warmIdleTtlSeconds:
+                override?.warmIdleTtlSeconds ??
+                this.defaults.warmIdleTtlSeconds ??
+                DEFAULT_SUBSTRATE_WARM_IDLE_TTL_SECONDS,
         };
     }
 

@@ -74,7 +74,7 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
 import { AIPromptRunner } from '../AIPromptRunner';
 import { ParallelExecutionCoordinator } from '../ParallelExecutionCoordinator';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { TestLLM, makeModelUsage, makeSuccessChatResult } from '@memberjunction/unit-testing';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE, type AICatalog } from './__fixtures__/ai-metadata.fixtures';
 import type { ExecutionTaskResult, ResultSelectionConfig } from '../ParallelExecution';
@@ -169,7 +169,7 @@ describe('Spec §5 — Parallel-execution accounting', () => {
     testLLM.SetDefaultOutcome({ kind: 'succeed', content: '{}' });
     loadCatalog(buildRealisticCatalog());
     vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+    StubLLMCreation(testLLM);
     runner = new AIPromptRunner();
   });
 

@@ -177,7 +177,7 @@ export interface MJLeftNavSection {
 
       @for (section of Sections; track $index) {
         @if (section.label) {
-          <div class="mj-left-nav__section-label">{{ section.label }}</div>
+          <div class="mj-left-nav__section-label" [class.mj-left-nav__section-label--first]="$first && Collapsible">{{ section.label }}</div>
         }
         @for (item of section.items; track item.id) {
           <!-- hasExpandable goes false while icons-only, collapsing each section to its TOP-LEVEL
@@ -191,13 +191,48 @@ export interface MJLeftNavSection {
       <ng-content select="[footer]"></ng-content>
     </aside>
 
+    @if (Resizable && !IsNativelyCollapsed) {
+      <div
+        class="mj-left-nav__resize-handle"
+        [class.mj-left-nav__resize-handle--active]="IsResizing"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize navigation rail"
+        [attr.aria-controls]="NavRegionId"
+        [attr.aria-valuenow]="EffectiveWidth"
+        [attr.aria-valuemin]="MinWidth"
+        [attr.aria-valuemax]="MaxWidth"
+        tabindex="0"
+        title="Drag to resize navigation rail (double-click to reset)"
+        (mousedown)="OnResizeMouseDown($event)"
+        (dblclick)="OnResizeReset()"
+        (keydown)="OnResizeKeydown($event)">
+        <div class="mj-left-nav__resize-grip" aria-hidden="true"></div>
+      </div>
+    }
+
     <!-- Recursive item template — renders one item plus, when expanded,
          its children indented by depth. The hasExpandable flag is computed
          once per section and threaded through the recursion so leaf nodes
          only reserve a chevron-column placeholder when a sibling actually
          shows a chevron. -->
     <ng-template #itemTpl let-item="item" let-depth="depth" let-hasExpandable="hasExpandable">
-      @if (item.children !== undefined && hasExpandable) {
+      @if (TreeStyle === 'accordion' && hasExpandable && item.children && item.children.length > 0) {
+        <!-- Accordion sidebar dropdown: flush-left item with right-aligned down/up chevron,
+             and compact indented sub-items directly below when expanded. -->
+        <ng-container
+          *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: true }">
+        </ng-container>
+        @if (IsExpanded(item.id)) {
+          <div class="mj-left-nav__submenu" [id]="SubmenuId(item)">
+            @for (child of item.children; track child.id) {
+              <ng-container
+                *ngTemplateOutlet="itemBtn; context: { item: child, isSubItem: true, showAccordionCaret: false }">
+              </ng-container>
+            }
+          </div>
+        }
+      } @else if (TreeStyle === 'tree' && item.children !== undefined && hasExpandable) {
         <!-- Tree row: chevron (when this node has children) or placeholder
              (when a sibling has children but this leaf needs alignment). -->
         <div
@@ -219,7 +254,7 @@ export interface MJLeftNavSection {
             <span class="mj-left-nav__chevron-placeholder" aria-hidden="true"></span>
           }
           <ng-container
-            *ngTemplateOutlet="itemBtn; context: { item: item }">
+            *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: false }">
           </ng-container>
         </div>
 
@@ -235,20 +270,24 @@ export interface MJLeftNavSection {
              section is actually expandable — render the button directly with
              no chevron column reserved. -->
         <ng-container
-          *ngTemplateOutlet="itemBtn; context: { item: item }">
+          *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: false }">
         </ng-container>
       }
     </ng-template>
 
-    <!-- Item button — shared by both flat and tree rendering paths -->
-    <ng-template #itemBtn let-item="item">
+    <!-- Item button — shared by flat, tree, and accordion rendering paths -->
+    <ng-template #itemBtn let-item="item" let-isSubItem="isSubItem" let-showAccordionCaret="showAccordionCaret">
       <button
         type="button"
         class="mj-left-nav__item"
         [class.mj-left-nav__item--active]="IsItemActive(item)"
+        [class.mj-left-nav__item--sub]="isSubItem"
+        [class.mj-left-nav__item--branch-open]="showAccordionCaret && IsExpanded(item.id)"
         [class.mj-left-nav__item--disabled]="item.disabled"
         [disabled]="item.disabled"
         [attr.aria-current]="AriaCurrentFor(item)"
+        [attr.aria-expanded]="showAccordionCaret ? IsExpanded(item.id) : null"
+        [attr.aria-controls]="showAccordionCaret ? SubmenuId(item) : null"
         [attr.title]="EffectiveIconOnly ? ItemTooltip(item) : null"
         [attr.aria-label]="EffectiveIconOnly ? ItemTooltip(item) : null"
         (click)="OnItemClick(item)">
@@ -263,12 +302,18 @@ export interface MJLeftNavSection {
         }
         <span class="mj-left-nav__text">
           <span class="mj-left-nav__label">{{ item.label }}</span>
-          @if (item.description) {
+          @if (item.description && !isSubItem) {
             <span class="mj-left-nav__description">{{ item.description }}</span>
           }
         </span>
         @if (item.badge != null) {
           <span class="mj-left-nav__badge">{{ item.badge }}</span>
+        }
+        @if (showAccordionCaret && !EffectiveIconOnly) {
+          <i class="fa-solid mj-left-nav__accordion-caret"
+             [class.fa-chevron-up]="IsExpanded(item.id)"
+             [class.fa-chevron-down]="!IsExpanded(item.id)"
+             aria-hidden="true"></i>
         }
       </button>
     </ng-template>
@@ -277,6 +322,7 @@ export interface MJLeftNavSection {
     :host {
       display: block;
       flex-shrink: 0;
+      position: relative;
     }
 
     .mj-left-nav {
@@ -448,6 +494,58 @@ export interface MJLeftNavSection {
       display: inline-block;
     }
 
+    /* ── Accordion dropdown rendering (TreeStyle="accordion") ─────────────── */
+    .mj-left-nav__accordion-caret {
+      margin-left: auto;
+      padding-left: 6px;
+      font-size: 11px;
+      color: var(--mj-text-muted);
+      align-self: center;
+      flex-shrink: 0;
+      transition: color 0.15s ease;
+    }
+
+    .mj-left-nav__item:hover .mj-left-nav__accordion-caret,
+    .mj-left-nav__item--branch-open .mj-left-nav__accordion-caret {
+      color: var(--mj-text-primary);
+    }
+
+    .mj-left-nav__submenu {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin: 2px 0 6px 18px;
+      padding-left: 10px;
+      border-left: 1px solid var(--mj-border-subtle);
+    }
+
+    .mj-left-nav__item--sub {
+      padding: 6px 10px;
+      gap: 8px;
+      border-radius: 6px;
+      align-items: center;
+    }
+
+    .mj-left-nav__item--sub .mj-left-nav__icon {
+      font-size: 12px;
+      width: 15px;
+      margin-top: 0;
+      opacity: 0.8;
+    }
+
+    .mj-left-nav__item--sub.mj-left-nav__item--active .mj-left-nav__icon {
+      opacity: 1;
+    }
+
+    .mj-left-nav__item--sub .mj-left-nav__label {
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .mj-left-nav__item--sub.mj-left-nav__item--active .mj-left-nav__label {
+      font-weight: 600;
+    }
+
     /* ── Desktop collapse (opt-in via [Collapsible]) ──────────────────────────
        The toggle chip + the icons-only collapsed presentation. DESKTOP ONLY: below 701px the rail
        is the off-canvas drawer, which is already dismissable — collapsing it would be nonsense —
@@ -498,14 +596,56 @@ export interface MJLeftNavSection {
       background: var(--mj-border-default);
     }
 
-    @media (max-width: 700px) {
+    /* ── Desktop resize handle (opt-in via [Resizable]) ───────────────────── */
+    .mj-left-nav__resize-handle {
+      position: absolute;
+      top: 0;
+      right: -3px;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      z-index: 10;
+      transition: background-color 0.15s ease;
+    }
+
+    .mj-left-nav__resize-handle:hover,
+    .mj-left-nav__resize-handle:focus-visible,
+    .mj-left-nav__resize-handle--active {
+      background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+    }
+
+    .mj-left-nav__resize-handle:focus-visible {
+      outline: 2px solid var(--mj-border-focus);
+      outline-offset: -1px;
+    }
+
+    .mj-left-nav__resize-grip {
+      width: 2px;
+      height: 32px;
+      border-radius: 1px;
+      background: color-mix(in srgb, var(--mj-border-strong) 60%, transparent);
+      transition: background-color 0.15s ease;
+    }
+
+    .mj-left-nav__resize-handle:hover .mj-left-nav__resize-grip,
+    .mj-left-nav__resize-handle:focus-visible .mj-left-nav__resize-grip,
+    .mj-left-nav__resize-handle--active .mj-left-nav__resize-grip {
+      background: var(--mj-brand-primary);
+    }
+
+    @media (max-width: 768px) {
       .mj-left-nav__collapse-toggle,
-      .mj-left-nav__collapse-divider {
+      .mj-left-nav__collapse-divider,
+      .mj-left-nav__resize-handle {
         display: none;
       }
     }
 
-    @media (min-width: 701px) {
+    @media (min-width: 769px) {
       /* ITEM labels are HIDDEN VISUALLY, NOT REMOVED. display:none would drop them from the
          accessibility tree too, leaving every rail button unnamed — an icon-only rail a screen
          reader cannot read. This keeps the name and only takes the pixels. (The tooltips/aria the
@@ -551,6 +691,17 @@ export interface MJLeftNavSection {
         background: var(--mj-border-default);
       }
 
+      /* When the collapse row already renders a divider at the top of the rail, suppress
+         the first section's collapsed bar so two horizontal lines never stack at the top. */
+      :host(.mj-left-nav-host--collapsed) .mj-left-nav__section-label--first {
+        height: 0;
+        padding: 0;
+        margin: 0;
+      }
+      :host(.mj-left-nav-host--collapsed) .mj-left-nav__section-label--first::after {
+        display: none;
+      }
+
       /* No row edge exists in the narrow rail, so the badge docks on the icon's top-right corner
          (the activity-bar idiom) as a compact attention count — presence = action needed. The
          centred icon itself never moves. */
@@ -579,7 +730,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    /* ── Mobile drawer pattern (≤700px) ──────────────────────────────────────
+    /* ── Mobile drawer pattern (≤768px) ──────────────────────────────────────
        Desktop shows the rail inline. On mobile the rail would otherwise eat the
        top of the screen, so we hide it off-canvas and surface a compact section
        switcher in its place. Tapping the switcher slides the full rail in from
@@ -594,7 +745,7 @@ export interface MJLeftNavSection {
       display: none;
     }
 
-    @media (max-width: 700px) {
+    @media (max-width: 768px) {
       /* Host collapses to the switcher's footprint; the rail goes out of flow. */
       :host {
         width: 100% !important;
@@ -725,7 +876,7 @@ export interface MJLeftNavSection {
       }
     }
 
-    @media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+    @media (max-width: 768px) and (prefers-reduced-motion: reduce) {
       .mj-left-nav,
       .mj-left-nav__scrim {
         transition: none;
@@ -734,6 +885,15 @@ export interface MJLeftNavSection {
   `]
 })
 export class MJLeftNavComponent implements OnDestroy {
+  /** Minimum pixel width allowed when {@link Resizable} is enabled. */
+  public static readonly DEFAULT_MIN_WIDTH_PX = 180; // minimum readable desktop rail width for icon + label
+  /** Maximum pixel width allowed when {@link Resizable} is enabled. */
+  public static readonly DEFAULT_MAX_WIDTH_PX = 420; // maximum desktop rail width so main workspace retains usable space
+  /** Default desktop rail width restored on double-click reset. */
+  public static readonly DEFAULT_WIDTH_PX = 240; // standard desktop left-nav rail width
+  private static readonly KEYBOARD_STEP_PX = 8; // standard arrow-key increment per WAI-ARIA window splitter guidance
+  private static readonly KEYBOARD_FAST_STEP_PX = 40; // Shift+arrow increment (5x standard step) for fast keyboard resizing
+
   /**
    * DOM id of the `<aside>`, so the collapse toggle's `aria-expanded` can name the region it
    * expands via `aria-controls`. Per-instance because a page may host more than one rail.
@@ -757,7 +917,43 @@ export class MJLeftNavComponent implements OnDestroy {
    * (e.g., 200) for denser shells. Only applies to the desktop rail — on mobile
    * the rail becomes a fixed-width off-canvas drawer.
    */
-  @Input() Width: number = 240;
+  @Input() Width: number = MJLeftNavComponent.DEFAULT_WIDTH_PX;
+
+  /**
+   * Opt-in desktop drag-to-resize handle docked on the right edge of the rail.
+   * Hidden automatically when collapsed or on mobile viewports (≤700px).
+   */
+  @Input() Resizable: boolean = false;
+
+  /** Minimum rail width in pixels when {@link Resizable} is enabled. */
+  @Input() MinWidth: number = MJLeftNavComponent.DEFAULT_MIN_WIDTH_PX;
+
+  /** Maximum rail width in pixels when {@link Resizable} is enabled. */
+  @Input() MaxWidth: number = MJLeftNavComponent.DEFAULT_MAX_WIDTH_PX;
+
+  /** Default rail width in pixels restored when the user double-clicks the resize handle. */
+  @Input() DefaultWidth: number = MJLeftNavComponent.DEFAULT_WIDTH_PX;
+
+  /** Emitted continuously as the user resizes the rail (two-way bindable via `[(Width)]`). */
+  @Output() WidthChange = new EventEmitter<number>();
+
+  /** Emitted once when a resize drag finishes, on double-click reset, or on keyboard resize. */
+  @Output() WidthChangeEnd = new EventEmitter<number>();
+
+  /** True while the user is actively dragging the resize handle. */
+  public IsResizing = false;
+
+  @HostBinding('class.mj-left-nav-host--resizing')
+  get isResizingHost(): boolean {
+    return this.IsResizing;
+  }
+
+  private resizeStartX = 0;
+  private resizeStartWidth = MJLeftNavComponent.DEFAULT_WIDTH_PX;
+  private boundMouseMove?: (event: MouseEvent) => void;
+  private boundMouseUp?: () => void;
+  private previousBodyUserSelect: string | null = null;
+  private previousBodyCursor: string | null = null;
 
   /**
    * Set by a consumer that has visually collapsed the rail to an icons-only strip (via `Width` plus
@@ -830,7 +1026,7 @@ export class MJLeftNavComponent implements OnDestroy {
 
   private readonly mediaQuery: MediaQueryList | null =
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 700px)')
+      ? window.matchMedia('(max-width: 768px)')
       : null;
 
   // matchMedia 'change' fires OUTSIDE Angular's zone, so re-enter before flipping state the
@@ -851,6 +1047,7 @@ export class MJLeftNavComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.mediaQuery?.removeEventListener('change', this.onMediaChange);
+    this.cleanupResizeListeners();
   }
 
   /**
@@ -862,9 +1059,134 @@ export class MJLeftNavComponent implements OnDestroy {
     return this.Collapsible && this.Collapsed && !this.isMobileViewport;
   }
 
-  /** The width the rail actually renders at, honoring the collapse state. */
+  /** The width the rail actually renders at, honoring the collapse and resize bounds. */
   public get EffectiveWidth(): number {
-    return this.IsNativelyCollapsed ? this.CollapsedWidth : this.Width;
+    if (this.IsNativelyCollapsed) {
+      return this.CollapsedWidth;
+    }
+    return this.Resizable ? this.ClampWidth(this.Width) : this.Width;
+  }
+
+  /** Clamps a candidate rail width to `[MinWidth, MaxWidth]`, falling back to `DefaultWidth`. */
+  public ClampWidth(width: number): number {
+    const min = Math.min(this.MinWidth, this.MaxWidth);
+    const max = Math.max(this.MinWidth, this.MaxWidth);
+    if (!Number.isFinite(width)) {
+      return Math.min(max, Math.max(min, Math.round(this.DefaultWidth)));
+    }
+    return Math.min(max, Math.max(min, Math.round(width)));
+  }
+
+  /** Starts a pointer drag on the vertical resize handle. */
+  public OnResizeMouseDown(event: MouseEvent): void {
+    if (!this.Resizable || this.IsNativelyCollapsed || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    this.cleanupResizeListeners();
+    this.IsResizing = true;
+    this.resizeStartX = event.clientX;
+    this.resizeStartWidth = this.EffectiveWidth;
+
+    if (typeof document !== 'undefined' && document.body) {
+      this.previousBodyUserSelect = document.body.style.userSelect;
+      this.previousBodyCursor = document.body.style.cursor;
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'col-resize';
+    }
+
+    this.boundMouseMove = (moveEvent: MouseEvent) => this.onWindowMouseMove(moveEvent);
+    this.boundMouseUp = () => this.onWindowMouseUp();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mousemove', this.boundMouseMove);
+      window.addEventListener('mouseup', this.boundMouseUp);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Resets the rail width back to {@link DefaultWidth} (triggered by double-clicking the handle). */
+  public OnResizeReset(): void {
+    if (!this.Resizable || this.IsNativelyCollapsed) {
+      return;
+    }
+    const resetWidth = this.ClampWidth(this.DefaultWidth);
+    this.Width = resetWidth;
+    this.WidthChange.emit(resetWidth);
+    this.WidthChangeEnd.emit(resetWidth);
+    this.cdr.markForCheck();
+  }
+
+  /** Keyboard resize support per WAI-ARIA window splitter pattern (ArrowLeft/Right, Home/End). */
+  public OnResizeKeydown(event: KeyboardEvent): void {
+    if (!this.Resizable || this.IsNativelyCollapsed) {
+      return;
+    }
+    const step = event.shiftKey
+      ? MJLeftNavComponent.KEYBOARD_FAST_STEP_PX
+      : MJLeftNavComponent.KEYBOARD_STEP_PX;
+    let nextWidth: number | null = null;
+    if (event.key === 'ArrowLeft') {
+      nextWidth = this.ClampWidth(this.EffectiveWidth - step);
+    } else if (event.key === 'ArrowRight') {
+      nextWidth = this.ClampWidth(this.EffectiveWidth + step);
+    } else if (event.key === 'Home') {
+      nextWidth = this.ClampWidth(this.MinWidth);
+    } else if (event.key === 'End') {
+      nextWidth = this.ClampWidth(this.MaxWidth);
+    }
+    if (nextWidth === null) {
+      return;
+    }
+    event.preventDefault();
+    this.Width = nextWidth;
+    this.WidthChange.emit(nextWidth);
+    this.WidthChangeEnd.emit(nextWidth);
+    this.cdr.markForCheck();
+  }
+
+  private onWindowMouseMove(event: MouseEvent): void {
+    if (!this.IsResizing) {
+      return;
+    }
+    const nextWidth = this.ClampWidth(this.resizeStartWidth + (event.clientX - this.resizeStartX));
+    if (nextWidth !== this.Width) {
+      this.Width = nextWidth;
+      this.WidthChange.emit(nextWidth);
+      this.cdr.markForCheck();
+    }
+  }
+
+  private onWindowMouseUp(): void {
+    if (!this.IsResizing) {
+      return;
+    }
+    this.cleanupResizeListeners();
+    this.WidthChangeEnd.emit(this.EffectiveWidth);
+    this.cdr.markForCheck();
+  }
+
+  private cleanupResizeListeners(): void {
+    this.IsResizing = false;
+    if (typeof window !== 'undefined') {
+      if (this.boundMouseMove) {
+        window.removeEventListener('mousemove', this.boundMouseMove);
+        this.boundMouseMove = undefined;
+      }
+      if (this.boundMouseUp) {
+        window.removeEventListener('mouseup', this.boundMouseUp);
+        this.boundMouseUp = undefined;
+      }
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      if (this.previousBodyUserSelect !== null) {
+        document.body.style.userSelect = this.previousBodyUserSelect;
+        this.previousBodyUserSelect = null;
+      }
+      if (this.previousBodyCursor !== null) {
+        document.body.style.cursor = this.previousBodyCursor;
+        this.previousBodyCursor = null;
+      }
+    }
   }
 
   /**
@@ -983,6 +1305,14 @@ export class MJLeftNavComponent implements OnDestroy {
   @Input() ExpandedIds: string[] = [];
 
   /**
+   * Visual presentation for items with `children`:
+   * - `'tree'` (default): left-side expand chevron with depth indentation (file/suite trees).
+   * - `'accordion'`: flush-left parent items with a right-aligned down/up chevron and compact
+   *   indented submenu items directly below when expanded.
+   */
+  @Input() TreeStyle: 'tree' | 'accordion' = 'tree';
+
+  /**
    * Emitted when a non-disabled item is clicked.
    */
   @Output() ItemClicked = new EventEmitter<MJLeftNavItem>();
@@ -1023,9 +1353,21 @@ export class MJLeftNavComponent implements OnDestroy {
 
   OnItemClick(item: MJLeftNavItem): void {
     if (item.disabled) return;
+    if (this.TreeStyle === 'accordion' && this.ShowTreeStructure && item.children && item.children.length > 0) {
+      // Accordion parents expand/collapse in place, keep the mobile drawer open, and follow
+      // the ItemToggled contract so all consumers can manage ExpandedIds uniformly.
+      this.ItemToggled.emit(item);
+      return;
+    }
     // Selecting a leaf dismisses the mobile drawer; harmless on desktop.
     this.MobileNavOpen = false;
     this.ItemClicked.emit(item);
+  }
+
+  /** Stable DOM id for an accordion parent's submenu, referenced by aria-controls. */
+  public SubmenuId(item: MJLeftNavItem): string {
+    const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+    return `${this.NavRegionId}-submenu-${safeId}`;
   }
 
   OnItemToggle(event: Event, item: MJLeftNavItem): void {

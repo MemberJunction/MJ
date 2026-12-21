@@ -92,7 +92,7 @@ export class ThemeManagerDashboardComponent extends BaseDashboard implements OnD
 
   protected async loadData(): Promise<void> {
     try {
-      const rv = new RunView();
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<MJThemeEntity>({
         EntityName: 'MJ: Themes',
         OrderBy: 'Name',
@@ -176,7 +176,7 @@ export class ThemeManagerDashboardComponent extends BaseDashboard implements OnD
   public async SetDefault(row: ThemeRow): Promise<void> {
     try {
       const md = this.ProviderToUse;
-      const rv = new RunView();
+      const rv = RunView.FromMetadataProvider(md);
       const others = await rv.RunView<MJThemeEntity>({
         EntityName: 'MJ: Themes',
         ExtraFilter: `IsDefault = 1 AND ID <> '${row.id}'`,

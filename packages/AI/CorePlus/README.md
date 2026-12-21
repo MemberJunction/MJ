@@ -365,3 +365,9 @@ Canonical guides:
 - `@memberjunction/actions-base` -- Action framework base types
 - `@memberjunction/templates-base-types` -- Template engine base types
 - `date-fns` / `date-fns-tz` -- Date/time formatting and timezone support
+
+## Related Guides
+
+- [Agent Harness Guide](../../../guides/AGENT_HARNESS_GUIDE.md)
+- [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md)
+- [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)

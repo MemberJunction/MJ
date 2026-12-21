@@ -65,6 +65,11 @@ export * from './lib/comments/comment-card-driver-host.component';
 export * from './lib/comments/field-suggestion-coalescing';
 export * from './lib/comments/field-suggestion-card.component';
 export * from './lib/comments/record-comments.component';
+export * from './lib/comments/unified-comment-composer/comment-mention-tokens';
+export * from './lib/comments/unified-comment-composer/comment-mention-text.component';
+export * from './lib/comments/unified-comment-composer/comment-composer.component';
+export * from './lib/metadata-overrides/form-record-metadata-overrides-coordinator.service';
+export * from './lib/metadata-overrides/field-override-badge.component';
 export * from './lib/field/form-field.component';
 export * from './lib/field/fk-search-utils';
 export * from './lib/field/fk-lookup-strategy';
@@ -108,6 +113,7 @@ export * from './lib/interactive-form/interactive-form.component';
 
 // Form chrome (accordion / left-nav / More grouping)
 export * from './lib/chrome/form-chrome';
+export * from './lib/chrome/more-rail-items';
 export * from './lib/chrome/base-form-policy';
 export * from './lib/chrome/resolve-form-chrome';
 export * from './lib/section-counts/form-section-counts';
@@ -153,3 +159,4 @@ export type {
 } from './lib/panel-manager/form-panel-inventory';
 export * from './lib/panel-manager/form-panel-admin.service';
 export * from './lib/panel-manager/panel-manager.component';
+export * from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';

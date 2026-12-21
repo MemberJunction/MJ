@@ -93,6 +93,10 @@ import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './C
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 import {
+  NotetakerStudioResourceComponent,
+  LoadNotetakerStudioResource
+} from './Notetaker/notetaker-studio-resource.component';
+import {
   ConnectedAccountsResourceComponent,
   LoadConnectedAccountsResource
 } from './ConnectedAccounts/connected-accounts-resource.component';
@@ -222,6 +226,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectAccountWizardComponent,
     ConnectedAccountBindingsDrawerComponent,
@@ -337,6 +342,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectAccountWizardComponent,
     ConnectedAccountBindingsDrawerComponent,
@@ -376,6 +382,7 @@ export class AIDashboardsModule {
         LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
         LoadChiefOfStaffFollowedSurfaces();
+        LoadNotetakerStudioResource();
         LoadConnectedAccountsResource();
         LoadAIAgentActivityWidget();
     }

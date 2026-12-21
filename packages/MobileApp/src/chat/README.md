@@ -177,7 +177,7 @@ intersection; the picker matching it just avoids offering something that would b
 **Trigger detection** (`src/chat/mentions/trigger.ts`) is pure and separately tested, because the
 interesting cases are all false positives:
 
-- `amith@bluecypress.io` must not open the agent picker
+- `alex.rivera@northstar-demo.example` must not open the agent picker
 - `docs/guide` and `https://x.test/a` must not open the skill picker
 - a space closes the query
 - a caret inside an already-inserted `@{"type":…}` token must not reopen anything

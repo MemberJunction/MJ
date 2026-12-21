@@ -20,7 +20,7 @@
  * SQL-Server only (raw fabrication via `ctx.Pool`); the checks skip when no mssql pool is present.
  */
 import { randomUUID } from 'node:crypto';
-import { RunView, Metadata, LogError } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView, Metadata, LogError } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { MJMaterializedResultEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -51,10 +51,12 @@ function requireFixtures(): EntityReadFixtures {
 }
 
 export async function CreateEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
-    if (!ctx.Pool) {
-        console.log(`      → materialized-entity-read SKIPPED (no assertions will run): no mssql pool on this run path — snapshot fabrication is T-SQL only`);
+    if (!(ctx.Provider instanceof DatabaseProviderBase)) {
+        console.log(`      → materialized-entity-read SKIPPED (no assertions will run): no database provider on this run path — snapshot fabrication requires server transport`);
         return;
     }
+    const dbProvider = ctx.Provider;
+    const isPg = dbProvider.PlatformKey === 'postgresql';
     const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
     const entity = md.EntityByName(TARGET_ENTITY);
     if (!entity) {
@@ -73,10 +75,12 @@ export async function CreateEntityReadFixtures(ctx: IntegrationCheckContext): Pr
 
     // Fabricate the snapshot for the entity's base view: only the columns the checks read (ID + Name), plus the
     // sentinel row (a Name absent from the live view). resolveEffectiveBaseView redirects the read here.
-    await ctx.Pool.request().query(
-        `CREATE TABLE [${schema}].[${matObject}] (ID UNIQUEIDENTIFIER NULL, Name NVARCHAR(500) NULL);` +
-        `INSERT INTO [${schema}].[${matObject}] (ID, Name) VALUES ('${sentinelID}', N'${sentinel}');`
-    );
+    const ddlSql = isPg
+        ? `CREATE TABLE "${schema}"."${matObject}" ("ID" UUID NULL, "Name" VARCHAR(500) NULL); ` +
+          `INSERT INTO "${schema}"."${matObject}" ("ID", "Name") VALUES ('${sentinelID}', '${sentinel}');`
+        : `CREATE TABLE [${schema}].[${matObject}] (ID UNIQUEIDENTIFIER NULL, Name NVARCHAR(500) NULL);` +
+          `INSERT INTO [${schema}].[${matObject}] (ID, Name) VALUES ('${sentinelID}', N'${sentinel}');`;
+    await dbProvider.ExecuteSQL(ddlSql, undefined, { isMutation: true, description: 'EMR: fabricate entity snapshot table' }, ctx.User);
 
     const mr = await md.GetEntityObject<MJMaterializedResultEntity>('MJ: Materialized Results', ctx.User);
     mr.SourceType = 'EntityBaseView';
@@ -98,8 +102,11 @@ export async function createEntityReadFixtures(ctx: IntegrationCheckContext): Pr
 
 export async function TeardownEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
     try {
-        if (fixtures && ctx.Pool) {
-            await ctx.Pool.request().query(`IF OBJECT_ID('[${fixtures.Schema}].[${fixtures.MatObject}]', 'U') IS NOT NULL DROP TABLE [${fixtures.Schema}].[${fixtures.MatObject}];`);
+        if (fixtures && ctx.Provider instanceof DatabaseProviderBase) {
+            const dropSql = ctx.Provider.PlatformKey === 'postgresql'
+                ? `DROP TABLE IF EXISTS "${fixtures.Schema}"."${fixtures.MatObject}";`
+                : `IF OBJECT_ID('[${fixtures.Schema}].[${fixtures.MatObject}]', 'U') IS NOT NULL DROP TABLE [${fixtures.Schema}].[${fixtures.MatObject}];`;
+            await ctx.Provider.ExecuteSQL(dropSql, undefined, { isMutation: true, description: 'EMR: drop entity snapshot table' }, ctx.User);
         }
         if (fixtures?.MaterializedResult?.IsSaved) {
             try { await fixtures.MaterializedResult.Delete(); } catch (e) { LogError(`materialized-entity-read teardown (MR): ${e instanceof Error ? e.message : String(e)}`); }

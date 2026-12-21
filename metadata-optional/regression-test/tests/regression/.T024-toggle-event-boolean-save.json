@@ -1,10 +1,10 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
-    "Name": "T024 - Toggle Event Boolean and Save",
-    "Description": "Toggles a boolean/checkbox field (Is Virtual) on an Event record and saves, verifying boolean field editing.",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Events' entity grid — type 'Events' in the LEFT sidebar 'Search record types...' box and click the exact 'Events' node (or, if the search is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=Events). Click a row, then click 'Open Full Record'. Find the 'Is Virtual' checkbox/toggle field and click it to flip its value (checked↔unchecked). An unsaved-changes banner with a 'Save Changes' button appears at the TOP — click 'Save Changes'. Verify the save succeeds with no error. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The 'Is Virtual' boolean field was toggled on an Event record\",\n    \"Save Changes was clicked and the save succeeded with no error\",\n    \"No error messages or crash pages\"\n  ]\n}",
+    "Name": "T024 - Toggle Employee Boolean and Save",
+    "Description": "Toggles a boolean/checkbox field (Active) on an Employee record and saves, verifying boolean field editing, then restores the original value.",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity grid \\u2014 type 'Employees' in the LEFT sidebar 'Search record types...' box and click the entry named exactly 'Employees' (not 'Employee Skills', 'Employee Roles' or 'Employee Company Integrations') (or, if the search is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees). Type 'Park' in the grid's filter box ('Filter records...'), click the 'Gideon Park' row, then click 'Open Full Record'. Find the 'Active' checkbox/toggle field and click it to flip its value (checked\\u2194unchecked). An unsaved-changes banner with a 'Save Changes' button appears at the TOP \\u2014 click 'Save Changes'. Verify the save succeeds with no error. Then click 'Active' ONE more time and click 'Save Changes' again so the record ends with its original value. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t024@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The 'Active' boolean field was toggled on the Gideon Park Employee record\",\n    \"Save Changes was clicked and the save succeeded with no error\",\n    \"No error messages or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 40,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t024-toggle-employee-boolean-and-save.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,edit",

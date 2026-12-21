@@ -1130,6 +1130,40 @@ export class WhiteboardState {
     return this.redoStack.length > 0;
   }
 
+  /**
+   * Every item on EVERY page (each page's items in render order, pages in strip order) — the
+   * whole-board counterpart of {@link Items}. Live objects: read them, never mutate them.
+   */
+  public get AllItems(): WhiteboardItem[] {
+    return this.pages.flatMap((p) => Array.from(p.Items.values()).sort((a, b) => a.Z - b.Z));
+  }
+
+  /**
+   * The items on one page (by ID or name, as {@link FindPage} resolves it), in render order;
+   * `[]` for an unknown page. Live objects: read them, never mutate them.
+   */
+  public GetPageItems(idOrName: string): WhiteboardItem[] {
+    const page = this.resolvePage(idOrName);
+    return page ? Array.from(page.Items.values()).sort((a, b) => a.Z - b.Z) : [];
+  }
+
+  /**
+   * Every item (all pages) the next {@link Undo} would restore, or `null` when there is
+   * nothing to undo. Lets a host decide whether to OFFER an undo before applying it (the
+   * board's item protection refuses a step that would delete or change a protected item).
+   * Stored snapshot objects: read them, never mutate them.
+   */
+  public PeekUndoItems(): readonly WhiteboardItem[] | null {
+    const snap = this.undoStack[this.undoStack.length - 1];
+    return snap ? snap.pages.flatMap((p) => p.items) : null;
+  }
+
+  /** Every item (all pages) the next {@link Redo} would restore, or `null` — see {@link PeekUndoItems}. */
+  public PeekRedoItems(): readonly WhiteboardItem[] | null {
+    const snap = this.redoStack[this.redoStack.length - 1];
+    return snap ? snap.pages.flatMap((p) => p.items) : null;
+  }
+
   // ────────────────────────────────────────────── geometry
 
   /** Axis-aligned bounds for any item (estimates for content-sized kinds). */
@@ -1594,14 +1628,24 @@ export class WhiteboardState {
    * Returns how many items actually moved (0 when nothing is selected or the delta is 0).
    */
   public MoveSelectedBy(dx: number, dy: number, author: WhiteboardAuthor): number {
-    const ids = this.selectedIds.filter((id) => this.items.has(id));
-    if (ids.length === 0 || (dx === 0 && dy === 0)) {
+    return this.MoveItemsBy(this.selectedIds, dx, dy, author);
+  }
+
+  /**
+   * Move the given ACTIVE-page items by the same delta as ONE undo step — the engine behind
+   * {@link MoveSelectedBy}, for callers that move a subset of the selection (the board's item
+   * protection keeps members that may not move in place). Unknown ids are skipped. Each member
+   * raises its own cancelable `'move'` BEFORE event. Returns how many items actually moved.
+   */
+  public MoveItemsBy(ids: readonly string[], dx: number, dy: number, author: WhiteboardAuthor): number {
+    const present = ids.filter((id) => this.items.has(id));
+    if (present.length === 0 || (dx === 0 && dy === 0)) {
       return 0;
     }
     return this.RunBatch(() => {
       // capture every member's bounds BEFORE any member moves, so anchored-connector
       // bounds (which follow their endpoints) don't skew later members' targets
-      const targets = ids
+      const targets = present
         .map((id) => {
           const item = this.items.get(id);
           return item ? { id, bounds: this.ItemBounds(item) } : null;

@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { Component, Input } from '@angular/core';
+import { describe, it, expect, vi } from 'vitest';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { MJBrandKitEntity } from '@memberjunction/core-entities';
 import type { BaseFormComponent } from '@memberjunction/ng-base-forms';
 import { BrandKitGenerationPolicyPanelComponent } from './brand-kit-generation-policy.panel';
+import { MJBrandKitFormComponentExtended } from '../../custom/BrandKits/brand-kit-form.component';
 
 @Component({ standalone: true, selector: 'mj-collapsible-panel', template: '<ng-content></ng-content>' })
 class CollapsiblePanelStub {
@@ -25,6 +26,7 @@ class PolicyEditorStub {
   @Input() Provider: unknown = null;
   @Input() Readonly = false;
   @Input() ShowSaveButton = true;
+  @Output() PolicyChanged = new EventEmitter<object>();
 }
 
 describe('BrandKitGenerationPolicyPanelComponent (DOM)', () => {
@@ -66,5 +68,23 @@ describe('BrandKitGenerationPolicyPanelComponent (DOM)', () => {
     fixture.detectChanges();
 
     expect(fixture.componentInstance.HostProvider).toBeNull();
+  });
+
+  it('re-renders the Brand Kit form preview when the structured editor changes the policy', () => {
+    TestBed.configureTestingModule({
+      imports: [CollapsiblePanelStub, PolicyEditorStub],
+      declarations: [BrandKitGenerationPolicyPanelComponent],
+    });
+    const fixture = TestBed.createComponent(BrandKitGenerationPolicyPanelComponent);
+    // A prototype-only instance: the panel only needs `instanceof` + OnPreviewFieldChanged.
+    const form: MJBrandKitFormComponentExtended = Object.create(MJBrandKitFormComponentExtended.prototype);
+    const refresh = vi.spyOn(form, 'OnPreviewFieldChanged').mockImplementation(() => undefined);
+    fixture.componentRef.setInput('Record', { ID: 'KIT-1', Name: 'Policy Kit' } as unknown as MJBrandKitEntity);
+    fixture.componentRef.setInput('FormComponent', form);
+    fixture.detectChanges();
+
+    const stub = fixture.debugElement.children[0].query((d) => d.componentInstance instanceof PolicyEditorStub).componentInstance as PolicyEditorStub;
+    stub.PolicyChanged.emit({ AllowGeneratedImages: false });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

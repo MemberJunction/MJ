@@ -77,10 +77,17 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build minimal environment plus request-provided placeholder variables (never host secrets).
+	// Preserve safe TLS trust-bundle paths injected by Substrate systemInfo volumes so curl/node/python
+	// trust atenet-egress per-SNI MITM leaf certificates for allowlisted HTTPS egress.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + workspaceRoot,
 		"TERM=xterm-256color",
+	}
+	for _, caVar := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"} {
+		if val := os.Getenv(caVar); val != "" {
+			env = append(env, caVar+"="+val)
+		}
 	}
 	for k, v := range req.Env {
 		env = append(env, k+"="+v)

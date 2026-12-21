@@ -1,5 +1,337 @@
 # @memberjunction/messaging-adapters
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 976e255: Add normalized external messaging app hosting (`MJ: Messaging Apps`, `MJ: Messaging App Agents`) and scoped channel notification routing (`MJ: Scoped Notification Targets`), plus the `Messaging` direct-message channel across user notification types, preferences, and scoped notification configs.
+  - **Normalized schema:** `MessagingApp` links to `CommunicationProvider` (seeded with `Microsoft Teams` and `Slack` under the `Messaging` base message type) and stores encrypted secrets in `Credential`. `MessagingAppAgent` maps N:M agent assignments for `Assigned Agents` apps. `ScopedNotificationTarget` routes notification types and scoped entity records (such as failed scheduled job runs) to external chat channels without adding platform-specific columns to `ScheduledJob`.
+  - **Unified runtime & notifications:** `NotificationEngine` loads `MJ: Scoped Notification Targets` and dispatches both personal DMs and scoped channel alerts through a unified `MessagingNotificationSender` for Teams and Slack. `ScheduledJobEngine` and `NotificationManager` pass job scope and run status to `NotificationEngine`.
+  - **4 Remote Operations:** `MessagingApps.GetStatus`, `MessagingApps.VerifyCredentials`, `MessagingApps.Save`, and `MessagingApps.BuildManifest`. Deleting an app uses standard entity `Delete()` with cascade cleanup of child assignments, targets, and unreferenced credentials.
+  - **Explorer UI & CLI:** `@memberjunction/ng-messaging-apps` powers the Agent Relay Microsoft Teams and Slack pages and the AI Agent publish buttons. `mj teams manifest` builds Teams app packages from `MJ: Messaging Apps` records.
+
+- 3f9dda5: Notifications have a new Messaging channel: a direct message from a connected chat app, such as Microsoft Teams or Slack. It works like the in-app, email and SMS channels. New columns: `DefaultMessaging` on `MJ: User Notification Types` (default off), `MessagingEnabled` on `MJ: User Notification Preferences`, and `Messaging` (Allow or Deny) on `MJ: Scoped Notification Configs`. A chat app registers with `NotificationEngine.Instance.RegisterMessagingSender`; the engine sends to each registered chat app without waiting, and `NotificationResult.messagingSent` tells whether one got the notification. A scheduled job sends a chat app direct message only when it sends in-app notifications. The notification settings in MJ Explorer have a Chat Apps checkbox for each type, shown when `MessagingAppEngine` has at least one active messaging app. The seeded scoped config that silences grants written by the system user now also denies the Messaging channel. The PostgreSQL migration is made at release time.
+
+### Patch Changes
+
+- 12f6997: Messaging adapters: a mention that matches only agents the sender cannot view is now handled as if it matched nothing. Before, an `@mention` of a hidden agent got a "couldn't find an agent named …" note that printed the agent's full name, even when the sender typed only its first word, and the "Other mentioned agents (…) were not invoked" note could list hidden agents. A name that does not exist gets no note, so the note showed that the hidden agent exists. Now the sender gets the same reply as for a name that does not exist.
+- a85e693: Messaging adapters: when a reply has a report (an artifact that MJ Explorer runs as a live component, such as the Report and Component types), the reply now shows the report title and description, and the Explorer button is "Open report". The new `ReportPreviewImages` setting (`'Off'` by default, `'DirectMessages'` or `'AllChats'`) posts a picture of the report after the reply. MJAPI makes the picture in a headless Chromium browser with the sender's data permissions. Teams shows it as an inline image, and Slack uploads it as a file. A report with no code yet (Skip writes requirements first) gets a picture of the HTML mockup from its requirements, marked "(mockup)". The mockup page runs no scripts and makes no network requests. A report saved as a reference to a component registry (a finished Skip report) is fetched from that registry before the render, with the same address and API key rules as MJ Explorer.
+- 7271698: Messaging adapters: delegation from an agent's reply now checks the live agent list, so an agent that was deactivated after the server started is not run. The `ALL_AVAILABLE_AGENTS` list given to an agent run now holds only the agents the sender may run. A rolling conversation now stays open for its full `ConversationIdleTimeoutMs`, also when that is longer than 24 hours. Slack slash command replies no longer name an agent or list the configured commands before the sender is checked, and the thread root shows the command as the user typed it.
+- a51b5a0: Teams: the bot can now start a new thread in a channel. `TeamsAdapter.StartChannelThread(channelId, markdown)` posts an Adaptive Card as the first message of a new thread and returns the thread ID and message ID. Replies in that thread carry the same thread ID. The app must be installed in the channel's team. The new `TeamsServiceUrl` setting sets the Teams service URL for a government cloud; the default is the public-cloud global URL.
+- 4db71e8: Teams: the saved DM conversation of a user in `MJ: Messaging App User Conversations` is deleted when the user removes the app, and when Teams answers a DM with 403 `MessageWritesBlocked` because the user blocked or removed the app. `TeamsConversationReferenceStore` has a new `Delete` method.
+- 1684a4b: Teams: a form answer (an Adaptive Card Submit button) no longer shows "Something went wrong. Please try again." when the agent run takes more than a few seconds. The webhook now answers Teams at once, and the agent runs in a new turn on the same conversation. The sender email is found before that, from the original Teams activity.
+- 0b1c871: Teams: the bot can now send a DM to an MJ user first. When a user sends the bot a DM or installs the app, the Teams extension saves the DM conversation reference in `MJ: Messaging App User Conversations` for that user, but only when the user's Teams email matches an active MJ user. `TeamsAdapter.SendDirectMessage(user, markdown)` sends an Adaptive Card to that DM. It works after a server restart and from any server, and returns `false` when the user has no saved DM.
+- bc896a4: Teams: the bot now accepts Teams activities only from its own Microsoft Entra tenant (`MicrosoftAppTenantId`) and the tenants in the new `AllowedTenantIDs` setting. Activities from any other tenant, or with no tenant, are refused before they are handled, and with no tenant configured all Teams activities are refused. The sender email is used to find the MJ user only for a Teams activity from an allowed tenant, so other channels, such as Web Chat and Direct Line, no longer supply a sender email.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [9455f9c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [0563a5e]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [2e247ea]
+- Updated dependencies [cc927fc]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/communication-engine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.6
+  - @memberjunction/document-parsing@6.3.0-edge.6
+  - @memberjunction/credentials@6.3.0-edge.6
+  - @memberjunction/export-engine@6.3.0-edge.6
+  - @memberjunction/notifications@6.3.0-edge.6
+  - @memberjunction/teams-app-manifest@6.3.0-edge.6
+  - @memberjunction/react-test-harness@6.3.0-edge.6
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/server-extensions-core@6.3.0-edge.6
+  - @memberjunction/task-graph@6.3.0-edge.6
+  - @memberjunction/actions@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 3efcd0c: Raise the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy that Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). The root `pnpm.overrides` keeps older copies out of the workspace lock file.
+
+  From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin; configure MCP server URLs with their final host and port.
+
+  Each WebSocket server that MJAPI creates now sets an explicit message size limit, and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel (the same limit as the realtime relay), and 64 KiB on the Twilio and Vonage media sockets.
+
+  The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB as soon as that much has arrived. Vonage media socket log lines show the claimed call id as printable ASCII, cut to 100 characters.
+
+### Patch Changes
+
+- e8ca954: Failed entity saves and deletes no longer hand the executed SQL to the caller. Before, a caller not restricted by field-level security received the provider's full error, including the generated statement, its literal values and the audit-trail JSON; the SQL is now removed for every caller (the server log keeps the original). Unique-key and foreign-key violations become plain messages built from metadata, for example "A User with this Email already exists." (with the key fields in `LatestResult.Errors`, so a form can highlight them) and "This Role can't be deleted because other records still reference it (User Roles via Role).", on the direct, delete and transaction-group paths. In a failed transaction group only the item a violation concerns is told about it; the others read that their change was rolled back. MJServer's Apollo server also removes provider SQL from any GraphQL error message as a last line of defence.
+
+  Code that reacts to a violation now reads a typed field instead of the message: `BaseEntityResult.ConstraintViolation` (`{ Kind: 'unique' | 'referenced' | 'missing-reference', EntityName, FieldNames, RelatedEntityName }`, no constraint name, value or SQL), checked with `IsUniqueViolation()` / `IsConstraintViolation()`. It reaches browser code through the GraphQL error's `extensions.constraintViolation`, a transaction group's serialized result and a remote graph save. The unique-key race recoveries (OAuth connected accounts and tokens, note promotion links, artifact version restore, inbound mailbox de-duplication), the integration engine's `DUPLICATE_KEY` / `FK_CONSTRAINT_VIOLATION` classification, the CRUD and scheduled-job delete actions, metadata-sync's troubleshooting tips and the credential and Theme Studio duplicate-name checks all use it.
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [fb118b7]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [eab6c5c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [69ab07b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/generic-database-provider@6.3.0-edge.5
+  - @memberjunction/communication-types@6.3.0-edge.5
+  - @memberjunction/communication-engine@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/ai-agents@6.3.0-edge.5
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/task-graph@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+  - @memberjunction/server-extensions-core@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- b09a7c5: Implement Wave 5 inbound communication channels on MJ Comms: fail-closed `/comms/inbound/:providerKey/:credentialId` ingress and `comms.inbound` WorkQueue processing with CTIA SMS STOP/HELP/START compliance, `CommunicationSubscriptionRenewalDriver`, server-guarded endpoint verification (`MJCommunicationEndpointPrincipalEntityServer`) and channel-policy widening protection (`MJAIAgentUserPolicyCommunicationChannelEntityServer`), pluggable `IInboundSenderResolver` routing into the user's home thread, normalized Messaging channel policy enforcement in `BaseMessagingAdapter`, and the governed `Reply To Inbound Message` action.
+
+### Patch Changes
+
+- 8953400: Implement durable per-(user, agent) home threads across server routing, long-running compaction, provenance stamping, GraphQL API, and Explorer UX:
+  - Add built-in `ConversationDetailSourceType` constants/cache, O(tail) `LoadWindowRowsFromLatestBoundaryFresh`, opt-in `capTailAfterBoundary`, and `[Source: <Type>]` turn attribution in `@memberjunction/core-entities`.
+  - Validate `AIAgentUserPolicy.HomeConversationID` ownership and non-archived status in `MJAIAgentUserPolicyEntityServer`.
+  - Add serialized `ResolveOrCreateHomeConversation`, `SetHomeConversation`, and `GetHomeConversation` in `@memberjunction/ai-agents` and expose scope-guarded `HomeConversationResolver` + `GraphQLConversationClient` methods.
+  - Stamp turn provenance in `AgentRunner.RunAgentInConversation`, `CreateAgentReplyDetail`, and `CreateBridgeSessionTranscriptSink`, switch post-turn compaction to O(tail) boundary reads, and wire `UserRoutineDispatcherDriver`, `ManageMyAgentInstance`, `ScheduleNextAgentWake`, `BaseMessagingAdapter`, `TelephonyCallSessionStarter`, and Explorer `OnStartChatWithAgent` onto durable home threads.
+  - Add home-thread list/header badges, "Make this my home conversation" actions, "Change home conversation" agent settings selector, thread source filters (`All` / `Only my chats` / `Only proactive items`), and per-turn provenance badges in `@memberjunction/ng-conversations`.
+- 4a65bd8: Enforce agent permissions, discoverability, host allow-lists, and fail-closed sender identity mapping in `@memberjunction/messaging-adapters`:
+  - Enforce `AIAgentPermissionHelper.IsDirectlyDiscoverable`, per-user `CanView`/`CanRun` RBAC (`MJ: AI Agent Permissions`, including derived-agent ancestor `CanRun`), and optional `AllowedAgentIDs` across `@mention`, thread affinity, `DefaultAgentName`, slash command registration, form submissions, `FollowHandoffs` (`ALL_AVAILABLE_AGENTS`), and fallback delegation (`ResolveHandoffTarget`).
+  - Hide agents the calling user cannot view from mention matching, ambiguity checks, multi-mention notes, and `NotFound` help notes so unviewable agent names never leak.
+  - Fail closed by default when a platform sender's email cannot be matched to an active MJ user instead of inheriting `ContextUserEmail`; add opt-in `AllowFallbackUser: true` for open dev/demo bots.
+  - Resolve Teams sender emails via `TeamsInfo.getMember` (with tenant-scoped 5-minute cache) only after verifying the activity and member Entra tenant against `MicrosoftAppTenantId` / `AllowedTenantIDs` (failing closed when no tenant is configured; **upgrade note:** existing Teams deployments without `MICROSOFT_APP_TENANT_ID` or `AllowedTenantIDs` must configure at least one trusted tenant ID, and non-Teams Bot Framework channels no longer trust client-supplied `from.email`).
+  - Add deterministic integration test bundle `IT236` (`messaging-adapters`, `MA1`–`MA6`) covering real `UserCache.Instance`, `AIEngineBase.Instance`, and `AIAgentPermissionHelper`.
+
+- c9ee74d: Add DB-backed multi-turn history for Teams, `/new` conversation reset, and sliding idle rollover:
+  - Load prior completed User/AI turns from `MJ: Conversation Details` (as the calling `contextUser`) on adapters without platform thread history (`TeamsAdapter.UsesMJConversationHistory() = true`), enabling multi-turn Teams DMs, channels, group chats, and meetings without Microsoft Graph `ChannelMessage.Read.All` permissions.
+  - Preserve conversation agent affinity across DB-backed turns while enforcing per-user `CanView`/`CanRun` permissions on the remembered agent.
+  - Support `/new` (bare reset with confirmation) and `/new <prompt>` (reset + start a fresh MJ conversation immediately, bypassing home-conversation reuse).
+  - Add `ConversationIdleTimeoutMs` sliding idle rollover for in-memory thread-map entries (defaults to 2 hours for rolling conversations like DMs, Teams group chats, and meetings; 24 hours for explicit channel threads). Mapped users route to their durable per-(user, agent) home conversation when no matching caller-owned thread entry is active; unmapped fallback turns start a fresh conversation.
+
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [cf964fe]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [d14a61c]
+- Updated dependencies [bed927d]
+- Updated dependencies [de214d8]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [b473051]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [7322840]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [a1b86fd]
+- Updated dependencies [b122654]
+- Updated dependencies [26982e7]
+- Updated dependencies [ada1a82]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [89009c8]
+- Updated dependencies [87241a9]
+- Updated dependencies [191bae5]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [d90783b]
+- Updated dependencies [8a333a1]
+- Updated dependencies [f6745b1]
+- Updated dependencies [1bcdb52]
+- Updated dependencies [2e9a707]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [e82070d]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [070a396]
+- Updated dependencies [840d915]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [e531f28]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [9d8af7d]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [54f98c8]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [5119df4]
+- Updated dependencies [8902dfc]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [47c9ffc]
+- Updated dependencies [7b46cd2]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-engine-base@6.3.0-edge.4
+  - @memberjunction/ai-agents@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/communication-engine@6.3.0-edge.4
+  - @memberjunction/generic-database-provider@6.3.0-edge.4
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.4
+  - @memberjunction/communication-types@6.3.0-edge.4
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/task-graph@6.3.0-edge.4
+  - @memberjunction/server-extensions-core@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

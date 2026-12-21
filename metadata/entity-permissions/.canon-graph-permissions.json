@@ -375,5 +375,62 @@
       "lastModified": "2026-12-02T00:03:10.970Z",
       "checksum": "aad2603d42c4879cbc3997500c28edf4f61c16a65eee8131037aa65943d4bd91"
     }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Contradiction Sweep Verdicts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.072Z",
+      "checksum": "6704e23609f1c4d6f982920bd3bd213176f1cc38f613b057fa893e3378fb23da"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Contradiction Sweep Verdicts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.099Z",
+      "checksum": "301098ed657b7807ceedbfd755774f96e302771d8fd68025368afd310b5d1ab0"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Contradiction Sweep Verdicts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.110Z",
+      "checksum": "440e2e6fd2c087ac0c79d4c701ae9cbc699d22452306f871999e09fcd44db3fb"
+    }
   }
 ]

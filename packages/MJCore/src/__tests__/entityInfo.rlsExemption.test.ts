@@ -631,5 +631,33 @@ describe('EntityInfo RLS Exemption (centralized in GetUserRowLevelSecurityWhereC
 
             expect(clause).toBe('');
         });
+
+        it('roleRowFilterClause returns (1=0) for unscoped anonymous magic-link user ONLY when an active role RLS filter applies (#7564)', () => {
+            // Entity WITH an active role RLS filter (e.g. Conversation filtered by UserID = '{{UserID}}')
+            const filteredEntity = buildEntityInfo([
+                buildPermission({ RoleID: UI_ROLE_ID, ReadRLSFilterID: READ_RLS_FILTER_ID }),
+            ]);
+            // Entity WITHOUT any role RLS filter (unfiltered lookup)
+            const unfilteredEntity = buildEntityInfo([
+                buildPermission({ RoleID: UI_ROLE_ID, ReadRLSFilterID: null }),
+            ]);
+
+            const unscopedAnon = buildUser(USER_ID, [UI_ROLE_ID]);
+            unscopedAnon.IsMagicLinkAnonymous = true;
+
+            // Without HasNativePolicy passed, filteredEntity hits roleRowFilterClause's
+            // IsUnscopedAnonymousMagicLinkUser branch directly instead of substituting '{{UserID}}'
+            expect(filteredEntity.GetUserRowLevelSecurityWhereClause(unscopedAnon, EntityPermissionType.Read, '')).toBe('(1=0)');
+            expect(filteredEntity.GetEffectiveRowFilterWhereClause(unscopedAnon, EntityPermissionType.Read, '')).toBe('(1=0)');
+            expect(unfilteredEntity.GetEffectiveRowFilterWhereClause(unscopedAnon, EntityPermissionType.Read, '')).toBe('');
+
+            // When scoped by MagicLinkScope, IsUnscopedAnonymousMagicLinkUser is false so the normal filter renders
+            const scopedAnon = buildUser(USER_ID, [UI_ROLE_ID]);
+            scopedAnon.IsMagicLinkAnonymous = true;
+            scopedAnon.MagicLinkScope = { ResourceType: 'Conversation', ResourceID: 'conv-1' };
+            const scopedClause = filteredEntity.GetUserRowLevelSecurityWhereClause(scopedAnon, EntityPermissionType.Read, '');
+            expect(scopedClause).toContain(USER_ID);
+            expect(scopedClause).not.toBe('(1=0)');
+        });
     });
 });

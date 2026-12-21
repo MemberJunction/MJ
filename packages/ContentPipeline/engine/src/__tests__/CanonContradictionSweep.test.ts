@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WellKnownUserSource, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import {
+    ApplicationSettingEngine,
     CANON_REVIEWER_AGENT_ID,
     CanonicalizeUndirectedEdgeEndpoints,
     GraphEngine,
@@ -24,14 +25,17 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import {
     BuildCanonicalConceptPairKey,
+    CANON_CONTRADICTION_SWEEP_SETTING_KEYS,
     type CanonContradictionConceptSummary,
     type CanonContradictionJudgeRequest,
     type CanonContradictionJudgeResponse,
     type CanonContradictionNeighborHit,
     type CanonContradictionNeighborQuery,
+    DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY,
     type ICanonContradictionJudge,
     type ICanonContradictionNeighborFinder,
     ManagedPromptCanonContradictionJudge,
+    ResolveCanonContradictionSweepConcurrency,
     RunCanonContradictionSweep,
     ValidateCanonContradictionPayload,
 } from '../graph/CanonContradictionSweep.js';
@@ -815,6 +819,7 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
             ContextUser: testUser,
             Provider: provider,
             MaxCostUSD: 0.10,
+            Concurrency: 1,
             CostTracker: tracker,
             SpendKey: 'sweep-cap-test',
             NeighborFinder: finder,
@@ -1027,6 +1032,21 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
         expect(ValidateCanonContradictionPayload({ verdict: 'contradicts', confidence: 1.5, reason: 'bad score' }).Valid).toBe(false);
         expect(ValidateCanonContradictionPayload({ verdict: 'consistent', confidence: 0.7, reason: '   ' }).Valid).toBe(false);
         expect(ValidateCanonContradictionPayload('not-json').Valid).toBe(false);
+        expect(
+            ValidateCanonContradictionPayload(
+                '생각을\n{"verdict":"contradicts","confidence":0.88,"reason":"Opposing quarantine windows."}',
+            ),
+        ).toEqual({
+            Valid: true,
+            Verdict: {
+                Verdict: 'contradicts',
+                Confidence: 0.88,
+                Reason: 'Opposing quarantine windows.',
+            },
+        });
+        expect(
+            ValidateCanonContradictionPayload('[{"verdict":"consistent","confidence":0.9,"reason":"arr"}]').Valid,
+        ).toBe(false);
     });
 
     it('resolution-step conflicts verdict produces Proposed Contradicts edge(s), Resolve Graph Contradiction proposal(s), and human review request(s)', async () => {
@@ -1171,5 +1191,284 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
             expect(req.Status).toBe('Requested');
             expect(req.Request).toContain('Resolve Graph Contradiction');
         }
+    });
+
+    it('judges candidate pairs with bounded concurrency, reads canon.contradictionSweep.concurrency, serializes tx writes, and halts queued pairs at cost cap', async () => {
+        vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key: string) =>
+            key === CANON_CONTRADICTION_SWEEP_SETTING_KEYS.Concurrency ? '3' : undefined,
+        );
+        const providerForConfig = createMockSweepProvider({
+            concepts: [],
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const configured = await ResolveCanonContradictionSweepConcurrency(undefined, testUser, providerForConfig);
+        expect(configured).toEqual({ Concurrency: 3, Source: 'configured' });
+
+        vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+        const defaulted = await ResolveCanonContradictionSweepConcurrency(undefined, testUser, providerForConfig);
+        expect(defaulted).toEqual({ Concurrency: DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY, Source: 'default' });
+
+        const concepts = [1, 2, 3, 4, 5].map((i) => makeConceptRow(i));
+        const captures: MockStoreCaptures = {
+            savedEdges: [],
+            savedProposals: [],
+            savedSources: [],
+            savedRequests: [],
+        };
+        const baseProvider = createMockSweepProvider({ concepts, captures });
+        const openScopes: number[] = [];
+        let maxTopLevelScopes = 0;
+        let nextScopeId = 1;
+        const txProvider = Object.assign(Object.create(baseProvider), {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                const scopeId = nextScopeId++;
+                if (openScopes.length === 0) {
+                    maxTopLevelScopes = Math.max(maxTopLevelScopes, 1);
+                }
+                openScopes.push(scopeId);
+                // Track concurrent top-level transactions vs valid nested savepoints within one serialized persist
+                if (openScopes.length > 2) {
+                    throw new Error(`Expected serialized single-pair tx persistence (max depth 2 nested), got openScopes=${openScopes.join(',')}`);
+                }
+                await new Promise((r) => setTimeout(r, 8));
+                return {
+                    Commit: async () => {
+                        const popped = openScopes.pop();
+                        if (popped !== scopeId) {
+                            throw new Error(`EntityTransactionScope settled out of order: expected ${scopeId}, popped ${String(popped)}`);
+                        }
+                    },
+                    Rollback: async () => {
+                        const popped = openScopes.pop();
+                        if (popped !== scopeId) {
+                            throw new Error(`EntityTransactionScope rolled back out of order: expected ${scopeId}, popped ${String(popped)}`);
+                        }
+                    },
+                };
+            },
+        }) as unknown as IMetadataProvider;
+
+        const finder: ICanonContradictionNeighborFinder = {
+            FindNearestNeighbors: async (q) =>
+                UUIDsEqual(q.Concept.ID, concepts[0].ID)
+                    ? concepts.slice(1).map((target, idx) => ({ ConceptID: target.ID, Similarity: 0.9 - idx * 0.05 }))
+                    : [],
+        };
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const modelID = '99000000-0000-4000-8000-000000000002';
+        const judge: ICanonContradictionJudge = {
+            JudgePair: async (req) => {
+                inFlight++;
+                if (inFlight > maxInFlight) maxInFlight = inFlight;
+                await new Promise((r) => setTimeout(r, 12));
+                inFlight--;
+                return {
+                    RawPayload: { verdict: 'contradicts', confidence: 0.9, reason: `Conflict with ${req.ConceptB.Name}` },
+                    CostUSD: 0.01,
+                    PromptRunID: `pr-conc-${req.ConceptB.ID}`,
+                    ModelID: modelID,
+                };
+            },
+        };
+
+        const res = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: txProvider,
+            Concurrency: 2,
+            MaxCostUSD: 1.0,
+            NeighborFinder: finder,
+            Judge: judge,
+        });
+
+        expect(maxInFlight).toBe(2);
+        expect(maxTopLevelScopes).toBe(1);
+        expect(openScopes).toEqual([]);
+        expect(res.ContradictionsFound).toBe(4);
+        expect(res.Matches.map((m) => m.Similarity)).toEqual([0.9, 0.85, 0.8, 0.75]);
+
+        // Cost cap reserves in-flight spend cleanly under concurrency (Finding 1364):
+        // Concurrency=2, MaxCostUSD=0.05, $0.05/call -> call 1 probes, exhausts $0.05 budget, and worker 2 halts without overshooting.
+        let capJudgeCalls = 0;
+        const capConcepts = [10, 11, 12, 13, 14, 15, 16].map((i) => makeConceptRow(i));
+        const capProvider = createMockSweepProvider({
+            concepts: capConcepts,
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const capRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: capProvider,
+            Concurrency: 2,
+            MaxCostUSD: 0.05,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.9 - idx * 0.02 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    const callNo = ++capJudgeCalls;
+                    await new Promise((r) => setTimeout(r, callNo === 1 ? 5 : 25));
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.8, reason: 'Aligned' },
+                        CostUSD: 0.05,
+                        PromptRunID: `pr-cap-${capJudgeCalls}`,
+                    };
+                },
+            },
+        });
+        expect(capJudgeCalls).toBe(1);
+        expect(capRes.StoppedByCostCap).toBe(true);
+        expect(capRes.CostCapOvershootUSD).toBe(0);
+    });
+
+    it('Finding 1364: caps in-flight concurrent judge calls with Concurrency=8 & cap fitting 3 calls (<=3 start) and reports overshoot', async () => {
+        const capConcepts = Array.from({ length: 11 }, (_, i) => makeConceptRow(100 + i));
+
+        // Sub-case 1: Cold-start auto-calibration (no EstimatedCallCostUSD) -> max 3 calls start out of 10 pairs
+        let autoCallsStarted = 0;
+        const autoProvider = createMockSweepProvider({
+            concepts: capConcepts,
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const autoRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: autoProvider,
+            Concurrency: 8,
+            MaxCostUSD: 0.03,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.95 - idx * 0.01 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    autoCallsStarted++;
+                    await new Promise((r) => setTimeout(r, 10));
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.85, reason: 'Consistent' },
+                        CostUSD: 0.01,
+                        PromptRunID: `pr-1364-auto-${autoCallsStarted}`,
+                    };
+                },
+            },
+        });
+        expect(autoCallsStarted).toBeLessThanOrEqual(3);
+        expect(autoCallsStarted).toBe(3);
+        expect(autoRes.StoppedByCostCap).toBe(true);
+        expect(autoRes.TotalCostUSD).toBe(0.03);
+        expect(autoRes.CostCapOvershootUSD).toBe(0);
+
+        // Sub-case 2: Explicit EstimatedCallCostUSD=0.01 allows 3 concurrent in-flight slots simultaneously without overshooting
+        let estCallsStarted = 0;
+        let estInFlight = 0;
+        let estMaxInFlight = 0;
+        const estProvider = createMockSweepProvider({
+            concepts: capConcepts,
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const estRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: estProvider,
+            Concurrency: 8,
+            MaxCostUSD: 0.03,
+            EstimatedCallCostUSD: 0.01,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.95 - idx * 0.01 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    estCallsStarted++;
+                    estInFlight++;
+                    if (estInFlight > estMaxInFlight) estMaxInFlight = estInFlight;
+                    await new Promise((r) => setTimeout(r, 15));
+                    estInFlight--;
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.85, reason: 'Consistent' },
+                        CostUSD: 0.01,
+                        PromptRunID: `pr-1364-est-${estCallsStarted}`,
+                    };
+                },
+            },
+        });
+        expect(estMaxInFlight).toBe(3);
+        expect(estCallsStarted).toBeLessThanOrEqual(3);
+        expect(estCallsStarted).toBe(3);
+        expect(estRes.StoppedByCostCap).toBe(true);
+        expect(estRes.TotalCostUSD).toBe(0.03);
+        expect(estRes.CostCapOvershootUSD).toBe(0);
+
+        // Sub-case 3: When actual call cost exceeds optimistic EstimatedCallCostUSD, CostCapOvershootUSD is recorded accurately in result + audit log
+        const overshootSavedAudit: Array<Record<string, unknown>> = [];
+        const baseOvershootProvider = createMockSweepProvider({
+            concepts: capConcepts.slice(0, 5),
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const origGetEntity = baseOvershootProvider.GetEntityObject.bind(baseOvershootProvider);
+        const origEntityByName = baseOvershootProvider.EntityByName.bind(baseOvershootProvider);
+        const overshootProvider = {
+            ...baseOvershootProvider,
+            AuditLogTypes: [{ ID: 'AA000000-0000-4000-8000-000000000A01', Name: 'Graph Contradiction Sweep' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: Audit Logs' ? { ID: 'AA000000-0000-4000-8000-0000000000E7', Name: name } : origEntityByName(name),
+            GetEntityObject: async <T>(entityName: string, user: UserInfo) => {
+                if (entityName === 'MJ: Audit Logs') {
+                    const auditRec: Record<string, unknown> = {
+                        ID: 'AA000000-0000-4000-8000-000000000A99',
+                        NewRecord: () => true,
+                        Save: async () => {
+                            overshootSavedAudit.push({ ...auditRec });
+                            return true;
+                        },
+                    };
+                    return auditRec as unknown as T;
+                }
+                return origGetEntity(entityName, user) as Promise<T>;
+            },
+        } as unknown as IMetadataProvider;
+        let overshootCalls = 0;
+        const overshootRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: overshootProvider,
+            Concurrency: 4,
+            MaxCostUSD: 0.02,
+            EstimatedCallCostUSD: 0.01,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1, 5).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.9 - idx * 0.02 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    overshootCalls++;
+                    await new Promise((r) => setTimeout(r, 15));
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.9, reason: 'Ok' },
+                        CostUSD: 0.015,
+                        PromptRunID: `pr-overshoot-${overshootCalls}`,
+                    };
+                },
+            },
+        });
+        expect(overshootCalls).toBe(2);
+        expect(overshootRes.StoppedByCostCap).toBe(true);
+        expect(overshootRes.TotalCostUSD).toBe(0.03);
+        expect(overshootRes.CostCapOvershootUSD).toBe(0.01);
+        expect(overshootSavedAudit).toHaveLength(1);
+        expect(JSON.parse(String(overshootSavedAudit[0]?.Details)).costCapOvershootUSD).toBe(0.01);
     });
 });

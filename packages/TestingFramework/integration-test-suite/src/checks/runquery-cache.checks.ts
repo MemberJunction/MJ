@@ -1,5 +1,5 @@
 /**
- * runquery-cache.checks.ts — the 'runquery-cache' bundle (Q1–Q21) + its fixtures.
+ * runquery-cache.checks.ts — the 'runquery-cache' bundle (Q1–Q23) + its fixtures.
  *
  * PORTED VERBATIM from packages/MJServer/integration-test-scripts/runquery-cache-tests.ts.
  * Unlike the cache suites, this bundle needs self-contained fixtures: one Query
@@ -14,8 +14,9 @@
  * always run when the runquery-cache bundle is selected. Static RunView/RunQuery
  * imports replace the original in-function `await import(...)` (MJ rule: no dynamic import).
  */
-import { RunView, RunQuery, Metadata, UserInfo } from '@memberjunction/core';
+import { RunView, RunQuery, Metadata, UserInfo, LocalCacheManager, RLSSessionContext } from '@memberjunction/core';
 import type { IRunQueryProvider, RunQueryResult, DatabaseProviderBase } from '@memberjunction/core';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryCategoryEntity, MJQueryEntity, MJQueryEntityEntity, MJQueryParameterEntity, MJQuerySQLEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -872,8 +873,162 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             const response = await provider.RunQueriesWithCacheCheck!([{ params: { QueryID: ValidatedQuery.ID }, cacheStatus: stamp }], ctx.User);
             AssertEqual(response.results[0]?.status, 'current', 'without a definition hash, unchanged data must still validate as current');
         }
+    },
+    {
+        Id: 'runquery-cache.Q22',
+        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, and no-user TTL close',
+        Fn: async (ctx): Promise<void> => {
+            const { Category } = requireFixtures(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const rq = new RunQuery();
+            const schema = ctx.Schema ?? '__mj';
+            const user1 = ctx.User;
+            const user2Id = '22222222-2222-4222-8222-222222222222';
+            const user2 = new UserInfo(ctx.Provider, {
+                ID: user2Id,
+                Name: 'Q22 Second Authorized User',
+                Email: 'q22-second@integration.test',
+                Type: user1.Type,
+                IsActive: true,
+                UserRoles: (user1.UserRoles ?? []).map(r => ({
+                    UserID: user2Id,
+                    RoleID: r.RoleID,
+                    Role: r.Role,
+                })),
+            });
+
+            const gdpProvider = ctx.Provider instanceof GenericDatabaseProvider ? ctx.Provider : null;
+            const prevStamping = gdpProvider ? gdpProvider.EnableRLSSessionStamping : undefined;
+            if (gdpProvider) {
+                gdpProvider.EnableRLSSessionStamping = true;
+            }
+
+            let scopesQuery: MJQueryEntity | undefined;
+            try {
+                // 1. Unprotected entity base view joining an RLS-protected table (vwAPIKeyScopes -> APIKey):
+                // Query-declared entities have no RLS filters themselves, so CacheLocal MUST still split per caller.
+                scopesQuery = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', user1);
+                scopesQuery.Name = `CacheTest UnprotectedJoinRLS ${Date.now()}`;
+                scopesQuery.CategoryID = Category.ID;
+                scopesQuery.SQL = `SELECT COUNT(*) AS ScopeCount FROM ${schema}.vwAPIKeyScopes`;
+                scopesQuery.Status = 'Approved';
+                Assert(await scopesQuery.Save(FixtureQuerySaveOptions()), `Q22 scopesQuery save failed: ${scopesQuery.LatestResult?.CompleteMessage}`);
+                await QueryEngine.Instance.Config(true, user1);
+                await ctx.Provider.Refresh();
+
+                const scopesParams = { QueryID: scopesQuery.ID, CacheLocal: true, Parameters: { scope: 'q22-vw-api-key-scopes' } };
+                await Sleep(DEFINITION_SETTLE_MS);
+
+                // Warm as ambient User 1 (no explicit contextUser — uses RLSSessionContext.RunWithUser).
+                const warm1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
+                Assert(warm1.Success, `Q22 warm1 failed: ${warm1.ErrorMessage}`);
+                const hit1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
+                Assert(hit1.Success && hit1.CacheHit === true, 'Q22 precondition: ambient User 1 must hit its own warmed slot');
+
+                // Ambient User 2 (no explicit contextUser) MUST miss — never share a 'shared' slot across users on MJ DB.
+                const first2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
+                Assert(first2.Success, `Q22 first2 failed: ${first2.ErrorMessage}`);
+                Assert(first2.CacheHit !== true, 'SECURITY (#7528): ambient User 2 served User 1 cached CacheLocal slot over vwAPIKeyScopes!');
+                const hit2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
+                Assert(hit2.Success && hit2.CacheHit === true, 'Q22: ambient User 2 must hit its own distinct slot on repeat');
+
+                // Explicit blank-ID contextUser inside ambient User 2 must resolve to User 2's slot, not an 'unstamped' slot or User 1.
+                const blankIdUser = new UserInfo(ctx.Provider, { ID: '', Name: '', Email: '', Type: 'User', IsActive: true, UserRoles: [] });
+                const blankIdHit = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }, blankIdUser));
+                Assert(blankIdHit.Success && blankIdHit.CacheHit === true, 'Q22: blank-ID contextUser inside ambient User 2 must resolve to User 2 cache identity');
+
+                // Unstamped RunWithoutUser with no contextUser must NEVER fall back to CurrentUser (user1) or hit a TTL slot without permission check.
+                // Suppress the bundle-level RLS stamping census strictly for this intentional negative RunWithoutUser probe.
+                const prevCensusCb = gdpProvider?.OnUnstampedRLSStatement;
+                if (gdpProvider) {
+                    gdpProvider.OnUnstampedRLSStatement = undefined;
+                }
+                let unstampedRes: RunQueryResult;
+                try {
+                    unstampedRes = await RLSSessionContext.Instance.RunWithoutUser(() => rq.RunQuery({ ...scopesParams }));
+                } finally {
+                    if (gdpProvider) {
+                        gdpProvider.OnUnstampedRLSStatement = prevCensusCb;
+                    }
+                }
+                Assert(unstampedRes.CacheHit !== true, 'SECURITY (#7528): unstamped RunQuery (RunWithoutUser) hit a warmed CacheLocal slot!');
+            } finally {
+                if (gdpProvider && prevStamping !== undefined) {
+                    gdpProvider.EnableRLSSessionStamping = prevStamping;
+                }
+                await deleteQuietly(scopesQuery);
+            }
+        }
+    },
+    {
+        Id: 'runquery-cache.Q23',
+        Name: 'Q23: BREAK ATTEMPT (#7528) — an AMBIENT user (no explicit contextUser) gets the same permission check as an explicit one',
+        Fn: async (ctx): Promise<void> => {
+            // Q12's wedge, run under RLSSessionContext.RunWithUser with contextUser omitted: the
+            // permission check must resolve the ambient user, not fall back to the provider's
+            // CurrentUser (the authorized context user), or the role-less user runs the query.
+            const noGrant = await loadNoGrantUser(ctx);
+            if (!noGrant) {
+                SkipCheck(`seeded role-less user '${NOGRANT_EMAIL}' not found (or has roles, which invalidates the fixture). Seed with: npx mj sync push --dir=metadata-optional/integration-test`);
+            }
+            const { Category } = requireFixtures(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const rq = new RunQuery();
+            const settingsEntity = md.EntityByName('MJ: User Settings');
+            Assert(!!settingsEntity, "entity 'MJ: User Settings' must exist");
+
+            let query: MJQueryEntity | undefined;
+            let bridge: MJQueryEntityEntity | undefined;
+            try {
+                query = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                query.Name = `CacheTest AmbientPerm ${Date.now()}`;
+                query.CategoryID = Category.ID;
+                query.SQL = `SELECT COUNT(*) AS SettingCount FROM ${ctx.Schema ?? '__mj'}.vwUserSettings WHERE Setting LIKE '${RUNQUERY_SETTING_PREFIX}%'`;
+                query.Status = 'Approved';
+                Assert(await query.Save(FixtureQuerySaveOptions()), `ambient perm query save failed: ${query.LatestResult?.CompleteMessage}`);
+
+                bridge = await md.GetEntityObject<MJQueryEntityEntity>('MJ: Query Entities', ctx.User);
+                bridge.QueryID = query.ID;
+                bridge.EntityID = settingsEntity!.ID;
+                Assert(await bridge.Save(), `query-entity bridge save failed: ${bridge.LatestResult?.CompleteMessage}`);
+
+                await QueryEngine.Instance.Config(true, ctx.User);
+                await ctx.Provider.Refresh();
+                await Sleep(DEFINITION_SETTLE_MS);
+                const engineQ = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, query!.ID));
+                Assert(!!engineQ, 'ambient perm query must resolve in the QueryEngine after refresh');
+                AssertEqual(engineQ!.UserCanRun(noGrant).canRun, false, 'precondition: the role-less user must be denied (entity CanRead)');
+                AssertEqual(engineQ!.UserCanRun(ctx.User).canRun, true, 'precondition: the context user must be fully authorized');
+
+                const warm = await RLSSessionContext.Instance.RunWithUser(ctx.User, () => rq.RunQuery({ QueryID: query!.ID, CacheLocal: true }));
+                Assert(warm.Success, `ambient authorized run failed: ${warm.ErrorMessage}`);
+
+                const deniedMessage = await ambientRunQueryErrorMessage(rq, noGrant!, query.ID);
+                Assert(
+                    /does not exist or you do not have permission to run it/.test(deniedMessage),
+                    `SECURITY (#7528): the ambient role-less user must get the permission refusal, got: ${deniedMessage || '(success)'}`
+                );
+            } finally {
+                await deleteQuietly(bridge);
+                await deleteQuietly(query);
+            }
+        }
     }
 ];
+
+/**
+ * Runs a CacheLocal query as an ambient user with contextUser omitted and returns the refusal
+ * message, whether it came back as a failed result or a thrown error. A served result (a cache
+ * hit or a success) returns an empty string so the caller's assertion fails.
+ */
+async function ambientRunQueryErrorMessage(rq: RunQuery, user: UserInfo, queryID: string): Promise<string> {
+    try {
+        const result = await RLSSessionContext.Instance.RunWithUser(user, () => rq.RunQuery({ QueryID: queryID, CacheLocal: true }));
+        return result.Success || result.CacheHit === true ? '' : (result.ErrorMessage ?? '');
+    } catch (error: unknown) {
+        return error instanceof Error ? error.message : String(error);
+    }
+}
 
 for (const check of RunQueryCacheChecks) {
     IntegrationCheckRegistry.Instance.Register(check);

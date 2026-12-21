@@ -184,4 +184,122 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         expect(fullBindings).toEqual([{ Type: m365Type, Account: newAccount }]);
         expect(closed).toHaveLength(1);
     });
+
+    it('Step 2 OAuth reconnect pre-checks GrantedScopes, shows Granted badges, allows adding/removing scopes, and emits SubmitOAuth with selected Scopes', () => {
+        const m365Type = makeType({
+            DefaultScopes: [
+                'openid',
+                'profile',
+                'email',
+                'offline_access',
+                'User.Read',
+                'Mail.ReadWrite',
+                'Calendars.ReadWrite',
+            ],
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile', description: 'Read your basic profile' },
+                { scope: 'Mail.ReadWrite', label: 'Mail (Read, Draft & Organize)', description: 'Read and organize mail' },
+                { scope: 'Calendars.ReadWrite', label: 'Calendar (Read & Write)', description: 'Manage calendar events' },
+                { scope: 'ChannelMessage.Read.All', label: 'Teams Channels', description: 'Read Teams channel messages' },
+                { scope: 'Chat.Read', label: 'Teams Chats & DMs', description: 'Read Teams 1:1 and group chats' },
+                { scope: 'OnlineMeetingTranscript.Read.All', label: 'Meeting Transcripts', description: 'Retrieve meeting transcripts' },
+            ],
+        });
+        const existingAccount = {
+            ID: 'acct-m365-1',
+            TypeID: M365_TYPE_ID,
+            Type: 'Microsoft 365',
+            Label: 'Work M365',
+            ExternalEmail: 'amith@bluecypress.io',
+            GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+            Status: 'Connected',
+        } as MJUserConnectedAccountEntity;
+
+        const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
+            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            declarations: [ConnectAccountWizardComponent],
+            inputs: {
+                Visible: true,
+                Step: 'configure',
+                CanChangeType: false,
+                SelectedType: m365Type,
+                ExistingAccount: existingAccount,
+                InitialLabel: 'Work M365',
+            },
+        });
+
+        const submitted = Capture(fixture.componentInstance.SubmitOAuth);
+        const checkboxes = QueryAll(fixture, '.ca-wizard-scope-item__checkbox') as HTMLInputElement[];
+        expect(checkboxes).toHaveLength(6);
+        // Currently granted scopes are pre-checked; new Teams/Transcript scopes start unchecked
+        expect(checkboxes.map((cb) => cb.checked)).toEqual([true, true, true, false, false, false]);
+        // Currently granted badges rendered on the 3 granted scopes
+        const grantedBadges = QueryAll(fixture, '.ca-wizard-scope-item .ca-pill--success');
+        expect(grantedBadges).toHaveLength(3);
+
+        // Check Teams Channels, Teams Chats & DMs, and Meeting Transcripts; uncheck Calendar
+        checkboxes[2].click();
+        checkboxes[3].click();
+        checkboxes[4].click();
+        checkboxes[5].click();
+        fixture.detectChanges(false);
+
+        const reconnectBtn = QueryAll(fixture, 'mj-dialog-actions button[mjButton]').find((b) =>
+            b.textContent?.includes('Reconnect & Authorize')
+        ) as HTMLElement | undefined;
+        expect(reconnectBtn).toBeDefined();
+        reconnectBtn?.click();
+        fixture.detectChanges(false);
+
+        expect(submitted).toHaveLength(1);
+        expect(submitted[0].ExistingAccount).toBe(existingAccount);
+        expect(submitted[0].Label).toBe('Work M365');
+        expect(submitted[0].Scopes).toEqual([
+            'openid',
+            'profile',
+            'email',
+            'offline_access',
+            'User.Read',
+            'Mail.ReadWrite',
+            'ChannelMessage.Read.All',
+            'Chat.Read',
+            'OnlineMeetingTranscript.Read.All',
+        ]);
+    });
+
+    it('Step 2 OAuth blocks submission when all scopes are unchecked', () => {
+        const m365Type = makeType({
+            DefaultScopes: ['openid', 'User.Read'],
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile' },
+                { scope: 'Chat.Read', label: 'Teams Chats' },
+            ],
+        });
+
+        const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
+            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            declarations: [ConnectAccountWizardComponent],
+            inputs: {
+                Visible: true,
+                Step: 'configure',
+                SelectedType: m365Type,
+            },
+        });
+
+        const submitted = Capture(fixture.componentInstance.SubmitOAuth);
+        const checkboxes = QueryAll(fixture, '.ca-wizard-scope-item__checkbox') as HTMLInputElement[];
+        expect(checkboxes.map((cb) => cb.checked)).toEqual([true, false]);
+        // Uncheck the only selected scope
+        checkboxes[0].click();
+        fixture.detectChanges(false);
+
+        const continueBtn = QueryAll(fixture, 'mj-dialog-actions button[mjButton]').find((b) =>
+            b.textContent?.includes('Continue with Microsoft 365')
+        ) as HTMLElement | undefined;
+        continueBtn?.click();
+        fixture.detectChanges(false);
+
+        expect(submitted).toHaveLength(0);
+        expect(Text(fixture, '.ca-alert--error')).toContain('Select at least one permission to continue.');
+    });
 });

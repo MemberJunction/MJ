@@ -18,7 +18,8 @@
 .mj-record-comments-backdrop {
   position: fixed;
   inset: 0;
-  background: var(--mj-bg-overlay, rgba(0, 0, 0, 0.18));
+  background: transparent;
+  pointer-events: none;
   z-index: 1040;
 }
 
@@ -40,6 +41,7 @@
   box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px rgba(0, 0, 0, 0.15));
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   max-width: 92vw;
   color: var(--mj-text-primary);
 }
@@ -95,7 +97,7 @@
   padding: 12px 16px;
   border-bottom: 1px solid var(--mj-border-subtle);
   background: var(--mj-bg-surface-card);
-  flex-shrink: 0;
+  flex: 0 0 auto;
 }
 
 .mj-record-comments__header--popover {
@@ -171,7 +173,7 @@
   padding: 10px 16px;
   border-bottom: 1px solid var(--mj-border-subtle);
   background: var(--mj-bg-surface);
-  flex-shrink: 0;
+  flex: 0 0 auto;
 }
 
 .mj-record-comments__status-tabs {
@@ -307,6 +309,7 @@
   border: 1px solid var(--mj-status-error-border);
   color: var(--mj-status-error);
   font-size: 12px;
+  flex: 0 0 auto;
 }
 
 /* Composer */
@@ -317,7 +320,9 @@
   padding: 12px 16px;
   border-bottom: 1px solid var(--mj-border-subtle);
   background: var(--mj-bg-surface-card);
-  flex-shrink: 0;
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
 }
 
 .mj-record-comments__composer--popover {
@@ -406,8 +411,11 @@
 
 /* Thread List Body */
 .mj-record-comments__body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  position: relative;
+  z-index: 1;
   padding: 12px 16px;
   display: flex;
   flex-direction: column;
@@ -836,4 +844,77 @@
   margin-left: auto;
   font-size: 11px;
   color: var(--mj-text-muted);
+}
+
+.mj-record-comments-inline {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  background: var(--mj-bg-surface);
+}
+
+/* Deep-link focus pulse */
+@keyframes mj-record-comments-deeplink-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+    border-color: var(--mj-brand-primary);
+  }
+  55% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+    border-color: var(--mj-brand-primary);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.mj-record-comments__thread--deeplink {
+  border-color: var(--mj-brand-primary);
+  animation: mj-record-comments-deeplink-pulse 1.8s ease-out;
+}
+
+.mj-record-comments__message--deeplink {
+  padding: 6px;
+  margin: -6px;
+  border-radius: var(--mj-radius-sm, 6px);
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
+  animation: mj-record-comments-deeplink-pulse 1.8s ease-out;
+}
+
+/* Calm working shimmer pill when an @Agent is executing in a thread */
+@keyframes mj-record-comments-working-shimmer {
+  0% {
+    background-position: -180% 0;
+  }
+  100% {
+    background-position: 180% 0;
+  }
+}
+
+.mj-record-comments__working-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: var(--mj-radius-full, 9999px);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-subtle));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 0%,
+    color-mix(in srgb, var(--mj-brand-primary) 18%, var(--mj-bg-surface)) 50%,
+    color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface)) 100%
+  );
+  background-size: 200% 100%;
+  color: var(--mj-brand-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  animation: mj-record-comments-working-shimmer 2.2s linear infinite;
+}
+
+.mj-record-comments__working-sparkle {
+  font-size: 12px;
+  line-height: 1;
 }

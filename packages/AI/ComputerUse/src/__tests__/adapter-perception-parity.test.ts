@@ -29,6 +29,8 @@ const PERCEPTION_SURFACE = [
     'WaitForLoadState',
     'GetAccessibilitySnapshot',
     'QueryElement',
+    'ExtractInteractiveElements',
+    'ExtractElementAtPoint',
 ] as const;
 
 function proto(ctor: { prototype: object }): Record<string, unknown> {

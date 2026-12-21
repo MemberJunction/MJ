@@ -1,11 +1,32 @@
-<!-- MD3 Modal Dialog -->
+<!-- Slide-In Drawer for Create / Edit User -->
 @if (visible) {
-  <div class="modal-backdrop" (click)="onCancel()">
-    <div class="modal-dialog" (click)="$event.stopPropagation()">
-      <!-- Modal Header with MJ Blue -->
+  <div class="modal-backdrop slide-drawer-backdrop" (click)="OnBackdropClick($event)">
+    <div
+      class="modal-dialog slide-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="user-dialog-title"
+      [style.width.px]="DrawerWidthPx"
+      (click)="$event.stopPropagation()">
+      <div
+        class="slide-drawer__resize-handle"
+        [class.is-resizing]="IsResizing"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-label="Resize user panel"
+        [attr.aria-valuenow]="DrawerWidthPx"
+        [attr.aria-valuemin]="MinDrawerWidthPx"
+        [attr.aria-valuemax]="MaxDrawerWidthPx"
+        title="Drag or use arrow keys to resize (double-click or Home to reset)"
+        (mousedown)="OnResizeStart($event)"
+        (keydown)="OnResizeKeydown($event)"
+        (dblclick)="OnResizeReset()">
+      </div>
+      <!-- Drawer Header -->
       <div class="modal-header">
         <div class="dialog-header">
-          <h2 class="dialog-title">
+          <h2 id="user-dialog-title" class="dialog-title">
             <i class="fa-solid fa-user"></i>
             {{ isEditMode ? 'Edit User' : 'Create New User' }}
           </h2>
@@ -13,16 +34,16 @@
             {{ isEditMode ? 'Update user information and role assignments' : 'Add a new user to the system' }}
           </p>
         </div>
-        <button type="button" class="modal-close" (click)="onCancel()" aria-label="Close dialog">
+        <button type="button" mjButton variant="icon" size="sm" class="modal-close" (click)="onCancel()" aria-label="Close dialog">
           <i class="fa-solid fa-times"></i>
         </button>
       </div>
-      <!-- Modal Body -->
-      <div class="modal-body">
-        <form [formGroup]="userForm" (ngSubmit)="onSubmit()">
-          @if (error) {
+      <!-- Drawer Form (Scrollable Body + Pinned Footer) -->
+      <form class="slide-drawer__form" [formGroup]="userForm" (ngSubmit)="onSubmit()">
+        <div class="modal-body">
+          @if (AccountLockReason) {
             <div class="content-section">
-              <mj-alert Variant="error" [Message]="error" />
+              <mj-alert Variant="info" [Message]="AccountLockReason" />
             </div>
           }
           <!-- Basic Information Section -->
@@ -37,23 +58,23 @@
               </div>
               <div class="form-grid">
                 <div class="form-field">
-                  <label class="field-label required" for="name">Username/Email</label>
+                  <label class="field-label required" for="name">Username</label>
                   <input
                     id="name"
-                    type="email"
+                    type="text"
                     class="field-input"
                     formControlName="name"
-                    placeholder="john@company.com"
+                    placeholder="jsmith or john@company.com"
                     [class.error]="userForm.get('name')?.invalid && userForm.get('name')?.touched"
                     />
                   @if (userForm.get('name')?.invalid && userForm.get('name')?.touched) {
                     <div class="field-error">
                       <i class="fa-solid fa-exclamation-circle"></i>
                       @if (userForm.get('name')?.errors?.['required']) {
-                        Username/Email is required
+                        Username is required
                       }
-                      @if (userForm.get('name')?.errors?.['email']) {
-                        Please enter a valid email address
+                      @if (userForm.get('name')?.errors?.['maxlength']) {
+                        Username must be 100 characters or fewer
                       }
                     </div>
                   }
@@ -171,6 +192,8 @@
                 @for (role of data?.availableRoles; track role.ID) {
                   <div class="role-card"
                     [class.selected]="selectedRoleIds.has(role.ID)"
+                    [class.locked]="!CanToggleRole(role.ID)"
+                    [attr.title]="CanToggleRole(role.ID) ? null : RoleLockReason"
                     (click)="toggleRole(role.ID)">
                     <div class="role-content">
                       <div class="checkbox-field">
@@ -179,6 +202,7 @@
                           class="checkbox-input"
                           [id]="'role-' + role.ID"
                           [checked]="selectedRoleIds.has(role.ID)"
+                          [disabled]="!CanToggleRole(role.ID)"
                           (change)="onRoleToggle(role.ID, $event)"
                           />
                         <label class="checkbox-label" [for]="'role-' + role.ID">
@@ -197,28 +221,34 @@
               </div>
             </div>
           </div>
-          <!-- Modal Footer -->
-          <div class="modal-footer">
-            <button
-              type="submit"
-              class="btn btn-primary"
-              [disabled]="userForm.invalid || isLoading"
-              >
-              @if (isLoading) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
-                Saving...
-              } @else {
-                <i class="fa-solid fa-save"></i>
-                {{ isEditMode ? 'Update User' : 'Create User' }}
-              }
-            </button>
-            <button type="button" class="btn btn-secondary" (click)="onCancel()">
-              <i class="fa-solid fa-times"></i>
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
+        </div>
+        <!-- Pinned Drawer Footer -->
+        <div class="modal-footer">
+          @if (error) {
+            <!-- In the pinned footer, so a refusal is visible however far the body is scrolled. -->
+            <mj-alert class="footer-message" Variant="error" [Message]="error" />
+          }
+          <button
+            type="submit"
+            mjButton
+            variant="primary"
+            class="btn btn-primary"
+            [disabled]="userForm.invalid || isLoading"
+            >
+            @if (isLoading) {
+              <i class="fa-solid fa-spinner fa-spin"></i>
+              Saving...
+            } @else {
+              <i class="fa-solid fa-save"></i>
+              {{ isEditMode ? 'Update User' : 'Create User' }}
+            }
+          </button>
+          <button type="button" mjButton variant="outline" class="btn btn-secondary" (click)="onCancel()">
+            <i class="fa-solid fa-times"></i>
+            Cancel
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 }

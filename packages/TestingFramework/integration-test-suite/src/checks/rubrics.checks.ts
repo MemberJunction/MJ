@@ -36,8 +36,10 @@
  *        with the scripted decision stand-in in place of Jev or LLM Decision. Each question
  *        carries the criterion text the Rubric Criterion prompt rendered.
  */
-import type { ConnectionPool, Transaction } from 'mssql';
-import { RunView, type BaseEntity } from '@memberjunction/core';
+import { randomUUID } from 'node:crypto';
+import type { ConnectionPool } from 'mssql';
+import { DatabaseProviderBase, RunView, type BaseEntity } from '@memberjunction/core';
+import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
 import { MJAIAgentEntity, MJAIAgentRubricEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricScaleEntity, MJRubricScaleLevelEntity, MJRubricVersionEntity, MJTestEntity } from '@memberjunction/core-entities';
 import { RubricScoring, type RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import {
@@ -51,6 +53,27 @@ import { Assert } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
+interface RollbackTx {
+    query<T = Record<string, unknown>>(sql: string): Promise<T[]>;
+}
+
+const PG_RUBRIC_TRIGGER_MESSAGES: Readonly<Record<number, string>> = {
+    51101: 'published or retired rubric version cannot be deleted',
+    51102: 'published rubric version is immutable',
+    51103: 'Criteria of a published rubric version cannot be added, changed or removed',
+    51104: 'Level descriptors of a published rubric version cannot be added, changed or removed',
+    51105: 'Bands of a published rubric version cannot be added, changed or removed',
+    51106: 'scale is used by a published rubric version; its type, range and direction cannot change',
+    51107: 'scale is used by a published rubric version; its levels cannot be added, changed or removed',
+    51108: 'submitted rubric evaluation cannot be deleted',
+    51109: 'submitted rubric evaluation is immutable',
+    51110: 'Scores of a submitted rubric evaluation cannot be added, changed or removed',
+};
+
+function isPg(ctx: IntegrationCheckContext): boolean {
+    return ctx.Provider instanceof DatabaseProviderBase && ctx.Provider.PlatformKey === 'postgresql';
+}
+
 function poolOf(ctx: IntegrationCheckContext): ConnectionPool {
     if (!ctx.Pool) {
         throw new Error('rubrics checks require the server transport (ctx.Pool). They assert THROW from triggers, which a GraphQL provider cannot surface.');
@@ -62,22 +85,65 @@ function schemaOf(ctx: IntegrationCheckContext): string {
     return ctx.Schema && ctx.Schema.length > 0 ? ctx.Schema : '__mj';
 }
 
-async function withRollback(pool: ConnectionPool, body: (tx: Transaction) => Promise<void>): Promise<void> {
+async function queryDb<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
+    if (ctx.Pool) {
+        const res = await ctx.Pool.request().query(sql);
+        return (res.recordset ?? []) as T[];
+    }
+    if (ctx.Provider instanceof DatabaseProviderBase) {
+        const rows = await ctx.Provider.ExecuteSQL<T>(sql, undefined, { description: 'rubrics check SQL' }, ctx.User);
+        return (rows ?? []) as T[];
+    }
+    throw new Error('rubrics checks require the server transport (a database provider).');
+}
+
+async function withRollback(ctx: IntegrationCheckContext, body: (tx: RollbackTx) => Promise<void>): Promise<void> {
+    if (ctx.Provider instanceof PostgreSQLDataProvider) {
+        const client = await ctx.Provider.DatabaseConnection.connect();
+        try {
+            await client.query('BEGIN');
+            const tx: RollbackTx = {
+                query: async <T = Record<string, unknown>>(sql: string): Promise<T[]> => {
+                    const res = await client.query(sql);
+                    return (res.rows ?? []) as T[];
+                },
+            };
+            await body(tx);
+        } finally {
+            try { await client.query('ROLLBACK'); } catch { /* a RAISE EXCEPTION aborts the transaction; rollback is still the cleanup */ }
+            client.release();
+        }
+        return;
+    }
+    const pool = poolOf(ctx);
     const tx = pool.transaction();
     await tx.begin();
     try {
-        await body(tx);
+        await body({
+            query: async <T = Record<string, unknown>>(sql: string): Promise<T[]> => {
+                const res = await tx.request().query(sql);
+                return (res.recordset ?? []) as T[];
+            },
+        });
     } finally {
         try { await tx.rollback(); } catch { /* a THROW dooms the transaction; rollback is still the cleanup */ }
     }
 }
 
-async function expectThrow(tx: Transaction, statement: string, errorNumber: number): Promise<void> {
+async function expectThrow(tx: RollbackTx, pg: boolean, statement: string, errorNumber: number): Promise<void> {
     try {
-        await tx.request().query(statement);
+        await tx.query(statement);
     } catch (err) {
-        const number = (err as { number?: number }).number;
         const message = err instanceof Error ? err.message : String(err);
+        if (pg) {
+            const expectedText = PG_RUBRIC_TRIGGER_MESSAGES[errorNumber];
+            Assert(
+                !!expectedText && message.includes(expectedText),
+                `expected PG trigger error for ${errorNumber} ("${expectedText ?? 'unknown'}"), got: ${message}`,
+            );
+            return;
+        }
+        const number = (err as { number?: number }).number;
         Assert(
             number === errorNumber || message.includes(String(errorNumber)),
             `expected SQL error ${errorNumber}, got ${number ?? 'no number'}: ${message}`
@@ -87,8 +153,23 @@ async function expectThrow(tx: Transaction, statement: string, errorNumber: numb
     Assert(false, `expected SQL error ${errorNumber}, but the statement succeeded`);
 }
 
-function publishedVersionSql(s: string, tag: string): string {
-    return `
+async function insertPublishedVersion(tx: RollbackTx, pg: boolean, s: string, tag: string): Promise<string> {
+    if (pg) {
+        const rubricId = randomUUID();
+        const versionId = randomUUID();
+        await tx.query(`INSERT INTO "${s}"."Rubric" ("ID", "Name") VALUES ('${rubricId}', '${tag}')`);
+        await tx.query(`
+            INSERT INTO "${s}"."RubricVersion" (
+                "ID", "RubricID", "MajorVersion", "MinorVersion", "PatchVersion", "Status",
+                "ContentHash", "ScoringHash", "PublishedAt", "AppliedBump"
+            ) VALUES (
+                '${versionId}', '${rubricId}', 1, 0, 0, 'Published',
+                '${tag}-content', '${tag}-scoring', NOW(), 'Initial'
+            )
+        `);
+        return versionId;
+    }
+    const rows = await tx.query<{ VersionID: string }>(`
         DECLARE @rubric uniqueidentifier = NEWID(), @version uniqueidentifier = NEWID();
         INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
         INSERT INTO [${s}].[RubricVersion] (
@@ -99,7 +180,8 @@ function publishedVersionSql(s: string, tag: string): string {
             N'${tag}-content', N'${tag}-scoring', SYSDATETIMEOFFSET(), N'Initial'
         );
         SELECT CONVERT(nvarchar(36), @version) AS VersionID;
-    `;
+    `);
+    return rows[0].VersionID;
 }
 
 async function rubricRow(ctx: IntegrationCheckContext, entityName: 'MJ: Rubric Categories'): Promise<MJRubricCategoryEntity>;
@@ -535,9 +617,15 @@ async function publishPromptRubric(ctx: IntegrationCheckContext, tag: string): P
 }
 
 async function anyEntityId(ctx: IntegrationCheckContext): Promise<{ id: string; name: string }> {
-    const entity = await poolOf(ctx).request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID, [Name] FROM [${schemaOf(ctx)}].[Entity] WHERE [Name] = N'MJ: Users'`);
-    Assert(entity.recordset.length === 1, 'the MJ: Users entity row exists');
-    return { id: entity.recordset[0].ID as string, name: entity.recordset[0].Name as string };
+    const s = schemaOf(ctx);
+    const rows = await queryDb<{ ID: string; Name: string }>(
+        ctx,
+        isPg(ctx)
+            ? `SELECT "ID"::text AS "ID", "Name" AS "Name" FROM "${s}"."Entity" WHERE "Name" = 'MJ: Users' LIMIT 1`
+            : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID, [Name] FROM [${s}].[Entity] WHERE [Name] = N'MJ: Users'`,
+    );
+    Assert(rows.length === 1, 'the MJ: Users entity row exists');
+    return { id: rows[0].ID, name: rows[0].Name };
 }
 
 /** Reads an evaluation's stored evaluator fields after the engine has written it. */
@@ -552,15 +640,17 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R1',
         Name: 'R1: changing PassThreshold on a published version throws 51102',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r1-${Date.now().toString(36)}`;
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(publishedVersionSql(s, tag));
-                const versionId = setup.recordset[0].VersionID as string;
+            await withRollback(ctx, async (tx) => {
+                const versionId = await insertPublishedVersion(tx, pg, s, tag);
                 await expectThrow(
                     tx,
-                    `UPDATE [${s}].[RubricVersion] SET [PassThreshold] = 0.500000 WHERE [ID] = '${versionId}'`,
+                    pg,
+                    pg
+                        ? `UPDATE "${s}"."RubricVersion" SET "PassThreshold" = 0.500000 WHERE "ID" = '${versionId}'`
+                        : `UPDATE [${s}].[RubricVersion] SET [PassThreshold] = 0.500000 WHERE [ID] = '${versionId}'`,
                     51102
                 );
             });
@@ -570,19 +660,22 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R2',
         Name: 'R2: a published version may move to Retired',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r2-${Date.now().toString(36)}`;
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(publishedVersionSql(s, tag));
-                const versionId = setup.recordset[0].VersionID as string;
-                await tx.request().query(
-                    `UPDATE [${s}].[RubricVersion] SET [Status] = N'Retired', [RetiredAt] = SYSDATETIMEOFFSET() WHERE [ID] = '${versionId}'`
+            await withRollback(ctx, async (tx) => {
+                const versionId = await insertPublishedVersion(tx, pg, s, tag);
+                await tx.query(
+                    pg
+                        ? `UPDATE "${s}"."RubricVersion" SET "Status" = 'Retired', "RetiredAt" = NOW() WHERE "ID" = '${versionId}'`
+                        : `UPDATE [${s}].[RubricVersion] SET [Status] = N'Retired', [RetiredAt] = SYSDATETIMEOFFSET() WHERE [ID] = '${versionId}'`
                 );
-                const status = await tx.request().query(
-                    `SELECT [Status] AS Status FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}'`
+                const status = await tx.query<{ Status: string }>(
+                    pg
+                        ? `SELECT "Status" AS "Status" FROM "${s}"."RubricVersion" WHERE "ID" = '${versionId}'`
+                        : `SELECT [Status] AS Status FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}'`
                 );
-                Assert(status.recordset[0].Status === 'Retired', `expected Retired, got ${status.recordset[0].Status}`);
+                Assert(status[0].Status === 'Retired', `expected Retired, got ${status[0].Status}`);
             });
         },
     },
@@ -590,16 +683,19 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R3',
         Name: 'R3: inserting a criterion on a published version throws 51103',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r3-${Date.now().toString(36)}`;
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(publishedVersionSql(s, tag));
-                const versionId = setup.recordset[0].VersionID as string;
+            await withRollback(ctx, async (tx) => {
+                const versionId = await insertPublishedVersion(tx, pg, s, tag);
                 await expectThrow(
                     tx,
-                    `INSERT INTO [${s}].[RubricCriterion] ([RubricVersionID], [Key], [Name], [NodeType])
-                     VALUES ('${versionId}', N'clarity', N'Clarity', N'Group')`,
+                    pg,
+                    pg
+                        ? `INSERT INTO "${s}"."RubricCriterion" ("RubricVersionID", "Key", "Name", "NodeType")
+                           VALUES ('${versionId}', 'clarity', 'Clarity', 'Group')`
+                        : `INSERT INTO [${s}].[RubricCriterion] ([RubricVersionID], [Key], [Name], [NodeType])
+                           VALUES ('${versionId}', N'clarity', N'Clarity', N'Group')`,
                     51103
                 );
             });
@@ -609,38 +705,61 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R4',
         Name: 'R4: updating a score row after submit throws 51110',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r4-${Date.now().toString(36)}`;
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(`
-                    DECLARE @rubric uniqueidentifier = NEWID(),
-                            @version uniqueidentifier = NEWID(),
-                            @criterion uniqueidentifier = NEWID(),
-                            @evaluation uniqueidentifier = NEWID(),
-                            @score uniqueidentifier = NEWID(),
-                            @entity uniqueidentifier = (SELECT TOP 1 [ID] FROM [${s}].[Entity] ORDER BY [Name]);
-                    INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
-                    INSERT INTO [${s}].[RubricVersion] ([ID], [RubricID], [Status])
-                        VALUES (@version, @rubric, N'Draft');
-                    INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [Key], [Name], [NodeType])
-                        VALUES (@criterion, @version, N'clarity', N'Clarity', N'Group');
-                    INSERT INTO [${s}].[RubricEvaluation] (
-                        [ID], [RubricVersionID], [SubjectEntityID], [SubjectRecordID], [EvaluatorType], [Status]
-                    ) VALUES (
-                        @evaluation, @version, @entity, N'${tag}', N'Self', N'Draft'
-                    );
-                    INSERT INTO [${s}].[RubricEvaluationScore] ([ID], [EvaluationID], [CriterionID], [NormalizedScore])
-                        VALUES (@score, @evaluation, @criterion, 0.500000);
-                    UPDATE [${s}].[RubricEvaluation]
-                       SET [Status] = N'Submitted', [SubmittedAt] = SYSDATETIMEOFFSET(), [Outcome] = N'Scored'
-                     WHERE [ID] = @evaluation;
-                    SELECT CONVERT(nvarchar(36), @score) AS ScoreID;
-                `);
-                const scoreId = setup.recordset[0].ScoreID as string;
+            await withRollback(ctx, async (tx) => {
+                let scoreId: string;
+                if (pg) {
+                    const rubricId = randomUUID();
+                    const versionId = randomUUID();
+                    const criterionId = randomUUID();
+                    const evaluationId = randomUUID();
+                    scoreId = randomUUID();
+                    const ent = await tx.query<{ ID: string }>(`SELECT "ID"::text AS "ID" FROM "${s}"."Entity" ORDER BY "Name" LIMIT 1`);
+                    const entityId = ent[0].ID;
+                    await tx.query(`INSERT INTO "${s}"."Rubric" ("ID", "Name") VALUES ('${rubricId}', '${tag}')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricVersion" ("ID", "RubricID", "Status") VALUES ('${versionId}', '${rubricId}', 'Draft')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricCriterion" ("ID", "RubricVersionID", "Key", "Name", "NodeType") VALUES ('${criterionId}', '${versionId}', 'clarity', 'Clarity', 'Group')`);
+                    await tx.query(`
+                        INSERT INTO "${s}"."RubricEvaluation" ("ID", "RubricVersionID", "SubjectEntityID", "SubjectRecordID", "EvaluatorType", "Status")
+                        VALUES ('${evaluationId}', '${versionId}', '${entityId}', '${tag}', 'Self', 'Draft')
+                    `);
+                    await tx.query(`INSERT INTO "${s}"."RubricEvaluationScore" ("ID", "EvaluationID", "CriterionID", "NormalizedScore") VALUES ('${scoreId}', '${evaluationId}', '${criterionId}', 0.500000)`);
+                    await tx.query(`UPDATE "${s}"."RubricEvaluation" SET "Status" = 'Submitted', "SubmittedAt" = NOW(), "Outcome" = 'Scored' WHERE "ID" = '${evaluationId}'`);
+                } else {
+                    const setup = await tx.query<{ ScoreID: string }>(`
+                        DECLARE @rubric uniqueidentifier = NEWID(),
+                                @version uniqueidentifier = NEWID(),
+                                @criterion uniqueidentifier = NEWID(),
+                                @evaluation uniqueidentifier = NEWID(),
+                                @score uniqueidentifier = NEWID(),
+                                @entity uniqueidentifier = (SELECT TOP 1 [ID] FROM [${s}].[Entity] ORDER BY [Name]);
+                        INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
+                        INSERT INTO [${s}].[RubricVersion] ([ID], [RubricID], [Status])
+                            VALUES (@version, @rubric, N'Draft');
+                        INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [Key], [Name], [NodeType])
+                            VALUES (@criterion, @version, N'clarity', N'Clarity', N'Group');
+                        INSERT INTO [${s}].[RubricEvaluation] (
+                            [ID], [RubricVersionID], [SubjectEntityID], [SubjectRecordID], [EvaluatorType], [Status]
+                        ) VALUES (
+                            @evaluation, @version, @entity, N'${tag}', N'Self', N'Draft'
+                        );
+                        INSERT INTO [${s}].[RubricEvaluationScore] ([ID], [EvaluationID], [CriterionID], [NormalizedScore])
+                            VALUES (@score, @evaluation, @criterion, 0.500000);
+                        UPDATE [${s}].[RubricEvaluation]
+                           SET [Status] = N'Submitted', [SubmittedAt] = SYSDATETIMEOFFSET(), [Outcome] = N'Scored'
+                         WHERE [ID] = @evaluation;
+                        SELECT CONVERT(nvarchar(36), @score) AS ScoreID;
+                    `);
+                    scoreId = setup[0].ScoreID;
+                }
                 await expectThrow(
                     tx,
-                    `UPDATE [${s}].[RubricEvaluationScore] SET [NormalizedScore] = 0.250000 WHERE [ID] = '${scoreId}'`,
+                    pg,
+                    pg
+                        ? `UPDATE "${s}"."RubricEvaluationScore" SET "NormalizedScore" = 0.250000 WHERE "ID" = '${scoreId}'`
+                        : `UPDATE [${s}].[RubricEvaluationScore] SET [NormalizedScore] = 0.250000 WHERE [ID] = '${scoreId}'`,
                     51110
                 );
             });
@@ -650,58 +769,101 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R5',
         Name: 'R5: deleting a draft version deletes its tree; a published tree throws 51101',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
-            const treeSql = (tag: string, publish: boolean) => `
-                DECLARE @rubric uniqueidentifier = NEWID(),
-                        @version uniqueidentifier = NEWID(),
-                        @scale uniqueidentifier = NEWID(),
-                        @level uniqueidentifier = NEWID(),
-                        @parent uniqueidentifier = NEWID(),
-                        @child uniqueidentifier = NEWID();
-                INSERT INTO [${s}].[RubricScale] ([ID], [Name], [ScaleType]) VALUES (@scale, N'${tag}-scale', N'Levels');
-                INSERT INTO [${s}].[RubricScaleLevel] ([ID], [ScaleID], [Label], [Value], [NormalizedValue], [Sequence])
-                    VALUES (@level, @scale, N'Proficient', 3, 0.750000, 1);
-                INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
-                INSERT INTO [${s}].[RubricVersion] ([ID], [RubricID], [Status]) VALUES (@version, @rubric, N'Draft');
-                INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [Key], [Name], [NodeType])
-                    VALUES (@parent, @version, N'group', N'Group', N'Group');
-                INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [ParentID], [Key], [Name], [NodeType], [ScaleID])
-                    VALUES (@child, @version, @parent, N'clarity', N'Clarity', N'Criterion', @scale);
-                INSERT INTO [${s}].[RubricCriterionLevel] ([CriterionID], [ScaleLevelID], [Descriptor])
-                    VALUES (@child, @level, N'Clear enough to act on');
-                INSERT INTO [${s}].[RubricBand] ([RubricVersionID], [Label], [MinScore], [MaxScore])
-                    VALUES (@version, N'Proficient', 0.500000, 1.000000);
-                ${publish ? `
-                UPDATE [${s}].[RubricVersion]
-                   SET [Status] = N'Published', [MajorVersion] = 1, [MinorVersion] = 0, [PatchVersion] = 0,
-                       [ContentHash] = N'${tag}-content', [ScoringHash] = N'${tag}-scoring',
-                       [PublishedAt] = SYSDATETIMEOFFSET(), [AppliedBump] = N'Initial'
-                 WHERE [ID] = @version;` : ''}
-                SELECT CONVERT(nvarchar(36), @version) AS VersionID;
-            `;
-            const tag = `it-rubrics-r5-${Date.now().toString(36)}`;
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(treeSql(`${tag}-draft`, false));
-                const versionId = setup.recordset[0].VersionID as string;
-                await tx.request().query(`DELETE FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}'`);
-                const left = await tx.request().query(`
-                    SELECT
-                        (SELECT COUNT(*) FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}')
-                      + (SELECT COUNT(*) FROM [${s}].[RubricCriterion] WHERE [RubricVersionID] = '${versionId}')
-                      + (SELECT COUNT(*) FROM [${s}].[RubricCriterionLevel] cl
-                            INNER JOIN [${s}].[RubricCriterion] c ON c.[ID] = cl.[CriterionID]
-                          WHERE c.[RubricVersionID] = '${versionId}')
-                      + (SELECT COUNT(*) FROM [${s}].[RubricBand] WHERE [RubricVersionID] = '${versionId}') AS N
+            const buildTree = async (tx: RollbackTx, tag: string, publish: boolean): Promise<string> => {
+                if (pg) {
+                    const rubricId = randomUUID();
+                    const versionId = randomUUID();
+                    const scaleId = randomUUID();
+                    const levelId = randomUUID();
+                    const parentId = randomUUID();
+                    const childId = randomUUID();
+                    await tx.query(`INSERT INTO "${s}"."RubricScale" ("ID", "Name", "ScaleType") VALUES ('${scaleId}', '${tag}-scale', 'Levels')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricScaleLevel" ("ID", "ScaleID", "Label", "Value", "NormalizedValue", "Sequence") VALUES ('${levelId}', '${scaleId}', 'Proficient', 3, 0.750000, 1)`);
+                    await tx.query(`INSERT INTO "${s}"."Rubric" ("ID", "Name") VALUES ('${rubricId}', '${tag}')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricVersion" ("ID", "RubricID", "Status") VALUES ('${versionId}', '${rubricId}', 'Draft')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricCriterion" ("ID", "RubricVersionID", "Key", "Name", "NodeType") VALUES ('${parentId}', '${versionId}', 'group', 'Group', 'Group')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricCriterion" ("ID", "RubricVersionID", "ParentID", "Key", "Name", "NodeType", "ScaleID") VALUES ('${childId}', '${versionId}', '${parentId}', 'clarity', 'Clarity', 'Criterion', '${scaleId}')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricCriterionLevel" ("CriterionID", "ScaleLevelID", "Descriptor") VALUES ('${childId}', '${levelId}', 'Clear enough to act on')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricBand" ("RubricVersionID", "Label", "MinScore", "MaxScore") VALUES ('${versionId}', 'Proficient', 0.500000, 1.000000)`);
+                    if (publish) {
+                        await tx.query(`
+                            UPDATE "${s}"."RubricVersion"
+                               SET "Status" = 'Published', "MajorVersion" = 1, "MinorVersion" = 0, "PatchVersion" = 0,
+                                   "ContentHash" = '${tag}-content', "ScoringHash" = '${tag}-scoring',
+                                   "PublishedAt" = NOW(), "AppliedBump" = 'Initial'
+                             WHERE "ID" = '${versionId}'
+                        `);
+                    }
+                    return versionId;
+                }
+                const setup = await tx.query<{ VersionID: string }>(`
+                    DECLARE @rubric uniqueidentifier = NEWID(),
+                            @version uniqueidentifier = NEWID(),
+                            @scale uniqueidentifier = NEWID(),
+                            @level uniqueidentifier = NEWID(),
+                            @parent uniqueidentifier = NEWID(),
+                            @child uniqueidentifier = NEWID();
+                    INSERT INTO [${s}].[RubricScale] ([ID], [Name], [ScaleType]) VALUES (@scale, N'${tag}-scale', N'Levels');
+                    INSERT INTO [${s}].[RubricScaleLevel] ([ID], [ScaleID], [Label], [Value], [NormalizedValue], [Sequence])
+                        VALUES (@level, @scale, N'Proficient', 3, 0.750000, 1);
+                    INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
+                    INSERT INTO [${s}].[RubricVersion] ([ID], [RubricID], [Status]) VALUES (@version, @rubric, N'Draft');
+                    INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [Key], [Name], [NodeType])
+                        VALUES (@parent, @version, N'group', N'Group', N'Group');
+                    INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [ParentID], [Key], [Name], [NodeType], [ScaleID])
+                        VALUES (@child, @version, @parent, N'clarity', N'Clarity', N'Criterion', @scale);
+                    INSERT INTO [${s}].[RubricCriterionLevel] ([CriterionID], [ScaleLevelID], [Descriptor])
+                        VALUES (@child, @level, N'Clear enough to act on');
+                    INSERT INTO [${s}].[RubricBand] ([RubricVersionID], [Label], [MinScore], [MaxScore])
+                        VALUES (@version, N'Proficient', 0.500000, 1.000000);
+                    ${publish ? `
+                    UPDATE [${s}].[RubricVersion]
+                       SET [Status] = N'Published', [MajorVersion] = 1, [MinorVersion] = 0, [PatchVersion] = 0,
+                           [ContentHash] = N'${tag}-content', [ScoringHash] = N'${tag}-scoring',
+                           [PublishedAt] = SYSDATETIMEOFFSET(), [AppliedBump] = N'Initial'
+                     WHERE [ID] = @version;` : ''}
+                    SELECT CONVERT(nvarchar(36), @version) AS VersionID;
                 `);
-                Assert(Number(left.recordset[0].N) === 0, `draft delete left ${left.recordset[0].N} tree rows`);
+                return setup[0].VersionID;
+            };
+            const tag = `it-rubrics-r5-${Date.now().toString(36)}`;
+            await withRollback(ctx, async (tx) => {
+                const versionId = await buildTree(tx, `${tag}-draft`, false);
+                await tx.query(
+                    pg
+                        ? `DELETE FROM "${s}"."RubricVersion" WHERE "ID" = '${versionId}'`
+                        : `DELETE FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}'`
+                );
+                const left = await tx.query<{ N: number | string }>(
+                    pg
+                        ? `SELECT (
+                            (SELECT COUNT(*) FROM "${s}"."RubricVersion" WHERE "ID" = '${versionId}')
+                          + (SELECT COUNT(*) FROM "${s}"."RubricCriterion" WHERE "RubricVersionID" = '${versionId}')
+                          + (SELECT COUNT(*) FROM "${s}"."RubricCriterionLevel" cl
+                                INNER JOIN "${s}"."RubricCriterion" c ON c."ID" = cl."CriterionID"
+                              WHERE c."RubricVersionID" = '${versionId}')
+                          + (SELECT COUNT(*) FROM "${s}"."RubricBand" WHERE "RubricVersionID" = '${versionId}')
+                          )::int AS "N"`
+                        : `SELECT
+                            (SELECT COUNT(*) FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}')
+                          + (SELECT COUNT(*) FROM [${s}].[RubricCriterion] WHERE [RubricVersionID] = '${versionId}')
+                          + (SELECT COUNT(*) FROM [${s}].[RubricCriterionLevel] cl
+                                INNER JOIN [${s}].[RubricCriterion] c ON c.[ID] = cl.[CriterionID]
+                              WHERE c.[RubricVersionID] = '${versionId}')
+                          + (SELECT COUNT(*) FROM [${s}].[RubricBand] WHERE [RubricVersionID] = '${versionId}') AS N`
+                );
+                Assert(Number(left[0].N) === 0, `draft delete left ${left[0].N} tree rows`);
             });
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(treeSql(`${tag}-published`, true));
-                const versionId = setup.recordset[0].VersionID as string;
+            await withRollback(ctx, async (tx) => {
+                const versionId = await buildTree(tx, `${tag}-published`, true);
                 await expectThrow(
                     tx,
-                    `DELETE FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}'`,
+                    pg,
+                    pg
+                        ? `DELETE FROM "${s}"."RubricVersion" WHERE "ID" = '${versionId}'`
+                        : `DELETE FROM [${s}].[RubricVersion] WHERE [ID] = '${versionId}'`,
                     51101
                 );
             });
@@ -711,57 +873,101 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R6',
         Name: 'R6: raw SQL throws 51104, 51105, 51106, 51107, 51108 and 51109',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r6-${Date.now().toString(36)}`;
-            const setupSql = `
-                DECLARE @rubric uniqueidentifier = NEWID(),
-                        @version uniqueidentifier = NEWID(),
-                        @scale uniqueidentifier = NEWID(),
-                        @level uniqueidentifier = NEWID(),
-                        @criterion uniqueidentifier = NEWID(),
-                        @evaluation uniqueidentifier = NEWID(),
-                        @entity uniqueidentifier = (SELECT TOP 1 [ID] FROM [${s}].[Entity] ORDER BY [Name]);
-                INSERT INTO [${s}].[RubricScale] ([ID], [Name], [ScaleType]) VALUES (@scale, N'${tag}-scale', N'Levels');
-                INSERT INTO [${s}].[RubricScaleLevel] ([ID], [ScaleID], [Label], [Value], [NormalizedValue], [Sequence])
-                    VALUES (@level, @scale, N'High', 1, 1.000000, 0);
-                INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
-                INSERT INTO [${s}].[RubricVersion] ([ID], [RubricID], [Status]) VALUES (@version, @rubric, N'Draft');
-                INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [Key], [Name], [NodeType], [ScaleID])
-                    VALUES (@criterion, @version, N'clarity', N'Clarity', N'Criterion', @scale);
-                INSERT INTO [${s}].[RubricBand] ([RubricVersionID], [Label], [MinScore], [MaxScore])
-                    VALUES (@version, N'High', 0.500000, 1.000000);
-                UPDATE [${s}].[RubricVersion]
-                   SET [Status] = N'Published', [MajorVersion] = 1, [MinorVersion] = 0, [PatchVersion] = 0,
-                       [ContentHash] = N'${tag}-content', [ScoringHash] = N'${tag}-scoring',
-                       [PublishedAt] = SYSDATETIMEOFFSET(), [AppliedBump] = N'Initial'
-                 WHERE [ID] = @version;
-                INSERT INTO [${s}].[RubricEvaluation] (
-                    [ID], [RubricVersionID], [SubjectEntityID], [SubjectRecordID], [EvaluatorType], [Status],
-                    [SubmittedAt], [Outcome], [NormalizedScore]
-                ) VALUES (
-                    @evaluation, @version, @entity, N'${tag}', N'Deterministic', N'Submitted',
-                    SYSDATETIMEOFFSET(), N'Scored', 1.000000
-                );
-                SELECT CONVERT(nvarchar(36), @version) AS VersionID,
-                       CONVERT(nvarchar(36), @scale) AS ScaleID,
-                       CONVERT(nvarchar(36), @level) AS LevelID,
-                       CONVERT(nvarchar(36), @criterion) AS CriterionID,
-                       CONVERT(nvarchar(36), @evaluation) AS EvaluationID;
-            `;
-            const cases: { error: number; sql: (ids: Record<string, string>) => string }[] = [
-                { error: 51104, sql: (ids) => `INSERT INTO [${s}].[RubricCriterionLevel] ([CriterionID], [AnchorValue], [Descriptor]) VALUES ('${ids.CriterionID}', 0.500000, N'A new anchor')` },
-                { error: 51105, sql: (ids) => `INSERT INTO [${s}].[RubricBand] ([RubricVersionID], [Label], [MinScore], [MaxScore]) VALUES ('${ids.VersionID}', N'Low', 0, 0.500000)` },
-                { error: 51106, sql: (ids) => `UPDATE [${s}].[RubricScale] SET [HigherIsBetter] = 0 WHERE [ID] = '${ids.ScaleID}'` },
-                { error: 51107, sql: (ids) => `UPDATE [${s}].[RubricScaleLevel] SET [Value] = 4 WHERE [ID] = '${ids.LevelID}'` },
-                { error: 51108, sql: (ids) => `DELETE FROM [${s}].[RubricEvaluation] WHERE [ID] = '${ids.EvaluationID}'` },
-                { error: 51109, sql: (ids) => `UPDATE [${s}].[RubricEvaluation] SET [Narrative] = N'changed' WHERE [ID] = '${ids.EvaluationID}'` },
-            ];
+            const setupFixture = async (tx: RollbackTx): Promise<Record<string, string>> => {
+                if (pg) {
+                    const rubricId = randomUUID();
+                    const versionId = randomUUID();
+                    const scaleId = randomUUID();
+                    const levelId = randomUUID();
+                    const criterionId = randomUUID();
+                    const evaluationId = randomUUID();
+                    const ent = await tx.query<{ ID: string }>(`SELECT "ID"::text AS "ID" FROM "${s}"."Entity" ORDER BY "Name" LIMIT 1`);
+                    const entityId = ent[0].ID;
+                    await tx.query(`INSERT INTO "${s}"."RubricScale" ("ID", "Name", "ScaleType") VALUES ('${scaleId}', '${tag}-scale', 'Levels')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricScaleLevel" ("ID", "ScaleID", "Label", "Value", "NormalizedValue", "Sequence") VALUES ('${levelId}', '${scaleId}', 'High', 1, 1.000000, 0)`);
+                    await tx.query(`INSERT INTO "${s}"."Rubric" ("ID", "Name") VALUES ('${rubricId}', '${tag}')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricVersion" ("ID", "RubricID", "Status") VALUES ('${versionId}', '${rubricId}', 'Draft')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricCriterion" ("ID", "RubricVersionID", "Key", "Name", "NodeType", "ScaleID") VALUES ('${criterionId}', '${versionId}', 'clarity', 'Clarity', 'Criterion', '${scaleId}')`);
+                    await tx.query(`INSERT INTO "${s}"."RubricBand" ("RubricVersionID", "Label", "MinScore", "MaxScore") VALUES ('${versionId}', 'High', 0.500000, 1.000000)`);
+                    await tx.query(`
+                        UPDATE "${s}"."RubricVersion"
+                           SET "Status" = 'Published', "MajorVersion" = 1, "MinorVersion" = 0, "PatchVersion" = 0,
+                               "ContentHash" = '${tag}-content', "ScoringHash" = '${tag}-scoring',
+                               "PublishedAt" = NOW(), "AppliedBump" = 'Initial'
+                         WHERE "ID" = '${versionId}'
+                    `);
+                    await tx.query(`
+                        INSERT INTO "${s}"."RubricEvaluation" (
+                            "ID", "RubricVersionID", "SubjectEntityID", "SubjectRecordID", "EvaluatorType", "Status",
+                            "SubmittedAt", "Outcome", "NormalizedScore"
+                        ) VALUES (
+                            '${evaluationId}', '${versionId}', '${entityId}', '${tag}', 'Deterministic', 'Submitted',
+                            NOW(), 'Scored', 1.000000
+                        )
+                    `);
+                    return { VersionID: versionId, ScaleID: scaleId, LevelID: levelId, CriterionID: criterionId, EvaluationID: evaluationId };
+                }
+                const setup = await tx.query<Record<string, string>>(`
+                    DECLARE @rubric uniqueidentifier = NEWID(),
+                            @version uniqueidentifier = NEWID(),
+                            @scale uniqueidentifier = NEWID(),
+                            @level uniqueidentifier = NEWID(),
+                            @criterion uniqueidentifier = NEWID(),
+                            @evaluation uniqueidentifier = NEWID(),
+                            @entity uniqueidentifier = (SELECT TOP 1 [ID] FROM [${s}].[Entity] ORDER BY [Name]);
+                    INSERT INTO [${s}].[RubricScale] ([ID], [Name], [ScaleType]) VALUES (@scale, N'${tag}-scale', N'Levels');
+                    INSERT INTO [${s}].[RubricScaleLevel] ([ID], [ScaleID], [Label], [Value], [NormalizedValue], [Sequence])
+                        VALUES (@level, @scale, N'High', 1, 1.000000, 0);
+                    INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
+                    INSERT INTO [${s}].[RubricVersion] ([ID], [RubricID], [Status]) VALUES (@version, @rubric, N'Draft');
+                    INSERT INTO [${s}].[RubricCriterion] ([ID], [RubricVersionID], [Key], [Name], [NodeType], [ScaleID])
+                        VALUES (@criterion, @version, N'clarity', N'Clarity', N'Criterion', @scale);
+                    INSERT INTO [${s}].[RubricBand] ([RubricVersionID], [Label], [MinScore], [MaxScore])
+                        VALUES (@version, N'High', 0.500000, 1.000000);
+                    UPDATE [${s}].[RubricVersion]
+                       SET [Status] = N'Published', [MajorVersion] = 1, [MinorVersion] = 0, [PatchVersion] = 0,
+                           [ContentHash] = N'${tag}-content', [ScoringHash] = N'${tag}-scoring',
+                           [PublishedAt] = SYSDATETIMEOFFSET(), [AppliedBump] = N'Initial'
+                     WHERE [ID] = @version;
+                    INSERT INTO [${s}].[RubricEvaluation] (
+                        [ID], [RubricVersionID], [SubjectEntityID], [SubjectRecordID], [EvaluatorType], [Status],
+                        [SubmittedAt], [Outcome], [NormalizedScore]
+                    ) VALUES (
+                        @evaluation, @version, @entity, N'${tag}', N'Deterministic', N'Submitted',
+                        SYSDATETIMEOFFSET(), N'Scored', 1.000000
+                    );
+                    SELECT CONVERT(nvarchar(36), @version) AS VersionID,
+                           CONVERT(nvarchar(36), @scale) AS ScaleID,
+                           CONVERT(nvarchar(36), @level) AS LevelID,
+                           CONVERT(nvarchar(36), @criterion) AS CriterionID,
+                           CONVERT(nvarchar(36), @evaluation) AS EvaluationID;
+                `);
+                return setup[0];
+            };
+            const cases: { error: number; sql: (ids: Record<string, string>) => string }[] = pg
+                ? [
+                    { error: 51104, sql: (ids) => `INSERT INTO "${s}"."RubricCriterionLevel" ("CriterionID", "AnchorValue", "Descriptor") VALUES ('${ids.CriterionID}', 0.500000, 'A new anchor')` },
+                    { error: 51105, sql: (ids) => `INSERT INTO "${s}"."RubricBand" ("RubricVersionID", "Label", "MinScore", "MaxScore") VALUES ('${ids.VersionID}', 'Low', 0, 0.500000)` },
+                    { error: 51106, sql: (ids) => `UPDATE "${s}"."RubricScale" SET "HigherIsBetter" = FALSE WHERE "ID" = '${ids.ScaleID}'` },
+                    { error: 51107, sql: (ids) => `UPDATE "${s}"."RubricScaleLevel" SET "Value" = 4 WHERE "ID" = '${ids.LevelID}'` },
+                    { error: 51108, sql: (ids) => `DELETE FROM "${s}"."RubricEvaluation" WHERE "ID" = '${ids.EvaluationID}'` },
+                    { error: 51109, sql: (ids) => `UPDATE "${s}"."RubricEvaluation" SET "Narrative" = 'changed' WHERE "ID" = '${ids.EvaluationID}'` },
+                ]
+                : [
+                    { error: 51104, sql: (ids) => `INSERT INTO [${s}].[RubricCriterionLevel] ([CriterionID], [AnchorValue], [Descriptor]) VALUES ('${ids.CriterionID}', 0.500000, N'A new anchor')` },
+                    { error: 51105, sql: (ids) => `INSERT INTO [${s}].[RubricBand] ([RubricVersionID], [Label], [MinScore], [MaxScore]) VALUES ('${ids.VersionID}', N'Low', 0, 0.500000)` },
+                    { error: 51106, sql: (ids) => `UPDATE [${s}].[RubricScale] SET [HigherIsBetter] = 0 WHERE [ID] = '${ids.ScaleID}'` },
+                    { error: 51107, sql: (ids) => `UPDATE [${s}].[RubricScaleLevel] SET [Value] = 4 WHERE [ID] = '${ids.LevelID}'` },
+                    { error: 51108, sql: (ids) => `DELETE FROM [${s}].[RubricEvaluation] WHERE [ID] = '${ids.EvaluationID}'` },
+                    { error: 51109, sql: (ids) => `UPDATE [${s}].[RubricEvaluation] SET [Narrative] = N'changed' WHERE [ID] = '${ids.EvaluationID}'` },
+                ];
             for (const item of cases) {
-                await withRollback(pool, async (tx) => {
-                    const setup = await tx.request().query(setupSql);
-                    const ids = setup.recordset[0] as Record<string, string>;
-                    await expectThrow(tx, item.sql(ids), item.error);
+                await withRollback(ctx, async (tx) => {
+                    const ids = await setupFixture(tx);
+                    await expectThrow(tx, pg, item.sql(ids), item.error);
                 });
             }
         },
@@ -976,44 +1182,67 @@ export const RubricsChecks: NamedCheck[] = [
         Id: 'rubrics.R10',
         Name: 'R10: the cohort mean matches the engine Mean and leaves Self out',
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r10-${Date.now().toString(36)}`;
-            await withRollback(pool, async (tx) => {
-                const setup = await tx.request().query(`
-                    DECLARE @rubric uniqueidentifier = NEWID(),
-                            @version uniqueidentifier = NEWID(),
-                            @entity uniqueidentifier = (SELECT TOP 1 [ID] FROM [${s}].[Entity] ORDER BY [Name]),
-                            @low uniqueidentifier = NEWID(),
-                            @high uniqueidentifier = NEWID(),
-                            @self uniqueidentifier = NEWID();
-                    INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
-                    INSERT INTO [${s}].[RubricVersion] (
-                        [ID], [RubricID], [MajorVersion], [MinorVersion], [PatchVersion], [Status],
-                        [ContentHash], [ScoringHash], [PublishedAt], [AppliedBump]
-                    ) VALUES (
-                        @version, @rubric, 1, 0, 0, N'Published',
-                        N'${tag}-content', N'${tag}-scoring', SYSDATETIMEOFFSET(), N'Initial'
-                    );
-                    INSERT INTO [${s}].[RubricEvaluation] (
-                        [ID], [RubricVersionID], [SubjectEntityID], [SubjectRecordID], [EvaluatorType], [Status],
-                        [SubmittedAt], [Outcome], [NormalizedScore]
-                    ) VALUES
-                        (@low, @version, @entity, N'${tag}', N'Deterministic', N'Submitted', SYSDATETIMEOFFSET(), N'Scored', 0.200000),
-                        (@high, @version, @entity, N'${tag}', N'Deterministic', N'Submitted', SYSDATETIMEOFFSET(), N'Scored', 0.800000),
-                        (@self, @version, @entity, N'${tag}', N'Self', N'Submitted', SYSDATETIMEOFFSET(), N'Scored', 1.000000);
-                    SELECT CONVERT(nvarchar(36), @low) AS LowID;
-                `);
-                const lowId = setup.recordset[0].LowID as string;
-                const view = await tx.request().query(`
-                    SELECT [CohortMeanScore] AS MeanScore, [SelfAssessmentCount] AS SelfCount
-                    FROM [${s}].[vwRubricEvaluations]
-                    WHERE [ID] = '${lowId}'
-                `);
+            await withRollback(ctx, async (tx) => {
+                let lowId: string;
+                if (pg) {
+                    const versionId = await insertPublishedVersion(tx, pg, s, tag);
+                    const ent = await tx.query<{ ID: string }>(`SELECT "ID"::text AS "ID" FROM "${s}"."Entity" ORDER BY "Name" LIMIT 1`);
+                    const entityId = ent[0].ID;
+                    lowId = randomUUID();
+                    const highId = randomUUID();
+                    const selfId = randomUUID();
+                    await tx.query(`
+                        INSERT INTO "${s}"."RubricEvaluation" (
+                            "ID", "RubricVersionID", "SubjectEntityID", "SubjectRecordID", "EvaluatorType", "Status",
+                            "SubmittedAt", "Outcome", "NormalizedScore"
+                        ) VALUES
+                            ('${lowId}', '${versionId}', '${entityId}', '${tag}', 'Deterministic', 'Submitted', NOW(), 'Scored', 0.200000),
+                            ('${highId}', '${versionId}', '${entityId}', '${tag}', 'Deterministic', 'Submitted', NOW(), 'Scored', 0.800000),
+                            ('${selfId}', '${versionId}', '${entityId}', '${tag}', 'Self', 'Submitted', NOW(), 'Scored', 1.000000)
+                    `);
+                } else {
+                    const setup = await tx.query<{ LowID: string }>(`
+                        DECLARE @rubric uniqueidentifier = NEWID(),
+                                @version uniqueidentifier = NEWID(),
+                                @entity uniqueidentifier = (SELECT TOP 1 [ID] FROM [${s}].[Entity] ORDER BY [Name]),
+                                @low uniqueidentifier = NEWID(),
+                                @high uniqueidentifier = NEWID(),
+                                @self uniqueidentifier = NEWID();
+                        INSERT INTO [${s}].[Rubric] ([ID], [Name]) VALUES (@rubric, N'${tag}');
+                        INSERT INTO [${s}].[RubricVersion] (
+                            [ID], [RubricID], [MajorVersion], [MinorVersion], [PatchVersion], [Status],
+                            [ContentHash], [ScoringHash], [PublishedAt], [AppliedBump]
+                        ) VALUES (
+                            @version, @rubric, 1, 0, 0, N'Published',
+                            N'${tag}-content', N'${tag}-scoring', SYSDATETIMEOFFSET(), N'Initial'
+                        );
+                        INSERT INTO [${s}].[RubricEvaluation] (
+                            [ID], [RubricVersionID], [SubjectEntityID], [SubjectRecordID], [EvaluatorType], [Status],
+                            [SubmittedAt], [Outcome], [NormalizedScore]
+                        ) VALUES
+                            (@low, @version, @entity, N'${tag}', N'Deterministic', N'Submitted', SYSDATETIMEOFFSET(), N'Scored', 0.200000),
+                            (@high, @version, @entity, N'${tag}', N'Deterministic', N'Submitted', SYSDATETIMEOFFSET(), N'Scored', 0.800000),
+                            (@self, @version, @entity, N'${tag}', N'Self', N'Submitted', SYSDATETIMEOFFSET(), N'Scored', 1.000000);
+                        SELECT CONVERT(nvarchar(36), @low) AS LowID;
+                    `);
+                    lowId = setup[0].LowID;
+                }
+                const view = await tx.query<{ MeanScore: number | string; SelfCount: number | string }>(
+                    pg
+                        ? `SELECT "CohortMeanScore" AS "MeanScore", "SelfAssessmentCount" AS "SelfCount"
+                           FROM "${s}"."vwRubricEvaluations"
+                           WHERE "ID" = '${lowId}'`
+                        : `SELECT [CohortMeanScore] AS MeanScore, [SelfAssessmentCount] AS SelfCount
+                           FROM [${s}].[vwRubricEvaluations]
+                           WHERE [ID] = '${lowId}'`
+                );
                 const engine = GetConsensus([0.2, 0.8], 'Mean');
-                const viewMean = Number(view.recordset[0].MeanScore);
+                const viewMean = Number(view[0].MeanScore);
                 Assert(engine.Overall !== null && Math.abs(viewMean - engine.Overall) < 0.000001, `view mean ${viewMean}, engine mean ${engine.Overall}`);
-                Assert(Number(view.recordset[0].SelfCount) === 1, `SelfAssessmentCount was ${view.recordset[0].SelfCount}`);
+                Assert(Number(view[0].SelfCount) === 1, `SelfAssessmentCount was ${view[0].SelfCount}`);
             });
         },
     },

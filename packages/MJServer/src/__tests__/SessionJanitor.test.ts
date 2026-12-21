@@ -458,6 +458,9 @@ describe('SessionJanitor.RunStalenessSweep', () => {
 
         const calls = sessionSweepCalls();
         expect(calls).toHaveLength(2);
+        for (const [params] of calls) {
+            expect(params).toMatchObject({ OrderBy: 'ID ASC', SkipTotalRowCount: true, BypassCache: true });
+        }
         expect(calls[0][0].AfterKey).toBeUndefined();
         expect(calls[1][0].AfterKey).toBeDefined();
     });

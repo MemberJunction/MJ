@@ -1,5 +1,28 @@
 # @memberjunction/ng-markdown
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 608ba57: Security: `katex` is raised from `^0.16.28` to `^0.19.1`, which fixes CVE-2026-103923. The range skips 0.18.11, which KaTeX deprecated because it was published with breaking changes by accident. The MathML that `RenderMath` produces is unchanged. KaTeX 0.18 renamed some classes in its HTML output (`base` is now `katex-base`, `strut` is now `katex-strut`), so an app that calls the hoisted `katex` itself and styles those classes must update its selectors.
+  - @memberjunction/ai-diagrams@6.3.0-edge.6
+  - @memberjunction/markdown-core@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- @memberjunction/ai-diagrams@6.3.0-edge.5
+- @memberjunction/markdown-core@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- a337cd9: Fix Mermaid flowchart flickering during streaming and scrolling: defer rendering unclosed trailing Mermaid fences while streaming, synchronously reuse cached Mermaid SVGs across re-renders/remounts, keep incremental markdown streaming active in chat messages while streaming, and skip redundant `MessageListComponent.updateMessages` passes on scroll frames when the mounted window has not changed.
+  - @memberjunction/ai-diagrams@6.3.0-edge.4
+  - @memberjunction/markdown-core@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

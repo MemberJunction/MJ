@@ -418,6 +418,23 @@ describe('GeminiRealtime server-bridged session resumption', () => {
     });
 
     describe('long-call reconnects, 600s/120s connection ceiling, and history seeding (#6460)', () => {
+        it('restores Live 1 with one user note and commits it after a tool response', async () => {
+            await start({ Model: 'gemini-live-1', Config: { trustNativeResumption: false } });
+            const first = driver.Connections.length - 1;
+            driver.EmitOn(first, HEARD('Check order 9'));
+            driver.EmitOn(first, SAID('Checking now.'));
+            driver.EmitOn(first, TURN_COMPLETE);
+            driver.EmitOn(first, GO_AWAY('30s'));
+            await vi.advanceTimersByTimeAsync(0);
+
+            const resumed = driver.Connections[first + 1].Fake;
+            const text = `${REALTIME_MEMORY_CONTINUITY_PREAMBLE}\nUser: Check order 9\nAssistant: Checking now.`;
+            expect(resumed.ClientContents).toEqual([{ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: false }]);
+            driver.EmitOn(first + 1, TOOL_CALL('lookup'));
+            await session.SendToolResult('lookup', '{"found":true}');
+            expect(resumed.ClientContents.at(-1)).toEqual({ turnComplete: true });
+        });
+
         it('proactively reconnects before the 600s connection ceiling and seeds accumulated history when TrustNativeResumption is false', async () => {
             await start({ Config: { trustNativeResumption: false, connectionMaxSeconds: 600, reconnectBufferSeconds: 30 } });
             const first = driver.Connections.length - 1;

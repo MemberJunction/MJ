@@ -54,6 +54,7 @@ import {
     WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
 import { CanonicalizeUndirectedEdgeEndpoints } from '../../graph/BaseGraphEdgeProvider';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../../graph/CanonProposalOverrule';
 import * as CanonProposalLedgerModule from '../../graph/CanonProposalLedger';
 import {
     RaiseDeduplicatedConstraintDisputeRequest,
@@ -244,6 +245,7 @@ function buildInMemoryEntities(includeLedgerEntity: boolean) {
         { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-444444444449', Name: 'MJ: Graph Edge Types', PrimaryKeys: pk },
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444a', Name: 'MJ: Content Items', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444b', Name: 'MJ: Content Sources', PrimaryKeys: pk },
@@ -419,7 +421,7 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
         ];
         const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
         const rows = inMatch
-            ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
+            ? items.filter((item) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(item.ID.toLowerCase()))
             : items;
         return makeOkRunView(rows);
     }
@@ -457,6 +459,9 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
 }
 
 function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: RunViewParams, filter: string) {
+    if (params.EntityName === 'MJ: Graph Edge Types') {
+        return makeOkRunView([{ ID: 'et-sourced-from', GraphID: null, Name: 'SourcedFrom', DefaultWeight: 0.9 }]);
+    }
     if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
         let rows = Array.from(state.sources.values());
         const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
@@ -465,7 +470,7 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
     }
     if (params.EntityName === 'MJ: Graph Edges') {
         let rows = Array.from(state.edges.values());
-        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
+        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom' || e.EdgeTypeID === 'et-sourced-from');
         if (filter.includes("[Origin] = 'Inferred'")) rows = rows.filter((e) => e.Origin === 'Inferred');
         if (filter.includes("[Status] = 'Proposed'")) rows = rows.filter((e) => e.Status === 'Proposed');
         if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
@@ -491,7 +496,13 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[ClaimHash]')) {
             const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ClaimHash === m?.[1]);
-            if (filter.includes("[Status] = 'Rejected'")) rows = rows.filter((p) => p.Status === 'Rejected');
+            if (filter.includes("[Status] = 'Rejected'")) {
+                rows = rows.filter((p) => p.Status === 'Rejected');
+            } else if (filter.includes("'Awaiting Approval'") && !filter.includes("'Rejected'")) {
+                rows = rows.filter(
+                    (p) => p.Status === 'Draft' || p.Status === 'Verifying' || p.Status === 'Awaiting Approval' || p.Status === 'Approved',
+                );
+            }
         } else if (filter.includes('[ApprovalRequestID]')) {
             const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
@@ -505,6 +516,12 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[AppliedGraphConceptID]')) {
             const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
+            if (filter.includes("[Status] = 'Applied'")) {
+                rows = rows.filter((p) => p.Status === 'Applied');
+            }
+            if (filter.includes("'Taxonomy Import'")) {
+                rows = rows.filter((p) => p.SamplerStrategy === 'Taxonomy Import');
+            }
             if (filter.includes('Source Retraction')) {
                 rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
             }
@@ -3843,5 +3860,121 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(approvedPrompt.Settled).toBe(true);
         expect(approvedPrompt.TargetEntityName).toBe('MJ: AI Agents');
         expect(approvedPrompt.TargetRecordID).toBe(agentId);
+    });
+
+    it('C2 & H3 (Slice 5): monotonically clamps backed Taxonomy Import SourceTrustCeiling in RecordCanonProposal and rejects duplicate open ClaimHash inside transaction', async () => {
+        const env = makeInMemoryProvider();
+        const sharedClaimHash = await ComputeCanonProposalClaimHash('Create Canon Concept', GRAPH_ID, 'import:concept:slice5-c2|Claim');
+        const first = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'SKOS backed concept',
+                Claim: 'Claim',
+                Rationale: 'Test C2',
+                ProblemKey: 'import:concept:slice5-c2',
+                ClaimHash: sharedClaimHash,
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(first.Proposal.Status).toBe('Awaiting Approval');
+        expect(first.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        const reqText = String(env.requests.get(first.ApprovalRequestID!)?.Request ?? '');
+        expect(reqText).toContain('SourceTrustCeiling: Untrusted External');
+
+        // Duplicate open ClaimHash on Taxonomy Import MUST be rejected transactionally!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                    GraphID: GRAPH_ID,
+                    Title: 'Duplicate open concept',
+                    Claim: 'Claim',
+                    Rationale: 'Test H3 race',
+                    ProblemKey: 'import:concept:slice5-c2',
+                    ClaimHash: sharedClaimHash,
+                    SourceTrustCeiling: 'Untrusted External',
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/an open proposal with ClaimHash .* already exists/i);
+    });
+
+    it('Finding #1 (Slice 5): Provisional settlement of backed Taxonomy Import materializes Provisional SourcedFrom edge', async () => {
+        const env = makeInMemoryProvider();
+        const backedProv = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'Import backed Provisional term',
+                Claim: 'Claim with chunk',
+                Rationale: 'Test Finding #1',
+                ProblemKey: 'import:concept:finding-1-prov',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    graphId: GRAPH_ID,
+                    name: 'Gross Margin Backed',
+                    conceptTypeId: 'ct-1',
+                    origin: 'Inferred',
+                    status: 'Proposed',
+                },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-process', Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const settledConcept = await asHuman(() =>
+            SettleCanonProposal(backedProv.Proposal, 'Provisional', APPROVE_STEWARD, env.provider),
+        );
+        expect(settledConcept.Settled).toBe(true);
+        expect(settledConcept.TargetStatus).toBe('Provisional');
+        const materializedEdges = Array.from(env.edges.values()).filter(
+            (e) =>
+                e.SourceRecordID === settledConcept.TargetRecordID &&
+                e.TargetRecordID === 'chunk-process' &&
+                e.EdgeTypeID === 'et-sourced-from',
+        );
+        expect(materializedEdges).toHaveLength(1);
+        expect(materializedEdges[0].Status).toBe('Provisional');
+    });
+
+    it('1331 (Slice 5): LookupLedgerClaimHashStates logs via LogError and fails closed when caller readability query fails', async () => {
+        const CoreModule = await import('@memberjunction/core');
+        const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        try {
+            const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Type: 'Owner' } as unknown as UserInfo;
+            const caller = { ID: '00000000-0000-4000-8000-000000000002', Type: 'User' } as unknown as UserInfo;
+            const hash = 'abc123def456';
+            const propId = '11111111-1111-4111-8111-111111111199';
+            const mockProvider = {
+                RunView: vi.fn().mockImplementation(async (_params: RunViewParams, user?: UserInfo) => {
+                    if (user?.ID === sysUser.ID) {
+                        return { Success: true, Results: [{ ID: propId, ClaimHash: hash, Status: 'Awaiting Approval' }] };
+                    }
+                    return { Success: false, ErrorMessage: 'Simulated caller RLS failure', Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const lookup = await CanonProposalLedgerModule.LookupLedgerClaimHashStates([hash], sysUser, caller, mockProvider);
+            expect(lookup.ByHash.get(hash)?.OpenProposal?.ID).toBe(propId);
+            expect(lookup.CallerVisibleProposalIDs.Has(propId)).toBe(false);
+            expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('LookupLedgerClaimHashStates: failed checking caller readability'));
+        } finally {
+            logSpy.mockRestore();
+        }
     });
 });

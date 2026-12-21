@@ -34,6 +34,7 @@ export * from './helpers/limits/BaseAgentLimitsHelper';
 export * from './helpers/limits/AgentLimitsHelper';
 export * from './helpers/limits/AgentLivenessWatchdog';
 export * from './helpers/limits/AgentStuckDetector';
+export * from './helpers/limits/PauseMessageFormatter';
 export * from './helpers/actions/BaseAgentActionPolicyHelper';
 export * from './helpers/actions/AgentActionPolicyHelper';
 export * from './helpers/actions/BaseAgentActionsHelper';
@@ -63,11 +64,13 @@ export * from './catalog-narrowing';
 export * from './prior-turn-tool-result-cache';
 export * from './tool-result-format';
 export * from './prompt-component-resolver';
+export * from './prompt-template-lookup';
 export * from './scoped-prompt-config-resolver';
 export * from './agent-run-watchdog';
 export * from './agent-types';
 export * from './AgentRunner';
 export * from './artifact-target-plan';
+export * from './artifact-save-retry';
 export * from './PayloadManager';
 export * from './ScratchpadManager';
 export * from './constants';
@@ -78,6 +81,7 @@ export * from './ArtifactToolManager';
 export * from './ActionLifecycleResolver';
 export * from './ActionResultSpilloverManager';
 export * from './ConversationCompactionManager';
+export * from './realtime/realtime-rolling-compactor';
 export * from './HomeConversationService';
 export * from './turn-source-provenance';
 export * from './ConversationToolManager';
@@ -85,10 +89,12 @@ export * from './MemoryToolManager';
 export * from './hooks/BaseAgentMiddlewareHook';
 export * from './hooks/CanonD46GoverningPolicyHook';
 export * from './learning/CanonVerificationRouter';
+export * from './learning/CanonLearningPromptUtils';
 export * from './learning/CanonDreamingCycleService';
 export * from './learning/CanonHarnessRefinerService';
 export * from './AgentDecisionService';
 export * from './AgentTreeBudgetTracker';
+export * from './AgentRunPersistenceCoordinator';
 export * from './ActiveRunGovernanceRegistry';
 export * from './DefaultResumeContinuationDispatcher';
 export * from './BudgetEnforcementGuard';
@@ -137,6 +143,7 @@ export * from './canon/CanonContextFormatting';
 export * from './canon/CanonContextTelemetry';
 export { CanonContextResolver } from './canon/CanonContextResolver';
 export * from './canon/CanonReviewBriefBuilder';
+export * from './canon/CanonEvidenceHighlight';
 export * from './canon/CanonProposalAIReviewer';
 export * from './canon/CanonProposalReviewBatchHelpers';
 export * from './canon/CanonProposalReviewBatchRunner';
@@ -172,7 +179,18 @@ export * from './realtime/realtime-moderator-decision';
 // DelegateToTargetRequest, DelegatedResult, ToolExecutionResult, loggers) is surfaced via the
 // runner's `export *` above, so only the broker-specific symbols are named here to avoid a
 // duplicate-export collision.
-export { RealtimeToolBroker, RealtimeToolBrokerDeps, ExecutedToolCall, DelegatedRunArtifact } from './realtime/realtime-tool-broker';
+export {
+    RealtimeToolBroker,
+    RealtimeToolBrokerDeps,
+    ExecutedToolCall,
+    DelegatedRunArtifact,
+    BuildRealtimeAgentFraming,
+    BuildInteractiveSurfaceFraming,
+    BuildRealtimeAppControlGuidance,
+    BuildColleaguesClause,
+    BuildTourGuidanceClause,
+} from './realtime/realtime-tool-broker';
+export * from './realtime/realtime-prompts';
 export * from './realtime/realtime-client-session-service';
 export * from './realtime/realtime-coagent-config';
 export * from './realtime/realtime-vendor-resolution';
@@ -192,6 +210,8 @@ export * from './realtime/interactive-component-channel-server';
 export * from './realtime/meeting-controls-state';
 export * from './realtime/meeting-controls-channel-server';
 export * from './realtime/media-channel-server';
+export * from './realtime/cards-channel-server';
+export * from './realtime/realtime-session-provenance';
 export * from './realtime/realtime-channel-server-data-context';
 export * from './realtime/agent-media-library';
 export * from './realtime/realtime-recording-capture';
@@ -217,3 +237,7 @@ export * from './InboundCommsWakeRouter';
 export * from './canon/CanonSkipBridge';
 export * from './notetaker';
 export * from './work-surfaces';
+export { CompileAndValidateFlowAgent } from './agent-types/flow-graph-executor';
+export * from './agent-types/flow-definition-digest';
+
+export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiveLoopScope } from './helpers/limits/ObjectiveProgress';

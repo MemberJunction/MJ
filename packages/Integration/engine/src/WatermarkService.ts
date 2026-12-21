@@ -55,13 +55,14 @@ export class WatermarkService {
         entityMapID: string,
         newValue: string,
         contextUser: UserInfo,
-        direction: 'Pull' | 'Push' = 'Pull'
+        direction: 'Pull' | 'Push' = 'Pull',
+        watermarkType: WatermarkType = 'Timestamp'
     ): Promise<void> {
         const existing = await this.Load(entityMapID, contextUser, direction);
         if (existing) {
-            await this.updateExistingWatermark(existing, newValue);
+            await this.updateExistingWatermark(existing, newValue, watermarkType);
         } else {
-            await this.createNewWatermark(entityMapID, newValue, contextUser, direction);
+            await this.createNewWatermark(entityMapID, newValue, contextUser, direction, watermarkType);
         }
     }
 
@@ -71,16 +72,22 @@ export class WatermarkService {
      * the prior state may be "no watermark yet" (first run / the row was created BY the floor);
      * a null value re-triggers a full window fetch on the next run, which is exactly the hold
      * semantics the gap requires. A missing row means no floor was ever written — nothing to do.
+     *
+     * The type is left alone unless `watermarkType` is passed: a floor saved with a different type
+     * than the row held before the run passes the pre-run type so the restored value is read back
+     * under the rules it was written with.
      */
     public async RestoreValue(
         entityMapID: string,
         value: string | null,
         contextUser: UserInfo,
-        direction: 'Pull' | 'Push' = 'Pull'
+        direction: 'Pull' | 'Push' = 'Pull',
+        watermarkType?: WatermarkType
     ): Promise<void> {
         const existing = await this.Load(entityMapID, contextUser, direction);
         if (!existing) return;
         existing.WatermarkValue = value;
+        if (watermarkType) existing.WatermarkType = watermarkType;
         existing.LastSyncAt = new Date();
         const saved = await existing.Save();
         if (!saved) {
@@ -238,10 +245,11 @@ export class WatermarkService {
      */
     private async updateExistingWatermark(
         watermark: ICompanyIntegrationSyncWatermark,
-        newValue: string
+        newValue: string,
+        watermarkType: WatermarkType = 'Timestamp'
     ): Promise<void> {
         watermark.WatermarkValue = newValue;
-        watermark.WatermarkType = 'Timestamp';
+        watermark.WatermarkType = watermarkType;
         watermark.LastSyncAt = new Date();
         const saved = await watermark.Save();
         if (!saved) {
@@ -250,16 +258,17 @@ export class WatermarkService {
     }
 
     /**
-     * Creates a new watermark record for the given entity map (Timestamp type — the default for
-     * incremental connectors).
+     * Creates a new watermark record for the given entity map (defaults to Timestamp type for
+     * incremental connectors; callers may pass `'ChangeToken'`, `'Cursor'`, or `'Version'`).
      */
     private async createNewWatermark(
         entityMapID: string,
         newValue: string,
         contextUser: UserInfo,
-        direction: 'Pull' | 'Push' = 'Pull'
+        direction: 'Pull' | 'Push' = 'Pull',
+        watermarkType: WatermarkType = 'Timestamp'
     ): Promise<void> {
-        await this.createWatermark(entityMapID, newValue, 'Timestamp', direction, contextUser);
+        await this.createWatermark(entityMapID, newValue, watermarkType, direction, contextUser);
     }
 
     /**

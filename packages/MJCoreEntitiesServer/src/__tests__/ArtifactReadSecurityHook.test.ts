@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     ClearAllDataHooks,
     EntityInfo,
+    EntityPermissionInfo,
+    GetServerSecurityPredicates,
     IsPostRunViewProtectedEntity,
     Metadata,
     PostRunViewHook,
@@ -11,16 +13,33 @@ import {
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
+import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import {
     GenericDatabaseProvider,
     UserCache,
+    type RLSEnforcementHealthReport,
 } from '@memberjunction/generic-database-provider';
-import { UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import {
     ANCHORED_CONVERSATION_POST_RUN_VIEW_PROTECTED_ENTITIES,
 } from '../custom/AnchoredConversationReadSecurityHook';
 import {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
+    ArtifactPermissionPostRunViewHook,
+    ArtifactPermissionPreRunViewHook,
+    ArtifactPostRunViewHook,
+    ArtifactPreRunViewHook,
+    ArtifactVersionAttributePostRunViewHook,
+    ArtifactVersionAttributePreRunViewHook,
+    ArtifactVersionPostRunViewHook,
+    ArtifactVersionPreRunViewHook,
+    CollectionArtifactPostRunViewHook,
+    CollectionArtifactPreRunViewHook,
+    CollectionPermissionPostRunViewHook,
+    CollectionPermissionPreRunViewHook,
+    CollectionPostRunViewHook,
+    CollectionPreRunViewHook,
     EnsureAnchoredConversationReadHookRegistered,
 } from '../index';
 
@@ -255,5 +274,223 @@ describe('P0-P3-1 Artifact & Anchored Conversation PostRunView Protection', () =
         // Must have queried the base view directly rather than differential RecordChanges SQL
         expect(provider.ExecuteSQLCalls.some((sql) => sql.includes('vwArtifactVersions'))).toBe(true);
         expect(provider.ExecuteSQLCalls.some((sql) => sql.includes('RecordChanges'))).toBe(false);
+    });
+
+    it('Slice 4 Native RLS Bypass: gates all 7 Artifact & Collection read hooks on RecordGrant + delegate safety + RoleFilter allow-list and fails closed when unmigrated or called directly', async () => {
+        const ROLE_UI_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
+        const uiUser = new UserInfo(null, {
+            ID: REGULAR_USER_ID,
+            Email: 'ui@example.com',
+            Name: 'ui@example.com',
+            IsActive: true,
+            UserRoles: [{ UserID: REGULAR_USER_ID, RoleID: ROLE_UI_ID, Role: 'UI' }],
+        });
+
+        const buildRlsEntity = (
+            id: string,
+            name: string,
+            baseView: string,
+            filterId: string,
+            recordAccessModel: EntityInfo['RecordAccessModel']
+        ): EntityInfo => {
+            const info = makeEntityInfo(id, name, baseView, true);
+            Object.defineProperty(info, 'RecordAccessModel', { value: recordAccessModel, configurable: true });
+            Object.defineProperty(info, 'Permissions', {
+                value: [
+                    new EntityPermissionInfo({
+                        ID: `${id}-perm`,
+                        EntityID: id,
+                        RoleID: ROLE_UI_ID,
+                        Type: 'Allow',
+                        CanRead: true,
+                        ReadRLSFilterID: filterId,
+                    }),
+                ],
+                configurable: true,
+            });
+            return info;
+        };
+
+        const notetakerEntity = makeEntityInfo('e-ns', 'MJ: Notetaker Sessions', 'vwNotetakerSessions', true);
+        Object.defineProperty(notetakerEntity, 'RecordAccessModel', { value: 'RecordGrant', configurable: true });
+
+        const unmigratedDealEntity = makeEntityInfo('e-deal', 'Legacy Deals', 'vwDeals', false);
+        Object.defineProperty(unmigratedDealEntity, 'RecordAccessModel', { value: 'Catalog', configurable: true });
+
+        const hookMatrix = [
+            {
+                id: 'e-art',
+                name: 'MJ: Artifacts',
+                baseView: 'vwArtifacts',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACTS,
+                model: 'RecordGrant' as const,
+                pre: ArtifactPreRunViewHook,
+                post: ArtifactPostRunViewHook,
+                sampleRow: { ID: 'a1', Name: 'Art' },
+            },
+            {
+                id: 'e-ver',
+                name: 'MJ: Artifact Versions',
+                baseView: 'vwArtifactVersions',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACT_VERSIONS,
+                model: 'Catalog' as const,
+                pre: ArtifactVersionPreRunViewHook,
+                post: ArtifactVersionPostRunViewHook,
+                sampleRow: { ID: 'v1', ArtifactID: 'a1' },
+            },
+            {
+                id: 'e-va',
+                name: 'MJ: Artifact Version Attributes',
+                baseView: 'vwArtifactVersionAttributes',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACT_VERSION_ATTRIBUTES,
+                model: 'Catalog' as const,
+                pre: ArtifactVersionAttributePreRunViewHook,
+                post: ArtifactVersionAttributePostRunViewHook,
+                sampleRow: { ID: 'va1', ArtifactVersionID: 'v1' },
+            },
+            {
+                id: 'e-ap',
+                name: 'MJ: Artifact Permissions',
+                baseView: 'vwArtifactPermissions',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACT_PERMISSIONS,
+                model: 'Catalog' as const,
+                pre: ArtifactPermissionPreRunViewHook,
+                post: ArtifactPermissionPostRunViewHook,
+                sampleRow: { ID: 'ap1', ArtifactID: 'a1' },
+            },
+            {
+                id: 'e-col',
+                name: 'MJ: Collections',
+                baseView: 'vwCollections',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTIONS,
+                model: 'RecordGrant' as const,
+                pre: CollectionPreRunViewHook,
+                post: CollectionPostRunViewHook,
+                sampleRow: { ID: 'c1', Name: 'Col' },
+            },
+            {
+                id: 'e-cp',
+                name: 'MJ: Collection Permissions',
+                baseView: 'vwCollectionPermissions',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTION_PERMISSIONS,
+                model: 'Catalog' as const,
+                pre: CollectionPermissionPreRunViewHook,
+                post: CollectionPermissionPostRunViewHook,
+                sampleRow: { ID: 'cp1', CollectionID: 'c1' },
+            },
+            {
+                id: 'e-ca',
+                name: 'MJ: Collection Artifacts',
+                baseView: 'vwCollectionArtifacts',
+                filterId: ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTION_ARTIFACTS,
+                model: 'Catalog' as const,
+                pre: CollectionArtifactPreRunViewHook,
+                post: CollectionArtifactPostRunViewHook,
+                sampleRow: { ID: 'ca1', CollectionID: 'c1', ArtifactVersionID: 'v1' },
+            },
+        ];
+
+        const entityList = [
+            ...hookMatrix.map((m) => buildRlsEntity(m.id, m.name, m.baseView, m.filterId, m.model)),
+            notetakerEntity,
+            unmigratedDealEntity,
+        ];
+        const provider = new MockProtectedQueryProvider(entityList);
+        Object.defineProperty(provider, 'ProviderType', { value: 'Database', configurable: true });
+        provider.EnableRLSSessionStamping = true;
+        provider.RLSEnforcementRolloutConfig = { Mode: 'all' };
+        const healthyReport: RLSEnforcementHealthReport = {
+            Status: 'healthy',
+            Mode: 'all',
+            ActivePolicyCount: 10,
+            MissingEntities: [],
+            UnexpectedPolicyTables: [],
+            DriftedEntities: [],
+            LoginName: 'mj_app_svc',
+            LoginExempt: false,
+            UnstampedProbeRan: true,
+            UnstampedProbePassed: true,
+            UnstampedProbeStatus: 'passed',
+            Errors: [],
+            Warnings: [],
+        };
+        Object.defineProperty(provider, 'LastRLSEnforcementHealthReport', { value: healthyReport, configurable: true });
+
+        const delegateKeysSpy = vi
+            .spyOn(ArtifactPermissionEngine.Instance, 'GetRegisteredDelegateEntityKeys')
+            .mockReturnValue(['mj: notetaker sessions']);
+        vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistrationsByRootClass').mockReturnValue([]);
+        const resolvePermSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions');
+        const resolveColSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions');
+        const buildColSetSpy = vi
+            .spyOn(ArtifactPermissionEngine.Instance, 'TryBuildReadableCollectionIdSet')
+            .mockResolvedValue(new Set());
+
+        for (const item of hookMatrix) {
+            const preParams = await item.pre(
+                { EntityName: item.name, Fields: ['ID'], ResultType: 'simple' },
+                uiUser,
+                provider
+            );
+            expect(GetServerSecurityPredicates(preParams)).toEqual(['1 = 1']);
+            expect(preParams.Fields).toEqual(['ID']);
+
+            const postRes = await item.post(
+                preParams,
+                {
+                    Success: true,
+                    Results: [item.sampleRow],
+                    RowCount: 1,
+                    TotalRowCount: 42,
+                    UserViewObject: null,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                },
+                uiUser,
+                provider
+            );
+            expect(postRes.Results).toEqual([item.sampleRow]);
+            expect(postRes.TotalRowCount).toBe(42);
+        }
+        expect(resolvePermSpy).not.toHaveBeenCalled();
+        expect(resolveColSpy).not.toHaveBeenCalled();
+        expect(buildColSetSpy).not.toHaveBeenCalled();
+
+        // Direct PostRunView call WITHOUT PreRunView MUST fail closed and invoke legacy ACL resolution!
+        resolvePermSpy.mockResolvedValue({
+            ArtifactID: 'a1',
+            CanRead: false,
+            CanEdit: false,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Owner',
+            Reason: 'Denied',
+        });
+        const unguardedPost = await ArtifactPostRunViewHook(
+            { EntityName: 'MJ: Artifacts', ResultType: 'simple' },
+            {
+                Success: true,
+                Results: [{ ID: '00000000-0000-4000-8000-000000000099', Name: 'Art' }],
+                RowCount: 1,
+                TotalRowCount: 1,
+                UserViewObject: null,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            },
+            uiUser,
+            provider
+        );
+        expect(resolvePermSpy).toHaveBeenCalledTimes(1);
+        expect(unguardedPost.Results).toHaveLength(0);
+
+        // Unmigrated custom delegate refuses Native RLS bypass on ArtifactPreRunViewHook and falls back to SQL predicate builder
+        delegateKeysSpy.mockReturnValue(['mj: notetaker sessions', 'legacy deals']);
+        const fallbackParams = await ArtifactPreRunViewHook(
+            { EntityName: 'MJ: Artifacts', ResultType: 'simple' },
+            uiUser,
+            provider
+        );
+        expect(buildColSetSpy).toHaveBeenCalled();
+        expect(GetServerSecurityPredicates(fallbackParams)[0]).not.toBe('1 = 1');
     });
 });

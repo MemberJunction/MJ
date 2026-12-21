@@ -77,9 +77,31 @@ describe('RunPackageInstallAsync', () => {
         expect(result.InstallRoot).toBe('/repo');
         const [bin, argv, options] = mockSpawn.mock.calls[0];
         expect(bin).toBe(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
-        expect(argv).toEqual(['install']);
+        expect(argv).toEqual(['install', '--no-frozen-lockfile']);
         expect(options).toMatchObject({ cwd: '/repo' });
         expect((options as { shell?: boolean }).shell).toBeUndefined();
+    });
+
+    it('passes --no-frozen-lockfile for pnpm so installs succeed under CI=true with an existing lockfile', async () => {
+        const pending = RunPackageInstallAsync('/repo', false, undefined, 'pnpm', 60_000);
+        child.emit('close', 0);
+        await pending;
+
+        expect(mockSpawn.mock.calls[0][1]).toEqual(['install', '--no-frozen-lockfile']);
+    });
+
+    it('does not pass --no-frozen-lockfile for npm or yarn', async () => {
+        const npmPending = RunPackageInstallAsync('/repo', true, undefined, 'npm', 60_000);
+        child.emit('close', 0);
+        await npmPending;
+        expect(mockSpawn.mock.calls[0][1]).toEqual(['install']);
+
+        const yarnChild = new FakeChild();
+        mockSpawn.mockReturnValueOnce(yarnChild as unknown as ReturnType<typeof spawn>);
+        const yarnPending = RunPackageInstallAsync('/repo', true, undefined, 'yarn', 60_000);
+        yarnChild.emit('close', 0);
+        await yarnPending;
+        expect(mockSpawn.mock.calls[1][1]).toEqual(['install']);
     });
 
     it('reports a non-zero exit with the tail of stderr', async () => {
@@ -142,14 +164,14 @@ describe('IsDefaultNpmRegistry', () => {
         const pending = RunPackageInstallAsync('/repo', false, 'https://registry.npmjs.org.evil.example', 'pnpm', 60_000);
         child.emit('close', 0);
         await pending;
-        expect(mockSpawn.mock.calls[0][1]).toEqual(['install', '--registry=https://registry.npmjs.org.evil.example']);
+        expect(mockSpawn.mock.calls[0][1]).toEqual(['install', '--no-frozen-lockfile', '--registry=https://registry.npmjs.org.evil.example']);
     });
 
     it('does not pass the default registry explicitly', async () => {
         const pending = RunPackageInstallAsync('/repo', false, 'https://registry.npmjs.org', 'pnpm', 60_000);
         child.emit('close', 0);
         await pending;
-        expect(mockSpawn.mock.calls[0][1]).toEqual(['install']);
+        expect(mockSpawn.mock.calls[0][1]).toEqual(['install', '--no-frozen-lockfile']);
     });
 });
 

@@ -18,8 +18,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Context Items&Name=Details"
           },
           "sync": {
-            "lastModified": "2026-12-02T00:02:24.592Z",
-            "checksum": "6807a0cd234a72bf801546a09bf6a09cf9f3ef9b72f9a459b8babfd84d26f65f"
+            "lastModified": "2026-12-10T03:02:58.873Z",
+            "checksum": "19f6ca6ee7344ebbe7ddbabb3e46952578432a31c3730c195640b8dac035c7f5"
           }
         }
       ]

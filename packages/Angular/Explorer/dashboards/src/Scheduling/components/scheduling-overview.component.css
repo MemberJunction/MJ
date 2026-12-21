@@ -156,9 +156,9 @@
 }
 
 .kpi-icon.blue { background: var(--mj-brand-primary); color: var(--mj-text-inverse); }
-.kpi-icon.amber { background: var(--mj-status-warning); color: var(--mj-text-inverse); }
+.kpi-icon.amber { background: var(--mj-status-warning); color: var(--mj-status-on-warning); }
 .kpi-icon.purple { background: var(--mj-brand-primary); color: var(--mj-text-inverse); }
-.kpi-icon.green { background: var(--mj-status-success); color: var(--mj-text-inverse); }
+.kpi-icon.green { background: var(--mj-status-success); color: var(--mj-status-on-success); }
 
 .kpi-content {
     flex: 1;
@@ -439,7 +439,7 @@
 
 .release-btn:hover {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border-color: var(--mj-status-error);
 }
 

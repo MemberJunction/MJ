@@ -137,6 +137,49 @@ export class ChiefOfStaffAgentChannelsComponent extends BaseChiefOfStaffPage {
             : [];
     }
 
+    private pendingChannelIdParam: string | null = null;
+
+    protected override OnPageInit(): void {
+        this.applyChannelQueryParams(this.GetQueryParams());
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, source: 'popstate' | 'deeplink'): void {
+        super.OnQueryParamsChanged(params, source);
+        this.applyChannelQueryParams(params);
+        if (this.pendingChannelIdParam && this.Channels.length > 0) {
+            const match = this.Channels.find(c => UUIDsEqual(c.ID, this.pendingChannelIdParam!));
+            if (match && !UUIDsEqual(this.SelectedChannel?.ID ?? '', match.ID)) {
+                void this.SelectChannel(match, false);
+            }
+            this.pendingChannelIdParam = null;
+        }
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    private applyChannelQueryParams(params: Record<string, string>): void {
+        const status = params['status'] as AgentChannelStatusFilter | undefined;
+        if (status && this.StatusFilterOptions.includes(status)) {
+            this.StatusFilter = status;
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchText = params['q'];
+        }
+        const channelId = params['channel']?.trim();
+        if (channelId) {
+            this.pendingChannelIdParam = channelId;
+        }
+    }
+
+    private syncChannelQueryParams(): void {
+        if (!this.navigationService) return;
+        this.UpdateQueryParams({
+            channel: this.SelectedChannel?.ID ?? null,
+            status: this.StatusFilter !== 'All' ? this.StatusFilter : null,
+            q: this.SearchText.trim() ? this.SearchText : null,
+        });
+    }
+
     protected override OnDataLoaded(): void {
         void this.LoadChannels();
     }
@@ -181,7 +224,13 @@ export class ChiefOfStaffAgentChannelsComponent extends BaseChiefOfStaffPage {
             }
             this.ParticipantsByChannel = grouped;
 
-            if (this.SelectedChannel) {
+            if (this.pendingChannelIdParam) {
+                const requested = this.Channels.find((c) => UUIDsEqual(c.ID, this.pendingChannelIdParam!));
+                this.pendingChannelIdParam = null;
+                if (requested) {
+                    await this.SelectChannel(requested, false);
+                }
+            } else if (this.SelectedChannel) {
                 const refreshed =
                     this.Channels.find((c) => UUIDsEqual(c.ID, this.SelectedChannel!.ID)) ?? null;
                 this.SelectedChannel = refreshed;
@@ -207,6 +256,7 @@ export class ChiefOfStaffAgentChannelsComponent extends BaseChiefOfStaffPage {
         this.SelectedChannel = channel;
         this.ReplyDraft = '';
         this.ChannelStatusMessage = null;
+        this.syncChannelQueryParams();
         if (openMobileDetail) {
             this.MobileShowingDetail = true;
         }
@@ -246,12 +296,14 @@ export class ChiefOfStaffAgentChannelsComponent extends BaseChiefOfStaffPage {
 
     public OnSearchChange(value: string): void {
         this.SearchText = value;
+        this.syncChannelQueryParams();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
 
     public SetStatusFilter(status: AgentChannelStatusFilter): void {
         this.StatusFilter = status;
+        this.syncChannelQueryParams();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }

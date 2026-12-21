@@ -145,6 +145,96 @@ describe('Sync Composition Axes (§4, §6, §8, §9)', () => {
       expect(errors.some((e) => e.message.includes('Did you mean "collections"?'))).toBe(true);
     });
 
+    it('accepts top-level keys that start with an underscore as comments', async () => {
+      const entityInfo: EntityInfo = {
+        ID: 'ent-1',
+        Name: 'Order Lines',
+        Fields: [
+          { Name: 'ID', AllowsNull: false, DefaultValue: null, AutoIncrement: false, ReadOnly: false },
+          { Name: 'OrderID', AllowsNull: false, DefaultValue: null, AutoIncrement: false, ReadOnly: false },
+        ],
+        PrimaryKeys: [{ Name: 'ID' }],
+      } as unknown as EntityInfo;
+
+      mockMetadata.EntityByName = vi.fn().mockReturnValue(entityInfo);
+
+      const data: RecordData & Record<string, unknown> = {
+        _comment: 'Dates use the ISO 8601 format',
+        _notes: ['Owned by the data team'],
+        primaryKey: { ID: '1' },
+        fields: { OrderID: 'ord-1' },
+      };
+
+      await (service as unknown as {
+        validateEntityData: (d: unknown, info: EntityInfo, file: string, cfg: EntitySyncConfig) => Promise<void>;
+      }).validateEntityData(data, entityInfo, '/dummy/order-lines.json', { entity: 'Order Lines', filePattern: '*.json' });
+
+      const errors = getErrors();
+      expect(errors.filter((e) => e.message.includes('Unknown top-level property'))).toEqual([]);
+    });
+
+    it('rejects top-level __mj_ keys instead of treating them as comments', async () => {
+      const entityInfo: EntityInfo = {
+        ID: 'ent-1',
+        Name: 'Order Lines',
+        Fields: [
+          { Name: 'ID', AllowsNull: false, DefaultValue: null, AutoIncrement: false, ReadOnly: false },
+          { Name: 'OrderID', AllowsNull: false, DefaultValue: null, AutoIncrement: false, ReadOnly: false },
+        ],
+        PrimaryKeys: [{ Name: 'ID' }],
+      } as unknown as EntityInfo;
+
+      mockMetadata.EntityByName = vi.fn().mockReturnValue(entityInfo);
+
+      const data: RecordData & Record<string, unknown> = {
+        __mj_CreatedAt: '2026-01-01T00:00:00Z',
+        __mj_UpdatedAt: '2026-01-02T00:00:00Z',
+        __MJ_Custom: 'value',
+        primaryKey: { ID: '1' },
+        fields: { OrderID: 'ord-1' },
+      };
+
+      await (service as unknown as {
+        validateEntityData: (d: unknown, info: EntityInfo, file: string, cfg: EntitySyncConfig) => Promise<void>;
+      }).validateEntityData(data, entityInfo, '/dummy/order-lines.json', { entity: 'Order Lines', filePattern: '*.json' });
+
+      const unknownErrors = getErrors().filter((e) => e.message.includes('Unknown top-level property'));
+      expect(unknownErrors.map((e) => e.message)).toEqual([
+        expect.stringContaining('"__mj_CreatedAt"'),
+        expect.stringContaining('"__mj_UpdatedAt"'),
+        expect.stringContaining('"__MJ_Custom"'),
+      ]);
+    });
+
+    it('rejects top-level prototype-pollution keys such as __proto__ instead of treating them as comments', async () => {
+      const entityInfo: EntityInfo = {
+        ID: 'ent-1',
+        Name: 'Order Lines',
+        Fields: [
+          { Name: 'ID', AllowsNull: false, DefaultValue: null, AutoIncrement: false, ReadOnly: false },
+          { Name: 'OrderID', AllowsNull: false, DefaultValue: null, AutoIncrement: false, ReadOnly: false },
+        ],
+        PrimaryKeys: [{ Name: 'ID' }],
+      } as unknown as EntityInfo;
+
+      mockMetadata.EntityByName = vi.fn().mockReturnValue(entityInfo);
+
+      const data = JSON.parse(
+        '{"__proto__":{"polluted":true},"prototype":{},"constructor":{},"primaryKey":{"ID":"1"},"fields":{"OrderID":"ord-1"}}'
+      ) as RecordData;
+
+      await (service as unknown as {
+        validateEntityData: (d: unknown, info: EntityInfo, file: string, cfg: EntitySyncConfig) => Promise<void>;
+      }).validateEntityData(data, entityInfo, '/dummy/order-lines.json', { entity: 'Order Lines', filePattern: '*.json' });
+
+      const unknownErrors = getErrors().filter((e) => e.message.includes('Unknown top-level property'));
+      expect(unknownErrors.map((e) => e.message)).toEqual([
+        expect.stringContaining('"__proto__"'),
+        expect.stringContaining('"prototype"'),
+        expect.stringContaining('"constructor"'),
+      ]);
+    });
+
     it('accepts one primary key in two files and rejects a field set to two values (§6)', async () => {
       const entityInfo: EntityInfo = {
         ID: 'ent-1',

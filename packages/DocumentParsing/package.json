@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/document-parsing",
   "type": "module",
-  "version": "6.3.0-edge.3",
+  "version": "6.3.0-edge.6",
   "description": "MemberJunction: Document Parsing - one implementation of turning PDF, Word and spreadsheet bytes into text, shared by the actions and the content pipeline.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -22,6 +22,7 @@
     "pdf-parse": "^1.1.4"
   },
   "devDependencies": {
+    "@memberjunction/unit-testing": "6.3.0-edge.6",
     "@types/node": "24.10.11",
     "@types/pdf-parse": "^1.1.4",
     "typescript": "^5.9.3",

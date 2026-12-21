@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import { type IMetadataProvider, LogError, LogStatus, type UserInfo } from '@memberjunction/core';
-import { RedactOAuthSecrets } from '@memberjunction/core-actions';
+import {
+    AreScopesNonMailboxOnly,
+    FilterNonMailboxScopes,
+    IsNonMailboxOrIdentityScope,
+    RedactOAuthSecrets,
+} from '@memberjunction/core-actions';
 import {
     type ConnectedAccountRevocationToken,
     RegisterConnectedAccountProviderRevoker,
@@ -60,9 +65,12 @@ import {
     ConnectedAccountOAuthError,
     ExchangeOAuthAuthorizationCode,
     FetchAndVerifyOAuthProfile,
+    HasScopesBeyondDefaults,
     IsOAuthConfigSafe,
     IsOAuthFlow,
     IsSecretFlow,
+    MergeGrantedScopeStrings,
+    ResolveIncrementalOAuthScopes,
     ResolveOAuthCredentialsForType,
     ResolveRequestedOAuthScopes,
     ResolveRequestedSecretScopes,
@@ -173,10 +181,37 @@ export class UserConnectedAccountOAuthService {
             if (accountType.Status !== 'Active') {
                 continue;
             }
-            const allowedAtStart = await this.isTypeEnabledAtStart(accountType);
+            const fullConnectAllowed = await this.isTypeEnabledAtStart(accountType);
             const configured = await this.isTypeConfigured(accountType);
-            const availableScopes =
+            let allowedAtStart = fullConnectAllowed;
+            let availableScopes =
                 accountType.OAuthConfig?.availableScopes ?? accountType.FieldSchema?.availableScopes ?? [];
+            let defaultScopes = accountType.OAuthConfig?.defaultScopes ?? null;
+
+            // Under UtilityMailboxesOnly, full mailbox connect is denied, but non-mailbox chat/meeting
+            // scopes (e.g. Microsoft Teams, Google Chat/Meet) may still be permitted. Probe policy with
+            // the non-mailbox subset of availableScopes and expose ONLY those permitted scopes to the wizard.
+            if (
+                !fullConnectAllowed &&
+                accountType.IsEnabledForOrg &&
+                IsOAuthFlow(accountType.AuthFlow) &&
+                accountType.OAuthConfig
+            ) {
+                const nonMailboxAvailableScopes = availableScopes.filter((opt) =>
+                    IsNonMailboxOrIdentityScope(opt.scope)
+                );
+                const nonMailboxTokens = nonMailboxAvailableScopes.map((opt) => opt.scope);
+                if (
+                    AreScopesNonMailboxOnly(nonMailboxTokens) &&
+                    (await this.isTypeEnabledAtStart(accountType, nonMailboxTokens))
+                ) {
+                    const scopeDelimiter = accountType.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+                    allowedAtStart = true;
+                    availableScopes = nonMailboxAvailableScopes;
+                    defaultScopes = FilterNonMailboxScopes(accountType.OAuthConfig.defaultScopes, scopeDelimiter);
+                }
+            }
+
             results.push({
                 TypeId: accountType.ID,
                 Name: accountType.Name,
@@ -191,6 +226,7 @@ export class UserConnectedAccountOAuthService {
                 Configured: configured,
                 Available: accountType.IsEnabledForOrg && allowedAtStart && configured,
                 FieldSchema: accountType.FieldSchema,
+                DefaultScopes: defaultScopes,
                 AvailableScopes: availableScopes,
             });
         }
@@ -201,12 +237,15 @@ export class UserConnectedAccountOAuthService {
      * Resolves org-level OAuth client credentials and validated HTTPS endpoints for a metadata-driven account type.
      * Fails closed (`null`) when disabled for org/policy, non-OAuth, failing SSRF/envPrefix checks, or missing creds.
      */
-    public async ResolveOAuthTypeAppConfig(rawTypeCode: string): Promise<ResolvedOAuthTypeAppConfig | null> {
+    public async ResolveOAuthTypeAppConfig(
+        rawTypeCode: string,
+        requestedScopes?: string | readonly string[] | null
+    ): Promise<ResolvedOAuthTypeAppConfig | null> {
         const accountType = await this.store.ResolveAccountType(rawTypeCode);
         if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
             return null;
         }
-        const allowed = await this.isTypeEnabledAtStart(accountType);
+        const allowed = await this.isTypeEnabledAtStart(accountType, requestedScopes);
         if (!allowed || !IsOAuthFlow(accountType.AuthFlow) || !accountType.OAuthConfig) {
             return null;
         }
@@ -232,7 +271,13 @@ export class UserConnectedAccountOAuthService {
     public async StartConnectFlow(
         rawTypeCode: string,
         user: UserInfo,
-        options?: { Origin?: string | null; Scopes?: string | null; Label?: string | null; AccountId?: string | null }
+        options?: {
+            Origin?: string | null;
+            Scopes?: string | null;
+            RequestedScopes?: readonly string[] | null;
+            Label?: string | null;
+            AccountId?: string | null;
+        }
     ): Promise<StartConnectFlowResult> {
         if (!user?.ID?.trim()) {
             throw new ConnectedAccountOAuthError(
@@ -249,13 +294,24 @@ export class UserConnectedAccountOAuthService {
                 `Connected account type '${rawTypeCode}' is not enabled for this organization.`
             );
         }
-        if (!(await this.isTypeEnabledAtStart(accountType))) {
+        const requestedScopesForPolicy =
+            options?.RequestedScopes && options.RequestedScopes.length > 0
+                ? options.RequestedScopes
+                : options?.Scopes?.trim() || null;
+        if (!(await this.isTypeEnabledAtStart(accountType, requestedScopesForPolicy))) {
             throw new ConnectedAccountOAuthError(
                 403,
                 'provider_unavailable',
                 `Connected account type '${accountType.Name}' is not enabled for this organization.`
             );
         }
+        // When org policy denies full (mailbox) connect (e.g. UtilityMailboxesOnly) and only permitted
+        // this start because RequestedScopes/Scopes are strictly non-mailbox chat/meeting scopes,
+        // strip mailbox defaults and any legacy mailbox granted scopes before building the authorize URL.
+        const restrictToNonMailboxScopes =
+            requestedScopesForPolicy != null &&
+            AreScopesNonMailboxOnly(requestedScopesForPolicy) &&
+            !(await this.isTypeEnabledAtStart(accountType));
         if (!IsOAuthFlow(accountType.AuthFlow) || !accountType.OAuthConfig) {
             throw new ConnectedAccountOAuthError(
                 403,
@@ -302,6 +358,48 @@ export class UserConnectedAccountOAuthService {
         const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
         const accountId = options?.AccountId?.trim() || null;
 
+        const isIncrementalConsent = Boolean(options?.RequestedScopes && options.RequestedScopes.length > 0);
+        const isExplicitScopeSelection = !isIncrementalConsent && Boolean(options?.Scopes?.trim());
+        const existingGrantedScopes =
+            isIncrementalConsent && typeof this.store.GetExistingGrantedScopes === 'function'
+                ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, accountId)
+                : null;
+        const scopeDelimiter = appConfig.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+        const effectiveDefaultScopes = restrictToNonMailboxScopes
+            ? FilterNonMailboxScopes(appConfig.OAuthConfig.defaultScopes, scopeDelimiter)
+            : appConfig.OAuthConfig.defaultScopes;
+        const effectiveExistingGrantedScopes = restrictToNonMailboxScopes
+            ? FilterNonMailboxScopes(existingGrantedScopes, scopeDelimiter)
+            : existingGrantedScopes;
+        const effectiveAvailableScopes = restrictToNonMailboxScopes
+            ? appConfig.OAuthConfig.availableScopes?.filter((opt) => IsNonMailboxOrIdentityScope(opt.scope))
+            : appConfig.OAuthConfig.availableScopes;
+        const scopes = isIncrementalConsent
+            ? ResolveIncrementalOAuthScopes({
+                  TypeCode: accountType.Code,
+                  DefaultScopes: effectiveDefaultScopes,
+                  ScopeParam: appConfig.OAuthConfig.scopeParam,
+                  AvailableScopes: effectiveAvailableScopes,
+                  ExistingGrantedScopes: effectiveExistingGrantedScopes,
+                  RequestedScopes: options!.RequestedScopes!,
+              })
+            : ResolveRequestedOAuthScopes(
+                  {
+                      TypeCode: accountType.Code,
+                      DefaultScopes: effectiveDefaultScopes,
+                      ScopeParam: appConfig.OAuthConfig.scopeParam,
+                      AvailableScopes: effectiveAvailableScopes,
+                  },
+                  options?.Scopes
+              );
+        if (restrictToNonMailboxScopes && !AreScopesNonMailboxOnly(scopes)) {
+            throw new ConnectedAccountOAuthError(
+                403,
+                'provider_unavailable',
+                `Connected account type '${accountType.Name}' is restricted to non-mailbox scopes by organization policy.`
+            );
+        }
+
         // Build state exclusively from verified descriptor & CSPRNG values (never secret-bearing appConfig or OAuthConfig).
         const state = SealSignedOAuthState({
             HmacSecretOverride: this.hmacSecretOverride,
@@ -314,22 +412,26 @@ export class UserConnectedAccountOAuthService {
             Origin: origin,
             Label: label,
             AccountId: accountId,
+            RequestedScopes: scopes,
+            ExplicitScopeReplace: isExplicitScopeSelection,
             PkceValue: pkce.CodeVerifier,
             PkceChallenge: pkce.CodeChallenge,
             BrowserBindingHash: browserBindingHash,
         });
-        const scopes = ResolveRequestedOAuthScopes(
-            {
-                DefaultScopes: appConfig.OAuthConfig.defaultScopes,
-                ScopeParam: appConfig.OAuthConfig.scopeParam,
-                AvailableScopes: appConfig.OAuthConfig.availableScopes,
-            },
-            options?.Scopes
-        );
+
+        const extraAuthorizeParams = this.buildExtraAuthorizeParams({
+            BaseParams: appConfig.OAuthConfig.extraAuthorizeParams,
+            TypeCode: accountType.Code,
+            IsIncrementalConsent: isIncrementalConsent,
+            IsReconnect: Boolean(accountId),
+            HasScopesBeyondDefaults:
+                isExplicitScopeSelection && HasScopesBeyondDefaults(scopes, effectiveDefaultScopes),
+        });
+
         const authorizeUrl = BuildOAuthAuthorizeUrl({
             AuthorizeEndpointTemplate: appConfig.OAuthConfig.authorizeUrl,
             ScopeParam: appConfig.OAuthConfig.scopeParam,
-            ExtraAuthorizeParams: appConfig.OAuthConfig.extraAuthorizeParams,
+            ExtraAuthorizeParams: extraAuthorizeParams,
             ClientId: appConfig.ClientId,
             TenantId: appConfig.TenantId,
             RedirectUri: appConfig.RedirectUri,
@@ -364,6 +466,7 @@ export class UserConnectedAccountOAuthService {
                 Label: label,
                 AccountId: accountId,
                 RequestedScopes: scopes,
+                ExplicitScopeReplace: isExplicitScopeSelection,
                 ExpiresAtMs: expiresAtMs,
             },
             () => {
@@ -543,7 +646,7 @@ export class UserConnectedAccountOAuthService {
             };
         }
 
-        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code);
+        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code, verified.RequestedScopes);
         if (!appConfig) {
             return {
                 Ok: false,
@@ -668,7 +771,7 @@ export class UserConnectedAccountOAuthService {
             };
         }
 
-        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code);
+        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code, verified.RequestedScopes);
         if (!appConfig) {
             return {
                 Success: false,
@@ -702,6 +805,32 @@ export class UserConnectedAccountOAuthService {
                 FetchFn: this.customFetchFn,
             });
 
+            const scopeDelimiter = appConfig.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+            const restrictCompletedToNonMailbox =
+                AreScopesNonMailboxOnly(exchanged.GrantedScopes || verified.RequestedScopes) &&
+                !(await this.isTypeEnabledAtStart(accountType));
+            const fallbackAppScopes = restrictCompletedToNonMailbox
+                ? FilterNonMailboxScopes(appConfig.Scopes, scopeDelimiter)
+                : appConfig.Scopes;
+            const resolvedFlowScopes = exchanged.GrantedScopes || verified.RequestedScopes || fallbackAppScopes;
+            let effectiveGrantedScopes: string;
+            if (verified.ExplicitScopeReplace) {
+                effectiveGrantedScopes = resolvedFlowScopes;
+            } else {
+                const rawExistingGrantedForCompletion =
+                    typeof this.store.GetExistingGrantedScopes === 'function'
+                        ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, verified.AccountId ?? null)
+                        : null;
+                const existingGrantedForCompletion = restrictCompletedToNonMailbox
+                    ? FilterNonMailboxScopes(rawExistingGrantedForCompletion, scopeDelimiter)
+                    : rawExistingGrantedForCompletion;
+                effectiveGrantedScopes = MergeGrantedScopeStrings(
+                    existingGrantedForCompletion,
+                    resolvedFlowScopes,
+                    scopeDelimiter
+                );
+            }
+
             if (typeof this.store.ValidateConnectPolicy === 'function') {
                 const policy = await this.store.ValidateConnectPolicy({
                     Provider: accountType.Name,
@@ -709,6 +838,7 @@ export class UserConnectedAccountOAuthService {
                     Phase: 'complete',
                     ExternalEmail: profile.ExternalEmail,
                     TenantId: profile.TenantId,
+                    RequestedScopes: effectiveGrantedScopes,
                 });
                 if (!policy.Allowed) {
                     await RevokeOAuthTokensBestEffort({
@@ -733,7 +863,6 @@ export class UserConnectedAccountOAuthService {
                     };
                 }
             }
-
             const saved = await this.store.UpsertConnectedAccountAndToken({
                 UserId: user.ID,
                 TypeId: accountType.ID,
@@ -743,7 +872,7 @@ export class UserConnectedAccountOAuthService {
                 AccountId: verified.AccountId ?? null,
                 Label: verified.Label ?? null,
                 Profile: profile,
-                GrantedScopes: exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
+                GrantedScopes: effectiveGrantedScopes,
                 AccessToken: exchanged.AccessToken,
                 RefreshToken: exchanged.RefreshToken,
                 TokenType: exchanged.TokenType,
@@ -761,6 +890,7 @@ export class UserConnectedAccountOAuthService {
                 Slug: accountType.Code,
                 ConnectedAccountId: saved.ConnectedAccountId,
                 ExternalEmail: profile.ExternalEmail,
+                GrantedScopes: effectiveGrantedScopes,
                 TargetOrigin: verified.Origin,
                 StatusCode: 200,
             };
@@ -890,12 +1020,16 @@ export class UserConnectedAccountOAuthService {
         });
     }
 
-    private async isTypeEnabledAtStart(accountType: ConnectedAccountTypeDescriptor): Promise<boolean> {
+    private async isTypeEnabledAtStart(
+        accountType: ConnectedAccountTypeDescriptor,
+        requestedScopes?: string | readonly string[] | null
+    ): Promise<boolean> {
         if (typeof this.store.ValidateConnectPolicy === 'function') {
             const policy = await this.store.ValidateConnectPolicy({
                 Provider: accountType.Name,
                 AccountType: accountType,
                 Phase: 'start',
+                ...(requestedScopes != null ? { RequestedScopes: requestedScopes } : {}),
             });
             return policy.Allowed;
         }
@@ -950,6 +1084,35 @@ export class UserConnectedAccountOAuthService {
             PendingFlows: this.pendingFlows,
             ConsumedNonces: this.consumedNonces,
         });
+    }
+
+    private buildExtraAuthorizeParams(params: {
+        BaseParams?: Readonly<Record<string, string>>;
+        TypeCode: string;
+        IsIncrementalConsent: boolean;
+        IsReconnect: boolean;
+        HasScopesBeyondDefaults: boolean;
+    }): Record<string, string> {
+        const extraAuthorizeParams: Record<string, string> = {
+            ...(params.BaseParams ?? {}),
+        };
+        const normalizedType = NormalizeTypeLookupKey(params.TypeCode);
+        // Google requires `prompt=consent` to re-issue a refresh_token and pick up updated scopes.
+        // Never force `prompt=consent` on Microsoft Entra ID (`microsoft365`): in tenants with
+        // user-consent restrictions or unverified app registrations, `prompt=consent` forces
+        // interactive user consent and hits Entra's "Approval required" wall even after an Entra
+        // admin has granted tenant-wide admin consent for every requested scope. Keeping the
+        // metadata default (`prompt=select_account`) lets Entra v2 silently issue tokens carrying
+        // all already/admin-consented scopes and prompt only when a scope genuinely lacks consent.
+        if (normalizedType === 'google') {
+            if (params.IsIncrementalConsent) {
+                extraAuthorizeParams['include_granted_scopes'] = 'true';
+                extraAuthorizeParams['prompt'] = 'consent';
+            } else if (params.IsReconnect || params.HasScopesBeyondDefaults) {
+                extraAuthorizeParams['prompt'] = 'consent';
+            }
+        }
+        return extraAuthorizeParams;
     }
 
     private evictExpiredFlowsAndNonces(nowMs: number): void {

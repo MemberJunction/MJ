@@ -15,6 +15,7 @@ import {
   SpreadsheetEngine,
   type DocumentBlockSpec,
   type DocumentBlockKind,
+  type MJConversationEntity,
   type MJScheduledJobEntity,
   type ResolvedArtifactPermissions,
   type SlideDeckSpec,
@@ -154,6 +155,44 @@ const EXECUTE_ANCHORED_COMMENT_AGENT_MENTION_MUTATION = `
       UpdatedContent
       VersionID
       VersionNumber
+      ErrorMessage
+    }
+  }
+`;
+
+export const INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION = `
+  mutation InvokeAgentInCommentThread(
+    $conversationId: String!
+    $commentBody: String!
+    $agentId: String
+    $agentHandle: String
+    $agentMode: String
+    $linkedEntityName: String
+    $linkedRecordId: String
+    $anchorType: String
+    $anchorKey: String
+    $quotedText: String
+    $sessionId: String
+  ) {
+    InvokeAgentInCommentThread(
+      conversationId: $conversationId
+      commentBody: $commentBody
+      agentId: $agentId
+      agentHandle: $agentHandle
+      agentMode: $agentMode
+      linkedEntityName: $linkedEntityName
+      linkedRecordId: $linkedRecordId
+      anchorType: $anchorType
+      anchorKey: $anchorKey
+      quotedText: $quotedText
+      sessionId: $sessionId
+    ) {
+      Success
+      SessionID
+      ConversationID
+      AgentID
+      AgentName
+      Status
       ErrorMessage
     }
   }
@@ -426,6 +465,262 @@ export interface ServerAnchoredCommentAgentMentionPayload {
   ErrorMessage?: string | null;
 }
 
+export type CommentAgentMode = 'suggest' | 'edit' | 'comment';
+
+export interface ServerInvokeAgentInCommentThreadPayload {
+  Success: boolean;
+  SessionID?: string | null;
+  ConversationID?: string | null;
+  AgentID?: string | null;
+  AgentName?: string | null;
+  Status: 'Started' | 'Error';
+  ErrorMessage?: string | null;
+}
+
+export interface InvokeAgentInCommentThreadRequest {
+  ConversationID: string;
+  CommentBody: string;
+  AgentID?: string;
+  AgentHandle?: string;
+  AgentMode?: CommentAgentMode;
+  LinkedEntityName?: string;
+  LinkedRecordID?: string;
+  AnchorType?: MJConversationEntity['AnchorType'];
+  AnchorKey?: string;
+  QuotedText?: string;
+  SessionID?: string;
+}
+
+export interface InvokeAgentInCommentThreadResult {
+  HandledByServer: boolean;
+  Success: boolean;
+  SessionID?: string;
+  ConversationID?: string;
+  AgentID?: string;
+  AgentName?: string;
+  Status: 'Started' | 'Error';
+  ErrorMessage?: string;
+}
+
+export interface CommentAgentProgressEvent {
+  SessionID: string;
+  AgentRunID?: string;
+  Step?: string;
+  Message?: string;
+  AgentName?: string;
+  IsStreaming: boolean;
+}
+
+export interface CommentAgentCompletionEvent {
+  SessionID: string;
+  ConversationDetailID?: string;
+  Success: boolean;
+  ErrorMessage?: string;
+  TimedOut?: boolean;
+}
+
+/** Minimal provider contract supporting `PushStatusUpdates(sessionId)` (satisfied by `GraphQLDataProvider`). */
+export interface CommentAgentStatusProviderLike {
+  PushStatusUpdates: (sessionId?: string | null) => Observable<string>;
+}
+
+export interface SubscribeCommentAgentCompletionOptions {
+  SessionID: string;
+  Provider?: IMetadataProvider | CommentAgentStatusProviderLike | null;
+  OnProgress?: (event: CommentAgentProgressEvent) => void;
+  OnComplete: (event: CommentAgentCompletionEvent) => void;
+  /** Optional explicit timeout (ms). When omitted or non-positive, no client timeout is scheduled. */
+  TimeoutMs?: number;
+  /** Optional fallback check invoked every `PollIntervalMs` when `PushStatusUpdates` is unavailable or fails. */
+  PollFallback?: () => Promise<boolean>;
+  /** Poll interval (ms) used exclusively when `PollFallback` is supplied. */
+  PollIntervalMs?: number;
+}
+
+interface ParsedStatusEnvelope {
+  resolver?: string;
+  type?: string;
+  status?: string;
+  data?: {
+    sessionId?: string;
+    agentRunId?: string;
+    type?: string;
+    conversationDetailId?: string;
+    success?: boolean;
+    errorMessage?: string;
+    progress?: {
+      currentStep?: string;
+      message?: string;
+      agentName?: string;
+    };
+    streaming?: {
+      content?: string;
+      isPartial?: boolean;
+      stepName?: string;
+      agentName?: string;
+    };
+  };
+}
+
+function isCommentAgentStatusProvider(
+  provider: IMetadataProvider | CommentAgentStatusProviderLike | null | undefined,
+): provider is CommentAgentStatusProviderLike {
+  if (!provider || typeof provider !== 'object') {
+    return false;
+  }
+  return 'PushStatusUpdates' in provider && typeof provider.PushStatusUpdates === 'function';
+}
+
+function handleStatusEnvelopeMessage(
+  rawMessage: string,
+  sessionId: string,
+  onProgress: ((event: CommentAgentProgressEvent) => void) | undefined,
+  finish: (event: CommentAgentCompletionEvent) => void,
+): void {
+  const envelope = SafeJSONParse<ParsedStatusEnvelope>(rawMessage);
+  const data = envelope?.data;
+  if (!data) {
+    return;
+  }
+  if (data.sessionId && !UUIDsEqual(data.sessionId, sessionId)) {
+    return;
+  }
+  if (data.type === 'complete') {
+    finish({
+      SessionID: sessionId,
+      ConversationDetailID: data.conversationDetailId ?? undefined,
+      Success: Boolean(data.success),
+      ErrorMessage: data.errorMessage ?? undefined,
+    });
+    return;
+  }
+  if (data.type === 'progress' && onProgress) {
+    onProgress({
+      SessionID: sessionId,
+      AgentRunID: data.agentRunId ?? undefined,
+      Step: data.progress?.currentStep ?? undefined,
+      Message: data.progress?.message ?? undefined,
+      AgentName: data.progress?.agentName ?? undefined,
+      IsStreaming: false,
+    });
+    return;
+  }
+  if (data.type === 'streaming' && onProgress) {
+    onProgress({
+      SessionID: sessionId,
+      AgentRunID: data.agentRunId ?? undefined,
+      Step: data.streaming?.stepName ?? undefined,
+      Message: data.streaming?.content ?? undefined,
+      AgentName: data.streaming?.agentName ?? undefined,
+      IsStreaming: true,
+    });
+  }
+}
+
+/**
+ * Subscribes to `PushStatusUpdates(sessionId)` for an in-flight `InvokeAgentInCommentThread` run,
+ * streaming progress callbacks for the active shimmer pill and invoking `OnComplete` exactly once
+ * when the server publishes `data.type === 'complete'`. Falls back to `PollFallback` when the
+ * provider does not expose `PushStatusUpdates` or the subscription errors.
+ *
+ * Returns an idempotent teardown callback suitable for `ngOnDestroy`.
+ */
+export function SubscribeCommentAgentCompletion(
+  options: SubscribeCommentAgentCompletionOptions,
+): () => void {
+  let settled = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  let statusSubscription: { unsubscribe: () => void } | null = null;
+  let pollInFlight = false;
+
+  const cleanup = (): void => {
+    settled = true;
+    if (statusSubscription) {
+      statusSubscription.unsubscribe();
+      statusSubscription = null;
+    }
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+  };
+
+  const finish = (event: CommentAgentCompletionEvent): void => {
+    if (settled) {
+      return;
+    }
+    cleanup();
+    options.OnComplete(event);
+  };
+
+  const startPollFallback = (): void => {
+    const pollFallback = options.PollFallback;
+    if (settled || pollTimer !== null || !pollFallback) {
+      return;
+    }
+    const intervalMs =
+      options.PollIntervalMs && options.PollIntervalMs > 0
+        ? options.PollIntervalMs
+        : 2000; // 2s poll fallback when WebSocket status push is unavailable
+    pollTimer = setInterval(() => {
+      if (settled || pollInFlight) {
+        return;
+      }
+      pollInFlight = true;
+      void pollFallback()
+        .then((completed) => {
+          if (completed) {
+            finish({ SessionID: options.SessionID, Success: true });
+          }
+        })
+        .catch(() => {
+          // Transient poll failures are retried on the next tick until settled or unsubscribed.
+        })
+        .finally(() => {
+          pollInFlight = false;
+        });
+    }, intervalMs);
+  };
+
+  if (options.TimeoutMs && options.TimeoutMs > 0) {
+    timeoutTimer = setTimeout(() => {
+      finish({
+        SessionID: options.SessionID,
+        Success: false,
+        ErrorMessage: 'Timed out waiting for agent reply.',
+        TimedOut: true,
+      });
+    }, options.TimeoutMs);
+  }
+
+  const provider: IMetadataProvider | CommentAgentStatusProviderLike | null =
+    isCommentAgentStatusProvider(options.Provider)
+      ? options.Provider
+      : resolveDefaultMetadataProvider(options.Provider ?? null);
+
+  if (isCommentAgentStatusProvider(provider)) {
+    const stream = provider.PushStatusUpdates(options.SessionID);
+    statusSubscription = stream.subscribe({
+      next: (rawMessage) => {
+        handleStatusEnvelopeMessage(rawMessage, options.SessionID, options.OnProgress, finish);
+      },
+      error: () => {
+        statusSubscription = null;
+        startPollFallback();
+      },
+    });
+  } else {
+    startPollFallback();
+  }
+
+  return cleanup;
+}
+
 export interface ServerRestoreArtifactVersionPayload {
   Success: boolean;
   ErrorMessage?: string | null;
@@ -524,6 +819,7 @@ export interface CollaborationGraphQLResponseMap {
   VerifyFrozenBlockSnapshot?: ServerVerifyFrozenSnapshotPayload | null;
   CommitArtifactInlineEdit?: ServerCommitInlineEditPayload | null;
   ExecuteAnchoredCommentAgentMention?: ServerAnchoredCommentAgentMentionPayload | null;
+  InvokeAgentInCommentThread?: ServerInvokeAgentInCommentThreadPayload | null;
   RestoreArtifactVersion?: ServerRestoreArtifactVersionPayload | null;
   RefreshLivingArtifact?: ServerRefreshLivingArtifactPayload | null;
   GetArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
@@ -866,12 +1162,7 @@ export interface CollaborationResetConflictDraft {
   CapturedAt: string;
 }
 
-const FROZEN_VERIFICATION_CACHE_MAX_SIZE = 200;
-
-function canonicalVerificationKey(blockId: string | undefined, payload: string): string {
-  // Exact canonical key (bounded by LRU size 200) eliminates lossy 32-bit hash collisions cleanly.
-  return `${blockId ?? ''}:${payload}`;
-}
+const FROZEN_VERIFICATION_CACHE_MAX_SIZE = 200; // LRU cache ceiling for verified snapshot hashes per browser session
 
 /**
  * Active Yjs collaboration session bound to a single artifact.
@@ -3083,6 +3374,20 @@ export class DocumentCollaborationService implements OnDestroy {
       Snippet: '```typescript\n// Code snippet\n```\n',
     },
     {
+      Command: '/embed',
+      Label: 'Embed View or Artifact',
+      Description: 'Open the universal picker for any User View (all 10 ViewTypes), Artifact, Component, Query, or Sheet',
+      Category: 'Embedded Artifact',
+      Icon: 'fa-layer-group',
+    },
+    {
+      Command: '/view',
+      Label: 'Embed User View',
+      Description: 'Pick any saved MemberJunction User View (Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar, Cluster, TagCloud)',
+      Category: 'Embedded Artifact',
+      Icon: 'fa-table-cells-large',
+    },
+    {
       Command: '/entity-view',
       Label: 'Live View',
       Description: 'Embed a live MemberJunction View (Default View or Saved View)',
@@ -3648,7 +3953,7 @@ export class DocumentCollaborationService implements OnDestroy {
           const rawJson = freezePayload.UpdatedSpecJSON ?? freezePayload.UpdatedBlockSpecJson;
           const parsedSpec = rawJson ? SafeJSONParse<DocumentBlockSpec>(rawJson) : null;
           if (parsedSpec) {
-            this.recordFrozenSnapshotVerification(parsedSpec, true);
+            this.recordFrozenSnapshotVerification(parsedSpec, true, hostArtifactId);
             return { Success: true, UpdatedSpec: parsedSpec };
           }
         }
@@ -3678,9 +3983,11 @@ export class DocumentCollaborationService implements OnDestroy {
         user,
         acknowledgeSecurityWarning,
         provider,
+        undefined,
+        hostArtifactId,
       );
       if (localRes.Success && localRes.UpdatedSpec) {
-        this.recordFrozenSnapshotVerification(localRes.UpdatedSpec, true);
+        this.recordFrozenSnapshotVerification(localRes.UpdatedSpec, true, hostArtifactId);
       }
       return localRes;
     } catch (err) {
@@ -3698,38 +4005,10 @@ export class DocumentCollaborationService implements OnDestroy {
     block: DocumentBlockSpec & { SourceType?: string; SourceID?: string },
     hostArtifactId?: string | null,
   ): string {
-    const snap = block.FrozenSnapshot;
-    if (!snap) {
+    if (!block.FrozenSnapshot) {
       return '';
     }
-    const resolvedSourceType = block.SourceType ?? block.Kind ?? '';
-    const resolvedSourceId =
-      block.SourceID ??
-      block.ViewID ??
-      block.QueryID ??
-      block.ArtifactID ??
-      block.DashboardID ??
-      block.ComponentID ??
-      block.EntityName ??
-      block.QueryName ??
-      '';
-    const payload = JSON.stringify({
-      HostArtifactID: (hostArtifactId ?? '').trim().toLowerCase(),
-      BlockID: block.BlockID,
-      SourceType: resolvedSourceType,
-      SourceID: resolvedSourceId,
-      FrozenAt: snap.FrozenAt,
-      FrozenByUserID: snap.FrozenByUserID,
-      FrozenByUserName: snap.FrozenByUserName,
-      Columns: snap.Columns,
-      Rows: snap.Rows,
-      TotalRowCount: snap.TotalRowCount,
-      ArtifactContentSnapshot: snap.ArtifactContentSnapshot ?? '',
-      ArtifactTypeSnapshot: snap.ArtifactTypeSnapshot ?? '',
-      SecurityWarningAcknowledged: snap.SecurityWarningAcknowledged,
-      SnapshotContentHash: snap.SnapshotContentHash ?? '',
-    });
-    return canonicalVerificationKey(block.BlockID, payload);
+    return DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
   }
 
   private getCachedFrozenVerification(key: string): boolean | undefined {
@@ -3745,12 +4024,7 @@ export class DocumentCollaborationService implements OnDestroy {
     return val;
   }
 
-  private recordFrozenSnapshotVerification(
-    block: DocumentBlockSpec,
-    verified: boolean,
-    hostArtifactId?: string | null,
-  ): void {
-    const key = this.computeFrozenVerificationCacheKey(block, hostArtifactId);
+  private recordFrozenSnapshotVerificationByKey(key: string, verified: boolean): void {
     if (!key) {
       return;
     }
@@ -3765,32 +4039,42 @@ export class DocumentCollaborationService implements OnDestroy {
     this.frozenSnapshotVerificationCache.set(key, verified);
   }
 
+  private recordFrozenSnapshotVerification(
+    block: DocumentBlockSpec,
+    verified: boolean,
+    hostArtifactId?: string | null,
+  ): void {
+    const normalizedHostId = (hostArtifactId ?? '').trim();
+    if (!normalizedHostId) {
+      return;
+    }
+    const key = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
+    this.recordFrozenSnapshotVerificationByKey(key, verified);
+  }
+
   /**
    * Returns true ONLY when a frozen block's `FrozenSnapshot` has been verified by the server
-   * (`VerifyFrozenSnapshotOnServer` or `FreezeLiveBlockOnServer`, or an explicit server execution result).
-   * Never uses client-side secrets or format-only regex matching (`Blocker 1`).
+   * (`VerifyFrozenSnapshotOnServer` or `FreezeLiveBlockOnServer`, or an explicit server execution result)
+   * under an exact host-bound canonical verification key.
+   * Never uses client-side secrets, unbound execution keys, signature-only matching, or metadata-only fallbacks.
    */
   public IsFrozenSnapshotVerified(
     block: DocumentBlockSpec | null | undefined,
     cachedExecutionResult?: {
       FrozenMetadata?: { SnapshotVerified?: boolean };
-      FrozenSnapshot?: { SnapshotVerified?: boolean };
+      FrozenSnapshot?: {
+        SnapshotVerified?: boolean;
+        SnapshotContentHash?: string;
+        SnapshotCacheKey?: string;
+      };
     } | null,
     hostArtifactId?: string | null,
   ): boolean {
     if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot) {
       return false;
     }
-    if (cachedExecutionResult?.FrozenSnapshot?.SnapshotVerified === true) {
-      return true;
-    }
-    if (cachedExecutionResult?.FrozenSnapshot?.SnapshotVerified === false) {
-      return false;
-    }
-    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === true) {
-      return true;
-    }
-    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === false) {
+    const normalizedHostId = (hostArtifactId ?? '').trim();
+    if (!normalizedHostId) {
       return false;
     }
     const snap = block.FrozenSnapshot;
@@ -3801,14 +4085,42 @@ export class DocumentCollaborationService implements OnDestroy {
     ) {
       return false;
     }
-    const key = this.computeFrozenVerificationCacheKey(block, hostArtifactId);
-    return key ? this.getCachedFrozenVerification(key) === true : false;
+    if (snap.Binding?.ArtifactID && !UUIDsEqual(normalizedHostId, snap.Binding.ArtifactID)) {
+      return false;
+    }
+    const currentKey = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
+    if (!currentKey) {
+      return false;
+    }
+    const cachedVerdict = this.getCachedFrozenVerification(currentKey);
+    if (cachedVerdict === false) {
+      return false;
+    }
+    const execSnap = cachedExecutionResult?.FrozenSnapshot;
+    if (execSnap) {
+      if (execSnap.SnapshotVerified === false) {
+        return false;
+      }
+      if (
+        execSnap.SnapshotVerified === true &&
+        typeof execSnap.SnapshotCacheKey === 'string' &&
+        execSnap.SnapshotCacheKey.length > 0 &&
+        execSnap.SnapshotCacheKey === currentKey
+      ) {
+        return true;
+      }
+    }
+    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === false) {
+      return false;
+    }
+    return cachedVerdict === true;
   }
 
   /**
    * Verifies a frozen snapshot strictly on the server via `VerifyFrozenBlockSnapshot` bound to `hostArtifactId`,
    * returning cached verification results immediately and deduplicating concurrent in-flight GraphQL requests
-   * for the same `cacheKey` so rapid editor re-parses emit zero redundant network calls (`E3`, `S-b`).
+   * for the same immutable `requestCacheKey` so rapid editor re-parses emit zero redundant network calls (`E3`, `S-b`)
+   * and in-flight mutations can never poison the verification cache under the mutated snapshot's key.
    */
   public async VerifyFrozenSnapshotOnServer(
     block: DocumentBlockSpec,
@@ -3823,37 +4135,43 @@ export class DocumentCollaborationService implements OnDestroy {
       return false;
     }
     const snap = block.FrozenSnapshot;
+    const requestCacheKey = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
+    if (!requestCacheKey) {
+      return false;
+    }
     if (
       snap.SecurityWarningAcknowledged !== true ||
       typeof snap.SnapshotContentHash !== 'string' ||
       snap.SnapshotContentHash.trim().length === 0
     ) {
-      this.recordFrozenSnapshotVerification(block, false, normalizedHostId);
+      this.recordFrozenSnapshotVerificationByKey(requestCacheKey, false);
       return false;
     }
-    const cacheKey = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
-    if (cacheKey) {
-      const cached = this.getCachedFrozenVerification(cacheKey);
-      if (cached !== undefined) {
-        return cached;
-      }
-      const inFlight = this.inFlightFrozenVerifications.get(cacheKey);
-      if (inFlight) {
-        return inFlight;
-      }
+    if (snap.Binding?.ArtifactID && !UUIDsEqual(normalizedHostId, snap.Binding.ArtifactID)) {
+      this.recordFrozenSnapshotVerificationByKey(requestCacheKey, false);
+      return false;
+    }
+    const cached = this.getCachedFrozenVerification(requestCacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const inFlight = this.inFlightFrozenVerifications.get(requestCacheKey);
+    if (inFlight) {
+      return inFlight;
     }
 
+    const requestSpecJson = JSON.stringify(block);
     const provider = resolveDefaultMetadataProvider(providerOverride);
     if (isGraphQLCollaborationProvider(provider)) {
       const runVerification = async (): Promise<boolean> => {
         try {
           const gqlRes = await provider.ExecuteGQL(VERIFY_FROZEN_BLOCK_SNAPSHOT_QUERY, {
-            specJson: JSON.stringify(block),
+            specJson: requestSpecJson,
             hostArtifactId: normalizedHostId,
           });
           const verifyPayload = gqlRes?.VerifyFrozenBlockSnapshot;
           if (verifyPayload && typeof verifyPayload.SnapshotVerified === 'boolean') {
-            this.recordFrozenSnapshotVerification(block, verifyPayload.SnapshotVerified, normalizedHostId);
+            this.recordFrozenSnapshotVerificationByKey(requestCacheKey, verifyPayload.SnapshotVerified);
             return verifyPayload.SnapshotVerified;
           }
         } catch (err) {
@@ -3861,17 +4179,13 @@ export class DocumentCollaborationService implements OnDestroy {
           // Do NOT poison verification cache on transient network/GraphQL errors.
           return false;
         } finally {
-          if (cacheKey) {
-            this.inFlightFrozenVerifications.delete(cacheKey);
-          }
+          this.inFlightFrozenVerifications.delete(requestCacheKey);
         }
         return false;
       };
 
       const promise = runVerification();
-      if (cacheKey) {
-        this.inFlightFrozenVerifications.set(cacheKey, promise);
-      }
+      this.inFlightFrozenVerifications.set(requestCacheKey, promise);
       return promise;
     }
     return this.IsFrozenSnapshotVerified(block, undefined, normalizedHostId);
@@ -4093,6 +4407,77 @@ export class DocumentCollaborationService implements OnDestroy {
       ...res,
       ReplyMessage: res.ReplyBody,
     };
+  }
+
+  /**
+   * Fires the unified server-side `InvokeAgentInCommentThread` mutation for any anchored
+   * comment thread (Documents, Spreadsheets, Slide Decks, or Entity Records).
+   *
+   * Security and authorization execute synchronously before returning `Status: 'Started'`;
+   * pair with {@link SubscribeCommentAgentCompletion} to track progress and completion over
+   * `PushStatusUpdates(SessionID)` and refresh the thread when the single final AI reply saves.
+   */
+  public async InvokeAgentInCommentThread(
+    request: InvokeAgentInCommentThreadRequest,
+    provider?: IMetadataProvider | null,
+  ): Promise<InvokeAgentInCommentThreadResult> {
+    const resolvedProvider = resolveDefaultMetadataProvider(provider);
+    if (!isGraphQLCollaborationProvider(resolvedProvider)) {
+      return {
+        HandledByServer: false,
+        Success: false,
+        ConversationID: request.ConversationID,
+        Status: 'Error',
+        ErrorMessage: 'GraphQL provider is unavailable.',
+      };
+    }
+    try {
+      const gqlRes = await resolvedProvider.ExecuteGQL(INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION, {
+        conversationId: request.ConversationID,
+        commentBody: request.CommentBody,
+        agentId: request.AgentID ?? null,
+        agentHandle: request.AgentHandle ?? null,
+        agentMode: request.AgentMode ?? 'suggest',
+        linkedEntityName: request.LinkedEntityName ?? null,
+        linkedRecordId: request.LinkedRecordID ?? null,
+        anchorType: request.AnchorType ?? null,
+        anchorKey: request.AnchorKey ?? null,
+        quotedText: request.QuotedText ?? null,
+        sessionId: request.SessionID ?? null,
+      });
+      const payload = gqlRes?.InvokeAgentInCommentThread;
+      if (!payload) {
+        return {
+          HandledByServer: true,
+          Success: false,
+          ConversationID: request.ConversationID,
+          Status: 'Error',
+          ErrorMessage:
+            extractGraphQLErrorMessage(gqlRes) ||
+            'Server did not return InvokeAgentInCommentThread response.',
+        };
+      }
+      return {
+        HandledByServer: true,
+        Success: Boolean(payload.Success),
+        SessionID: payload.SessionID ?? undefined,
+        ConversationID: payload.ConversationID ?? request.ConversationID,
+        AgentID: payload.AgentID ?? undefined,
+        AgentName: payload.AgentName ?? undefined,
+        Status: payload.Status === 'Started' ? 'Started' : 'Error',
+        ErrorMessage: payload.ErrorMessage ?? undefined,
+      };
+    } catch (err) {
+      LogError(err);
+      return {
+        HandledByServer: true,
+        Success: false,
+        ConversationID: request.ConversationID,
+        Status: 'Error',
+        ErrorMessage:
+          err instanceof Error ? err.message : 'Failed to invoke agent in comment thread.',
+      };
+    }
   }
 
   /**

@@ -11,7 +11,7 @@ import {
   MJUserViewEntity_IAggregateConditionalStyle as AggregateConditionalStyle
 } from '@memberjunction/core-entities';
 import { AggregateValue, EntityFieldTSType, EntityInfo, FormatDateOnly, IsDateOnlySQLType } from '@memberjunction/core';
-import { AggregateField } from '../utils/aggregate-field.util';
+import { AggregateField } from '@memberjunction/viewing-core';
 
 /**
  * AggregatePanelComponent displays aggregate values in a card-based panel.

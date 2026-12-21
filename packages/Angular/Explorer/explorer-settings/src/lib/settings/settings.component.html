@@ -12,7 +12,7 @@
       <div class="error-content">
         <i class="fa-solid fa-exclamation-triangle error-icon" aria-hidden="true"></i>
         <p class="error-message">{{ error }}</p>
-        <button class="retry-button" (click)="loadInitialData()">
+        <button type="button" mjButton variant="primary" class="retry-button" (click)="loadInitialData()">
           <i class="fa-solid fa-refresh" aria-hidden="true"></i>
           Try Again
         </button>
@@ -41,6 +41,10 @@
               />
               @if (searchTerm$.value) {
                 <button
+                  type="button"
+                  mjButton
+                  variant="icon"
+                  size="sm"
                   class="nav-search-clear"
                   (click)="clearSearch()"
                   aria-label="Clear search"

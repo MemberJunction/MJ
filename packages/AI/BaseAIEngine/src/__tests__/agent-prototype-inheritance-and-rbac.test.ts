@@ -395,6 +395,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             CanRun: true,
             CanEdit: false,
             CanDelete: false,
+            CanInstantiate: true,
         });
 
         const engine = seedEngine({
@@ -754,6 +755,231 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
 
             expect(engine.GetAgentByID(L2_SCOUT)?.Name).toBe('Clinical Scout');
             expect(engine.GetAgentByID(L2_SCOUT)?.LogoURL).toBe('data:image/webp;base64,NEWAVATAR==');
+        });
+    });
+
+    describe('3-level template routing, template-owner isolation & L2 fallback (Slice 1 Scenarios 4 & 5)', () => {
+        const L1_ROOT = '00000000-0000-0000-0000-000000000101';
+        const L2_ORG_REQ = '00000000-0000-0000-0000-000000000102';
+        const L2_ORG_OPT = '00000000-0000-0000-0000-000000000103';
+        const L3_BOB = '00000000-0000-0000-0000-000000000104';
+        const L3_ALICE = '00000000-0000-0000-0000-000000000105';
+        const L3_DEPT_TPL = '00000000-0000-0000-0000-000000000106';
+        const L4_ALICE = '00000000-0000-0000-0000-000000000107';
+
+        it('Scenario 4: excludes owned L2 templates from GetUserDerivedAgents and ResolvePrimaryUserAgentInstance until L3 exists', () => {
+            const l1 = makeAgent({ ID: L1_ROOT, Name: 'Core CoS', InstantiationMode: 'Optional' });
+            // Simulate even a dirty legacy template row that had IsPrimaryInstance=true
+            const l2BobTemplate = makeAgent({
+                ID: L2_ORG_REQ,
+                Name: 'Enterprise CoS Template',
+                BaseAgentID: L1_ROOT,
+                OwnerUserID: BOB,
+                InstantiationMode: 'Required',
+                IsPrimaryInstance: true,
+            });
+            const bobUser = makeUser(BOB);
+
+            const engineBefore = seedEngine({ _agents: [l1, l2BobTemplate] });
+            expect(engineBefore.GetUserDerivedAgents(bobUser)).toEqual([]);
+            expect(engineBefore.GetUserDerivedAgents(bobUser, undefined, { includeTemplates: true }).map((a) => a.ID)).toEqual([
+                L2_ORG_REQ,
+            ]);
+            expect(engineBefore.ResolvePrimaryUserAgentInstance(L1_ROOT, BOB)).toBeUndefined();
+            expect(engineBefore.ResolvePrimaryUserAgentInstance(L2_ORG_REQ, BOB)).toBeUndefined();
+
+            // After Bob creates personal L3_Bob under L2
+            const l3Bob = makeAgent({
+                ID: L3_BOB,
+                Name: 'Bob Personal CoS',
+                BaseAgentID: L2_ORG_REQ,
+                OwnerUserID: BOB,
+                InstantiationMode: 'None',
+                IsPrimaryInstance: true,
+            });
+            const engineAfter = seedEngine({ _agents: [l1, l2BobTemplate, l3Bob] });
+            expect(engineAfter.GetUserDerivedAgents(bobUser).map((a) => a.ID)).toEqual([L3_BOB]);
+            expect(engineAfter.GetUserDerivedAgents(bobUser, L2_ORG_REQ).map((a) => a.ID)).toEqual([L3_BOB]);
+            expect(engineAfter.GetUserDerivedAgents(bobUser, L1_ROOT).map((a) => a.ID)).toEqual([L3_BOB]);
+            expect(engineAfter.ResolvePrimaryUserAgentInstance(L2_ORG_REQ, BOB)?.ID).toBe(L3_BOB);
+            expect(engineAfter.ResolvePrimaryUserAgentInstance(L1_ROOT, BOB)?.ID).toBe(L3_BOB);
+        });
+
+        it('Scenario 5: resolves multi-hop (4-level) ancestors in GetUserDerivedAgents and ResolvePrimaryUserAgentInstance', () => {
+            const l1 = makeAgent({ ID: L1_ROOT, Name: 'Core CoS', InstantiationMode: 'Optional' });
+            const l2 = makeAgent({
+                ID: L2_ORG_REQ,
+                Name: 'Enterprise CoS',
+                BaseAgentID: L1_ROOT,
+                OwnerUserID: BOB,
+                InstantiationMode: 'Required',
+            });
+            const l3Dept = makeAgent({
+                ID: L3_DEPT_TPL,
+                Name: 'Sales CoS Template',
+                BaseAgentID: L2_ORG_REQ,
+                OwnerUserID: BOB,
+                InstantiationMode: 'Required',
+            });
+            const l4Alice = makeAgent({
+                ID: L4_ALICE,
+                Name: 'Alice Sales Pepper',
+                BaseAgentID: L3_DEPT_TPL,
+                OwnerUserID: ALICE,
+                InstantiationMode: 'None',
+                IsPrimaryInstance: true,
+            });
+            const aliceUser = makeUser(ALICE);
+            const engine = seedEngine({ _agents: [l1, l2, l3Dept, l4Alice] });
+
+            // Addressing L1, L2 (intermediate!), or L3_Dept all resolve Alice's L4 primary instance
+            expect(engine.ResolvePrimaryUserAgentInstance(L1_ROOT, ALICE)?.ID).toBe(L4_ALICE);
+            expect(engine.ResolvePrimaryUserAgentInstance(L2_ORG_REQ, ALICE)?.ID).toBe(L4_ALICE);
+            expect(engine.ResolvePrimaryUserAgentInstance(L3_DEPT_TPL, ALICE)?.ID).toBe(L4_ALICE);
+            expect(engine.GetUserDerivedAgents(aliceUser, L2_ORG_REQ).map((a) => a.ID)).toEqual([L4_ALICE]);
+        });
+
+        it('Scenario 5b: ResolveNearestTemplateFallback finds the deepest runnable descendant template and respects permissions', () => {
+            const l1 = makeAgent({ ID: L1_ROOT, Name: 'Core CoS', InstantiationMode: 'Optional' });
+            const l2Opt = makeAgent({
+                ID: L2_ORG_OPT,
+                Name: 'Org Optional CoS',
+                BaseAgentID: L1_ROOT,
+                OwnerUserID: BOB,
+                InstantiationMode: 'Optional',
+            });
+            const l2Req = makeAgent({
+                ID: L2_ORG_REQ,
+                Name: 'Org Required CoS',
+                BaseAgentID: L1_ROOT,
+                OwnerUserID: BOB,
+                InstantiationMode: 'Required',
+            });
+            const l3Dept = makeAgent({
+                ID: L3_DEPT_TPL,
+                Name: 'Dept CoS Template',
+                BaseAgentID: L2_ORG_REQ,
+                OwnerUserID: BOB,
+                InstantiationMode: 'Optional',
+            });
+            const l3Alice = makeAgent({
+                ID: L3_ALICE,
+                Name: 'Alice CoS',
+                BaseAgentID: L2_ORG_REQ,
+                OwnerUserID: ALICE,
+                InstantiationMode: 'None',
+            });
+
+            const carol = makeUser('00000000-0000-0000-0000-000000000777');
+            const engine = seedEngine({
+                _agents: [l1, l2Opt, l2Req, l3Dept, l3Alice],
+                _agentPermissions: [
+                    // Carol can run l2Opt and l2Req, NOT l3Dept (private to Bob)
+                    defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                        ID: 'perm-l2-opt',
+                        AgentID: L2_ORG_OPT,
+                        UserID: carol.ID,
+                        RoleID: null,
+                        CanView: true,
+                        CanRun: true,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanInstantiate: true,
+                    }),
+                    defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                        ID: 'perm-l2-req',
+                        AgentID: L2_ORG_REQ,
+                        UserID: carol.ID,
+                        RoleID: null,
+                        CanView: true,
+                        CanRun: true,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanInstantiate: true,
+                    }),
+                ],
+            });
+
+            // Carol cannot run l3Dept (0 ACLs on derived agent owned by Bob), so nearest runnable is l2Req (Required > Optional at same depth)
+            expect(engine.ResolveNearestTemplateFallback(L1_ROOT, carol)?.ID).toBe(L2_ORG_REQ);
+            // Bob owns l3Dept, so Bob's deepest runnable template under L1 is l3Dept (depth 3 > depth 2)
+            expect(engine.ResolveNearestTemplateFallback(L1_ROOT, makeUser(BOB))?.ID).toBe(L3_DEPT_TPL);
+            // Concrete leaf instance returns undefined
+            expect(engine.ResolveNearestTemplateFallback(L3_ALICE, makeUser(ALICE))).toBeUndefined();
+            // Omitted/undefined user MUST fail closed and never bypass RBAC to surface private templates
+            expect(engine.ResolveNearestTemplateFallback(L1_ROOT, undefined)).toBeUndefined();
+        });
+
+        it('Slice 2 Scenarios 1, 2, 3 & 7: CanInstantiate decouples L1 runtime execution from L2 org template instantiation and enforces ancestor CanRun + public-root lockdown', () => {
+            const L1_COS = 'aaaaaaaa-0000-4000-8000-000000000001';
+            const L2_ACME = 'aaaaaaaa-0000-4000-8000-000000000002';
+            const L3_PEPPER = 'aaaaaaaa-0000-4000-8000-000000000003';
+            const ALICE = 'bbbbbbbb-0000-4000-8000-000000000001';
+            const ADMIN = 'bbbbbbbb-0000-4000-8000-000000000099';
+            const ROLE_UI = 'cccccccc-0000-4000-8000-000000000001';
+            const ROLE_ADMIN = 'cccccccc-0000-4000-8000-000000000002';
+
+            const alice = makeUser(ALICE, [ROLE_UI]);
+            const admin = makeUser(ADMIN, [ROLE_ADMIN]);
+
+            const l1 = makeAgent({ ID: L1_COS, Name: 'Chief of Staff', BaseAgentID: null, OwnerUserID: null, InstantiationMode: 'Optional' });
+            const l2 = makeAgent({ ID: L2_ACME, Name: 'Acme Chief of Staff', BaseAgentID: L1_COS, OwnerUserID: ADMIN, InstantiationMode: 'Required' });
+            const l3 = makeAgent({ ID: L3_PEPPER, Name: 'Pepper', BaseAgentID: L2_ACME, OwnerUserID: ALICE, InstantiationMode: 'None', IsPrimaryInstance: true });
+
+            const uiOnL1NoInstantiate = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l1-ui', AgentID: L1_COS, UserID: null, RoleID: ROLE_UI,
+                CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: false,
+            });
+            const adminOnL1All = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l1-admin', AgentID: L1_COS, UserID: null, RoleID: ROLE_ADMIN,
+                CanView: true, CanRun: true, CanEdit: true, CanDelete: true, CanInstantiate: true,
+            });
+            const uiOnL2Instantiate = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l2-ui', AgentID: L2_ACME, UserID: null, RoleID: ROLE_UI,
+                CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: true,
+            });
+
+            // Scenario 1 & 2 & 7b: L1 locked down with Admin(All) + UI(View+Run, CanInstantiate=0), L2 has UI(View+Run+CanInstantiate=1)
+            const engine = seedEngine({
+                _agents: [l1, l2, l3],
+                _agentPermissions: [adminOnL1All, uiOnL1NoInstantiate, uiOnL2Instantiate],
+            });
+
+            // Scenario 1: Alice can run L1 (ancestor CanRun holds) but CANNOT instantiate L1 directly; CAN instantiate L2
+            expect(engine.CanUserRunAgentSync(l1, alice)).toBe(true);
+            expect(engine.CanUserInstantiateAgentSync(l1, alice)).toBe(false);
+            expect(engine.CanUserInstantiateAgentSync(l2, alice)).toBe(true);
+            expect(engine.GetInstantiableAgents(alice).map(a => a.ID)).toEqual([L2_ACME]);
+            // Admin with Edit/Delete can instantiate both L1 and L2
+            expect(engine.CanUserInstantiateAgentSync(l1, admin)).toBe(true);
+
+            // Scenario 2: Alice's L3 Pepper derived from L2 runs cleanly across L3 -> L2 -> L1
+            expect(engine.CanUserRunAgentSync(l3, alice)).toBe(true);
+
+            // Scenario 3: Revoking CanRun on L1 for UI fails closed on L2 (run + instantiate) AND L3 (run)
+            const uiOnL1ViewOnly = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l1-ui-view', AgentID: L1_COS, UserID: null, RoleID: ROLE_UI,
+                CanView: true, CanRun: false, CanEdit: false, CanDelete: false, CanInstantiate: false,
+            });
+            const engineRevoked = seedEngine({
+                _agents: [l1, l2, l3],
+                _agentPermissions: [adminOnL1All, uiOnL1ViewOnly, uiOnL2Instantiate],
+            });
+            expect(engineRevoked.CanUserRunAgentSync(l1, alice)).toBe(false);
+            expect(engineRevoked.CanUserRunAgentSync(l2, alice)).toBe(false);
+            expect(engineRevoked.CanUserInstantiateAgentSync(l2, alice)).toBe(false);
+            expect(engineRevoked.CanUserRunAgentSync(l3, alice)).toBe(false);
+            expect(engineRevoked.GetInstantiableAgents(alice)).toEqual([]);
+
+            // Scenario 7a: Locking down public root with ONLY Admin(All) and NO UI baseline locks out Alice on L1, L2, and L3
+            const engineNoBaseline = seedEngine({
+                _agents: [l1, l2, l3],
+                _agentPermissions: [adminOnL1All, uiOnL2Instantiate],
+            });
+            expect(engineNoBaseline.CanUserRunAgentSync(l1, alice)).toBe(false);
+            expect(engineNoBaseline.CanUserRunAgentSync(l2, alice)).toBe(false);
+            expect(engineNoBaseline.CanUserInstantiateAgentSync(l2, alice)).toBe(false);
+            expect(engineNoBaseline.CanUserRunAgentSync(l3, alice)).toBe(false);
         });
     });
 });

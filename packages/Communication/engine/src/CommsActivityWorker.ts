@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
-  BaseCommunicationPrincipal,
   BaseCommunicationSuppressionPolicy,
   CommunicationEngineBase,
+  type ConsentChangeEvent,
   NormalizedActivityEvent,
   SuppressionReason,
 } from '@memberjunction/communication-types';
@@ -18,7 +18,6 @@ import type {
   MJCommunicationConsentAuditLogEntity,
   MJCommunicationEndpointEntity,
   MJCommunicationLogEntity,
-  MJCommunicationPrincipalEntity,
   MJCommunicationPrincipalPreferenceEntity,
   MJCommunicationProviderEventEntity,
   MJCommunicationSuppressionEntity,
@@ -26,14 +25,20 @@ import type {
 } from '@memberjunction/core-entities';
 import {
   EscapeSQLString,
+  IsValidUUID,
   MJGlobal,
+  NormalizeUUID,
   RegisterClass,
   UUIDMap,
   UUIDsEqual,
 } from '@memberjunction/global';
+import { NotifyConsentBridgesBatch } from './ConsentService';
+import { CreatePrincipalDriver } from './PrincipalDriver';
 import {
+  BuildPrincipalRecordIdSqlFilter,
   ComputeEndpointHash,
   NormalizeEndpointAddress,
+  NormalizePrincipalRecordID,
 } from './DefaultCommunicationPrincipal';
 
 const DEFAULT_SOFT_BOUNCE_THRESHOLD = 5; // fallback when the Soft Bounce suppression policy sets no threshold; matches the seeded policy
@@ -117,6 +122,7 @@ export class CommsActivityWorker {
     let raceDuplicates = 0;
     let unmatchedCount = 0;
     const processedEvents: NormalizedActivityEvent[] = [];
+    const committedBridgeEvents: ConsentChangeEvent[] = [];
     const provider = this.getProvider();
     const transactional = isTransactionalProvider(provider) ? provider : undefined;
 
@@ -155,12 +161,20 @@ export class CommsActivityWorker {
           }
           claimedEvent = claim.Entity;
         }
-        await this.processSingleEvent(event, persistActivity, contextUser, preCorrelatedLog);
+        const pendingBridgeEvents = await this.processSingleEvent(
+          event,
+          persistActivity,
+          contextUser,
+          preCorrelatedLog,
+        );
         if (inTx && transactional) {
           await transactional.CommitTransaction();
           inTx = false;
         }
         processedEvents.push(event);
+        if (pendingBridgeEvents.length > 0) {
+          committedBridgeEvents.push(...pendingBridgeEvents);
+        }
         processedCount++;
       } catch (err) {
         if (inTx && transactional) {
@@ -175,6 +189,18 @@ export class CommsActivityWorker {
         errorCount++;
         LogError(
           `CommsActivityWorker failed processing event (${event.EventType}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    if (committedBridgeEvents.length > 0) {
+      try {
+        await NotifyConsentBridgesBatch(committedBridgeEvents, contextUser, provider);
+      } catch (err) {
+        LogError(
+          `CommsActivityWorker consent bridge notification failed: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
@@ -325,13 +351,40 @@ export class CommsActivityWorker {
     return event;
   }
 
+  private resolveCanonicalPrincipalIds(
+    entityID: string | null | undefined,
+    recordID: string | null | undefined,
+  ): { EntityID: string | null; RecordID: string | null } {
+    const md = this.getProvider();
+    const canonicalEntityId =
+      entityID && IsValidUUID(entityID) ? NormalizeUUID(entityID) : (entityID ?? null);
+    const canonicalRecordId =
+      canonicalEntityId && recordID
+        ? NormalizePrincipalRecordID(canonicalEntityId, recordID, md)
+        : (recordID ?? null);
+    return { EntityID: canonicalEntityId, RecordID: canonicalRecordId };
+  }
+
+  private normalizeEventPrincipal(event: NormalizedActivityEvent): void {
+    if (!event.Principal) return;
+    const canonical = this.resolveCanonicalPrincipalIds(
+      event.Principal.EntityID,
+      event.Principal.RecordID,
+    );
+    event.Principal = {
+      EntityID: canonical.EntityID ?? event.Principal.EntityID,
+      RecordID: canonical.RecordID ?? event.Principal.RecordID,
+    };
+  }
+
   private async processSingleEvent(
     event: NormalizedActivityEvent,
     persistActivity: boolean,
     contextUser: UserInfo,
     preCorrelatedLog?: MJCommunicationLogEntity,
-  ): Promise<void> {
+  ): Promise<ConsentChangeEvent[]> {
     const log = preCorrelatedLog ?? (await this.correlateEvent(event, contextUser));
+    this.normalizeEventPrincipal(event);
 
     if (
       (event.EventType === 'Opened' || event.EventType === 'Clicked') &&
@@ -342,11 +395,13 @@ export class CommsActivityWorker {
     }
 
     const endpoint = await this.resolveOrLoadEndpoint(event, contextUser);
-    await this.applyComplianceAndHealth(event, log, endpoint, contextUser);
+    const pendingBridgeEvents = await this.applyComplianceAndHealth(event, log, endpoint, contextUser);
 
     if (persistActivity) {
       await this.persistActivityRow(event, contextUser);
     }
+
+    return pendingBridgeEvents;
   }
 
   private async deduplicateEvents(
@@ -586,7 +641,8 @@ export class CommsActivityWorker {
     const hash =
       event.ValueHash ??
       (event.NormalizedAddress
-        ? ComputeEndpointHash(event.NormalizedAddress.trim().toLowerCase())
+        ? (NormalizeEndpointAddress(event.NormalizedAddress)?.ValueHash ??
+            ComputeEndpointHash(event.NormalizedAddress.trim().toLowerCase()))
         : undefined);
     if (!hash) return undefined;
 
@@ -615,32 +671,31 @@ export class CommsActivityWorker {
     log: MJCommunicationLogEntity | undefined,
     endpoint: MJCommunicationEndpointEntity | undefined,
     contextUser: UserInfo,
-  ): Promise<void> {
+  ): Promise<ConsentChangeEvent[]> {
     switch (event.EventType) {
       case 'Delivered':
         await this.handleDelivered(event, endpoint);
-        break;
+        return [];
       case 'Soft Bounce':
         await this.handleSoftBounce(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Hard Bounce':
         await this.handleHardBounce(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Dropped':
         await this.handleDropped(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Spam Complaint':
         await this.handleSpamComplaint(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Unsubscribed':
-        await this.handleUnsubscribed(event, log, endpoint, contextUser);
-        break;
+        return this.handleUnsubscribed(event, log, endpoint, contextUser);
       case 'Opened':
       case 'Clicked':
         await this.handleEngagement(event, endpoint);
-        break;
+        return [];
       default:
-        break;
+        return [];
     }
   }
 
@@ -839,7 +894,7 @@ export class CommsActivityWorker {
     log: MJCommunicationLogEntity | undefined,
     endpoint: MJCommunicationEndpointEntity | undefined,
     contextUser: UserInfo,
-  ): Promise<void> {
+  ): Promise<ConsentChangeEvent[]> {
     const preferenceID = log?.CommunicationPreferenceID ?? null;
     const senderID = event.CommunicationSenderID ?? null;
 
@@ -868,7 +923,20 @@ export class CommsActivityWorker {
         },
         contextUser,
       );
-      return;
+      return [
+        {
+          Principal: event.Principal,
+          PreferenceID: preferenceID,
+          SenderID: senderID,
+          ChannelID: endpoint?.BaseMessageTypeID ?? null,
+          State: 'Opted Out',
+          ConsentAt: event.OccurredAt,
+          Source: event.Source ?? 'Provider Webhook',
+          CommunicationLogID: event.CommunicationLogID ?? null,
+          IPAddress: event.IPAddress ?? null,
+          UserAgent: event.UserAgent ?? null,
+        },
+      ];
     }
 
     if (event.Principal) {
@@ -890,7 +958,20 @@ export class CommsActivityWorker {
         },
         contextUser,
       );
-      return;
+      return [
+        {
+          Principal: event.Principal,
+          PreferenceID: null,
+          SenderID: senderID,
+          ChannelID: endpoint?.BaseMessageTypeID ?? null,
+          State: 'Opted Out',
+          ConsentAt: event.OccurredAt,
+          Source: event.Source ?? 'Provider Webhook',
+          CommunicationLogID: event.CommunicationLogID ?? null,
+          IPAddress: event.IPAddress ?? null,
+          UserAgent: event.UserAgent ?? null,
+        },
+      ];
     }
 
     // Rule 3: No Principal -> endpoint suppression only
@@ -913,6 +994,8 @@ export class CommsActivityWorker {
         contextUser,
       );
     }
+
+    return [];
   }
 
   private async upsertPrincipalPreferenceOptOut(
@@ -923,6 +1006,19 @@ export class CommsActivityWorker {
   ): Promise<void> {
     if (!event.Principal) return;
 
+    const md = this.getProvider();
+    const canonical = this.resolveCanonicalPrincipalIds(
+      event.Principal.EntityID,
+      event.Principal.RecordID,
+    );
+    const canonicalEntityId = canonical.EntityID ?? event.Principal.EntityID;
+    const canonicalRecordId = canonical.RecordID ?? event.Principal.RecordID;
+    const recordIdFilter = BuildPrincipalRecordIdSqlFilter(
+      'RecordID',
+      canonicalEntityId,
+      canonicalRecordId,
+      md,
+    );
     const senderClause = senderID
       ? `CommunicationSenderID='${EscapeSQLString(senderID)}'`
       : `CommunicationSenderID IS NULL`;
@@ -930,7 +1026,7 @@ export class CommsActivityWorker {
     const res = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
       {
         EntityName: 'MJ: Communication Principal Preferences',
-        ExtraFilter: `EntityID='${EscapeSQLString(event.Principal.EntityID)}' AND RecordID='${EscapeSQLString(event.Principal.RecordID)}' AND CommunicationPreferenceID='${EscapeSQLString(preferenceID)}' AND ${senderClause}`,
+        ExtraFilter: `EntityID='${EscapeSQLString(canonicalEntityId)}' AND ${recordIdFilter} AND CommunicationPreferenceID='${EscapeSQLString(preferenceID)}' AND ${senderClause}`,
         ResultType: 'entity_object',
       },
       contextUser,
@@ -941,7 +1037,6 @@ export class CommsActivityWorker {
     // fls-guard: system-only audit log snapshot persisted internally, never egressed to a caller
     const previousValue = existing ? JSON.stringify(existing.GetAll()) : null;
 
-    const md = this.getProvider();
     const pref =
       existing ??
       (await md.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
@@ -950,13 +1045,17 @@ export class CommsActivityWorker {
       ));
 
     if (!existing) {
-      pref.EntityID = event.Principal.EntityID;
-      pref.RecordID = event.Principal.RecordID;
+      pref.EntityID = canonicalEntityId;
+      pref.RecordID = canonicalRecordId;
       pref.CommunicationPreferenceID = preferenceID;
       pref.CommunicationSenderID = senderID;
+    } else if (pref.RecordID !== canonicalRecordId) {
+      pref.RecordID = canonicalRecordId;
     }
 
     pref.State = 'Opted Out';
+    pref.ConfirmationToken = null;
+    pref.ConfirmedAt = null;
     pref.ConsentSource = event.Source ?? 'Provider Webhook';
     pref.ConsentAt = event.OccurredAt;
     pref.CommunicationLogID = event.CommunicationLogID ?? null;
@@ -1079,14 +1178,21 @@ export class CommsActivityWorker {
     fields: Parameters<CommsActivityWorker['createSuppression']>[0],
     contextUser: UserInfo,
   ): Promise<MJCommunicationSuppressionEntity | undefined> {
+    const md = this.getProvider();
+    const { EntityID: canonicalEntityId, RecordID: canonicalRecordId } =
+      this.resolveCanonicalPrincipalIds(fields.EntityID, fields.RecordID);
     const eq = (column: string, value: string | null | undefined): string =>
       value ? `${column}='${EscapeSQLString(value)}'` : `${column} IS NULL`;
+    const recordIdFilter =
+      canonicalEntityId && canonicalRecordId
+        ? BuildPrincipalRecordIdSqlFilter('RecordID', canonicalEntityId, canonicalRecordId, md)
+        : eq('RecordID', canonicalRecordId);
     const filter = [
       `Status='Active'`,
       `Reason='${EscapeSQLString(fields.Reason)}'`,
       eq('CommunicationEndpointID', fields.CommunicationEndpointID),
-      eq('EntityID', fields.EntityID),
-      eq('RecordID', fields.RecordID),
+      eq('EntityID', canonicalEntityId),
+      recordIdFilter,
       eq('CommunicationSenderID', fields.CommunicationSenderID),
       eq('CommunicationPreferenceID', fields.CommunicationPreferenceID),
       eq('CommunicationSuppressionPolicyID', fields.CommunicationSuppressionPolicyID),
@@ -1132,13 +1238,15 @@ export class CommsActivityWorker {
     contextUser: UserInfo,
   ): Promise<MJCommunicationSuppressionEntity | undefined> {
     const md = this.getProvider();
+    const { EntityID: canonicalEntityId, RecordID: canonicalRecordId } =
+      this.resolveCanonicalPrincipalIds(fields.EntityID, fields.RecordID);
     const suppression = await md.GetEntityObject<MJCommunicationSuppressionEntity>(
       'MJ: Communication Suppressions',
       contextUser,
     );
     suppression.CommunicationEndpointID = fields.CommunicationEndpointID ?? null;
-    suppression.EntityID = fields.EntityID ?? null;
-    suppression.RecordID = fields.RecordID ?? null;
+    suppression.EntityID = canonicalEntityId;
+    suppression.RecordID = canonicalRecordId;
     suppression.CommunicationSenderID = fields.CommunicationSenderID ?? null;
     suppression.CommunicationPreferenceID = fields.CommunicationPreferenceID ?? null;
     suppression.BaseMessageTypeID = fields.BaseMessageTypeID ?? null;
@@ -1238,17 +1346,17 @@ export class CommsActivityWorker {
     }
 
     for (const [entityID, entityEvents] of byEntity) {
-      const driver = this.getPrincipalDriver(entityID);
-      if (driver) {
-        try {
-          await driver.OnActivity(entityEvents, contextUser);
-        } catch (err) {
-          LogError(
-            `CommsActivityWorker principal driver hook failed (${entityID}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
+      try {
+        // Inside the try: a driver this server does not have throws. The events are already committed,
+        // so that must not fail the batch, and it must not go unreported either.
+        const driver = CreatePrincipalDriver(entityID);
+        await driver?.OnActivity(entityEvents, contextUser);
+      } catch (err) {
+        LogError(
+          `CommsActivityWorker principal driver hook failed (${entityID}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
 
@@ -1302,18 +1410,6 @@ export class CommsActivityWorker {
     }
   }
 
-  private getPrincipalDriver(entityID: string): BaseCommunicationPrincipal | undefined {
-    const principal: MJCommunicationPrincipalEntity | undefined =
-      CommunicationEngineBase.Instance.Principals.find(
-        (p) => p.Status === 'Active' && UUIDsEqual(p.EntityID, entityID),
-      );
-    const driverClass = principal?.DriverClass ?? 'DefaultCommunicationPrincipal';
-    return MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationPrincipal>(
-      BaseCommunicationPrincipal,
-      driverClass,
-    );
-  }
-
   private async findEndpointForErasure(
     endpointIdOrAddress: string,
     channelID: string,
@@ -1337,7 +1433,10 @@ export class CommsActivityWorker {
       }
     }
 
-    const norm = NormalizeEndpointAddress(trimmed);
+    const channelType = CommunicationEngineBase.Instance.BaseMessageTypes.find((t) =>
+      UUIDsEqual(t.ID, channelID),
+    )?.Type;
+    const norm = NormalizeEndpointAddress(trimmed, channelType);
     const hash = norm?.ValueHash ?? ComputeEndpointHash(trimmed.toLowerCase());
     const byHash = await rv.RunView<MJCommunicationEndpointEntity>(
       {

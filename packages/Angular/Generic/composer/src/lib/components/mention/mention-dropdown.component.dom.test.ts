@@ -120,6 +120,36 @@ describe('MentionDropdownComponent (DOM)', () => {
     expect(fieldChanges).toEqual(['capabilities']);
   });
 
+  it('collapses My Agents + Shared into a single Agents pill when HasMyAgents is false', () => {
+    const f = render({ ActiveTrigger: '@', PopulationFilter: 'all', HasMyAgents: false });
+    const popPills = queryAll(f, '.mention-pop-pill');
+    expect(popPills.map((p) => p.textContent?.trim())).toEqual(['All', 'Agents', 'People']);
+
+    const popChanges: ComposerPopulationFilter[] = [];
+    f.componentInstance.PopulationFilterChange.subscribe((val) => popChanges.push(val));
+    popPills[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    expect(popChanges).toEqual(['shared']);
+  });
+
+  it('resets PopulationFilter from my-agents to all and emits PopulationFilterChange when HasMyAgents becomes false (MJ-P1-3)', () => {
+    const f = render({ ActiveTrigger: '@', PopulationFilter: 'my-agents', HasMyAgents: true });
+    const popChanges: ComposerPopulationFilter[] = [];
+    f.componentInstance.PopulationFilterChange.subscribe((val) => popChanges.push(val));
+
+    // Before HasMyAgents flips, My Agents is the active pill
+    let activePills = queryAll(f, '.mention-pop-pill--active').map((p) => p.textContent?.trim());
+    expect(activePills).toEqual(['My Agents']);
+
+    // When HasMyAgents flips false, the hidden my-agents filter must reset to 'all'
+    f.componentRef.setInput('HasMyAgents', false);
+    f.detectChanges();
+
+    expect(f.componentInstance.PopulationFilter).toBe('all');
+    expect(popChanges).toEqual(['all']);
+    activePills = queryAll(f, '.mention-pop-pill--active').map((p) => p.textContent?.trim());
+    expect(activePills).toEqual(['All']);
+  });
+
   it('renders group headers, smart badges (Chat Default, In Thread, My Agent), lineage + description, and safe query highlights', () => {
     const pepper: MentionSuggestion = {
       type: 'agent',

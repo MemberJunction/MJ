@@ -2,22 +2,23 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PubSubEngine } from 'type-graphql';
 
-const { agentRunSpy, getAIApiKeySpy } = vi.hoisted(() => ({
+const { agentRunSpy, executePromptSpy, aiPrompts } = vi.hoisted(() => ({
     agentRunSpy: vi.fn(),
-    getAIApiKeySpy: vi.fn<(driverClass: string) => string>(() => ''),
+    executePromptSpy: vi.fn(),
+    aiPrompts: [] as Array<{ ID: string; Name: string; Category: string; TemplateText?: string }>,
 }));
 
 vi.mock('../config.js', () => ({
     configInfo: {},
 }));
 
-vi.mock('@memberjunction/ai', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/ai')>();
-    return {
-        ...actual,
-        GetAIAPIKey: getAIApiKeySpy,
-    };
-});
+vi.mock('@memberjunction/ai-prompts', () => ({
+    AIPromptRunner: class {
+        public async ExecutePrompt(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+            return executePromptSpy(params);
+        }
+    },
+}));
 
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: class {
@@ -28,8 +29,11 @@ vi.mock('@memberjunction/ai-agents', () => ({
     LoadNotetakerRemoteOperations: vi.fn(),
 }));
 
-import { BaseLLM, ChatResult } from '@memberjunction/ai';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
+import { AIEngine } from '@memberjunction/aiengine';
+import { TemplateEngineServer } from '@memberjunction/templates';
 import {
     BaseEntity,
     DispatchRemoteOperationInProcess,
@@ -41,6 +45,8 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import {
+    ARTIFACT_SYNTHESIS_PROMPT_CATEGORY,
+    ARTIFACT_SYNTHESIS_PROMPT_NAME,
     ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
     ArtifactMetadataEngine,
     ArtifactPermissionEngine,
@@ -52,7 +58,6 @@ import {
     SynthesizeArtifactFromSourcesInput,
     SynthesizeArtifactFromSourcesOutput,
 } from '@memberjunction/core-entities';
-import { MJGlobal } from '@memberjunction/global';
 import { ExecuteRemoteOperationResolver } from '../resolvers/ExecuteRemoteOperationResolver.js';
 import { LoadSynthesizeArtifactFromSourcesOperation } from '../operations/SynthesizeArtifactFromSourcesServerOperation.js';
 import type { AppContext } from '../types.js';
@@ -101,6 +106,27 @@ function createFakeEntityProxy<T extends BaseEntity>(
     }) as unknown as T;
 }
 
+function expandMockFilterParams(params: RunViewParams): string {
+    const raw = params.ExtraFilter ?? '';
+    const parameters = params.Parameters;
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        return Array.isArray(val) ? val.map(formatScalar).join(',') : formatScalar(val);
+    });
+}
+
 describe('SynthesizeArtifactFromSourcesServerOperation', () => {
     const fakeUser = { ID: USER_ID, Email: 'analyst@example.com', Name: 'Analyst' } as UserInfo;
     let savedRecords: SavedRecordCapture[];
@@ -116,7 +142,7 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
             ) => Promise<RemoteOpResult<TOut>>;
         } = {
             RunView: vi.fn(async (params: RunViewParams) => {
-                const filter = params.ExtraFilter ?? '';
+                const filter = expandMockFilterParams(params);
                 if (params.EntityName === 'MJ: Collections') {
                     if (filter.includes(COL_EDIT_ID)) {
                         return { Success: true, Results: [{ ID: COL_EDIT_ID, OwnerID: USER_ID, EnvironmentID: ENV_ID }] };
@@ -281,11 +307,28 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         return providerObj as unknown as IMetadataProvider;
     }
 
+    const synthesisTemplateText = readFileSync(
+        resolve(__dirname, '../../../../metadata/prompts/templates/artifacts/multi-artifact-synthesis.template.md'),
+        'utf8',
+    );
+    const synthesisPromptEntity = {
+        ID: '407994AA-E403-416C-8E0A-62AF2646F07C',
+        Name: ARTIFACT_SYNTHESIS_PROMPT_NAME,
+        Category: ARTIFACT_SYNTHESIS_PROMPT_CATEGORY,
+        TemplateText: synthesisTemplateText,
+    };
+
     beforeEach(() => {
         savedRecords = [];
         agentRunSpy.mockReset();
-        getAIApiKeySpy.mockReset();
-        getAIApiKeySpy.mockReturnValue('');
+        executePromptSpy.mockReset();
+        executePromptSpy.mockResolvedValue({ success: false, errorMessage: 'No model available' });
+        aiPrompts.splice(0, aiPrompts.length, synthesisPromptEntity);
+
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockImplementation(
+            () => aiPrompts as unknown as AIEngine['Prompts'],
+        );
 
         vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
             async (_provider, artifactId) => {
@@ -379,85 +422,49 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         expect(savedRecords).toHaveLength(0);
     });
 
-    it('synthesizes via direct LLM, emits progress stages, preserves chart embeds, and saves artifact + collection link', async () => {
+    it('synthesizes via governed AIPromptRunner, emits progress stages, preserves chart embeds, and saves artifact + collection link', async () => {
         const provider = buildMockProvider();
-        getAIApiKeySpy.mockReturnValue('test-openai-key');
-        vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
-            Config: vi.fn().mockResolvedValue(undefined),
-            Models: [
-                {
-                    ID: 'mod-1',
-                    AIModelType: 'LLM',
-                    IsActive: true,
-                    DriverClass: 'OpenAILLM',
-                    APIName: 'gpt-4o',
-                },
-            ],
-            Agents: [],
-        } as unknown as AIEngineBase);
-
-        const fakeLlm: Pick<BaseLLM, 'ChatCompletion'> = {
-            ChatCompletion: vi.fn(async () => ({
-                success: true,
-                data: {
-                    choices: [
-                        {
-                            message: {
-                                content: JSON.stringify({
-                                    title: 'Q3 Board Executive Deck',
-                                    description: 'Synthesized from strategy & ARR model',
-                                    slides: [
-                                        {
-                                            Title: 'Executive Summary',
-                                            Subtitle: 'ARR +38% YoY',
-                                            Layout: 'ChartAndText',
-                                            Regions: [
-                                                {
-                                                    RegionID: 'notes',
-                                                    Label: 'Highlights',
-                                                    Kind: 'rich-text',
-                                                    MarkdownContent: '- Enterprise ARR grew 38% YoY',
-                                                },
-                                                {
-                                                    RegionID: 'chart',
-                                                    Label: 'Chart',
-                                                    Kind: 'mj-block',
-                                                    MarkdownContent: '',
-                                                    BlockSpec: {
-                                                        BlockID: 'chart-blk-1',
-                                                        Kind: 'Artifact',
-                                                        Mode: 'Live',
-                                                        EmbedMode: 'Inline',
-                                                        ArtifactID: ART_SHEET_ID,
-                                                        ArtifactType: 'Excel Spreadsheet',
-                                                        SheetID: 'Summary',
-                                                        SheetChartID: 'chart-arr',
-                                                        SheetRange: 'A1:B4',
-                                                        Title: 'ARR by Segment',
-                                                    },
-                                                },
-                                            ],
-                                            SpeakerNotes: 'ARR overview',
-                                        },
-                                    ],
-                                }),
+        executePromptSpy.mockResolvedValue({
+            success: true,
+            rawResult: JSON.stringify({
+                title: 'Q3 Board Executive Deck',
+                description: 'Synthesized from strategy & ARR model',
+                slides: [
+                    {
+                        Title: 'Executive Summary',
+                        Subtitle: 'ARR +38% YoY',
+                        Layout: 'ChartAndText',
+                        Regions: [
+                            {
+                                RegionID: 'notes',
+                                Label: 'Highlights',
+                                Kind: 'rich-text',
+                                MarkdownContent: '- Enterprise ARR grew 38% YoY',
                             },
-                        },
-                    ],
-                },
-            })) as unknown as BaseLLM['ChatCompletion'],
-        };
-        const origCreateInstance = MJGlobal.Instance.ClassFactory.CreateInstance.bind(
-            MJGlobal.Instance.ClassFactory,
-        );
-        vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(
-            (baseClass, key, ...rest) => {
-                if (baseClass === BaseLLM) {
-                    return fakeLlm as BaseLLM;
-                }
-                return origCreateInstance(baseClass, key, ...rest);
-            },
-        );
+                            {
+                                RegionID: 'chart',
+                                Label: 'Chart',
+                                Kind: 'mj-block',
+                                MarkdownContent: '',
+                                BlockSpec: {
+                                    BlockID: 'chart-blk-1',
+                                    Kind: 'Artifact',
+                                    Mode: 'Live',
+                                    EmbedMode: 'Inline',
+                                    ArtifactID: ART_SHEET_ID,
+                                    ArtifactType: 'Excel Spreadsheet',
+                                    SheetID: 'Summary',
+                                    SheetChartID: 'chart-arr',
+                                    SheetRange: 'A1:B4',
+                                    Title: 'ARR by Segment',
+                                },
+                            },
+                        ],
+                        SpeakerNotes: 'ARR overview',
+                    },
+                ],
+            }),
+        });
 
         const progressEvents: RemoteOpProgress[] = [];
         const res = await DispatchRemoteOperationInProcess<
@@ -489,6 +496,23 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         expect(res.Output?.AgentRunID).toBeNull();
         expect(progressEvents.map((p) => p.Status)).toEqual(['Reading', 'Synthesizing', 'Saving', 'Completed']);
 
+        expect(executePromptSpy).toHaveBeenCalledTimes(1);
+        const calledParams = executePromptSpy.mock.calls[0][0] as {
+            prompt: { Name: string };
+            contextUser: UserInfo;
+            data: { targetKind: string; hasLiveCharts: boolean };
+            templateMessageRole: string;
+            templateAutoescape: boolean;
+            conversationMessages: Array<{ role: string; content: string }>;
+        };
+        expect(calledParams.prompt.Name).toBe(ARTIFACT_SYNTHESIS_PROMPT_NAME);
+        expect(calledParams.contextUser).toBe(fakeUser);
+        expect(calledParams.data).toEqual({ targetKind: 'presentation', hasLiveCharts: true });
+        expect(calledParams.templateMessageRole).toBe('system');
+        expect(calledParams.templateAutoescape).toBe(false);
+        expect(calledParams.conversationMessages[0].role).toBe('user');
+        expect(calledParams.conversationMessages[0].content).toContain('Executive review deck with live ARR chart');
+
         const entityNames = savedRecords.map((s) => s.EntityName);
         expect(entityNames).toEqual(['MJ: Artifacts', 'MJ: Artifact Versions', 'MJ: Collection Artifacts']);
 
@@ -497,9 +521,66 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         expect(parsedConfig.synthesizedFromArtifactIds).toEqual([ART_DOC_ID, ART_SHEET_ID]);
     });
 
-    it('falls back deterministically when no LLM API key is configured', async () => {
+    it('falls back deterministically when the governed synthesis prompt is missing', async () => {
         const provider = buildMockProvider();
-        getAIApiKeySpy.mockReturnValue('');
+        aiPrompts.splice(0, aiPrompts.length);
+
+        const res = await DispatchRemoteOperationInProcess<
+            SynthesizeArtifactFromSourcesInput,
+            SynthesizeArtifactFromSourcesOutput
+        >(
+            ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
+            {
+                CollectionId: COL_EDIT_ID,
+                TargetKind: 'document',
+                Goal: 'Executive memo summarizing collection artifacts',
+            },
+            {},
+            provider,
+            fakeUser,
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.Output?.UsedFallback).toBe(true);
+        expect(res.Output?.ArtifactTypeName).toBe('Markdown Document');
+        expect(res.Output?.SourceCount).toBe(2);
+        expect(executePromptSpy).not.toHaveBeenCalled();
+    });
+
+    it('renders the Multi-Artifact Synthesis Nunjucks template for presentation, document, and spreadsheet targets', async () => {
+        TemplateEngineServer.Instance.SetupNunjucks();
+        const docWithCharts = await TemplateEngineServer.Instance.RenderTemplateSimple(
+            synthesisTemplateText,
+            { targetKind: 'document', hasLiveCharts: true },
+            { autoescape: false },
+        );
+        expect(docWithCharts.Success).toBe(true);
+        expect(docWithCharts.Output).toContain('Multi-Artifact Synthesis AI');
+        expect(docWithCharts.Output).toContain(':::mj-block');
+        expect(docWithCharts.Output).not.toContain('```mj-block');
+
+        const presWithCharts = await TemplateEngineServer.Instance.RenderTemplateSimple(
+            synthesisTemplateText,
+            { targetKind: 'presentation', hasLiveCharts: true },
+            { autoescape: false },
+        );
+        expect(presWithCharts.Success).toBe(true);
+        expect(presWithCharts.Output).toContain('ChartAndText');
+        expect(presWithCharts.Output).toContain('"slides"');
+
+        const sheet = await TemplateEngineServer.Instance.RenderTemplateSimple(
+            synthesisTemplateText,
+            { targetKind: 'spreadsheet', hasLiveCharts: false },
+            { autoescape: false },
+        );
+        expect(sheet.Success).toBe(true);
+        expect(sheet.Output).toContain('"worksheets"');
+        expect(sheet.Output).toContain('=SUM(B2:B10)');
+    });
+
+    it('falls back deterministically when AIPromptRunner reports failure', async () => {
+        const provider = buildMockProvider();
+        executePromptSpy.mockResolvedValue({ success: false, errorMessage: 'No API key' });
 
         const res = await DispatchRemoteOperationInProcess<
             SynthesizeArtifactFromSourcesInput,
@@ -522,8 +603,9 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         expect(res.Output?.SourceCount).toBe(2);
     });
 
-    it('routes synthesis through a named AI agent when AgentHandle is specified', async () => {
+    it('routes synthesis through a named AI agent when AgentHandle is specified, rendering the governed prompt template', async () => {
         const provider = buildMockProvider();
+        TemplateEngineServer.Instance.SetupNunjucks();
         vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
             Config: vi.fn().mockResolvedValue(undefined),
             Models: [],
@@ -564,6 +646,11 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         expect(res.Output?.AgentName).toBe('Sage');
         expect(res.Output?.AgentRunID).toBe('run-sage-99');
         expect(agentRunSpy).toHaveBeenCalledTimes(1);
+        const agentParams = agentRunSpy.mock.calls[0][0] as {
+            conversationMessages: Array<{ role: string; content: string }>;
+        };
+        expect(agentParams.conversationMessages[0].role).toBe('system');
+        expect(agentParams.conversationMessages[0].content).toContain('Multi-Artifact Synthesis AI');
     });
 
     it('executes end-to-end via ExecuteRemoteOperationResolver and publishes RemoteOperationProgress events', async () => {

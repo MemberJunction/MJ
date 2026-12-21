@@ -1,4 +1,10 @@
 import { DescribeTokenEndpointFailure } from '@memberjunction/global';
+import { Buffer } from 'node:buffer';
+
+/** Default timeout (30s) for OAuth2 token endpoint requests when OAuth2Config.requestTimeoutMs is unset. */
+const DEFAULT_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
+/** Default byte ceiling (1 MiB) for OAuth2 token endpoint response bodies when OAuth2Config.maxResponseBytes is unset. */
+const DEFAULT_MAX_TOKEN_RESPONSE_BYTES = 1024 * 1024;
 
 /**
  * Configuration options for OAuth2Manager
@@ -55,6 +61,12 @@ export interface OAuth2Config {
      */
     refreshBufferMs?: number;
 
+    /** Timeout in milliseconds for token endpoint requests (default: 30000 = 30 seconds) */
+    requestTimeoutMs?: number; // case-violation-ok-legacy-back-compat: matches existing camelCase OAuth2Config properties
+
+    /** Maximum allowed byte length of token endpoint responses (default: 1048576 = 1 MiB) */
+    maxResponseBytes?: number; // case-violation-ok-legacy-back-compat: matches existing camelCase OAuth2Config properties
+
     /**
      * Custom transformation for token response (for non-standard OAuth2 implementations)
      */
@@ -98,6 +110,15 @@ export interface OAuth2TokenData {
     scope?: string;
 }
 
+/** OAuth2 parameters whose values must come from the manager configuration or explicit state argument. */
+const RESERVED_AUTH_URL_PARAMS: ReadonlySet<string> = new Set([
+    'client_id',
+    'response_type',
+    'redirect_uri',
+    'scope',
+    'state'
+]);
+
 /**
  * Generic OAuth2 token manager supporting multiple grant types and automatic token refresh.
  *
@@ -135,7 +156,10 @@ export interface OAuth2TokenData {
  * ```
  */
 export class OAuth2Manager {
-    private config: Required<Omit<OAuth2Config, 'authorizationEndpoint' | 'redirectUri' | 'scopes' | 'accessToken' | 'refreshToken' | 'tokenExpiresAt' | 'tokenResponseTransform' | 'tokenRequestTransform' | 'additionalHeaders' | 'onTokenUpdate'>> & Pick<OAuth2Config, 'authorizationEndpoint' | 'redirectUri' | 'scopes' | 'tokenResponseTransform' | 'tokenRequestTransform' | 'additionalHeaders' | 'onTokenUpdate'>;
+    private config: Required<Omit<OAuth2Config, 'authorizationEndpoint' | 'redirectUri' | 'scopes' | 'accessToken' | 'refreshToken' | 'tokenExpiresAt' | 'tokenResponseTransform' | 'tokenRequestTransform' | 'additionalHeaders' | 'onTokenUpdate'>> & Pick<OAuth2Config, 'authorizationEndpoint' | 'redirectUri' | 'scopes' | 'tokenResponseTransform' | 'tokenRequestTransform' | 'additionalHeaders' | 'onTokenUpdate'> & {
+        requestTimeoutMs: number;
+        maxResponseBytes: number;
+    };
 
     private accessToken: string | null = null;
     private refreshToken: string | null = null;
@@ -157,6 +181,8 @@ export class OAuth2Manager {
             redirectUri: config.redirectUri,
             scopes: config.scopes,
             refreshBufferMs: config.refreshBufferMs ?? 60000, // Default 1 minute buffer
+            requestTimeoutMs: this.resolvePositiveInt(config.requestTimeoutMs, DEFAULT_TOKEN_REQUEST_TIMEOUT_MS, 'requestTimeoutMs'),
+            maxResponseBytes: this.resolvePositiveInt(config.maxResponseBytes, DEFAULT_MAX_TOKEN_RESPONSE_BYTES, 'maxResponseBytes'),
             tokenResponseTransform: config.tokenResponseTransform,
             tokenRequestTransform: config.tokenRequestTransform,
             additionalHeaders: config.additionalHeaders,
@@ -175,6 +201,61 @@ export class OAuth2Manager {
         }
     }
 
+    private resolvePositiveInt(value: number | undefined, fallback: number, name: string): number {
+        if (value === undefined) {
+            return fallback;
+        }
+        if (!Number.isInteger(value) || value <= 0) {
+            throw new Error(`${name} must be a positive integer`);
+        }
+        return value;
+    }
+
+    private assertContentLengthWithinLimit(response: Response, maxBytes: number): void {
+        const contentLength = response.headers?.get?.('content-length');
+        if (contentLength == null) {
+            return;
+        }
+
+        const parsedContentLength = Number(contentLength);
+        if (Number.isFinite(parsedContentLength) && parsedContentLength > maxBytes) {
+            throw new Error(`Token response exceeded maximum allowed size of ${maxBytes} bytes`);
+        }
+    }
+
+    private async readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+        this.assertContentLengthWithinLimit(response, maxBytes);
+
+        if (response.body && typeof response.body.getReader === 'function') {
+            const reader = response.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let totalBytes = 0;
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                if (value) {
+                    chunks.push(value);
+                    totalBytes += value.byteLength;
+                    if (totalBytes > maxBytes) {
+                        await reader.cancel().catch(() => {});
+                        throw new Error(`Token response exceeded maximum allowed size of ${maxBytes} bytes`);
+                    }
+                }
+            }
+
+            return Buffer.concat(chunks).toString('utf8');
+        }
+
+        const text = await response.text();
+        if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+            throw new Error(`Token response exceeded maximum allowed size of ${maxBytes} bytes`);
+        }
+        return text;
+    }
+
     /**
      * Gets the authorization URL for the authorization code flow
      *
@@ -187,22 +268,31 @@ export class OAuth2Manager {
             throw new Error('Authorization endpoint not configured');
         }
 
-        const params = new URLSearchParams({
-            client_id: this.config.clientId,
-            response_type: 'code',
-            ...additionalParams
-        });
+        const params = new URLSearchParams();
+        params.set('client_id', this.config.clientId);
+        params.set('response_type', 'code');
+
+        if (additionalParams) {
+            for (const [key, value] of Object.entries(additionalParams)) {
+                if (RESERVED_AUTH_URL_PARAMS.has(key.toLowerCase())) {
+                    throw new Error(
+                        `Reserved OAuth2 parameter "${key}" cannot be overridden via additionalParams`
+                    );
+                }
+                params.append(key, value);
+            }
+        }
 
         if (this.config.redirectUri) {
-            params.append('redirect_uri', this.config.redirectUri);
+            params.set('redirect_uri', this.config.redirectUri);
         }
 
         if (this.config.scopes && this.config.scopes.length > 0) {
-            params.append('scope', this.config.scopes.join(' '));
+            params.set('scope', this.config.scopes.join(' '));
         }
 
         if (state) {
-            params.append('state', state);
+            params.set('state', state);
         }
 
         return `${this.config.authorizationEndpoint}?${params.toString()}`;
@@ -357,6 +447,13 @@ export class OAuth2Manager {
      * @returns The token data
      */
     private async requestToken(params: Record<string, string>): Promise<OAuth2TokenData> {
+        const controller = new AbortController();
+        let timedOut = false;
+        const timeoutId = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, this.config.requestTimeoutMs);
+
         try {
             // Allow provider-specific transformations
             const requestParams = this.config.tokenRequestTransform
@@ -371,7 +468,8 @@ export class OAuth2Manager {
             const response = await fetch(this.config.tokenEndpoint, {
                 method: 'POST',
                 headers,
-                body: new URLSearchParams(requestParams)
+                body: new URLSearchParams(requestParams),
+                signal: controller.signal
             });
 
             if (!response.ok) {
@@ -380,13 +478,21 @@ export class OAuth2Manager {
                 // and that request carries `client_secret` (and, on a refresh, the
                 // refresh token). Only the RFC 6749 §5.2 error fields are surfaced —
                 // they describe the failure and by spec carry no credentials.
+                const errorText = await this.readBoundedResponseText(response, this.config.maxResponseBytes);
                 throw new Error(
                     `Token request failed: ${response.status} ${response.statusText}` +
-                    `${DescribeTokenEndpointFailure(await response.text())}`
+                    `${DescribeTokenEndpointFailure(errorText)}`
                 );
             }
 
-            const responseData = await response.json();
+            this.assertContentLengthWithinLimit(response, this.config.maxResponseBytes);
+            let responseData: unknown;
+            if ((response.body && typeof response.body.getReader === 'function') || typeof response.text === 'function') {
+                responseData = JSON.parse(await this.readBoundedResponseText(response, this.config.maxResponseBytes));
+            } else {
+                // Backwards compatibility for lightweight mocks that only implement json().
+                responseData = await response.json();
+            }
 
             // Allow provider-specific response transformations
             const tokenResponse = this.config.tokenResponseTransform
@@ -422,7 +528,12 @@ export class OAuth2Manager {
 
             return tokenData;
         } catch (error) {
+            if (timedOut) {
+                throw new Error(`OAuth2 token request failed: Request timed out after ${this.config.requestTimeoutMs}ms`);
+            }
             throw new Error(`OAuth2 token request failed: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            clearTimeout(timeoutId);
         }
     }
 

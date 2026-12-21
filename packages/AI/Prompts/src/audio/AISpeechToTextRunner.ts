@@ -104,11 +104,33 @@ export class AISpeechToTextRunner extends BaseMediaRunner<AISpeechToTextRunParam
     return {
       ...result,
       Transcript: outcome.Success ? Output?.content : undefined,
-      DurationSeconds: SecondsIn(Output?.usage, 'input'),
+      DurationSeconds: outcome.Success ? this.resolveDurationSeconds(Output) : undefined,
       Segments: outcome.Success ? Output?.Segments : undefined,
       DiarizationMethod: outcome.Success ? Output?.DiarizationMethod : undefined,
       ExecutionLocation: outcome.Success ? Output?.ExecutionLocation : undefined,
       SpeechResult: Output,
     };
+  }
+
+  /**
+   * Resolves the audio duration in seconds from the driver's explicit `DurationSeconds` (used by
+   * token-billed multimodal STT drivers), falling back to `Seconds` usage units, then the max
+   * segment end offset when present.
+   */
+  private resolveDurationSeconds(output: SpeechResult | undefined): number | undefined {
+    if (typeof output?.DurationSeconds === 'number' && Number.isFinite(output.DurationSeconds) && output.DurationSeconds > 0) {
+      return output.DurationSeconds;
+    }
+    const fromUsage = SecondsIn(output?.usage, 'input');
+    if (fromUsage !== undefined) {
+      return fromUsage;
+    }
+    if (output?.Segments && output.Segments.length > 0) {
+      const maxEndMs = Math.max(...output.Segments.map(s => s.EndMs));
+      if (Number.isFinite(maxEndMs) && maxEndMs > 0) {
+        return maxEndMs / 1000;
+      }
+    }
+    return undefined;
   }
 }

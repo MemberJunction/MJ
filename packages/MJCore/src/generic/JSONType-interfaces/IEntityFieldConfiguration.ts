@@ -24,6 +24,19 @@ export interface IEntityFieldConfiguration {
 }
 
 /**
+ * Structured field-predicate rule evaluated safely without arbitrary SQL expressions
+ * inside Tier-1 access projection triggers and hierarchy closure conditions.
+ */
+export interface EntityAccessPolicyConditionRule {
+    /** Physical non-virtual column on the target or source entity. */
+    Field: string;
+    /** Comparison operator compiled deterministically into SQL. */
+    Op: '=' | '<>' | 'IN' | 'NOT IN' | 'IS NULL' | 'IS NOT NULL';
+    /** Typed scalar literals only (never expressions, identifiers, or subqueries). */
+    Values?: Array<string | number | boolean>;
+}
+
+/**
  * Hierarchy options to explicitly declare recursive tree hierarchies.
  */
 export interface IEntityFieldHierarchyConfig {
@@ -36,6 +49,33 @@ export interface IEntityFieldHierarchyConfig {
      * Optional custom maximum recursion depth guard (defaults to 100).
      */
     MaxDepth?: number;
+
+    /**
+     * When true, CodeGen / `mj rls reconcile` generates dual-DB cycle-safe triggers
+     * maintaining `__mj.RecordHierarchyClosure`.
+     */
+    MaintainClosure?: boolean;
+
+    /**
+     * Optional BIT column on the entity (e.g., `'InheritsMembership'`) gating ancestor edge propagation.
+     */
+    ClosureInheritanceColumn?: string;
+
+    /**
+     * Optional structured predicate (`Field` op literal, e.g., `{ Field: 'Visibility', Op: '<>', Values: ['Private'] }`)
+     * suppressing `Depth > 0` ancestor edges for private children while preserving their `Depth = 0` self-row.
+     */
+    ClosureInheritanceCondition?: EntityAccessPolicyConditionRule;
+
+    /**
+     * Closure `InheritanceScope` emitted into `RecordHierarchyClosure` (defaults to `'Default'`).
+     */
+    ClosureInheritanceScope?: 'Default' | 'Membership' | 'Reporting' | 'Containment';
+
+    /**
+     * Hard closure recursion bound enforced by triggers (`1..32`, defaults to `32`).
+     */
+    MaxClosureDepth?: number;
 }
 
 /**

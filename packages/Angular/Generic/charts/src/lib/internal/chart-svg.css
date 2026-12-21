@@ -70,9 +70,81 @@
     font-size: inherit;
 }
 
+.mj-chart-data-label {
+    fill: var(--mj-chart-label-color, var(--mj-text-secondary));
+    font-size: 0.92em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+
+.mj-chart-grid-dashed {
+    stroke: var(--mj-chart-grid-color, var(--mj-border-default));
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+    shape-rendering: crispEdges;
+}
+
+.mj-chart-axis-title {
+    fill: var(--mj-chart-axis-color, var(--mj-text-muted));
+    font-size: 0.92em;
+    font-weight: 500;
+}
+
+.mj-chart-combo-line {
+    fill: none;
+    stroke-width: 2.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+}
+
+.mj-chart-combo-dot {
+    fill: var(--mj-bg-surface);
+    stroke-width: 2;
+    cursor: pointer;
+    transition: r 120ms ease, opacity 120ms ease;
+}
+
+.mj-chart-scatter-dot {
+    cursor: pointer;
+    opacity: 0.88;
+    stroke: var(--mj-bg-surface);
+    stroke-width: 1.5;
+    transition: opacity 120ms ease, stroke-width 120ms ease;
+}
+
+.mj-chart-scatter-dot-active {
+    opacity: 1;
+    stroke: var(--mj-text-primary);
+    stroke-width: 2.25;
+}
+
+.mj-chart-trendline {
+    stroke: var(--mj-brand-primary);
+    stroke-width: 1.75;
+    stroke-dasharray: 6 4;
+    pointer-events: none;
+}
+
+.mj-chart-r2-bg {
+    fill: var(--mj-bg-surface-elevated);
+    stroke: var(--mj-border-default);
+    stroke-width: 1;
+}
+
+.mj-chart-r2-text {
+    fill: var(--mj-text-secondary);
+    font-size: 0.92em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .mj-chart-mark,
-    .mj-chart-point {
+    .mj-chart-point,
+    .mj-chart-combo-dot,
+    .mj-chart-scatter-dot {
         transition: none;
     }
 }

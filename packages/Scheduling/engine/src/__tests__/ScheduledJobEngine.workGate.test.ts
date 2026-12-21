@@ -68,8 +68,12 @@ vi.mock('@memberjunction/core', () => ({
     LogStatusEx: vi.fn(),
     IsVerboseLoggingEnabled: vi.fn(() => false),
     RunView: class {
-        async RunView(): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
+        async RunView(params: { EntityName: string }): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
             dbCalls.runView++;
+            if (params.EntityName === 'MJ: Scheduled Job Runs') {
+                // The dead-holder check after a lock is won: no run is left Running in these tests.
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }
             return { Success: true, Results: [{ ID: 'newest', __mj_UpdatedAt: jobTable.newest }], TotalRowCount: jobTable.count };
         }
     },
@@ -87,6 +91,7 @@ const { createInstance } = vi.hoisted(() => ({ createInstance: vi.fn() }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     const store: Record<string, unknown> = {};
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
@@ -98,10 +103,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
-        ToEpochMs: actual.ToEpochMs,
+        ToEpochMs: actual.ToEpochMs, UUIDSet: actual.UUIDSet, UUIDMap: actual.UUIDMap, RequiresSubclass: actual.RequiresSubclass,
         UUIDsEqual: (a: string, b: string) => a === b,
         RegisterClass: () => () => undefined,
-        MJGlobal: { Instance: { ClassFactory: { CreateInstance: createInstance } } },
+        MJGlobal: { Instance: { ClassFactory: FakeClassFactory(createInstance, key => key === 'Gated' || key === 'Plain') } },
     };
 });
 
@@ -209,7 +214,7 @@ describe('SchedulingEngine work gate (#6217)', () => {
         gated = new FakeGatedDriver();
         plain = new FakePlainDriver();
         internals.gateDrivers.clear();
-        createInstance.mockImplementation((_base: unknown, key: string) => (key === 'Gated' ? gated : key === 'Plain' ? plain : null));
+        createInstance.mockImplementation((_base: unknown, key: string) => (key === 'Gated' ? gated : plain));
         base._scheduledJobTypes = [{ ID: 'type-gated', DriverClass: 'Gated' }, { ID: 'type-plain', DriverClass: 'Plain' }];
         executed = [];
         vi.spyOn(internals, 'initializeNextRunTimes').mockResolvedValue(undefined);

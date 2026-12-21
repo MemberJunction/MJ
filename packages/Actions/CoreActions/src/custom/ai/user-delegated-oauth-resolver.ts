@@ -16,6 +16,7 @@ import {
 } from '@memberjunction/core-entities';
 import { SafeOAuthHttpsFetch } from '@memberjunction/core-entities-server/safe-oauth-fetch';
 import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { ParseScopeList } from '@memberjunction/communication-types';
 import {
     type BrokenDelegatedConnectionInfo,
     COMMUNICATION_PROVIDER_ENTITY_NAME,
@@ -29,6 +30,7 @@ import {
     IsDelegatedTenantAllowed,
     IsMultiTenantEntraAuthority,
     type IUserDelegatedOAuthTokenResolver,
+    MapCommunicationProviderToAccountTypeCode,
     MapCommunicationProviderToConnectedAccountProvider,
     MapConnectedAccountProviderToCommunicationProviderName,
     MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
@@ -74,7 +76,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
     public async InspectBrokenDelegatedConnection(
         communicationProviderName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: { readonly SkipMailboxScopeCheck?: boolean }
     ): Promise<BrokenDelegatedConnectionInfo | null> {
         const connectedProvider = MapCommunicationProviderToConnectedAccountProvider(communicationProviderName);
         if (!connectedProvider || !contextUser?.ID?.trim()) {
@@ -124,14 +127,19 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return null;
             }
             const acct = candidates[0];
+            const accountTypeCode = accountType?.Code?.trim() || MapCommunicationProviderToAccountTypeCode(accountType?.Name ?? connectedProvider);
+            const parsedGrantedScopes = ParseScopeList(acct.GrantedScopes);
+            const brokenGrantedScopes = parsedGrantedScopes.length > 0 ? parsedGrantedScopes : null;
             if (acct.Status === 'Error' || acct.Status === 'Expired' || acct.Status === 'Revoked') {
                 return {
                     ConnectedAccountID: acct.ID,
                     Provider: accountType?.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: acct.Status,
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: null,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
@@ -139,10 +147,12 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return {
                     ConnectedAccountID: acct.ID,
                     Provider: accountType?.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: `Use of personal '${connectedProvider}' OAuth connections is disabled for this organization.`,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
@@ -152,16 +162,19 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 acct,
                 accountType,
                 systemUser,
-                metadataProvider
+                metadataProvider,
+                options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
                 return {
                     ConnectedAccountID: acct.ID,
                     Provider: accountType.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: `Your connected '${connectedProvider}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
@@ -180,20 +193,24 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return {
                     ConnectedAccountID: acct.ID,
                     Provider: accountType.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
                     TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: `Your personal '${connectedProvider}' OAuth token is missing or unreadable in the credential vault. Please reconnect your account in My Connected Accounts.`,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
             return {
                 ConnectedAccountID: acct.ID,
                 Provider: accountType.Name ?? connectedProvider,
+                AccountTypeCode: accountTypeCode,
                 TypeID: acct.TypeID,
                 Status: 'Connected',
                 LastError: acct.LastError?.trim() || null,
                 FailureDetail: `Your personal '${connectedProvider}' OAuth token is currently refreshing or unavailable. Please retry shortly or reconnect your account in My Connected Accounts.`,
+                GrantedScopes: brokenGrantedScopes,
             };
         } catch (error) {
             LogError(
@@ -349,7 +366,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 account,
                 access.AccountType,
                 systemUser,
-                metadataProvider
+                metadataProvider,
+                options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
                 anyDenied = true;
@@ -382,7 +400,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         account: MJUserConnectedAccountEntity,
         accountType: MJUserConnectedAccountTypeEntity,
         systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        skipMailboxScopeCheck: boolean = false
     ): Promise<boolean> {
         const commProviderName = MapConnectedAccountProviderToCommunicationProviderName(connectedProvider);
         if (!commProviderName) {
@@ -410,10 +429,11 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return false;
             }
             const commRow = commRes.Results[0];
+            const mailboxScopeBlocked = !skipMailboxScopeCheck && commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly';
             if (
                 commRow.Status !== 'Active' ||
                 commRow.AllowUserDelegatedOAuth !== true ||
-                commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly'
+                mailboxScopeBlocked
             ) {
                 return false;
             }
@@ -475,6 +495,9 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         }
 
         const typeName = accountType.Name ?? account.Type ?? fallbackTypeName;
+        const accountTypeCode = accountType.Code?.trim() || MapCommunicationProviderToAccountTypeCode(typeName);
+        const parsedGrantedScopes = ParseScopeList(account.GrantedScopes || payload.scope);
+        const grantedScopes = parsedGrantedScopes.length > 0 ? parsedGrantedScopes : null;
         const accessToken = (payload.access_token ?? payload.accessToken ?? '').trim();
         const refreshToken = (payload.refresh_token ?? payload.refreshToken ?? '').trim() || null;
         const expiresAt = this.resolveExpiryDate(account.ExpiresAt, payload);
@@ -486,6 +509,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         if (!needsRefresh && accessToken) {
             return {
                 Provider: typeName,
+                AccountTypeCode: accountTypeCode,
                 TypeID: account.TypeID,
                 ConnectedAccountID: account.ID,
                 ExternalEmail: account.ExternalEmail?.trim() || null,
@@ -493,6 +517,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 AccessToken: accessToken,
                 ExpiresAt: expiresAt,
                 AllowedScopes: allowedScopes,
+                GrantedScopes: grantedScopes,
             };
         }
 
@@ -541,6 +566,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         if (!refreshTerminalFailure && !isExpired && accessToken) {
             return {
                 Provider: typeName,
+                AccountTypeCode: accountTypeCode,
                 TypeID: account.TypeID,
                 ConnectedAccountID: account.ID,
                 ExternalEmail: account.ExternalEmail?.trim() || null,
@@ -548,6 +574,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 AccessToken: accessToken,
                 ExpiresAt: expiresAt,
                 AllowedScopes: allowedScopes,
+                GrantedScopes: grantedScopes,
             };
         }
 
@@ -899,9 +926,13 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 );
             }
 
+            const refreshedGrantedScopes = ParseScopeList(
+                data.scope?.trim() || previousPayload.scope || freshAccount.GrantedScopes
+            );
             return {
                 Token: {
                     Provider: typeName,
+                    AccountTypeCode: accountType.Code?.trim() || MapCommunicationProviderToAccountTypeCode(typeName),
                     TypeID: freshAccount.TypeID,
                     ConnectedAccountID: freshAccount.ID,
                     ExternalEmail: freshAccount.ExternalEmail?.trim() || null,
@@ -909,6 +940,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                     AccessToken: newAccessToken,
                     ExpiresAt: newExpiresAt,
                     AllowedScopes: allowedScopes,
+                    GrantedScopes: refreshedGrantedScopes.length > 0 ? refreshedGrantedScopes : null,
                 },
                 TerminalFailure: false,
             };

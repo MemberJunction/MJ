@@ -7,6 +7,7 @@
  * `@memberjunction/ai-core-plus`, which both this dispatcher and the in-run executor consume.
  */
 export * from './types';
+export { GetCurrentTaskGraphActionContext, type TaskGraphActionContext } from './action-context';
 export * from './resolve-by-tool-name';
 export * from './debug-state';
 export * from './TaskGraphService';
@@ -35,3 +36,15 @@ export * from './TaskGraphWaitingSteps';
 export * from './isolation';
 export * from './queue-dispatch';
 export * from './enqueue-fanout';
+export * from './workflow-enrollment-types';
+export * from './workflow-enrollment-policy';
+export * from './workflow-enrollment-store';
+export * from './workflow-enrollment-scope';
+export * from './workflow-enrollment-lock';
+export * from './WorkflowEnrollmentProgress';
+export * from './WorkflowEnrollmentGoalExit';
+export * from './WorkflowEnrollmentFunnel';
+export * from './WorkflowEnrollmentGraphStarter';
+export * from './WorkflowEnrollmentService';
+export * from './WorkflowEnrollmentTaskGraphObserver';
+export * from './ListDeltaEnrollmentWatcher';

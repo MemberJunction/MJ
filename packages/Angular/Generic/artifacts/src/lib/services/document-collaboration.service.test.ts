@@ -1,19 +1,24 @@
 import { describe, it, expect, vi } from 'vitest';
+import { Subject } from 'rxjs';
 import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import type { IMetadataProvider } from '@memberjunction/core';
-import { SpreadsheetEngine, type WorkbookSpec } from '@memberjunction/core-entities';
+import { DocumentLiveBlockEngine, SpreadsheetEngine, type WorkbookSpec } from '@memberjunction/core-entities';
 import {
   COLLAB_SECRET_UNCONFIGURED_CODE,
   DocumentCollaborationService,
   ExtractAnchoredCommentMentions,
+  INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION,
   MAX_RECONNECT_ATTEMPTS,
   MERGE_CONFLICT_WARNING_MESSAGE,
   SanitizeAwarenessColor,
+  SubscribeCommentAgentCompletion,
   type CollaborationMergeConflictEvent,
   type CollaborationNotificationSink,
   type CollaborationResetConflictDraft,
+  type CommentAgentCompletionEvent,
+  type CommentAgentProgressEvent,
 } from './document-collaboration.service';
 
 describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3, Blocker 7)', () => {
@@ -1785,5 +1790,470 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
     expect(thrownRes.HandledByServer).toBe(true);
     expect(thrownRes.Success).toBe(false);
     expect(thrownRes.ErrorMessage).toBe('Network unreachable');
+  });
+
+  it('P0 #2: browser verification cache invalidates when ViewTypeName (Chart -> Pivot) or DisplayState is tampered and binds cached execution results to canonical payload key', async () => {
+    const freshService = new DocumentCollaborationService();
+    const hostArtifactId = '77777777-7777-4777-8777-777777777777';
+    let serverCallCount = 0;
+
+    const serverProvider = mockGqlProvider({
+      ExecuteGQL: async (_query, variables) => {
+        serverCallCount++;
+        const parsed = JSON.parse(String(variables?.['specJson'] ?? '{}')) as {
+          FrozenSnapshot?: { ViewTypeName?: string; DisplayState?: string };
+        };
+        const isOriginal =
+          parsed.FrozenSnapshot?.ViewTypeName === 'Chart' &&
+          parsed.FrozenSnapshot?.DisplayState === '{"chartType":"bar"}';
+        return {
+          VerifyFrozenBlockSnapshot: {
+            Valid: isOriginal,
+            SnapshotVerified: isOriginal,
+          },
+        };
+      },
+    });
+
+    const signedChartBlock = {
+      BlockID: 'blk-p0-2-visual',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Orders',
+      ViewID: '30000000-0000-4000-8000-000000000003',
+      FrozenSnapshot: {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin Alice',
+        EntityName: 'Orders',
+        ViewID: '30000000-0000-4000-8000-000000000003',
+        ViewTypeName: 'Chart',
+        DisplayState: '{"chartType":"bar"}',
+        Columns: [{ Name: 'Channel', DisplayName: 'Channel' }],
+        Rows: [{ Channel: 'Enterprise' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash:
+          'hmac-sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+      },
+    };
+
+    // 1. Initial verification succeeds and caches exact canonical payload
+    expect(await freshService.VerifyFrozenSnapshotOnServer(signedChartBlock, hostArtifactId, serverProvider)).toBe(true);
+    expect(serverCallCount).toBe(1);
+    expect(freshService.IsFrozenSnapshotVerified(signedChartBlock, undefined, hostArtifactId)).toBe(true);
+
+    // 2. Identical snapshot hits cache (0 extra server calls)
+    expect(await freshService.VerifyFrozenSnapshotOnServer(signedChartBlock, hostArtifactId, serverProvider)).toBe(true);
+    expect(serverCallCount).toBe(1);
+
+    // 3. Tamper ViewTypeName Chart -> Pivot: MUST miss cache and force fresh server verification!
+    const tamperedPivotBlock = {
+      ...signedChartBlock,
+      FrozenSnapshot: {
+        ...signedChartBlock.FrozenSnapshot,
+        ViewTypeName: 'Pivot',
+      },
+    };
+    expect(freshService.IsFrozenSnapshotVerified(tamperedPivotBlock, undefined, hostArtifactId)).toBe(false);
+    expect(await freshService.VerifyFrozenSnapshotOnServer(tamperedPivotBlock, hostArtifactId, serverProvider)).toBe(false);
+    expect(serverCallCount).toBe(2);
+    expect(freshService.IsFrozenSnapshotVerified(tamperedPivotBlock, undefined, hostArtifactId)).toBe(false);
+
+    // 4. Tamper DisplayState: MUST also miss cache and force fresh server verification!
+    const tamperedDisplayStateBlock = {
+      ...signedChartBlock,
+      FrozenSnapshot: {
+        ...signedChartBlock.FrozenSnapshot,
+        DisplayState: '{"chartType":"pie","valueField":"SecretMargin"}',
+      },
+    };
+    expect(freshService.IsFrozenSnapshotVerified(tamperedDisplayStateBlock, undefined, hostArtifactId)).toBe(false);
+    expect(await freshService.VerifyFrozenSnapshotOnServer(tamperedDisplayStateBlock, hostArtifactId, serverProvider)).toBe(false);
+    expect(serverCallCount).toBe(3);
+  });
+
+  it('P0-B: rejects metadata-only/signature-only/unbound fallbacks, rejects host-A snapshot reused on host-B, and never caches in-flight mutated snapshots as verified', async () => {
+    const freshService = new DocumentCollaborationService();
+    const hostA = '88888888-8888-4888-8888-888888888881';
+    const hostB = '88888888-8888-4888-8888-888888888882';
+    const hashValue = 'hmac-sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+
+    const baseBlock = {
+      BlockID: 'blk-p0-b-race',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Employees',
+      FrozenSnapshot: {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin',
+        EntityName: 'Employees',
+        Columns: [{ Name: 'Name', DisplayName: 'Name' }],
+        Rows: [{ Name: 'Original Alex' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash: hashValue,
+        Binding: {
+          ArtifactID: hostA,
+          BlockID: 'blk-p0-b-race',
+          Kind: 'EntityView' as const,
+          SourceTargetID: 'employees',
+        },
+      },
+    };
+
+    // (a1) Metadata-only FrozenMetadata.SnapshotVerified: true MUST return false
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenMetadata: { SnapshotVerified: true } },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (a2) Signature-only FrozenSnapshot (missing SnapshotCacheKey) MUST return false
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenSnapshot: { SnapshotVerified: true, SnapshotContentHash: hashValue } },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (a3) Unbound execution key MUST return false when checking against hostA
+    const unboundKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(baseBlock);
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenSnapshot: { SnapshotVerified: true, SnapshotCacheKey: unboundKey } },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (a4) Modified snapshot with hostA's previous exact cache key MUST return false
+    const exactHostAKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(baseBlock, hostA);
+    const modifiedBlock = {
+      ...baseBlock,
+      FrozenSnapshot: {
+        ...baseBlock.FrozenSnapshot,
+        Rows: [{ Name: 'Tampered Bob' }],
+      },
+    };
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        modifiedBlock,
+        {
+          FrozenMetadata: { SnapshotVerified: true },
+          FrozenSnapshot: { SnapshotVerified: true, SnapshotContentHash: hashValue, SnapshotCacheKey: exactHostAKey },
+        },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (b) Snapshot bound to hostA reused on hostB MUST return false even with hostA's verified result
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenSnapshot: { SnapshotVerified: true, SnapshotCacheKey: exactHostAKey } },
+        hostB,
+      ),
+    ).toBe(false);
+
+    // (c) In-flight mutation race: block mutated while VerifyFrozenSnapshotOnServer is awaiting server response
+    let resolveServer!: (val: Record<string, object> | null) => void;
+    const deferredServerProvider = mockGqlProvider({
+      ExecuteGQL: () =>
+        new Promise<Record<string, object> | null>((resolve) => {
+          resolveServer = resolve;
+        }),
+    });
+
+    const mutableBlock = {
+      ...baseBlock,
+      FrozenSnapshot: {
+        ...baseBlock.FrozenSnapshot,
+        Rows: [{ Name: 'Original Alex' }],
+      },
+    };
+    const originalSnapshotClone = structuredClone(mutableBlock);
+
+    const verifyPromise = freshService.VerifyFrozenSnapshotOnServer(mutableBlock, hostA, deferredServerProvider);
+
+    // Mutate mutableBlock in-place BEFORE the server responds!
+    mutableBlock.FrozenSnapshot.Rows = [{ Name: 'Injected During In-Flight' }];
+
+    resolveServer({
+      VerifyFrozenBlockSnapshot: {
+        Valid: true,
+        SnapshotVerified: true,
+      },
+    });
+    expect(await verifyPromise).toBe(true);
+
+    // Mutated block MUST NOT be cached as verified!
+    expect(freshService.IsFrozenSnapshotVerified(mutableBlock, undefined, hostA)).toBe(false);
+    // Original immutable request snapshot IS cached under its captured request key
+    expect(freshService.IsFrozenSnapshotVerified(originalSnapshotClone, undefined, hostA)).toBe(true);
+    // And still rejected if reused on hostB
+    expect(freshService.IsFrozenSnapshotVerified(originalSnapshotClone, undefined, hostB)).toBe(false);
+  });
+});
+
+describe('DocumentCollaborationService — Wave 2C-Core Comment Agent Thread API', () => {
+  const service = new DocumentCollaborationService();
+
+  function mockGqlProvider(shape: {
+    ExecuteGQL: (
+      query: string,
+      variables?: Record<string, string | number | boolean | null>,
+    ) => Promise<Record<string, object> | null>;
+  }): IMetadataProvider {
+    const base = Object.create(null) as IMetadataProvider;
+    return Object.assign(base, shape);
+  }
+
+  it('InvokeAgentInCommentThread forwards exact CommentAgentResolver mutation args and normalizes Started payload', async () => {
+    const executeGql = vi.fn(async (_query: string, _vars?: Record<string, string | number | boolean | null>) => ({
+      InvokeAgentInCommentThread: {
+        Success: true,
+        SessionID: '11111111-1111-4111-8111-111111111111',
+        ConversationID: '22222222-2222-4222-8222-222222222222',
+        AgentID: '33333333-3333-4333-8333-333333333333',
+        AgentName: 'Research Agent',
+        Status: 'Started',
+        ErrorMessage: null,
+      },
+    }));
+
+    const result = await service.InvokeAgentInCommentThread(
+      {
+        ConversationID: '22222222-2222-4222-8222-222222222222',
+        CommentBody: 'Please tighten the summary paragraph.',
+        AgentHandle: '@ResearchAgent',
+        AgentMode: 'suggest',
+        LinkedEntityName: 'MJ: Artifacts',
+        LinkedRecordID: '44444444-4444-4444-8444-444444444444',
+        AnchorType: 'DocBlock',
+        AnchorKey: 'block-42',
+        QuotedText: 'Original summary text',
+        SessionID: '11111111-1111-4111-8111-111111111111',
+      },
+      mockGqlProvider({ ExecuteGQL: executeGql }),
+    );
+
+    expect(executeGql).toHaveBeenCalledTimes(1);
+    const [sentQuery, sentVars] = executeGql.mock.calls[0];
+    expect(sentQuery).toBe(INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION);
+    expect(sentQuery).toContain('$conversationId: String!');
+    expect(sentQuery).toContain('$commentBody: String!');
+    expect(sentQuery).toContain('InvokeAgentInCommentThread(');
+    expect(sentVars).toEqual({
+      conversationId: '22222222-2222-4222-8222-222222222222',
+      commentBody: 'Please tighten the summary paragraph.',
+      agentId: null,
+      agentHandle: '@ResearchAgent',
+      agentMode: 'suggest',
+      linkedEntityName: 'MJ: Artifacts',
+      linkedRecordId: '44444444-4444-4444-8444-444444444444',
+      anchorType: 'DocBlock',
+      anchorKey: 'block-42',
+      quotedText: 'Original summary text',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    expect(result).toEqual({
+      HandledByServer: true,
+      Success: true,
+      SessionID: '11111111-1111-4111-8111-111111111111',
+      ConversationID: '22222222-2222-4222-8222-222222222222',
+      AgentID: '33333333-3333-4333-8333-333333333333',
+      AgentName: 'Research Agent',
+      Status: 'Started',
+      ErrorMessage: undefined,
+    });
+  });
+
+  it('InvokeAgentInCommentThread defaults agentMode to suggest and handles missing/error payloads gracefully', async () => {
+    const noProviderRes = await service.InvokeAgentInCommentThread(
+      { ConversationID: 'conv-1', CommentBody: 'Hello' },
+      Object.create(null) as IMetadataProvider,
+    );
+    expect(noProviderRes.HandledByServer).toBe(false);
+    expect(noProviderRes.Success).toBe(false);
+    expect(noProviderRes.Status).toBe('Error');
+
+    const errorPayloadProvider = mockGqlProvider({
+      ExecuteGQL: async (_q, vars) => {
+        expect(vars?.agentMode).toBe('suggest');
+        return {
+          errors: [{ message: 'Permission denied' }],
+        };
+      },
+    });
+    const gqlErrRes = await service.InvokeAgentInCommentThread(
+      { ConversationID: 'conv-2', CommentBody: 'Try edit' },
+      errorPayloadProvider,
+    );
+    expect(gqlErrRes.HandledByServer).toBe(true);
+    expect(gqlErrRes.Success).toBe(false);
+    expect(gqlErrRes.Status).toBe('Error');
+    expect(gqlErrRes.ErrorMessage).toBe('Permission denied');
+
+    const throwingProvider = mockGqlProvider({
+      ExecuteGQL: async () => {
+        throw new Error('Network offline');
+      },
+    });
+    const thrownRes = await service.InvokeAgentInCommentThread(
+      { ConversationID: 'conv-3', CommentBody: 'Try again' },
+      throwingProvider,
+    );
+    expect(thrownRes.HandledByServer).toBe(true);
+    expect(thrownRes.Success).toBe(false);
+    expect(thrownRes.ErrorMessage).toBe('Network offline');
+  });
+
+  it('SubscribeCommentAgentCompletion streams progress, matches session IDs case-insensitively, completes once, and cleans up', () => {
+    const statusSubject = new Subject<string>();
+    const progressEvents: CommentAgentProgressEvent[] = [];
+    const completeEvents: CommentAgentCompletionEvent[] = [];
+    const sessionId = 'AAAA1111-1111-4111-8111-111111111111';
+
+    const unsubscribe = SubscribeCommentAgentCompletion({
+      SessionID: sessionId,
+      Provider: {
+        PushStatusUpdates: () => statusSubject.asObservable(),
+      },
+      OnProgress: (evt) => progressEvents.push(evt),
+      OnComplete: (evt) => completeEvents.push(evt),
+    });
+
+    // Unrelated session message must be ignored
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'ExecutionProgress',
+        status: 'ok',
+        data: {
+          sessionId: '99999999-9999-4999-8999-999999999999',
+          type: 'progress',
+          progress: { currentStep: 'action_execution', message: 'Wrong session' },
+        },
+      }),
+    );
+
+    // Matching session progress (lowercase UUID)
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'ExecutionProgress',
+        status: 'ok',
+        data: {
+          sessionId: sessionId.toLowerCase(),
+          agentRunId: 'run-1',
+          type: 'progress',
+          progress: {
+            currentStep: 'prompt_execution',
+            message: 'Drafting suggestion…',
+            agentName: 'Research Agent',
+          },
+        },
+      }),
+    );
+
+    // Completion frame
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'StreamingContent',
+        status: 'ok',
+        data: {
+          sessionId: sessionId.toLowerCase(),
+          type: 'complete',
+          conversationDetailId: 'detail-42',
+          success: true,
+        },
+      }),
+    );
+
+    // Duplicate completion must not fire OnComplete twice
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'StreamingContent',
+        status: 'ok',
+        data: {
+          sessionId: sessionId.toLowerCase(),
+          type: 'complete',
+          conversationDetailId: 'detail-99',
+          success: false,
+        },
+      }),
+    );
+
+    expect(progressEvents).toEqual([
+      {
+        SessionID: sessionId,
+        AgentRunID: 'run-1',
+        Step: 'prompt_execution',
+        Message: 'Drafting suggestion…',
+        AgentName: 'Research Agent',
+        IsStreaming: false,
+      },
+    ]);
+    expect(completeEvents).toEqual([
+      {
+        SessionID: sessionId,
+        ConversationDetailID: 'detail-42',
+        Success: true,
+        ErrorMessage: undefined,
+      },
+    ]);
+
+    // Idempotent teardown
+    expect(() => unsubscribe()).not.toThrow();
+    expect(() => unsubscribe()).not.toThrow();
+    statusSubject.complete();
+  });
+
+  it('SubscribeCommentAgentCompletion falls back to polling when PushStatusUpdates errors or is unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      const completeEvents: CommentAgentCompletionEvent[] = [];
+      let pollAttempts = 0;
+      const statusSubject = new Subject<string>();
+
+      const unsubscribe = SubscribeCommentAgentCompletion({
+        SessionID: 'sess-fallback-1',
+        Provider: {
+          PushStatusUpdates: () => statusSubject.asObservable(),
+        },
+        PollIntervalMs: 500,
+        PollFallback: async () => {
+          pollAttempts += 1;
+          return pollAttempts >= 2;
+        },
+        OnComplete: (evt) => completeEvents.push(evt),
+      });
+
+      statusSubject.error(new Error('Subscription closed'));
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(completeEvents).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(completeEvents).toEqual([
+        { SessionID: 'sess-fallback-1', Success: true },
+      ]);
+      expect(pollAttempts).toBe(2);
+
+      // No further polls after completion
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(pollAttempts).toBe(2);
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

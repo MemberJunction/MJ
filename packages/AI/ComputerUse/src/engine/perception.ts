@@ -18,6 +18,16 @@ function elementKey(el: InteractiveElement): string {
     return `${el.Role}\u0001${el.Name}\u0001${el.Selector}`;
 }
 
+/** Most options of one dropdown that the element list shows. */
+const MAX_LISTED_OPTIONS = 25;
+
+/** Render the option labels of a dropdown, bounded by {@link MAX_LISTED_OPTIONS}. */
+function describeOptions(options: string[]): string {
+    const listed = options.slice(0, MAX_LISTED_OPTIONS).map(o => `"${o}"`).join(' | ');
+    const more = options.length - MAX_LISTED_OPTIONS;
+    return more > 0 ? `${listed} | (+${more} more)` : listed;
+}
+
 /** Render one element's line (without the leading index/`*`, which the caller adds). */
 function describeElement(el: InteractiveElement): string {
     const parts: string[] = [];
@@ -30,6 +40,9 @@ function describeElement(el: InteractiveElement): string {
     // Inputs: surface the current value (or "(empty)") so the model knows field state.
     if (el.Value !== undefined) {
         parts.push(el.Value.length > 0 ? `= "${el.Value}"` : '(empty)');
+    }
+    if (el.Options && el.Options.length > 0) {
+        parts.push(`options: ${describeOptions(el.Options)}`);
     }
     if (el.Disabled) {
         parts.push('(disabled)');
@@ -119,7 +132,16 @@ export function FormatDiagnosticsDigest(
         const label = e.type === 'console' ? 'console.error' : e.type;
         const line = `${label}: ${e.message}`;
         if (used + line.length + 1 > maxChars) {
-            lines.push('…');
+            if (lines.length === 0 && maxChars > 1) {
+                let prefix = line.slice(0, maxChars - 1);
+                const lastCode = prefix.charCodeAt(prefix.length - 1);
+                if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+                    prefix = prefix.slice(0, -1);
+                }
+                lines.push(`${prefix}…`);
+            } else {
+                lines.push('…');
+            }
             break;
         }
         lines.push(line);

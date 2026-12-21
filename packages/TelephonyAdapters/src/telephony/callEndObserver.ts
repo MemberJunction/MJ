@@ -13,7 +13,7 @@
  * @module @memberjunction/telephony-adapters
  */
 
-import type { ITelephonyCallSdk } from '@memberjunction/ai-bridge-base';
+import type { BridgeConfigurationRecord, ITelephonyCallSdk } from '@memberjunction/ai-bridge-base';
 
 /**
  * Wraps an SDK so `onEnded(callId)` fires when the call ends by either route. `onEnded` may fire more than
@@ -63,7 +63,7 @@ export class CallEndObserverSdk implements ITelephonyCallSdk {
         }
     }
 
-    public async dial(toNumber: string, fromNumber: string, args?: Record<string, unknown>): Promise<string> {
+    public async dial(toNumber: string, fromNumber: string, args?: BridgeConfigurationRecord): Promise<string> {
         const callId = await this.inner.dial(toNumber, fromNumber, args);
         this.callId = callId;
         return callId;

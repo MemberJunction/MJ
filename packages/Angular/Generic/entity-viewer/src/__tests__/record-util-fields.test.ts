@@ -7,7 +7,7 @@ import {
   BuildPolymorphicCompositeKey,
   PolymorphicCacheKey,
   BatchResolvePolymorphicRecordNames
-} from '../lib/utils/record.util';
+} from '@memberjunction/viewing-core';
 import type { ViewGridState } from '../lib/types';
 
 /**

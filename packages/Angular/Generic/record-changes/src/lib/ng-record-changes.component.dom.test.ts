@@ -466,4 +466,12 @@ describe('RecordChangesComponent (DOM) — date fields', () => {
     expect(comp.CompareBaseChangeID).toBe('v2');
     expect(comp.CompareTargetChangeID).toBe('v1');
   });
+
+  it('renders timeline body inline without <mj-slide-panel> when Embedded is true', async () => {
+    const f = await render({ record: fakeRecord(), Provider: provider(), Embedded: true });
+
+    expect(query(f, 'mj-slide-panel')).toBeNull();
+    expect(query(f, '[data-embedded-history="true"]')).not.toBeNull();
+    expect(query(f, '.rc-container')).not.toBeNull();
+  });
 });

@@ -396,6 +396,32 @@ mj app remove acme-crm --keep-data --yes
 mj app check-updates
 ```
 
+#### Two-step install (Docker)
+
+`mj app install` does a database step (schema, migrations, app records, post-install hooks and
+template user) and a package step (`package.json` files, the lockfile, `mj.config.cjs`,
+`angular.json`). A Docker build has no database, so run the two steps separately:
+
+- `--packages-only` — run in the Dockerfile. Runs only the package step, for the app and every
+  dependency app. It opens no database connection and needs no database settings in
+  `mj.config.cjs` or `.env`. It writes no app records and runs no hooks.
+- `--database-only` — run at container start, with the same source and `--version`. Runs only the
+  database step, for the app and every dependency app. It changes no files and runs no package
+  install.
+
+The two flags cannot be used together. With neither, `mj app install` runs both steps.
+
+```bash
+# Dockerfile (build time, no database)
+mj app install https://github.com/acme/mj-crm --version 1.2.0 --packages-only
+
+# Container entrypoint (database available)
+mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only --non-interactive
+```
+
+`--database-only` does the same "already installed" check as a full install, so it fails for an app
+that is already `Active`. Run it once per new install, not on every container start.
+
 #### Private repositories
 
 Private GitHub repositories return **404, not 403**, when no token is supplied. Provide a token with `repo` scope in one of three ways (in precedence order):
@@ -944,6 +970,34 @@ Key flags: `--dir <path>`, `--major <n>`, `--ref <git-ref>`, `--from <path>`, `-
 
 ---
 
+### mj integrations
+
+Manage and upgrade integration schemas and multi-instance connector setups.
+
+#### mj integrations upgrade-shared
+
+Generate an idempotent, environment-specific SQL upgrade script (and optional `additionalSchemaInfo.json` update) that upgrades legacy `Shared`-mode integration mirror tables from single-column natural primary keys to composite `(natural_pk, __mj_integration_InstanceCode)` keys in place without requiring a full re-sync.
+
+> **Note:** The generated SQL embeds `EntityID` and `CompanyIntegrationID` UUIDs from the database it is run against. Regenerate it per environment rather than shipping one file as a shared migration.
+
+```bash
+# Preview the upgrade plan and SQL for all legacy Bill.com Shared connections
+mj integrations upgrade-shared --integration "Bill.com" --dry-run
+
+# Write the environment-specific SQL script and update additionalSchemaInfo.json
+mj integrations upgrade-shared \
+  --integration "Bill.com" \
+  --map "Bill.com - Alpha=alpha" \
+  --map "Bill.com - Beta=beta" \
+  --output ./upgrade-billcom-prod.sql \
+  --additional-schema-info ./config/additionalSchemaInfo.json \
+  --write-schema-info
+```
+
+Key flags: `-i, --integration <name-or-id>`, `-m, --map <id-or-name=code>` (repeatable), `-o, --output <path>`, `--additional-schema-info <path>`, `--write-schema-info`, `--default-unmapped-code <code>`, `--allow-key-collisions`, `-p, --platform <sqlserver|postgresql>`, `--dry-run`.
+
+---
+
 ### mj migrate
 
 Create, execute, convert, and rebake database migrations (powered by [Skyway](https://github.com/MemberJunction/skyway)). See [`guides/MIGRATION_CODEGEN_WORKFLOW_GUIDE.md`](../../guides/MIGRATION_CODEGEN_WORKFLOW_GUIDE.md).
@@ -1149,11 +1203,23 @@ mj rls reconcile
 
 # Explicitly drop all MJ-managed database RLS policies cleanly (allowed as a recovery tool)
 mj rls reconcile --mode off
+
+# Read-only drift check comparing Core ACL sources & closures against RecordAccessGrant / RecordHierarchyClosure
+mj rls reconcile --check-grants
+
+# Verify RowLevelSecurityFilter rows generated from polymorphic templates against canonical hashes
+mj rls reconcile --check-rls-templates
+
+# Verify no active entity holds LegacyRowFilter unless covered by Option (b) LegacyRowFilterTargets
+mj rls reconcile --verify-anchor-cutover
+
+# Rebuild projected grants & hierarchy closures transactionally (optionally commit RecordAccessModel=RecordGrant)
+mj rls reconcile --rebuild-grants --entity "MJ: Collections" --commit-model
 ```
 
 | Subcommand | Key Flags / Args |
 |------------|------------------|
-| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>` |
+| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--check-rls-templates`, `--verify-anchor-cutover`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
 
 ---
 
@@ -1269,6 +1335,44 @@ mj sync file-reset --dir="ai-prompts" --sections="dependencies,references" --dry
 
 ---
 
+### mj teams
+
+Microsoft Teams bot utilities.
+
+#### mj teams manifest
+
+Make the Teams app package (`manifest.json`, the two icons, and the zip to upload in Teams) of a Teams app record in `MJ: Messaging Apps`: the main All Agents app, or with `--agent` the app assigned to one agent. The publisher details and app texts come from the records (Explorer > Agent Relay > Microsoft Teams). The app version is the app's `AppVersion` plus one patch number, and the command saves it on the record. Other flags override the record values for this run only.
+
+The main bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; any agents past 34, or with duplicate or reserved command titles, are omitted from the command menu with a warning naming them (use `--exclude-agent` to control which agents stay in the menu).
+
+With `--bot-id`, the command builds the main bot app from the flags only and does not read or change bot records. This mode needs `--app-version` and the four publisher flags.
+
+```bash
+mj teams manifest
+mj teams manifest --agent "Sage"
+mj teams manifest --bot-id 11111111-2222-3333-4444-555555555555 --app-version 1.0.0 --developer-name "Example Org" \
+  --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms
+```
+
+| Flag | Description |
+|------|-------------|
+| `--agent <name>` | Build the app of this agent's Teams bot (default: the main bot) |
+| `--app-version <x.y.z>` | App version (default: the bot's `AppVersion` plus one patch number; required with `--bot-id`) |
+| `-o, --output <dir>` | Output folder (default `./teams-app`) |
+| `--bot-id <guid>` | Azure Bot app ID. Builds the main bot app from the flags only |
+| `--app-id <guid>` | Teams app ID (default: the bot ID) |
+| `--short-name`, `--full-name`, `--short-description`, `--full-description` | App name and description (override the record values) |
+| `--developer-name`, `--website-url`, `--privacy-url`, `--terms-url` | Publisher details (override the record values; required with `--bot-id`) |
+| `--accent-color <#RRGGBB>` | Icon background color (default: the publisher details, else `#264FAF`) |
+| `--valid-domain <domain>` | Domain the app may open (repeatable) |
+| `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default: the bot's AppSettings scopes, else `personal`, `team`) |
+| `--exclude-agent <name>` | Agent to leave out (repeatable) |
+| `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (default: the bot record setting; Teams refuses it before 15 January 2027) |
+| `--color-icon <png>` | 192x192 color icon (default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon) |
+| `--outline-icon <png>` | 32x32 outline icon (default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon) |
+
+---
+
 ### mj test
 
 Execute, compare, validate, and manage MemberJunction tests, suites, replay scripts, rubric criteria, and Docker-based Explorer regression runs (`mj test` prints domain help; delegates to `@memberjunction/testing-cli`).
@@ -1297,6 +1401,11 @@ mj test history --test=<test-id> --recent=20 --from=2026-01-01
 mj test compare --latest --format=markdown --output=report.md
 mj test compare <run-id-1> <run-id-2> --diff-only
 mj test compare --from-json baseline.json --from-json latest.json
+
+# Run performance benchmarks with automatic machine capability fingerprinting & multi-profile baselines
+mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./benchmark-logs/baselines.json
+mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
+mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
 
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>

@@ -1138,8 +1138,12 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
         const params: RunViewParams = {
             EntityName: SESSION_ENTITY,
             ExtraFilter: filter,
+            // Page one must use the same ordering as the subsequent seek.
+            OrderBy: 'ID ASC',
             AfterKey: afterKey,
             MaxRows: SWEEP_PAGE_SIZE,
+            BypassCache: true,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
         };
         const rv = RunView.FromMetadataProvider(provider);

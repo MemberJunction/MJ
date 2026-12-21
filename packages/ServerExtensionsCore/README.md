@@ -147,6 +147,16 @@ module.exports = {
 | `ShutdownAll()` | Shut down all extensions in reverse order (LIFO). |
 | `Extensions` | Read-only array of loaded extension instances. |
 
+### `IServerExtensionMagicLinkService`
+
+Extensions can retrieve MJServer's magic-link service via `context.services.GetMagicLinkService?.()` to issue and manage scoped links without importing MJServer:
+
+- `CreateInvite(params, actingUser, provider?)` — creates an email or anonymous invite (`'app-session'` or `'resource-share'`).
+- `MintAnonymousResourceInvite(params, actingUser, provider?)` — mints an anonymous `'resource-share'` or `'anonymous-embed'` invite with `AllowedDomains` framing enforcement and `RedirectPathTemplate` support.
+- `RevokeInvite(inviteId, actingUser, provider?)` — revokes an active invite.
+- `SetInviteExpiry(inviteId, expiresAt, actingUser, provider?)` — updates an invite's expiration timestamp.
+- `VerifySessionToken(token)` — verifies an MJ-issued magic-link JWT and returns `ServerExtensionMagicLinkClaims | null`.
+
 ### Type Interfaces
 
 ```typescript

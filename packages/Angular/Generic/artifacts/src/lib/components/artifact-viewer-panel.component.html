@@ -179,6 +179,19 @@
     </div>
   }
 
+  <mj-artifact-transfer-dialog
+    [Open]="IsTransferDialogOpen"
+    [Title]="TransferDialogMode === 'import' ? 'Import New Office / ODF Version' : 'Lossless OpenXML / ODF Export'"
+    [Mode]="TransferDialogMode"
+    [ArtifactID]="artifactId"
+    [ArtifactName]="displayName"
+    [ArtifactTypeName]="artifact?.Type ?? null"
+    [ExportScope]="'artifact'"
+    [ShowModeTabs]="true"
+    (TransferCompleted)="OnOfficeTransferCompleted()"
+    (Closed)="IsTransferDialogOpen = false"
+  ></mj-artifact-transfer-dialog>
+
   <div class="panel-content">
     @if (isLoading) {
       <div class="loading-state">
@@ -247,6 +260,7 @@
             <div class="plugin-container" [class.plugin-hidden]="IsCompareMode || activeTab !== 'display'">
               <mj-artifact-type-plugin-viewer
                 [Provider]="Provider"
+                [IsHistoricalVersion]="IsHistoricalVersion"
                 [artifactVersion]="artifactVersion"
                 [artifactTypeName]="artifactTypeName"
                 [DriverClass]="DriverClass"
@@ -458,13 +472,23 @@
                           </button>
                         </div>
                         <div class="code-editor-container">
-                          <mj-code-editor
-                            [value]="tabData.content"
-                            [language]="tabData.language || 'typescript'"
-                            [readonly]="true"
-                            [lineWrapping]="true"
-                            style="width: 100%; height: 100%;">
-                          </mj-code-editor>
+                          @if ((tabData.language || '').toLowerCase() === 'sql') {
+                            <mj-query-sql-viewer
+                              [Provider]="Provider"
+                              [SQL]="tabData.content"
+                              [Readonly]="true"
+                              [LineWrapping]="true"
+                              (OpenQueryRecord)="OnOpenQueryRecordFromSql($event)">
+                            </mj-query-sql-viewer>
+                          } @else {
+                            <mj-code-editor
+                              [value]="tabData.content"
+                              [language]="tabData.language || 'typescript'"
+                              [readonly]="true"
+                              [lineWrapping]="true"
+                              style="width: 100%; height: 100%;">
+                            </mj-code-editor>
+                          }
                         </div>
                       </div>
                     }

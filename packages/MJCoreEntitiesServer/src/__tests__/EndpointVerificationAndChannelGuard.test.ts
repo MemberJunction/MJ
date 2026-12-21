@@ -4,6 +4,7 @@ import type { MJAIAgentUserPolicyCommunicationChannelEntity, MJCommunicationEndp
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import {
     CompleteEndpointVerificationChallenge,
+    HashEndpointVerificationCode,
     IssueEndpointVerificationChallenge,
     MJCommunicationEndpointPrincipalEntityServer,
     RunWithTrustedEndpointVerification,
@@ -124,6 +125,99 @@ describe('MJCommunicationEndpointPrincipalEntityServer & MJAIAgentUserPolicyComm
                 bystander.entity.Save()
             );
             expect(bystanderSaved).toBe(false);
+
+            // Brute-force attempt limit invalidates challenge after 5 failed attempts so attempt 6 with the real code fails
+            const lockoutTarget = buildPrincipal({ isSaved: true });
+            const lockoutIssued = await IssueEndpointVerificationChallenge(lockoutTarget.entity);
+            expect(lockoutIssued.Saved).toBe(true);
+            const saveCallsBefore = superSaveSpy.mock.calls.length;
+            for (let attempt = 1; attempt <= 5; attempt++) {
+                const wrongCode = lockoutIssued.Code === '000000' ? '111111' : '000000';
+                const failRes = await CompleteEndpointVerificationChallenge(
+                    lockoutTarget.entity,
+                    wrongCode,
+                    'SMS Code'
+                );
+                expect(failRes.Verified).toBe(false);
+                if (attempt === 5) {
+                    expect(failRes.Code).toBe('CHALLENGE_LOCKED_OUT');
+                    expect(failRes.LockedOut).toBe(true);
+                }
+            }
+            // Every verification persistence call enforces optimistic concurrency on VerificationCodeHash
+            const lastSaveOpts = superSaveSpy.mock.calls[superSaveSpy.mock.calls.length - 1]?.[0];
+            expect(superSaveSpy.mock.calls.length).toBe(saveCallsBefore + 5);
+            expect(lastSaveOpts?.ConcurrencyCheck).toBe('enforce');
+            expect(lastSaveOpts?.ConcurrencyBaseline?.['VerificationCodeHash']).toMatch(/^v2:4:/);
+
+            expect(lockoutTarget.state.VerificationCodeHash).toBeNull();
+            expect(lockoutTarget.state.VerificationCodeExpiresAt).toBeNull();
+            const sixthWithCorrectCode = await CompleteEndpointVerificationChallenge(
+                lockoutTarget.entity,
+                lockoutIssued.Code,
+                'SMS Code'
+            );
+            expect(sixthWithCorrectCode.Verified).toBe(false);
+            expect(lockoutTarget.state.IsVerified).toBe(false);
+
+            // If lockout Save() fails, returns PERSIST_FAILED rather than falsely claiming CHALLENGE_LOCKED_OUT
+            const persistFailTarget = buildPrincipal({ isSaved: true });
+            const pfIssued = await IssueEndpointVerificationChallenge(persistFailTarget.entity);
+            expect(pfIssued.Saved).toBe(true);
+            for (let attempt = 1; attempt <= 4; attempt++) {
+                const wrongCode = pfIssued.Code === '000000' ? '111111' : '000000';
+                await CompleteEndpointVerificationChallenge(persistFailTarget.entity, wrongCode, 'SMS Code');
+            }
+            superSaveSpy.mockResolvedValueOnce(false);
+            const failedLockoutRes = await CompleteEndpointVerificationChallenge(
+                persistFailTarget.entity,
+                pfIssued.Code === '000000' ? '111111' : '000000',
+                'SMS Code'
+            );
+            expect(failedLockoutRes.Verified).toBe(false);
+            expect(failedLockoutRes.Code).toBe('PERSIST_FAILED');
+            expect(failedLockoutRes.LockedOut).toBe(false);
+
+            // P1c: keyed HMAC-SHA256 verification code hashing depends on server secret
+            const hashSecretA = HashEndpointVerificationCode(PRINCIPAL_ID, '654321', 'server-secret-A');
+            const hashSecretB = HashEndpointVerificationCode(PRINCIPAL_ID, '654321', 'server-secret-B');
+            expect(hashSecretA).not.toBe(hashSecretB);
+            expect(hashSecretA).toMatch(/^[0-9a-f]{64}$/);
+
+            const keyedPrincipal = buildPrincipal({ isSaved: true });
+            const origSecret = process.env.MJ_COMMS_VERIFICATION_SECRET;
+            try {
+                process.env.MJ_COMMS_VERIFICATION_SECRET = 'server-secret-A';
+                const keyedIssued = await IssueEndpointVerificationChallenge(keyedPrincipal.entity);
+                expect(keyedIssued.Saved).toBe(true);
+
+                // Wrong server secret must refuse verification
+                process.env.MJ_COMMS_VERIFICATION_SECRET = 'server-secret-B';
+                const wrongSecretRes = await CompleteEndpointVerificationChallenge(
+                    keyedPrincipal.entity,
+                    keyedIssued.Code,
+                    'SMS Code'
+                );
+                expect(wrongSecretRes.Verified).toBe(false);
+                expect(wrongSecretRes.Code).toBe('INVALID_CODE');
+                expect(keyedPrincipal.state.IsVerified).toBe(false);
+
+                // Matching server secret succeeds
+                process.env.MJ_COMMS_VERIFICATION_SECRET = 'server-secret-A';
+                const rightSecretRes = await CompleteEndpointVerificationChallenge(
+                    keyedPrincipal.entity,
+                    keyedIssued.Code,
+                    'SMS Code'
+                );
+                expect(rightSecretRes.Verified).toBe(true);
+                expect(keyedPrincipal.state.IsVerified).toBe(true);
+            } finally {
+                if (origSecret === undefined) {
+                    delete process.env.MJ_COMMS_VERIFICATION_SECRET;
+                } else {
+                    process.env.MJ_COMMS_VERIFICATION_SECRET = origSecret;
+                }
+            }
         } finally {
             superSaveSpy.mockRestore();
         }

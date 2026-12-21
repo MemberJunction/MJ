@@ -566,7 +566,7 @@
     transition: all 0.2s ease;
     background: var(--mj-status-error);
     border: none;
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     box-shadow: 0 4px 12px color-mix(in srgb, var(--mj-status-error) 30%, transparent);
 }
 

@@ -60,8 +60,8 @@ interface ConversationCreatedEvent {
   pendingAttachments?: PendingAttachment[];
 }
 
-/** Stands in for <mj-conversation-chat-area> from @memberjunction/ng-conversations, with the inputs and outputs the AI pane binds. */
-@Component({ standalone: true, selector: 'mj-conversation-chat-area', template: '' })
+/** Stands in for <mj-lazy-dashboard-copilot-chat> from explorer-core, with the inputs and outputs the AI pane binds. */
+@Component({ standalone: true, selector: 'mj-lazy-dashboard-copilot-chat', template: '' })
 class ChatAreaStub {
   @Input() Provider: IMetadataProvider | null = null;
   @Input() EnvironmentId = '';
@@ -71,24 +71,13 @@ class ChatAreaStub {
   @Input() IsNewConversation = false;
   @Input() PendingMessage: string | null = null;
   @Input() PendingAttachments: PendingAttachment[] | null = null;
-  @Input() SuppressNewConversationEmptyState = false;
-  @Input() AllowMentions = true;
-  @Input() OverlayMode = false;
-  @Input() ShowExportButton = true;
-  @Input() ShowShareButton = true;
-  @Input() ShowArtifactIndicator = true;
-  @Input() ShowAgentPicker = true;
-  @Input() ShowAgentModePicker = true;
-  @Input() DefaultAgentId: string | null = null;
-  @Input() AllowedAgentIDs: readonly string[] | null = null;
-  @Input() ApplicationScope: 'Global' | 'Application' | 'Both' = 'Global';
+  @Input() AgentId: string | null = null;
   @Input() ApplicationId: string | null = null;
   @Input() AppContext: Record<string, unknown> | null = null;
-  @Input() EmptyStateGreeting = 'How can I help you?';
   @Output() ConversationCreated = new EventEmitter<ConversationCreatedEvent>();
   @Output() RealtimeConversationReady = new EventEmitter<{ conversationId: string; select: boolean }>();
   @Output() PendingMessageConsumed = new EventEmitter<void>();
-  @Output() navigationRequest = new EventEmitter<NavigationRequest>();
+  @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
 }
 
@@ -1454,19 +1443,8 @@ describe('DashboardResource AI pane (DOM)', () => {
       ConversationId: null,
       IsNewConversation: true,
       PendingMessage: null,
-      SuppressNewConversationEmptyState: true,
-      AllowMentions: false,
-      OverlayMode: false,
-      ShowExportButton: false,
-      ShowShareButton: false,
-      ShowArtifactIndicator: false,
-      ShowAgentPicker: false,
-      ShowAgentModePicker: false,
-      DefaultAgentId: 'agent-dashboards',
-      AllowedAgentIDs: ['agent-dashboards'],
-      ApplicationScope: 'Application',
+      AgentId: 'agent-dashboards',
       ApplicationId: DASHBOARDS_APP_ID,
-      EmptyStateGreeting: 'What should this dashboard show?',
     });
     expect(chat?.AppContext).toEqual(snapshot);
   });
@@ -1504,7 +1482,7 @@ describe('DashboardResource AI pane (DOM)', () => {
 
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(Query(fixture, `${COPILOT} .dashboard-copilot-empty`)).toBeNull();
-    expect(chatArea(fixture)?.DefaultAgentId).toBe('agent-dashboards');
+    expect(chatArea(fixture)?.AgentId).toBe('agent-dashboards');
   });
 
   it('opens with the widths the user saved, and keeps and saves the widths the user drags the split to', async () => {
@@ -1679,9 +1657,9 @@ describe('DashboardResource AI pane (DOM)', () => {
     const userKey = CompositeKey.FromID('user-7');
 
     chat?.OpenEntityRecord.emit({ entityName: 'MJ: Users', compositeKey: userKey });
-    chat?.navigationRequest.emit({ appName: ' data explorer ', navItemName: 'Queries', queryParams: { queryId: 'q-1' } });
-    chat?.navigationRequest.emit({ appName: 'No Such App', navItemName: 'Collections' });
-    chat?.navigationRequest.emit({ navItemName: 'Conversations' });
+    chat?.NavigationRequest.emit({ appName: ' data explorer ', navItemName: 'Queries', queryParams: { queryId: 'q-1' } });
+    chat?.NavigationRequest.emit({ appName: 'No Such App', navItemName: 'Collections' });
+    chat?.NavigationRequest.emit({ navItemName: 'Conversations' });
 
     expect(navigation.OpenEntityRecord).toHaveBeenCalledExactlyOnceWith('MJ: Users', userKey);
     expect(navigation.OpenNavItemByName.mock.calls).toEqual([

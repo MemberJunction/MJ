@@ -13,7 +13,6 @@ export * from './lib/services/create-agent.service';
 // Permissions Components
 export * from './lib/components/agent-permissions-panel.component';
 export * from './lib/components/agent-permissions-dialog.component';
-export * from './lib/components/agent-permissions-slideover.component';
 
 // Skill Permissions Components
 export * from './lib/components/skill-permissions-panel.component';
@@ -29,3 +28,6 @@ export * from './lib/components/agent-invocations.model';
 export * from './lib/components/agent-invocations.component';
 export * from './lib/components/agent-rubrics.model';
 export * from './lib/components/agent-rubrics.component';
+
+// Agent-level access summaries (root vs derived defaults, ancestor run gates)
+export * from './lib/components/agent-access-summary.model';

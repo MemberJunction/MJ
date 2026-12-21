@@ -146,6 +146,8 @@ export interface RealtimeCapturesOptions {
     CreateSampler?: RealtimeFrameSamplerFactory;
     /** Asked before each start, before anything is added or opened. Default: admitted, visible, with no channel. */
     Admit?: (kind: RealtimeCaptureKind) => RealtimeCaptureAdmission;
+    /** Only emitted for frames accepted by the connected driver. */
+    OnFrameAccepted?: (kind: RealtimeCaptureKind) => void;
     /**
      * Hold the first camera start for the user's check: the camera opens, and reaches the agent only after
      * {@link RealtimeCaptures.ConfirmCamera}. Later starts skip the check. Default: off.
@@ -170,6 +172,11 @@ export const REALTIME_CAPTURE_SOURCE_IDS: Readonly<Record<RealtimeCaptureKind, s
     camera: 'capture:camera',
     screen: 'capture:screen',
 });
+
+/** Default cap on a camera frame's longer side, in pixels: faces read well at this size (matches LiveKitNative). */
+export const DEFAULT_CAMERA_MAX_DIMENSION = 640;
+/** Default cap on a shared screen's longer side, in pixels: large enough that on-screen text stays legible (matches LiveKitNative). */
+export const DEFAULT_SCREEN_MAX_DIMENSION = 1280;
 
 /** The names the model is told it is looking at, and the "agent can see" list shows. A shared panel goes by its own. */
 const LABELS: Record<RealtimeCaptureKind, string> = { camera: 'Camera', screen: 'Shared screen' };
@@ -257,6 +264,9 @@ export class RealtimeCaptures {
         const admission = this.options.Admit?.(kind) ?? ADMITTED;
         if (!admission.Admitted) {
             return this.fail(kind, 'policy', admission.Message);
+        }
+        if (this.options.Host.SupportsCapture?.(kind) === false) {
+            return this.fail(kind, 'unsupported', 'This call cannot accept this capture.');
         }
         this.showing[kind] = { ChannelKey: admission.ChannelKey, VisibleToAgent: admission.VisibleToAgent };
         const generation = ++this.generation[kind];
@@ -457,9 +467,17 @@ export class RealtimeCaptures {
         const arbiter = VideoSourceArbiter.ForSink(this.options.Client);
         const sourceId = REALTIME_CAPTURE_SOURCE_IDS[kind];
         const create = this.options.CreateSampler ?? createDomSampler;
+        const generation = this.generation[kind];
+        const maxDimension = kind === 'screen' ? DEFAULT_SCREEN_MAX_DIMENSION : DEFAULT_CAMERA_MAX_DIMENSION;
         const sampler = create(stream, {
             Rate: this.options.Client.InboundVideoRate ?? 1,
-            OnFrame: (frame) => arbiter.PushFrame(sourceId, frame.Data, frame.MimeType),
+            MaxDimension: maxDimension,
+            MaxFrameBytes: () => this.options.Client.MaxInboundVideoFrameBytes,
+            OnFrame: (frame) => {
+                if (this.generation[kind] === generation && arbiter.PushFrame(sourceId, frame.Data, frame.MimeType)) {
+                    this.options.OnFrameAccepted?.(kind);
+                }
+            },
         });
         if (!sampler.Start()) {
             sampler.Stop();

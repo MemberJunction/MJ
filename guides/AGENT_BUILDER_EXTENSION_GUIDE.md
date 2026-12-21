@@ -3,6 +3,7 @@
 This guide is the technical handbook for **developers and OpenApp authors** building, extending, and testing MemberJunction AI Agents. It documents the refactored `~600`-line `BaseAgent` architecture, `AgentRunContext`, the 13 pluggable helper seams, copy-paste TypeScript recipes for all **Four Extension Points**, isolated helper unit testing, prompt prefix-cache discipline, and migrating off `BaseAgentDeprecatedDelegates` before `v7.0`.
 
 > **Canonical Agent Documentation Suite**
+> - **Designing & Authoring Agents:** [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md)
 > - **Administrators & Operators:** [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md)
 > - **Developers & Extension Authors:** [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) *(this guide)*
 > - **Everyday Users & Personal Instances:** [Agent End-User Guide](AGENT_END_USER_GUIDE.md)
@@ -579,3 +580,21 @@ export class MyCustomPayloadHelper extends AgentPayloadHelper {
     }
 }
 ```
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring custom agents before extending `BaseAgent`
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Security seams, configuration cascade, liveness watchdog, and operational troubleshooting
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Role permissions, prototype inheritance, and user-level policies
+- [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — AI Skills, activation scopes, and Plan Mode gates
+- [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — Agent notes, examples, and Memory Manager architecture
+- [Agent Prompt Caching Guide](AGENT_PROMPT_CACHING_GUIDE.md) — Prefix caching and volatile-placeholder hygiene
+- [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md) — 1-to-1 map of legacy `BaseAgent` methods to helper seams
+- [Built-In AI Agents Guide](BUILT_IN_AGENTS_GUIDE.md) — Catalog of shipped agents demonstrating these extension patterns
+- [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) — Configuring and testing agents from external MCP clients
+- [Always-On Agent Harness & Core Primitives Plan](ALWAYS_ON_AGENT_HARNESS_AND_CORE_PRIMITIVES_PLAN.md) — Long-running harness primitives and safety architecture
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent runtime and helper seam interfaces
+- [`@memberjunction/ai-core-plus` README](../packages/AI/CorePlus/README.md) — Shared AI/agent contract types
+- [`@memberjunction/ai-prompts` README](../packages/AI/Prompts/README.md) — Prompt runner and template execution

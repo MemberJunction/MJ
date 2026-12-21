@@ -14,7 +14,7 @@ vi.mock('graphql-request', async () => {
     return { gql: wire.FakeGql, GraphQLClient: wire.FakeGraphQLClient };
 });
 
-import { EntityDeleteOptions, EntityInfo, EntitySaveOptions, TransactionItem, UserInfo } from '@memberjunction/core';
+import { EntityDeleteOptions, EntityInfo, EntitySaveOptions, IsConstraintViolation, IsUniqueViolation, TransactionItem, UserInfo } from '@memberjunction/core';
 import { ValidationErrorInfo } from '@memberjunction/global';
 import { GraphQLTransactionGroup } from '../graphQLTransactionGroup';
 import { FakeGraphQLResponseError, GraphQLWire } from './support/graphQLWire';
@@ -1016,6 +1016,75 @@ describe('GraphQLDataProvider Save/Delete wire behavior', () => {
             expect(savedValues['Tier']).toBe('Gold');
         });
 
+        it('includes __mj_CreatedByUserID and __mj_UpdatedByUserID in datestamps_only selection when entity defines them', async () => {
+            const baseEntityInfo = BuildCustomerEntityInfo();
+            const auditedEntityInfo = new EntityInfo({
+                ...baseEntityInfo,
+                Fields: [
+                    ...baseEntityInfo.Fields,
+                    {
+                        ID: 'f-created-by',
+                        EntityID: baseEntityInfo.ID,
+                        Name: '__mj_CreatedByUserID',
+                        Type: 'uniqueidentifier',
+                        AllowsNull: true,
+                        IsPrimaryKey: false,
+                        IsVirtual: false,
+                        AllowUpdateAPI: false,
+                    },
+                    {
+                        ID: 'f-updated-by',
+                        EntityID: baseEntityInfo.ID,
+                        Name: '__mj_UpdatedByUserID',
+                        Type: 'uniqueidentifier',
+                        AllowsNull: true,
+                        IsPrimaryKey: false,
+                        IsVirtual: false,
+                        AllowUpdateAPI: false,
+                    },
+                ],
+            });
+            provider.RegisterTestEntity(auditedEntityInfo);
+            const entity = new TestCustomerEntity(auditedEntityInfo, provider);
+            entity.LoadFromData({
+                ID: 'CUST-0001',
+                Name: 'Old Name',
+                'First Name': null,
+                Tier: 'Gold',
+                IsActive: true,
+                Age: 42,
+                SignedUpAt: new Date(SIGNED_UP_AT_MS),
+                Photo: null,
+                __mj_CreatedAt: CREATED_AT,
+                __mj_UpdatedAt: UPDATED_AT,
+                __mj_CreatedByUserID: '11111111-1111-4111-8111-111111111111',
+                __mj_UpdatedByUserID: '11111111-1111-4111-8111-111111111111',
+            });
+            entity.Set('Name', 'Audited Datestamps Update');
+
+            const newUpdatedAt = new Date('2026-03-06T00:00:00Z');
+            const editorId = '22222222-2222-4222-8222-222222222222';
+            GraphQLWire.EnqueueResponse(
+                saveResponse('UpdateCRMCustomer', {
+                    ID: 'CUST-0001',
+                    _mj__CreatedAt: CREATED_AT.toISOString(),
+                    _mj__UpdatedAt: newUpdatedAt.toISOString(),
+                    _mj__CreatedByUserID: '11111111-1111-4111-8111-111111111111',
+                    _mj__UpdatedByUserID: editorId,
+                })
+            );
+
+            const options = new EntitySaveOptions();
+            options.SaveReturnMode = 'datestamps_only';
+            const savedValues = (await provider.Save(entity, user, options)) as Record<string, unknown>;
+
+            const doc = GraphQLWire.LastRequest.document;
+            expect(doc).toContain('_mj__CreatedByUserID');
+            expect(doc).toContain('_mj__UpdatedByUserID');
+            expect(doc).not.toContain('\n                    Name\n');
+            expect(savedValues['__mj_UpdatedByUserID']).toBe(editorId);
+        });
+
         it('sends all loaded writable fields in input and OldValues___ and requests all readable fields when options.IgnoreDirtyState is true', async () => {
             const entity = loadedCustomer();
             entity.Set('Name', 'New Name');
@@ -1466,6 +1535,42 @@ describe("GraphQLDataProvider rehydrates a refusal's validationErrors extension"
 
         expect(result).toBeNull();
         expect(entity.LatestResult.Errors).toEqual([]);
+    });
+
+    it('Save: rebuilds a key refusal\'s typed constraint violation from the extension', async () => {
+        const entity = loaded();
+        entity.Set('Name', 'Taken');
+        const constraintViolation = { Kind: 'unique', EntityName: 'Customers', FieldNames: ['Name'], RelatedEntityName: null };
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('A Customer with this Name already exists.', 'SAVE_ENTITY_ERROR', { entityName: 'Customers', constraintViolation }));
+
+        await provider.Save(entity, user, new EntitySaveOptions());
+
+        expect(IsUniqueViolation(entity.LatestResult)).toBe(true);
+        expect(entity.LatestResult.ConstraintViolation).toEqual(constraintViolation);
+    });
+
+    it('Save: any other refusal carries no constraint violation, and a malformed one is dropped', async () => {
+        const entity = loaded();
+        entity.Set('Name', 'New Name');
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('Timeout expired while saving.', 'SAVE_ENTITY_ERROR'));
+        await provider.Save(entity, user, new EntitySaveOptions());
+        expect(entity.LatestResult.ConstraintViolation).toBeNull();
+
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('odd', 'SAVE_ENTITY_ERROR', { constraintViolation: { Kind: 'check' } }));
+        await provider.Save(entity, user, new EntitySaveOptions());
+        expect(IsConstraintViolation(entity.LatestResult)).toBe(false);
+    });
+
+    it('Delete: rebuilds a blocked delete\'s typed constraint violation from the extension', async () => {
+        const entity = loaded();
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError("This Customer can't be deleted because other records still reference it.", 'DELETE_ENTITY_ERROR', {
+            constraintViolation: { Kind: 'referenced', EntityName: 'Customers', FieldNames: [], RelatedEntityName: 'Orders' },
+        }));
+
+        expect(await provider.Delete(entity, new EntityDeleteOptions(), user)).toBe(false);
+
+        expect(IsConstraintViolation(entity.LatestResult, 'referenced')).toBe(true);
+        expect(entity.LatestResult.ConstraintViolation?.RelatedEntityName).toBe('Orders');
     });
 
     it('Delete: rehydrates the extension the same way', async () => {
