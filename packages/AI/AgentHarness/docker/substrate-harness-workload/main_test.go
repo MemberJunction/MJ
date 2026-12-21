@@ -56,3 +56,44 @@ func TestHandleExecDeliversOversizedStdinIntact(t *testing.T) {
 		t.Fatalf("stdin mismatch: expected %d bytes, got %d bytes", len(oversizedPrompt), stdoutBuilder.Len())
 	}
 }
+
+func TestHandleExecReportsScannerErrorOnOversizedLine(t *testing.T) {
+	bodyBytes, err := json.Marshal(execRequest{
+		Command: "python3",
+		Args:    []string{"-c", "import sys; sys.stdout.write(chr(120) * (5 * 1024 * 1024) + chr(10))"},
+		Cwd:     t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/exec", bytes.NewReader(bodyBytes))
+	rec := httptest.NewRecorder()
+	handleExec(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200, got %d", rec.Code)
+	}
+
+	var sawError bool
+	var exitCode *int
+	scanner := bufio.NewScanner(rec.Body)
+	for scanner.Scan() {
+		var frame execFrame
+		if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+			t.Fatalf("unmarshal frame: %v", err)
+		}
+		if frame.Type == "error" {
+			sawError = true
+		}
+		if frame.Type == "exit" {
+			exitCode = frame.Code
+		}
+	}
+	if !sawError {
+		t.Fatalf("expected error frame when output line exceeds 4 MiB scanner buffer")
+	}
+	if exitCode == nil || *exitCode == 0 {
+		t.Fatalf("expected non-zero exit code on stream error, got %v", exitCode)
+	}
+}
