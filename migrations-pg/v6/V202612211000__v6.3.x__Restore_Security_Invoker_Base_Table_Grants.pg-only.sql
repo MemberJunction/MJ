@@ -1,14 +1,12 @@
 -- ============================================================================
 -- Restore missing PostgreSQL base-table SELECT grants for every role permitted
 -- by EntityPermission metadata on entities whose primary BaseView carries
--- security_invoker = true (and registered alternate base views over them).
+-- security_invoker = true.
 -- ============================================================================
 --
 -- Scope:
 --   1. Targets non-virtual entities in `${flyway:defaultSchema}."Entity"` whose
---      primary `BaseView` carries `security_invoker = true` (plus registered
---      `EntityAlternateBaseView` rows carrying `security_invoker = true` whose
---      entity's primary `BaseView` also carries `security_invoker = true`).
+--      primary `BaseView` carries `security_invoker = true`.
 --   2. Resolves each entity's allowed SQL roles using the same Allow-minus-Deny
 --      rule as `PostgreSQLCodeGenProvider.partitionRolesByPermission`:
 --        - `EntityPermission."CanRead" = TRUE` with non-Deny `Type`
@@ -33,8 +31,8 @@
 --      `RAISE WARNING`, and logs the granted count via `RAISE NOTICE`.
 --
 -- Idempotent and safe on managed PostgreSQL (uses `pg_roles` / `pg_has_role`,
--- never queries `pg_authid`, and runs cleanly when `EntityAlternateBaseView`
--- or core metadata tables are absent).
+-- never queries `pg_authid`, and runs cleanly when core metadata tables are
+-- absent).
 -- PostgreSQL-only: SQL Server has no `security_invoker` view reloption.
 -- ============================================================================
 
@@ -47,7 +45,6 @@ DECLARE
     v_entity_table text := '${flyway:defaultSchema}."Entity"';
     v_perm_table text := '${flyway:defaultSchema}."EntityPermission"';
     v_role_table text := '${flyway:defaultSchema}."Role"';
-    v_alt_view_table text := '${flyway:defaultSchema}."EntityAlternateBaseView"';
 BEGIN
     IF to_regclass(v_entity_table) IS NULL
        OR to_regclass(v_perm_table) IS NULL
@@ -66,9 +63,7 @@ BEGIN
         label text PRIMARY KEY
     ) ON COMMIT DROP;
 
-    -- Collect non-virtual entities whose primary BaseView carries security_invoker
-    -- (plus registered alternate base views carrying security_invoker whose entity's
-    -- primary BaseView also carries security_invoker).
+    -- Collect non-virtual entities whose primary BaseView carries security_invoker.
     EXECUTE
         'INSERT INTO _restore_secinv_targets (entity_id, table_schema, table_name, primary_view_oid)
          SELECT DISTINCT e."ID", e."SchemaName", e."BaseTable", pv.oid
@@ -84,38 +79,8 @@ BEGIN
                SELECT 1
                FROM unnest(COALESCE(pv.reloptions, ARRAY[]::text[])) AS opt
                WHERE lower(opt) IN (''security_invoker=true'', ''security_invoker=on'', ''security_invoker=1'')
-           )'
-        || CASE
-            WHEN to_regclass(v_alt_view_table) IS NOT NULL THEN
-                ' UNION
-                  SELECT DISTINCT e."ID", e."SchemaName", e."BaseTable", pv.oid
-                  FROM ${flyway:defaultSchema}."EntityAlternateBaseView" abv
-                  JOIN ${flyway:defaultSchema}."Entity" e ON e."ID" = abv."EntityID"
-                  JOIN pg_catalog.pg_namespace av_ns ON av_ns.nspname = coalesce(abv."SchemaName", e."SchemaName")
-                  JOIN pg_catalog.pg_class av
-                    ON av.relnamespace = av_ns.oid
-                   AND av.relname = abv."ViewName"
-                   AND av.relkind = ''v''
-                  JOIN pg_catalog.pg_namespace pv_ns ON pv_ns.nspname = e."SchemaName"
-                  JOIN pg_catalog.pg_class pv
-                    ON pv.relnamespace = pv_ns.oid
-                   AND pv.relname = e."BaseView"
-                   AND pv.relkind = ''v''
-                  WHERE coalesce(e."VirtualEntity", FALSE) = FALSE
-                    AND btrim(coalesce(e."BaseTable", '''')) <> ''''
-                    AND EXISTS (
-                        SELECT 1
-                        FROM unnest(COALESCE(av.reloptions, ARRAY[]::text[])) AS opt
-                        WHERE lower(opt) IN (''security_invoker=true'', ''security_invoker=on'', ''security_invoker=1'')
-                    )
-                    AND EXISTS (
-                        SELECT 1
-                        FROM unnest(COALESCE(pv.reloptions, ARRAY[]::text[])) AS opt
-                        WHERE lower(opt) IN (''security_invoker=true'', ''security_invoker=on'', ''security_invoker=1'')
-                    )'
-            ELSE ''
-           END
-        || ' ON CONFLICT (entity_id) DO NOTHING';
+           )
+         ON CONFLICT (entity_id) DO NOTHING';
 
     -- Evaluate each (target entity, CodeGen-allowed SQL role) pair.
     FOR v_rec IN EXECUTE
