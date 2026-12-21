@@ -38,6 +38,8 @@ export interface ShellChromeFlags {
   tabStrip: boolean;
   /** "Configure…" button in the app switcher launcher footer. */
   appConfigure: boolean;
+  /** When false, Shift-clicking navigation links opens in place instead of forcing a new tab. */
+  shiftClickOpensNewTab: boolean;
   recordOpenStyle: RecordOpenStyle;
 }
 
@@ -106,6 +108,7 @@ export function ApplyShellChromePolicy(baseline: ShellChromeFlags, policy: BaseS
     mobileNavActions: baseline.mobileNavActions && ('mobileNavActions' in answer ? answer.mobileNavActions === true : true),
     tabStrip: baseline.tabStrip && ('tabStrip' in answer ? answer.tabStrip === true : true),
     appConfigure: baseline.appConfigure && ('appConfigure' in answer ? answer.appConfigure === true : true),
+    shiftClickOpensNewTab: baseline.shiftClickOpensNewTab && ('shiftClickOpensNewTab' in answer ? answer.shiftClickOpensNewTab === true : true),
     recordOpenStyle: baseline.recordOpenStyle,
   };
 }

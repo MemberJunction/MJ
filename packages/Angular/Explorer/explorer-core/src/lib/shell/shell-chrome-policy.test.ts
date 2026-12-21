@@ -18,6 +18,7 @@ const allOn: ShellChromeFlags = {
   searchBar: true, searchPreview: true, notifications: true, appSwitcher: true,
   appSwitcherStyle: 'auto', navBarApps: true, appNav: true, chatOverlay: true,
   activity: true, mobileNavActions: true, tabStrip: true, appConfigure: true,
+  shiftClickOpensNewTab: true,
   recordOpenStyle: 'records'
 };
 
@@ -127,7 +128,7 @@ describe('BaseShellChromePolicy', () => {
     expect(flags.navBarApps).toBe(false);
   });
 
-  it.each(['activity', 'mobileNavActions', 'tabStrip', 'appConfigure'] as const)(
+  it.each(['activity', 'mobileNavActions', 'tabStrip', 'appConfigure', 'shiftClickOpensNewTab'] as const)(
     '%s is narrow-only, defaults to true when omitted by older policies, and narrows on undefined',
     (flag) => {
       // Narrow to false
@@ -238,11 +239,19 @@ describe('ShellComponent — the cached flags follow the policy', () => {
     expect(shell.ChromeFlags.chatOverlay).toBe(true);
   });
 
-  it('Changed drops the cache and asks for a repaint', () => {
+  it('Changed drops the cache, syncs ShiftClickOpensNewTab, and asks for a repaint', () => {
     const shell = createShell();
     const open = shell as unknown as Record<string, unknown>;
+    const nav = { ShiftClickOpensNewTab: true };
+    open['navigationService'] = nav;
+    Reflect.set(shell, 'chromePolicy', {
+      Resolve: (flags: ShellChromeFlags) => ({ ...flags, shiftClickOpensNewTab: false }),
+    });
+    Reflect.set(shell, 'authBase', { GetSessionScope: () => undefined });
+    Reflect.set(shell, 'shellChromePolicyService', null);
     (shell as unknown as { onChromePolicyChanged(): void }).onChromePolicyChanged();
     expect(open['_chromeFlags']).toBeNull();
+    expect(nav.ShiftClickOpensNewTab).toBe(false);
     expect((open['cdr'] as { markForCheck: ReturnType<typeof vi.fn> }).markForCheck).toHaveBeenCalled();
   });
 });

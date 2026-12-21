@@ -526,6 +526,7 @@ describe('ShellChromePolicyService', () => {
             mobileNavActions: true,
             tabStrip: true,
             appConfigure: true,
+            shiftClickOpensNewTab: true,
             recordOpenStyle: 'records',
         };
 
@@ -543,6 +544,7 @@ describe('ShellChromePolicyService', () => {
             mobileNavActions: true,
             tabStrip: true,
             appConfigure: true,
+            shiftClickOpensNewTab: true,
             recordOpenStyle: 'records',
         });
 

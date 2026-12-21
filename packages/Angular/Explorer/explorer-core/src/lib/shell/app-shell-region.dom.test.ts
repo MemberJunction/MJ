@@ -52,6 +52,7 @@ function makeContext(userName: string): AppShellContext {
     mobileNavActions: true,
     tabStrip: true,
     appConfigure: true,
+    shiftClickOpensNewTab: true,
     recordOpenStyle: 'records',
   };
   return {

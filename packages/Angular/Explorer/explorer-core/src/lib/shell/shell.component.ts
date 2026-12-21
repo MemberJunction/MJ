@@ -647,6 +647,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           mobileNavActions: true,
           tabStrip: true,
           appConfigure: true,
+          shiftClickOpensNewTab: true,
           // Resolved (and pushed to collaborators) in resolveRecordOpenStyle()
           // during initializeShell — NEVER as a getter side effect; getters
           // run at change detection's whim and startup correctness must not
@@ -711,6 +712,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** The policy's answer may have changed: forget the cached flags and repaint. */
   private onChromePolicyChanged(): void {
       this._chromeFlags = null;
+      this.syncShiftClickOpensNewTab();
       if (this.userMenu) {
           this.userMenu.UpdateContext({
               showAdminMenuItems: this.ShowAdminMenuItems
@@ -718,6 +720,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.refreshMenuElements();
       }
       this.cdr.markForCheck();
+  }
+
+  /** Pushes the resolved `shiftClickOpensNewTab` chrome flag onto `NavigationService`. */
+  private syncShiftClickOpensNewTab(): void {
+      if (this.navigationService) {
+          this.navigationService.ShiftClickOpensNewTab = this.chromeFlags.shiftClickOpensNewTab;
+      }
   }
 
   /** The record-open style resolved at startup ('records' until resolved) */
@@ -1239,6 +1248,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // wiping saved main layouts on every boot and potentially hiding the
     // main region permanently. This MUST happen here, awaited, first.
     this.resolveRecordOpenStyle();
+    this.syncShiftClickOpensNewTab();
 
     // Get current user
     const md = this.ProviderToUse;
@@ -3576,8 +3586,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Handle Nav Bar app icon click (single click switches to app)
    */
   OnNavBarAppClick(app: BaseApplication, event: MouseEvent): void {
-    // If shift key is held, force new tab
-    if (event.shiftKey) {
+    // If shift key is held and shift-click new-tab is allowed, force new tab
+    if (event.shiftKey && this.chromeFlags.shiftClickOpensNewTab) {
       this.openNavBarAppInNewTab(app);
     } else {
       this.OnAppSwitch(app.ID);
@@ -3641,12 +3651,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // nav item is the most common way the drawer closes on a phone.
     this.CloseMobileNav();
 
-    // Use NavigationService with forceNewTab option if shift was pressed
+    // Use NavigationService with forceNewTab option if shift was pressed and enabled by chrome policy
     this.navigationService.OpenNavItem(
       this.ActiveApp.ID,
       item,
       this.ActiveApp.GetColor(),
-      { forceNewTab: shiftKey }
+      { forceNewTab: shiftKey && this.chromeFlags.shiftClickOpensNewTab }
     );
   }
 

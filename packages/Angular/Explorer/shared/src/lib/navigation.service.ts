@@ -175,6 +175,11 @@ export function FindNavItemByLabel<T extends { Label: string }>(navItems: readon
 })
 export class NavigationService implements OnDestroy {
   private shiftKeyPressed = false;
+  /**
+   * When `false`, holding Shift during a click no longer forces navigation into a new tab.
+   * Explicit `options.forceNewTab` overrides still win. Defaults to `true`.
+   */
+  public ShiftClickOpensNewTab = true;
   private subscriptions: Subscription[] = [];
 
   private queryParamChanged$ = new Subject<QueryParamChangeEvent>();
@@ -519,12 +524,18 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Determine if a new tab should be forced based on options and shift key state
+   * Determine if a new tab should be forced based on options and shift key state.
+   * Explicit `options.forceNewTab` always wins over {@link ShiftClickOpensNewTab}.
    */
-  private shouldForceNewTab(options?: NavigationOptions): boolean {
+  protected shouldForceNewTab(options?: NavigationOptions): boolean {
     // If forceNewTab is explicitly set, use that
     if (options?.forceNewTab !== undefined) {
       return options.forceNewTab;
+    }
+
+    // Respect the shell chrome policy opt-out (strict === false preserves default true for uninitialized mocks)
+    if (this.ShiftClickOpensNewTab === false) {
+      return false;
     }
 
     // Otherwise, use global shift key detection

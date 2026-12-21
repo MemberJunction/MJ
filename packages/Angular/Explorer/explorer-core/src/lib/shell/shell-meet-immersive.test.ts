@@ -27,6 +27,7 @@ const BASE_FLAGS: ShellChromeFlags = {
     mobileNavActions: true,
     tabStrip: true,
     appConfigure: true,
+    shiftClickOpensNewTab: true,
     recordOpenStyle: 'records',
 };
 
