@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5e503b81",
-  "RecordedAt": "2026-12-02T00:19:21.864Z",
+  "RecordedAt": "2026-12-21T09:05:54.486Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I will click 'Data Explorer' (index 16) to open Data Explorer.",
+      "Instruction": "I am on the Home page. I will click 'Open Data Explorer' (index 16) to go to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -22,13 +22,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "Name": "A–Z",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[3]",
+          "Scope": "group:Entity list grouping",
           "BoundingBox": {
-            "XMin": 364,
-            "YMin": 581,
-            "XMax": 634,
-            "YMax": 668
+            "XMin": -91,
+            "YMin": 158,
+            "XMax": -24,
+            "YMax": 178
           }
         }
       },
@@ -42,7 +43,7 @@
       }
     },
     {
-      "Instruction": "I am in Data Explorer. I will type 'Employees' into the 'Search your data...' box (index 13) to find the Employees entity.",
+      "Instruction": "Data Explorer is loaded. I will type 'Employees' into the left sidebar filter box (index 13) to find the exact Employees entity.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
@@ -50,13 +51,13 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Search your data...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/mj-surface[1]/div[1]/input[1]",
+          "Name": "Filter 816 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 504,
-            "YMin": 222,
-            "XMax": 777,
-            "YMax": 273
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
           }
         }
       },
@@ -67,21 +68,21 @@
       }
     },
     {
-      "Instruction": "The 'Employees' entity card is visible under Admin (Deprecated) at index 28. I will click it to open the Employees grid.",
+      "Instruction": "The left sidebar now shows 'Employees' under 'Admin (Deprecated)'. I will click it (index 23) to open the Employees entity grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "mj-card",
+          "Role": "button",
           "Name": "A list of employees across all units of your organization",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[1]/div[2]/div[1]/mj-card[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
           "BoundingBox": {
-            "XMin": 141,
-            "YMin": 434,
-            "XMax": 393,
-            "YMax": 491
+            "XMin": 36,
+            "YMin": 368,
+            "XMax": 269,
+            "YMax": 396
           }
         }
       },
@@ -95,7 +96,7 @@
       }
     },
     {
-      "Instruction": "The Employees grid is open. I will type 'Castillo' into the 'Filter records...' box (index 14) to filter for Avery Castillo.",
+      "Instruction": "The Employees grid is loaded. I will type 'Castillo' into the grid's quick filter box (index 26) to find Avery Castillo.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -103,13 +104,13 @@
         "PressEnter": true,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter records... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Name": "Quick filter rows... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 491,
-            "YMin": 121,
-            "XMax": 1091,
-            "YMax": 159
+            "XMin": 712,
+            "YMin": 68,
+            "XMax": 1132,
+            "YMax": 99
           }
         }
       },
@@ -120,21 +121,21 @@
       }
     },
     {
-      "Instruction": "The grid is filtered by 'Castillo' and the row for Avery Castillo is visible at index 40. I will click it to open the record preview.",
+      "Instruction": "The grid is filtered and shows Avery Castillo at row index 50. I will click this row to open the record preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "row",
-          "Name": "AB791C20-21AD-4D77-862D-D629FB641C8B\nAvery\nCastillo\nDirector of Data\navery.castillo@aurora-analytics.example\n555-0101\nAv",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[5]",
+          "Role": "link",
+          "Name": "brooke.nakamura@aurora-analytics.example",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]/div[6]/span[1]/a[1]",
           "BoundingBox": {
-            "XMin": 50,
-            "YMin": 566,
-            "XMax": 1450,
-            "YMax": 606
+            "XMin": 951,
+            "YMin": 330,
+            "XMax": 1215,
+            "YMax": 348
           }
         }
       },
@@ -145,26 +146,15 @@
       }
     },
     {
-      "Instruction": "Avery Castillo's preview panel is open on the right. I will click 'Open Full Record' (index 88) to open the full record form.",
+      "Instruction": "The record preview for Avery Castillo is open on the right. I will click 'Open full record' (index 63) to open the full record form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       },
@@ -173,7 +163,7 @@
       }
     },
     {
-      "Instruction": "Avery Castillo's full record is open. The Favorite star (index 16, 'Remove Favorite') is currently gold/favorited. I will click it once to toggle it off and verify the change.",
+      "Instruction": "The full record for Avery Castillo is loaded. The Favorite button (star) is at index 17 ('Remove Favorite', currently gold). I will click it once to toggle it to unfavorited and then verify the change",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -198,32 +188,7 @@
       }
     },
     {
-      "Instruction": "The Favorite star (index 16, 'Remove Favorite') is still gold. I will click it to toggle it off and verify that the star empties / tooltip changes to 'Add Favorite'.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Remove Favorite",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[2]",
-          "BoundingBox": {
-            "XMin": 71,
-            "YMin": 156,
-            "XMax": 122,
-            "YMax": 189
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "The Favorite star (index 16) is now empty and its label changed to 'Make Favorite', confirming the toggle off succeeded. I will now click it one more time to restore it to its original favorited (gold",
+      "Instruction": "After waiting, the Favorite button (index 17) still says 'Remove Favorite' and the star is still gold. I will click index 17 again to see if it toggles now that the page has settled.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -232,6 +197,31 @@
         "Target": {
           "Role": "button",
           "Name": "Make Favorite",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 71,
+            "YMin": 156,
+            "XMax": 122,
+            "YMax": 189
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The favorite star has visibly toggled to unfavorited (empty star, button now reads 'Make Favorite' at index 17). I will click it once more to restore the original favorited state.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Remove Favorite",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 71,

@@ -17,7 +17,7 @@
 import { describe, it, expect } from 'vitest';
 import { BaseAgent } from '../base-agent';
 
-type RunOutcome = 'success' | 'failure' | 'cancelled';
+import type { AgentRunLifecycleOutcome as RunOutcome } from '../index';
 
 function deriveOutcome(agent: BaseAgent): RunOutcome {
     return (agent as unknown as { deriveRunOutcome(): RunOutcome }).deriveRunOutcome();
@@ -59,7 +59,7 @@ describe('BaseAgent.deriveRunOutcome', () => {
         // for the next turn regardless.
         const agent = new BaseAgent();
         setAgentRunStatus(agent, 'AwaitingFeedback');
-        expect(deriveOutcome(agent)).toBe('success');
+        expect(deriveOutcome(agent)).toBe('awaiting_feedback');
     });
 
     it('defaults to "success" when _agentRun was never created (e.g. Execute() failed before creating it)', () => {

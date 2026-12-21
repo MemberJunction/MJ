@@ -286,6 +286,20 @@ describe('IntegrationEngine', () => {
         }
     });
 
+    it('loads every active entity map of the connection, past the entity row cap', async () => {
+        mockRunViewsFn.mockResolvedValueOnce([
+            { Success: true, Results: [] },
+            { Success: true, Results: [] },
+            { Success: true, Results: [] },
+        ]);
+        await orchestrator.RunSync('ci-1', contextUser).catch(() => undefined);
+
+        const batches = mockRunViewsFn.mock.calls.map(call => call[0] as Array<{ EntityName: string; IgnoreMaxRows?: boolean }>);
+        const entityMapsRead = batches.flat().find(p => p.EntityName === 'MJ: Company Integration Entity Maps');
+        expect(entityMapsRead).toBeDefined();
+        expect(entityMapsRead?.IgnoreMaxRows).toBe(true);
+    });
+
     it('isolates a single failing record: good siblings commit, only the poison record errors', async () => {
         const records = createMockRecords(3);
         const connector = createMockConnector({

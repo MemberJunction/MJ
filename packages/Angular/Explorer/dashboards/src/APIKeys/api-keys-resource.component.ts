@@ -541,6 +541,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.ListFilter = filter;
         this.CurrentView = 'list';
         this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ShowListView}. */
@@ -553,6 +554,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public ShowOverview(): void {
         this.CurrentView = 'overview';
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ShowOverview}. */
@@ -565,6 +567,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public OpenCreateDialog(): void {
         this.ShowCreateDialog = true;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OpenCreateDialog}. */
@@ -591,6 +594,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public OnCreateDialogClosed(): void {
         this.ShowCreateDialog = false;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OnCreateDialogClosed}. */
@@ -606,6 +610,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.SelectedKeyLabel = key.Label;
         this.ShowEditPanel = true;
         this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OpenEditPanel}. */
