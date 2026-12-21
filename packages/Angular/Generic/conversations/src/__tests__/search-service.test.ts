@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BehaviorSubject, Subject } from 'rxjs';
 import type { EntityInfo, RunViewParams, UserInfo } from '@memberjunction/core';
 import { createFakeProvider } from '@memberjunction/ng-test-utils';
+import { ConversationEngine } from '@memberjunction/core-entities';
 import { SearchService } from '../lib/services/search.service';
 
 // Test search service logic without Angular DI
@@ -218,25 +219,45 @@ describe('SearchService task search', () => {
 });
 
 /**
- * The real SearchService message search: it reads the conversation IDs with RunView and filters
- * messages by that ID list, never through a subquery over the conversation view.
+ * The real SearchService message search: it reads the IDs of the conversations the list shows the
+ * user, then filters messages by that ID list, never through a subquery over the conversation view.
  */
 describe('SearchService message search', () => {
   const USER = { ID: 'user-1', Name: 'User One' } as unknown as UserInfo;
+  const VISIBLE_CONVERSATIONS = "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('shared-0')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both')";
 
   let service: SearchService;
   let queries: RunViewParams[];
-  let rows: Record<string, object[]>;
+  let conversations: { ID: string; UserID: string }[];
+  let messages: { ID: string; ConversationID: string; Message: string; __mj_CreatedAt: Date }[];
+
+  /** Conversations a read with this filter returns: the user's and shared ones when the filter names the user, else all. */
+  const conversationsFor = (filter: string): object[] =>
+    filter.includes("UserID='user-1'")
+      ? conversations.filter((c) => c.UserID === 'user-1' || filter.includes(`'${c.ID}'`))
+      : conversations;
+
+  /** Messages in the conversations a message filter names, newest first, up to its MaxRows. */
+  const messagesFor = (params: RunViewParams): object[] => {
+    const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+    return messages
+      .filter((m) => filter.includes(`'${m.ConversationID}'`))
+      .sort((a, b) => b.__mj_CreatedAt.getTime() - a.__mj_CreatedAt.getTime())
+      .slice(0, params.MaxRows ?? messages.length);
+  };
 
   beforeEach(() => {
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
+    vi.spyOn(ConversationEngine.Instance, 'GetVisibleConversationsFilter').mockResolvedValue(VISIBLE_CONVERSATIONS);
     queries = [];
-    rows = {};
+    conversations = [];
+    messages = [];
     service = new SearchService();
     service.Provider = createFakeProvider<object>({
       runViewResults: (params) => {
         queries.push(params);
-        return rows[params.EntityName ?? ''] ?? [];
+        const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+        return params.EntityName === 'MJ: Conversations' ? conversationsFor(filter) : messagesFor(params);
       },
     });
     service.setSearchFilter('messages');
@@ -249,25 +270,69 @@ describe('SearchService message search', () => {
 
   const filterText = (params: RunViewParams | undefined): string =>
     typeof params?.ExtraFilter === 'string' ? params.ExtraFilter : '';
+  const messageQueries = (): RunViewParams[] => queries.filter((q) => q.EntityName === 'MJ: Conversation Details');
 
-  it('filters messages by the conversation IDs it read, with no subquery over the conversation view', async () => {
-    rows['MJ: Conversations'] = [{ ID: 'c1' }, { ID: 'c2' }];
+  /** Adds `count` conversations owned by `userId`, each with one message `minutesAgo` apart. */
+  const addConversations = (prefix: string, userId: string, count: number): void => {
+    for (let i = 0; i < count; i++) {
+      const id = `${prefix}-${i}`;
+      conversations.push({ ID: id, UserID: userId });
+      messages.push({ ID: `m-${id}`, ConversationID: id, Message: 'hello', __mj_CreatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 0) + i * 60_000) });
+    }
+  };
+
+  it('reads the conversations the list shows the user, with no subquery over the conversation view', async () => {
+    addConversations('c', 'user-1', 2);
 
     await service.search('hello', 'env-1', USER);
 
+    expect(ConversationEngine.Instance.GetVisibleConversationsFilter).toHaveBeenCalledWith('env-1', USER);
     expect(queries.map((q) => q.EntityName)).toEqual(['MJ: Conversations', 'MJ: Conversation Details']);
-    expect(queries[0]).toMatchObject({
-      ExtraFilter: "EnvironmentID='env-1' AND (IsArchived IS NULL OR IsArchived=0)",
-      Fields: ['ID'],
-      IgnoreMaxRows: true,
-    });
-    expect(queries[0].MaxRows).toBeUndefined();
+    expect(queries[0]).toMatchObject({ ExtraFilter: VISIBLE_CONVERSATIONS, Fields: ['ID', 'UserID'], IgnoreMaxRows: true });
     const messageFilter = filterText(queries[1]);
-    expect(messageFilter.startsWith("ConversationID IN ('c1','c2') AND LOWER(Message) LIKE '%hello%'")).toBe(true);
+    expect(messageFilter.startsWith("ConversationID IN ('c-0','c-1') AND LOWER(Message) LIKE '%hello%'")).toBe(true);
     expect(queries.map(filterText).join(' ')).not.toMatch(/vwConversation|SELECT/i);
   });
 
+  it("searches only the user's own and shared conversations in an environment with many others", async () => {
+    addConversations('other', 'user-2', 5000);
+    addConversations('mine', 'user-1', 2);
+    addConversations('shared', 'user-3', 1);
+
+    const results = await service.search('hello', 'env-1', USER);
+
+    expect(messageQueries()).toHaveLength(1);
+    expect(filterText(messageQueries()[0]).startsWith("ConversationID IN ('mine-0','mine-1','shared-0') AND ")).toBe(true);
+    expect(results.messages.map((r) => r.conversationId).sort()).toEqual(['mine-0', 'mine-1', 'shared-0']);
+  });
+
+  it('splits a long conversation list across reads and keeps the newest 100 messages', async () => {
+    addConversations('c', 'user-1', 2500);
+
+    const results = await service.search('hello', 'env-1', USER);
+
+    const reads = messageQueries();
+    expect(reads).toHaveLength(3);
+    expect(reads.map((q) => (filterText(q).match(/'c-\d+'/g) ?? []).length)).toEqual([1000, 1000, 500]);
+    expect(results.messages).toHaveLength(100);
+    expect(results.messages[0].conversationId).toBe('c-2499');
+    expect(results.messages[99].conversationId).toBe('c-2400');
+  });
+
+  it('returns the same results as one read when the list fits in a single read', async () => {
+    addConversations('c', 'user-1', 150);
+
+    const results = await service.search('hello', 'env-1', USER);
+
+    expect(messageQueries()).toHaveLength(1);
+    expect(messageQueries()[0].MaxRows).toBe(100);
+    expect(results.messages).toHaveLength(100);
+    expect(results.messages[0].conversationId).toBe('c-149');
+  });
+
   it('reads no messages when the user has no conversation in the environment', async () => {
+    addConversations('other', 'user-2', 3);
+
     await service.search('hello', 'env-1', USER);
 
     expect(queries.map((q) => q.EntityName)).toEqual(['MJ: Conversations']);
