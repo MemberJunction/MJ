@@ -641,4 +641,63 @@ describe('GroqLLM', () => {
             await expect(callNonStreaming(withTools)).rejects.toBe(error);
         });
     });
+
+    describe('response_format + tools mutual exclusion', () => {
+        const tool = { name: 'get_weather', inputSchema: { type: 'object', properties: {} } };
+        const sentBody = (): Record<string, unknown> => mockCreate.mock.calls[0][0] as Record<string, unknown>;
+        const callNonStreaming = async (params: Record<string, unknown>): Promise<unknown> =>
+            (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'].bind(instance)(params);
+        const callCreateStream = async (params: Record<string, unknown>): Promise<unknown> =>
+            (instance as ReturnType<typeof Object.create>)['createStreamingRequest'].bind(instance)(params);
+
+        beforeEach(() => {
+            mockCreate.mockReset();
+            mockCreate.mockResolvedValue({
+                choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop', index: 0 }],
+                usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+            });
+        });
+
+        it('sends response_format when no tools are declared', async () => {
+            await callNonStreaming({ model: 'llama-3.3-70b-versatile', messages: [], responseFormat: 'JSON' });
+            expect(sentBody().response_format).toEqual({ type: 'json_object' });
+        });
+
+        it('drops JSON response_format when tools are declared (non-streaming)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await callNonStreaming({ model: 'llama-3.3-70b-versatile', messages: [], responseFormat: 'JSON', tools: [tool] });
+
+            expect(sentBody().response_format).toBeUndefined();
+            expect(sentBody().tools).toBeDefined();
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('response_format'));
+            warn.mockRestore();
+        });
+
+        it('drops ModelSpecific response_format when tools are declared (non-streaming)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await callNonStreaming({
+                model: 'llama-3.3-70b-versatile',
+                messages: [],
+                responseFormat: 'ModelSpecific',
+                modelSpecificResponseFormat: { type: 'json_schema' },
+                tools: [tool]
+            });
+
+            expect(sentBody().response_format).toBeUndefined();
+            expect(sentBody().tools).toBeDefined();
+            warn.mockRestore();
+        });
+
+        it('applies the same rule on the streaming path', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await callCreateStream({ model: 'llama-3.3-70b-versatile', messages: [], responseFormat: 'JSON', tools: [tool] });
+
+            expect(sentBody().response_format).toBeUndefined();
+            expect(sentBody().tools).toBeDefined();
+            warn.mockRestore();
+        });
+    });
 });

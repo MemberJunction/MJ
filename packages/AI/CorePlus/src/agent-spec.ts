@@ -5,8 +5,11 @@
  * the underlying agent metadata in the database.
  */
 import type { MJAIAgentEntity, MJAIAgentStepEntity } from '@memberjunction/core-entities';
+import type { SubAgentOutputMapping } from './sub-agent-output-mapping';
 
 export interface AgentSpec {
+    /** Serialized type-specific JSON, e.g. IFlowAgentTypeConfiguration for Flow agents. */
+    TypeConfiguration?: string | null;
     /**
      * Detailed markdown formatted requirements that explain the business goals of the agent without
      * specific technical implementation details.
@@ -289,9 +292,10 @@ export interface SubAgentSpec {
      */
     SubAgentInputMapping?: Record<string, string>;
     /**
-     * Used when type =='related', this defines how data from the sub-agent's payload is mapped back to the parent agent's payload
+     * Used when type =='related', this defines how data from the sub-agent's payload is mapped back to the parent agent's payload.
+     * Each value is a parent path, or `{ "to": "<path>", "merge": "replace" }` to overwrite instead of merging.
      */
-    SubAgentOutputMapping?: Record<string, string>;
+    SubAgentOutputMapping?: SubAgentOutputMapping;
     /**
      * Used when type =='related', this defines data that does **not** go to the sub-agents payload but **instead** goes into a user message
      * that is shared with the sub-agent to add to its context during execution. If a sub-agent needs more info but it is semi-structured or just

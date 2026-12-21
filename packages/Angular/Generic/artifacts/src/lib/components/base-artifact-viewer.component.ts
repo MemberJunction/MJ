@@ -107,6 +107,11 @@ export interface ArtifactNavigationAnchor {
   Heading?: string;
   BlockID?: string;
   HighlightMs?: number;
+  ConversationID?: string;
+  ConversationDetailID?: string;
+  SuggestionID?: string;
+  OpenComments?: boolean;
+  Quote?: string;
 }
 
 export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard';
@@ -224,6 +229,9 @@ export abstract class BaseArtifactViewerPluginComponent extends BaseAngularCompo
    * Optional: Whether the viewer is in readonly mode
    */
   @Input() readonly: boolean = true;
+
+  /** A saved revision cannot join the live collaboration room shared by the artifact. */
+  @Input() IsHistoricalVersion = false;
 
   /**
    * Optional: Additional CSS classes to apply

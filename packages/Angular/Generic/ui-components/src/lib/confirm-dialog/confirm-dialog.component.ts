@@ -130,16 +130,19 @@ const DEFAULT_ICONS: Record<MJConfirmDialogType, string> = {
     .mj-confirm__icon--info { color: var(--mj-status-info); }
 
     .mj-confirm__body { flex: 1; min-width: 0; }
+    /* pre-line: a caller's line breaks (one change per line, say) show as line breaks. */
     .mj-confirm__message {
       margin: 0;
       color: var(--mj-text-primary);
       line-height: 1.5;
+      white-space: pre-line;
     }
     .mj-confirm__detail {
       margin: var(--mj-space-2) 0 0;
       font-size: var(--mj-text-sm);
       color: var(--mj-text-secondary);
       line-height: 1.45;
+      white-space: pre-line;
     }
   `]
 })

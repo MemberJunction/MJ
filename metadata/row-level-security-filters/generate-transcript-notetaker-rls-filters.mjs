@@ -2,9 +2,12 @@
 /**
  * Single-source generator for `metadata/row-level-security-filters/.transcript-notetaker-rls-filters.json`.
  *
- * Guarantees every Transcript and Notetaker VisibilityScope (`Private`, `Participants`, `Shared`)
- * compiles natively to both SQL Server SCHEMABINDING TVFs and PostgreSQL SECURITY DEFINER policies
- * without polymorphic host lookups at read time.
+ * Cutover to unified RecordAccessGrant + vwUserEffectivePrincipals predicates across
+ * Transcript, TranscriptionRun, TranscriptSegment, NotetakerSession, NotetakerSessionParticipant
+ * (non-self-referencing), and NotetakerNote while keeping dialect-specific Entity.ID literals
+ * for SQL Server vs PostgreSQL in `FilterText` and `PlatformVariants.FilterText.postgresql`.
+ *
+ * Zero `@memberjunction/*` imports so generator runs cleanly without package dist-coupling.
  *
  * Usage:
  *   node metadata/row-level-security-filters/generate-transcript-notetaker-rls-filters.mjs
@@ -14,8 +17,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TRANSCRIPT_RESOURCE_TYPE_ID = '75118906-967B-49E3-9C6F-AC41DC675986';
-const NOTETAKER_SESSION_RESOURCE_TYPE_ID = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A';
+const ANON_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+
+const SS_TRANSCRIPT_ENTITY_ID = '639299CB-831A-4673-8F6E-7366F6986ACD';
+const PG_TRANSCRIPT_ENTITY_ID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1';
+const SS_NOTETAKER_SESSION_ENTITY_ID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC';
+const PG_NOTETAKER_SESSION_ENTITY_ID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822';
 
 function qIdent(dialect, name) {
   return dialect === 'postgresql' ? `"${name}"` : `[${name}]`;
@@ -40,85 +47,71 @@ function boolTrue(dialect) {
   return dialect === 'postgresql' ? 'TRUE' : '1';
 }
 
+function boolFalse(dialect) {
+  return dialect === 'postgresql' ? 'FALSE' : '0';
+}
+
 function nowFn(dialect) {
   return dialect === 'postgresql' ? 'NOW()' : 'GETUTCDATE()';
 }
 
-function resourcePermissionShareIn(dialect, resourceTypeId, targetIdExpr) {
-  const rp = (c) => col(dialect, 'rp', c);
-  const ur = (c) => col(dialect, 'ur', c);
-  const matchExpr =
-    dialect === 'postgresql'
-      ? `${targetIdExpr} IN (SELECT CASE WHEN ${rp('ResourceRecordID')} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${rp('ResourceRecordID')}::uuid ELSE NULL END`
-      : `${targetIdExpr} IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, ${rp('ResourceRecordID')})`;
-
+function buildBroadcastCondition(dialect, alias) {
+  const rag = (c) => col(dialect, alias, c);
+  const u = (c) => col(dialect, `${alias}_u`, c);
   return (
-    `${matchExpr} FROM ${tbl(dialect, 'ResourcePermission', 'rp')} ` +
-    `WHERE ${rp('ResourceTypeID')} = '${resourceTypeId}' ` +
-    `AND ${rp('Status')} = ${strLit(dialect, 'Approved')} ` +
-    `AND (${rp('StartSharingAt')} IS NULL OR ${rp('StartSharingAt')} <= ${nowFn(dialect)}) ` +
-    `AND (${rp('EndSharingAt')} IS NULL OR ${rp('EndSharingAt')} > ${nowFn(dialect)}) ` +
-    `AND ((${rp('Type')} = ${strLit(dialect, 'User')} AND ${rp('UserID')} = '{{UserID}}') ` +
-    `OR (${rp('Type')} = ${strLit(dialect, 'Role')} AND ${rp('RoleID')} IN (SELECT ${ur('RoleID')} FROM ${tbl(dialect, 'UserRole', 'ur')} WHERE ${ur('UserID')} = '{{UserID}}'))))`
+    `((${rag('PrincipalType')} = ${strLit(dialect, 'Everyone')} ` +
+    `AND EXISTS (SELECT 1 FROM ${tbl(dialect, 'User', `${alias}_u`)} WHERE ${u('ID')} = '{{UserID}}' AND ${u('ID')} <> '${ANON_USER_ID}' AND '{{IsAnonymous}}' <> '1')) ` +
+    `OR (${rag('PrincipalType')} = ${strLit(dialect, 'Public')} ` +
+    `AND EXISTS (SELECT 1 FROM ${tbl(dialect, 'User', `${alias}_u`)} WHERE ${u('ID')} = '{{UserID}}')))`
   );
 }
 
-/**
- * Transcript readability predicate:
- * - OwnerUserID = '{{UserID}}' (always readable for Private, Participants, or Shared)
- * - VisibilityScope IN ('Participants', 'Shared') AND caller is a CanRead=1 participant on a linked
- *   NotetakerSession whose OwnerUserID matches the Transcript's OwnerUserID (prevents cross-user
- *   session-linking hijacking — B1)
- * - VisibilityScope = 'Shared' AND caller holds an approved active ResourcePermission share for Transcripts
- */
-export function BuildTranscriptReadablePredicate(dialect, alias = null) {
-  const t = (name) => col(dialect, alias, name);
-  const ns = (name) => col(dialect, 'ns', name);
-  const nsp = (name) => col(dialect, 'nsp', name);
+function buildRecordGrantReadIn(dialect, entityId, targetIdExpr, excludeTeamSource = false) {
+  const rag = (c) => col(dialect, 'rag', c);
+  const uep = (c) => col(dialect, 'uep', c);
+  const ragB = (c) => col(dialect, 'rag_b', c);
+  const sourceFilter = excludeTeamSource ? ` AND ${rag('SourceKind')} <> ${strLit(dialect, 'Team')}` : '';
+  const sourceFilterB = excludeTeamSource ? ` AND ${ragB('SourceKind')} <> ${strLit(dialect, 'Team')}` : '';
 
-  const ownerBranch = `${t('OwnerUserID')} = '{{UserID}}'`;
-  const pairExpr = (idExpr, ownerExpr) =>
-    dialect === 'postgresql'
-      ? `CONCAT(CAST(${idExpr} AS TEXT), '|', CAST(${ownerExpr} AS TEXT))`
-      : `CONCAT(CAST(${idExpr} AS NVARCHAR(36)), N'|', CAST(${ownerExpr} AS NVARCHAR(36)))`;
-  const participantSubqueryCore =
-    `FROM ${tbl(dialect, 'NotetakerSession', 'ns')} ` +
-    `INNER JOIN ${tbl(dialect, 'NotetakerSessionParticipant', 'nsp')} ON ${nsp('NotetakerSessionID')} = ${ns('ID')} ` +
-    `WHERE ${ns('TranscriptID')} IS NOT NULL ` +
-    `AND ${nsp('UserID')} = '{{UserID}}' AND ${nsp('CanRead')} = ${boolTrue(dialect)}`;
-  const participantMatch = alias
-    ? `EXISTS (SELECT 1 ${participantSubqueryCore} AND ${ns('TranscriptID')} = ${t('ID')} AND ${ns('OwnerUserID')} = ${t('OwnerUserID')})`
-    : `(${t('ID')} IN (SELECT ${ns('TranscriptID')} ${participantSubqueryCore}) ` +
-      `AND ${pairExpr(t('ID'), t('OwnerUserID'))} IN (SELECT ${pairExpr(ns('TranscriptID'), ns('OwnerUserID'))} ${participantSubqueryCore}))`;
-  const participantBranch =
-    `(${t('VisibilityScope')} IN (${strLit(dialect, 'Participants')}, ${strLit(dialect, 'Shared')}) AND ${participantMatch})`;
-  const shareBranch =
-    `(${t('VisibilityScope')} = ${strLit(dialect, 'Shared')} AND ` +
-    `${resourcePermissionShareIn(dialect, TRANSCRIPT_RESOURCE_TYPE_ID, t('ID'))})`;
+  const principalBranch =
+    `${targetIdExpr} IN (` +
+    `SELECT ${rag('RecordUUID')} FROM ${tbl(dialect, 'RecordAccessGrant', 'rag')} ` +
+    `INNER JOIN ${tbl(dialect, 'UserEffectivePrincipal', 'uep')} ` +
+    `ON ${uep('PrincipalType')} = ${rag('PrincipalType')} AND ${uep('PrincipalID')} = ${rag('PrincipalID')} ` +
+    `WHERE ${rag('EntityID')} = '${entityId}' AND ${rag('RecordUUID')} IS NOT NULL${sourceFilter} ` +
+    `AND ${uep('UserID')} = '{{UserID}}' AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(dialect)}) ` +
+    `AND ${rag('CanRead')} = ${boolTrue(dialect)} ` +
+    `AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')} ` +
+    `AND (${rag('InheritUpHierarchy')} = ${boolTrue(dialect)} OR ${uep('ViaHierarchy')} = ${boolFalse(dialect)}) ` +
+    `AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(dialect)}))`;
 
-  return `(${ownerBranch} OR ${participantBranch} OR ${shareBranch})`;
+  const broadcastBranch =
+    `${targetIdExpr} IN (` +
+    `SELECT ${ragB('RecordUUID')} FROM ${tbl(dialect, 'RecordAccessGrant', 'rag_b')} ` +
+    `WHERE ${ragB('EntityID')} = '${entityId}' AND ${ragB('RecordUUID')} IS NOT NULL${sourceFilterB} ` +
+    `AND ${ragB('CanRead')} = ${boolTrue(dialect)} ` +
+    `AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(dialect)}) ` +
+    `AND ${buildBroadcastCondition(dialect, 'rag_b')})`;
+
+  return `(${principalBranch} OR ${broadcastBranch})`;
 }
 
 /**
- * NotetakerSession readability predicate:
- * - OwnerUserID = '{{UserID}}'
- * - VisibilityScope IN ('Participants', 'Shared') AND caller has NotetakerSessionParticipant with CanRead = 1
- * - VisibilityScope = 'Shared' AND caller holds an approved active ResourcePermission share for Notetaker Sessions
+ * Transcript readability predicate backed by OwnerUserID short-circuit + RecordAccessGrant.
+ */
+export function BuildTranscriptReadablePredicate(dialect, alias = null) {
+  const t = (name) => col(dialect, alias, name);
+  const entityId = dialect === 'postgresql' ? PG_TRANSCRIPT_ENTITY_ID : SS_TRANSCRIPT_ENTITY_ID;
+  return `(${t('OwnerUserID')} = '{{UserID}}' OR ${buildRecordGrantReadIn(dialect, entityId, t('ID'))})`;
+}
+
+/**
+ * NotetakerSession readability predicate backed by OwnerUserID short-circuit + RecordAccessGrant.
  */
 export function BuildNotetakerSessionReadablePredicate(dialect, alias = null) {
   const s = (name) => col(dialect, alias, name);
-  const nsp = (name) => col(dialect, 'nsp', name);
-
-  const ownerBranch = `${s('OwnerUserID')} = '{{UserID}}'`;
-  const participantBranch =
-    `(${s('VisibilityScope')} IN (${strLit(dialect, 'Participants')}, ${strLit(dialect, 'Shared')}) AND ` +
-    `${s('ID')} IN (SELECT ${nsp('NotetakerSessionID')} FROM ${tbl(dialect, 'NotetakerSessionParticipant', 'nsp')} ` +
-    `WHERE ${nsp('UserID')} = '{{UserID}}' AND ${nsp('CanRead')} = ${boolTrue(dialect)}))`;
-  const shareBranch =
-    `(${s('VisibilityScope')} = ${strLit(dialect, 'Shared')} AND ` +
-    `${resourcePermissionShareIn(dialect, NOTETAKER_SESSION_RESOURCE_TYPE_ID, s('ID'))})`;
-
-  return `(${ownerBranch} OR ${participantBranch} OR ${shareBranch})`;
+  const entityId = dialect === 'postgresql' ? PG_NOTETAKER_SESSION_ENTITY_ID : SS_NOTETAKER_SESSION_ENTITY_ID;
+  return `(${s('OwnerUserID')} = '{{UserID}}' OR ${buildRecordGrantReadIn(dialect, entityId, s('ID'))})`;
 }
 
 function makeFilter(id, name, description, sqlserverExpr, postgresExpr) {
@@ -157,16 +150,15 @@ function parentSessionOwner(dialect) {
 }
 
 /**
- * Participant-table readability predicate without self-reference (avoids SQL Server Error 33503
- * SCHEMABINDING self-reference so `MJ: Notetaker Session Participants` compiles 100% Native on
- * both SQL Server and PostgreSQL):
+ * Participant-table readability predicate without self-reference (zero Error 33503 on SQL Server):
  * - Caller is this participant (`UserID = '{{UserID}}'`)
  * - Caller owns the parent `NotetakerSession`
- * - Parent `NotetakerSession` is `VisibilityScope = 'Shared'` and caller holds an approved active `ResourcePermission` share
+ * - Parent `NotetakerSession` is `VisibilityScope = 'Shared'` and caller holds an approved non-Team RecordAccessGrant share
  */
 function participantRowReadable(dialect) {
   const s = (c) => col(dialect, 's', c);
-  const shareClause = resourcePermissionShareIn(dialect, NOTETAKER_SESSION_RESOURCE_TYPE_ID, s('ID'));
+  const nsEntityId = dialect === 'postgresql' ? PG_NOTETAKER_SESSION_ENTITY_ID : SS_NOTETAKER_SESSION_ENTITY_ID;
+  const shareClause = buildRecordGrantReadIn(dialect, nsEntityId, s('ID'), true);
   return (
     `(${col(dialect, null, 'UserID')} = '{{UserID}}' OR ` +
     `${col(dialect, null, 'NotetakerSessionID')} IN (SELECT ${s('ID')} FROM ${tbl(dialect, 'NotetakerSession', 's')} ` +
@@ -179,7 +171,7 @@ export function GenerateTranscriptNotetakerRlsFilters() {
     makeFilter(
       '28F5DE5D-F9F8-432F-8889-0866D8CA9827',
       'UI: Transcripts - Readable Rows',
-      'Allows reading a Transcript when the caller owns it, is a CanRead=1 participant on a linked NotetakerSession (Participants/Shared), or holds an approved active ResourcePermission share (Shared).',
+      'Allows reading a Transcript when the caller owns it or holds a RecordAccessGrant (CanRead=1 participant on a linked NotetakerSession under Participants/Shared, ResourcePermission share under Shared, or ACL grant).',
       BuildTranscriptReadablePredicate('sqlserver'),
       BuildTranscriptReadablePredicate('postgresql')
     ),
@@ -235,7 +227,7 @@ export function GenerateTranscriptNotetakerRlsFilters() {
     makeFilter(
       'A1362808-9A31-49E4-8E4A-6D1B9ADAA523',
       'UI: Notetaker Sessions - Readable Rows',
-      'Allows reading a NotetakerSession when the caller owns it, is a CanRead=1 participant (Participants/Shared), or holds an approved active ResourcePermission share (Shared).',
+      'Allows reading a NotetakerSession when the caller owns it or holds a RecordAccessGrant (CanRead=1 participant under Participants/Shared, ResourcePermission share under Shared, or ACL grant).',
       BuildNotetakerSessionReadablePredicate('sqlserver'),
       BuildNotetakerSessionReadablePredicate('postgresql')
     ),
@@ -249,7 +241,7 @@ export function GenerateTranscriptNotetakerRlsFilters() {
     makeFilter(
       'AA62E0B0-43A4-47A6-B596-567B60B0EC03',
       'UI: Notetaker Session Participants - Parent Session Readable',
-      'Allows reading a participant row if the caller is that participant, owns the parent NotetakerSession, or holds an approved ResourcePermission share on a Shared session (zero self-reference; compiles 100% Native on SQL Server and PostgreSQL).',
+      'Allows reading a participant row if the caller is that participant, owns the parent NotetakerSession, or holds a non-Team RecordAccessGrant share on a Shared session (zero self-reference; compiles 100% Native on SQL Server and PostgreSQL).',
       participantRowReadable('sqlserver'),
       participantRowReadable('postgresql')
     ),
@@ -289,7 +281,7 @@ const __dirname = path.dirname(__filename);
 const outPath = path.join(__dirname, '.transcript-notetaker-rls-filters.json');
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
-  const generated = JSON.stringify(GenerateTranscriptNotetakerRlsFilters(), null, 2) + '\n';
+  const generated = `${JSON.stringify(GenerateTranscriptNotetakerRlsFilters(), null, 2)}\n`;
   if (process.argv.includes('--check')) {
     let existing = '';
     try {

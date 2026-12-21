@@ -1,0 +1,256 @@
+{
+  "TestId": "3E109CA9-864E-4AF6-8992-7AD51207647B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "7c5dfd43",
+  "RecordedAt": "2026-12-09T17:06:32.990Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am in the Knowledge Hub app on the Classify page. Analytics is not directly visible in the top nav bar, so I will click 'More navigation items' (index 6) to find Analytics.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 649,
+            "YMin": 13,
+            "XMax": 766,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+      }
+    },
+    {
+      "Instruction": "The More navigation menu is open and shows Analytics at index 9. I will click it to open the Analytics section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Analytics",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 581,
+            "YMin": 136,
+            "XMax": 779,
+            "YMax": 174
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "I am on Knowledge Hub Analytics -> Overview, which shows the KPI cards and widget grid. Next, I will click 'Quality' (index 16) in the left-nav rail to confirm the main content swaps.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Quality",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[5]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 334,
+            "XMax": 231,
+            "YMax": 369
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "I have confirmed the Quality section swapped the main content. Now I will click 'Overview' (index 12) in the left-nav rail to return to Overview and test the KPI card drill-down.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Overview",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 183,
+            "XMax": 231,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "I am back on Overview. Now I will click the 'Total Tags' KPI card (index 24) to open its drill-down detail panel.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Total Tags",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/div[1]/section[1]/mj-surface[1]/div[1]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 272,
+            "YMin": 312,
+            "XMax": 504,
+            "YMax": 466
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Total Tags' opened the Detail View drill-down panel with a table of tags. This completes the 'analytics-drilldown' checkpoint. Next, I will click 'Tags' (index 13) in the left-nav rail to be",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Tags",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 221,
+            "XMax": 231,
+            "YMax": 257
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      },
+      "CheckpointsSeen": [
+        "analytics-drilldown"
+      ]
+    },
+    {
+      "Instruction": "I am on the Tags section. I need to scroll down to find the 'Frequently Paired Tags' (co-occurrence) sub-section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "The Tags section is shown with Top 20 Tags and Tag Depth Distribution. The Frequently Paired Tags sub-section is further down. I need to scroll down the main content area to find it.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 864,
+        "PointX": 896,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "On the Tags section. The Frequently Paired Tags sub-section is below the charts. I need to scroll down the main content area. The previous two scrolls appear to have not moved the view, possibly becau",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 576,
+        "PointX": 896,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "The 'Recompute co-occurrence data' button is present in the interactive elements at index 18. Clicking it by index will automatically scroll it into view and trigger the recompute.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Recompute co-occurrence data",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/div[1]/section[1]/div[4]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1155,
+            "YMin": 733,
+            "XMax": 1248,
+            "YMax": 755
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "cooccurrence-recompute"
+  ]
+}

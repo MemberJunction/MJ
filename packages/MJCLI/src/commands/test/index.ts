@@ -23,6 +23,7 @@ export default class Test extends Command {
     this.log('  mj test report <run-id>        - Print the per-criterion rubric breakdown');
     this.log('  mj test history                 - View test execution history');
     this.log('  mj test compare                 - Compare test runs for regressions');
+    this.log('  mj test benchmark               - Run performance benchmarks with machine-profiled baselines');
     this.log('');
     this.log('Legacy commands (file-based evals):');
     this.log('  mj test eval <eval-id>          - Run file-based AI evaluation');

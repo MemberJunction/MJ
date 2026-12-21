@@ -90,6 +90,16 @@ it gives you a `wss://…livekit.cloud` URL plus an API key and secret — drop 
 repo-root `.env` exactly as in [§2](#2-configure-mjapi) and restart MJAPI. There is **no server to run**
 and none of the local NAT/TURN headaches: the Docker/native steps above are *only* for local dev.
 
+## Redis, LiveKit Egress & Signed Webhook Delivery
+
+The Compose stack in `docker/livekit/docker-compose.yml` and `docker/livekit/livekit.yaml` runs three coordinated services for local and on-premises parity:
+
+- **`redis` (`redis:7-alpine`)**: Shared LiveKit SFU & Egress message bus (`redis.address: redis:6379`).
+- **`livekit` (`livekit/livekit-server`)**: Routes WebRTC rooms and posts signed webhook payloads (`room_started`, `room_finished`, `participant_joined`, `participant_left`, `egress_ended`) to MJAPI's `ApiRoute('/livekit/webhook')` endpoint (`webhook.urls` defaults to `LIVEKIT_WEBHOOK_URL` / `http://host.docker.internal:4001/livekit/webhook` signed with `api_key`).
+- **`egress` (`livekit/egress`)**: Connects to `redis` and records composite room audio/video streams on demand when `StartLiveKitRecording` is invoked; completion triggers an asynchronous `egress_ended` webhook that registers the `MJ: Files` row idempotently via `RegisterMeetingRecordingFile`.
+
+When MJAPI runs inside a sibling container or behind a non-root base path, override `LIVEKIT_WEBHOOK_URL` with the full reachable `ApiRoute('/livekit/webhook', { absolute: true })` URL.
+
 ```dotenv
 LIVEKIT_URL=wss://your-project.livekit.cloud
 LIVEKIT_API_KEY=APIxxxxxxxxxxxx

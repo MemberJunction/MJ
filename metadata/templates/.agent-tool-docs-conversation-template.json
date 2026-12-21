@@ -1,0 +1,97 @@
+{
+  "primaryKey": {
+    "ID": "022ECF20-8601-429C-9913-B1DCE57AE552"
+  },
+  "fields": {
+    "Name": "Agent Tool Docs - Conversation History",
+    "Description": "Markdown tool documentation fragment injected into agent system prompts for Conversation History paging and search tools. Resolved by ConversationToolManager.GetToolDocumentationAsync in @memberjunction/ai-agents.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "7FC41D78-0EF3-4A11-91E5-143B0C92F541"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/agent-tool-docs-conversation.template.md",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "6A4E1911-00CB-416F-BD28-04D4829E0FCB"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "nativeTools",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, documents native conversation_tool invocation format."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "E9E6A61F-D272-4E25-ABD7-053FF8C83DB3"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "hasHistoryFloor",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, includes the notice that history reads start at a set point onward."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "A2FE4697-DC75-4387-8CB3-BD6A9EEFCDED"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "maxRangeMessages",
+          "Type": "Scalar",
+          "Description": "Maximum number of messages returned by getMessagesByRange."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "4768F2DB-F66E-4D36-AC3E-C5AAC069B237"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "defaultSearchResults",
+          "Type": "Scalar",
+          "Description": "Default maxResults for searchConversation."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "D8012BD7-65E8-46F4-B408-467ACBD7671B"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "maxSummarizeRangeMessages",
+          "Type": "Scalar",
+          "Description": "Maximum number of messages accepted by summarizeRange."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "FF13C9EA-5A1D-4D4F-ABCA-0A9ABD21A249"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "maxConversationToolCallsPerTurn",
+          "Type": "Scalar",
+          "Description": "Maximum conversationToolCalls allowed per non-native response turn."
+        }
+      }
+    ]
+  }
+}

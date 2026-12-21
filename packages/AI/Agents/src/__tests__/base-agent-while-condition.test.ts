@@ -200,13 +200,46 @@ describe('BaseAgent loops — the model is told why a loop failed before its fir
     it('injects the error for a While whose configuration is invalid', async () => {
         const agent = makeAgent(undefined, true);
         const params = conversationParams();
-        // No itemVariable: validateWhileOperation rejects it before any step is created.
-        const decision: BaseAgentNextStep = { ...DECISION, while: { condition: 'payload.count < 3' } as WhileOperation };
+        // Explicit blank itemVariable: validateWhileOperation rejects it before any step is created.
+        const decision: BaseAgentNextStep = {
+            ...DECISION,
+            while: { condition: 'payload.count < 3', itemVariable: '' } as WhileOperation,
+        };
         const step = await agent.executeWhileLoop(params, {}, decision);
 
         expect(step.step).toBe('Failed');
         expect(step.errorMessage).toBe('While configuration invalid: Item variable is required');
         expect(addedMessages(params)).toEqual([expect.stringContaining('• ✗ While configuration invalid: Item variable is required')]);
+    });
+
+    it('defaults omitted itemVariable to attempt on While and item on ForEach', async () => {
+        const agent = makeAgent(increment, true);
+        const internals = agent as unknown as Record<string, unknown>;
+        internals['validateActionInAgent'] = () => null;
+        internals['createStepEntity'] = async () => ({ ID: 'loop-step-default' });
+        internals['executeSingleForEachIteration'] = async (_op: ForEachOperation, item: unknown, _idx: number, payload: unknown) => ({
+            payload,
+            result: { step: 'Retry', terminate: false, newPayload: payload, priorStepResult: String(item) },
+        });
+        const params = { ...conversationParams(), agent: { ID: 'a1', Name: 'A1' } } as ExecuteAgentParams & { conversationMessages: AgentChatMessage[] };
+        const whileStep = await agent.executeWhileLoop(params, {}, {
+            step: 'While',
+            terminate: false,
+            previousPayload: { count: 0 },
+            newPayload: { count: 0 },
+            while: { condition: 'payload.count < 1', action: { name: 'Tick', params: {} } },
+        });
+        expect(whileStep.step).toBe('Retry');
+        expect(whileStep.newPayload).toEqual({ count: 1 });
+
+        const feStep = await agent.executeForEachLoop(params, {}, {
+            step: 'ForEach',
+            terminate: false,
+            previousPayload: { items: ['a', 'b'] },
+            newPayload: { items: ['a', 'b'] },
+            forEach: { collectionPath: 'payload.items', action: { name: 'Tick', params: {} } },
+        });
+        expect(feStep.step).toBe('Retry');
     });
 
     it('injects the error for a ForEach whose collection is not an array', async () => {

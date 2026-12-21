@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy, OnChanges, SimpleChanges, AfterViewInit } from '@angular/core';
+import { Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy, OnChanges, SimpleChanges, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
 import { ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfo, Metadata, LogStatusEx } from '@memberjunction/core';
@@ -10,6 +10,7 @@ import { ConversationAgentService, type SubAgentThreading } from '../../services
 import { BeforeAgentTurnEventArgs, AfterAgentTurnEventArgs } from '../../events/chat-events';
 import type { AgentReplyMode, AgentTurnHandler, AgentTurnRequest, AgentTurnResult, AgentTurnTarget } from '../../models/agent-turn.model';
 import { IsAddressedToHuman, ResolveAgentTurn, FindContinuityAgentMessage, type AgentTurnCandidates, type AgentTurnRules } from '../../utils/agent-turn-routing';
+import { ExpectedAgentID, type ChatSendProgress } from './send-progress';
 import { AgentAccentVar } from './agent-handoff-card.component';
 import {
   ApplyRoutingDecision,
@@ -58,8 +59,14 @@ import {
   PairingsAllowTarget
 } from '../../services/realtime-pairing';
 import { Subscription } from 'rxjs';
-import { IndexByUUID, UUIDSet, UUIDsEqual, CleanAndParseJSON } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual, CleanAndParseJSON } from '@memberjunction/global';
 import { InjectFrameZone } from '../../util/frame-zone';
+
+// Unique across cached composers for this page, independent of the eventual entity ID.
+let nextSendAttempt = 0;
+
+type SendSource = 'initial' | 'composer' | 'legacy' | 'programmatic' | 'retry' | 'resend';
+type ReportRouting = (stage: 'routing' | 'preparing' | 'settled', agentId?: string) => void;
 
 /** Streamed-delta render cadence where no animation frame will come (hidden tab, no rAF). */
 const STREAMED_FRAME_FALLBACK_MS = 50;
@@ -243,6 +250,9 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   get enablePlanMode(): boolean {
     return this.EnablePlanMode;
   } // Whether the composer shows the Plan Mode toggle. Hosts that don't expose plan-mode workflows set false.
+  /** A transient host can remove its composer while the shared voice session continues. */
+  @Input() PreserveRealtimeSessionOnDestroy = false;
+
   @Input() EnableRealtime: boolean = true;
 
   /** @deprecated Use {@link EnableRealtime}. */
@@ -420,17 +430,16 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * The `MJ: AI Agent Configurations.ID` selected via the chat header's
-   * mode picker (Draft / Standard / High). Applied to **non-mention**
-   * routes — when the user types without `@mention`, this preset rides
-   * along on the next `invokeSubAgent` call so the server resolves the
-   * agent's Fast / Standard / High Power AI configuration accordingly.
+   * The `MJ: AI Agent Configurations.ID` selected via the composer's
+   * mode picker (Draft / Standard / High). Applied to non-mention
+   * routes AND to `@mention` turns that do not carry an explicit
+   * per-chip preset, provided the selected preset belongs to the
+   * target agent.
    *
-   * Mentioned-route turns still use the preset embedded in the mention
-   * (e.g. `@Form Builder /high`) because that's a per-message intent
-   * the user just expressed. Continuity-route turns (last responder
-   * agent) also honor this input as the fallback when the prior
-   * message itself doesn't carry an explicit configuration preset.
+   * Mentioned-route turns still prioritize a preset embedded directly
+   * in the mention chip (e.g. `@Form Builder /high`) because that is
+   * an explicit per-message intent. Continuity-route turns also honor
+   * this input when the preset belongs to the continued agent.
    *
    * Picker writes are forward-only: changing the mode does NOT re-route
    * messages already in flight or already in history. Affects "what
@@ -447,7 +456,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   /** Whether to render the per-agent mode/preset picker in the composer bottom-left toolbar. */
   @Input() ShowAgentModePicker: boolean = false;
 
-  /** Optional explicit agent ID for the composer-docked mode picker; falls back to {@link PickerTargetAgentId}. */
+  /** Optional host-provided agent ID for the composer-docked mode picker (used when no explicit `@Agent` draft mention overrides it). */
   @Input() ModePickerTargetAgentId: string | null = null;
 
   /** Emitted when the user picks a new mode/configuration preset from the composer-docked mode picker. */
@@ -461,9 +470,19 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     return Boolean(this.ShowAgentPicker && this.Conversation);
   }
 
-  /** Agent ID targeted by the composer-docked mode picker. */
+  /**
+   * Agent ID targeted by the composer-docked mode picker.
+   * Priority:
+   * 1. Explicit `@Agent` mention chip in the current composer draft,
+   * 2. Host-provided {@link ModePickerTargetAgentId} (active conversation owner / pinned default / default agent),
+   * 3. Composer's {@link PickerTargetAgentId} continuity/default fallback,
+   * 4. `null`.
+   */
   public get EffectiveModePickerTargetAgentId(): string | null {
-    return this.ModePickerTargetAgentId ?? this.PickerTargetAgentId ?? null;
+    return this.getActiveMentionedAgentId()
+      ?? this.ModePickerTargetAgentId
+      ?? this.PickerTargetAgentId
+      ?? null;
   }
 
   /** True when the composer bottom-left mode picker should render. */
@@ -520,6 +539,9 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   @Input()
   set InitialAttachments(value: PendingAttachment[] | null) {
     this._initialAttachments = value;
+    if (this._isComponentReady && value?.length) {
+      this.triggerInitialSend();
+    }
   }
   get InitialAttachments(): PendingAttachment[] | null {
     return this._initialAttachments;
@@ -692,6 +714,15 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
   /** The send slot was clicked in `stop` mode; the chat area stops the run(s). */
   @Output() StopClicked = new EventEmitter<void>();
+  /**
+   * A host tracking sends across input teardown. Captured once per attempt.
+   * Only a detached confirmation includes the detail, since live hosts receive MessageSent.
+   */
+  @Input() TrackSend?: (turn: ChatSendProgress, detachedDetail?: MJConversationDetailEntity) => void;
+
+  /** Local progress for a new top-level message, separate from persisted transcript rows. */
+  @Output() SendProgress = new EventEmitter<ChatSendProgress>();
+
   @Output() MessageSent = new EventEmitter<MJConversationDetailEntity>();
 
   /**
@@ -887,7 +918,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * emitting `valueChange` — so a write is exactly the event {@link mentionedAgentId} has to hear
    * about, and the setter is the one place that cannot be bypassed.
    *
-   * Bypassing it is not hypothetical: `handleSuccessfulSend` and the empty-state submit clear the
+   * Bypassing it is not hypothetical: `clearSentDraft` and the empty-state submit clear the
    * text without touching the editor, and `conversation-chat-area` assigns `messageText` on this
    * component from the outside (three call sites). Invalidating at the individual call sites instead
    * would leave every future one to remember.
@@ -901,6 +932,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   public set MessageText(value: string) {
     this._messageText = value;
     this.mentionedAgentId = undefined;
+    this.cdr?.markForCheck();
   }
 
   /** @deprecated Use {@link MessageText}. */
@@ -975,6 +1007,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   public OnComposerValueChanged(value: string): void {
     this.MessageText = value;
     this.DraftStateChanged.emit(this.GetSerializedDraft());
+    this.cdr?.markForCheck();
   }
 
   /** Current composer content in the lossless serialized form ('' when empty). */
@@ -1016,6 +1049,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         const inserted = this.InputBox.InsertMention(suggestion, focus);
         LogStatusEx({ message: `[Omnibar→Chat] InsertAgentMention('${agentName}'): resolved to pill (id=${suggestion.id}) — insert ${inserted ? 'OK' : 'FAILED (editor view not ready)'}`, verboseOnly: true });
         if (inserted) {
+          this.mentionedAgentId = suggestion.id;
+          this.cdr?.markForCheck();
           if (focus) {
             this.scheduleFocusReassert(agentName);
           }
@@ -1061,12 +1096,23 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * Puts the text of a send that did not go out back into the composer. Text the composer holds
    * already stays first, and the returned text follows it on a new line.
    */
-  private restoreUnsentText(text: string): void {
+  private restoreUnsentDraft(text: string, attachments: PendingAttachment[]): void {
     const current = this.GetSerializedDraft();
-    this.SetDraft(current ? `${current}\n${text}` : text);
+    const restored = [current, text].filter(Boolean).join('\n');
+    this.SetDraft(restored);
+    if (attachments.length) {
+      const files = new Map([...this.pendingAttachments, ...attachments].map(file => [file.id, file]));
+      const editor = this.InputBox?.MentionEditor;
+      if (editor) {
+        editor.PendingAttachments = [...files.values()];
+        editor.AttachmentsChanged.emit([...files.values()]);
+      }
+    }
+    this.DraftStateChanged?.emit(restored);
   }
 
   public IsSending: boolean = false;
+  private sendsInFlight = 0;
 
   /** @deprecated Use {@link IsSending}. */
   public get isSending(): boolean {
@@ -1146,6 +1192,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   private engine = ConversationEngine.Instance;
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocomplete = MentionAutocompleteService.Instance;
+  private readonly cdr = inject(ChangeDetectorRef, { optional: true });
 
   constructor(
     private dialogService: DialogService,
@@ -1272,28 +1319,30 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (!hasContent || !this.ConversationId || UUIDsEqual(this._autoSentForConversationId, this.ConversationId)) {
       return;
     }
-    this._autoSentForConversationId = this.ConversationId;
+    const conversationId = this.ConversationId;
+    this._autoSentForConversationId = conversationId;
 
-    // Set pending attachments before sending
-    if (attachments && attachments.length > 0) {
-      this.pendingAttachments = [...attachments];
-    }
-
-    Promise.resolve().then(() => {
-      this.InitialMessageAutoSendStarted.emit({ conversationId: this.ConversationId });
-    });
-
-    // Use setTimeout to ensure we're outside of change detection cycle
-    setTimeout(async () => {
-      const sent = await this.SendMessageWithText(message || '');
-      if (!sent) {
-        this._autoSentForConversationId = null;
-        this.InitialMessageAutoSendFailed.emit({ conversationId: this.ConversationId });
+    // Defer past input binding so text and attachments arrive together, without
+    // an extra timer or copying the first message into the live draft.
+    void Promise.resolve().then(async () => {
+      if (!UUIDsEqual(conversationId, this.ConversationId) || !this._isComponentReady) {
+        return;
       }
-    }, 100);
+      const files = this._initialAttachments ?? attachments ?? [];
+      const text = this._initialMessage ?? message ?? '';
+      this.InitialMessageAutoSendStarted.emit({ conversationId });
+      const sent = await this.sendUserMessage(text, [...files], 'initial');
+      if (!sent) {
+        if (UUIDsEqual(this._autoSentForConversationId, conversationId)) {
+          this._autoSentForConversationId = null;
+        }
+        this.InitialMessageAutoSendFailed.emit({ conversationId });
+      }
+    });
   }
 
   ngOnDestroy() {
+    this._isComponentReady = false;
     if (this.edgeWarmUpTimer !== null) {
       clearTimeout(this.edgeWarmUpTimer);
       this.edgeWarmUpTimer = null;
@@ -1312,7 +1361,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
           this.realtimeSession?.IsActive &&
           !this.realtimeSession.SessionCreatedConversationId
         );
-    if (ownsActiveCall) {
+    if (ownsActiveCall && !this.PreserveRealtimeSessionOnDestroy) {
       void this.realtimeSession.EndRealtimeSession();
     }
   }
@@ -1343,17 +1392,29 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * Returns the agent ID of the first explicit `@Agent` mention chip in the composer draft,
+   * or `null` if none is present. Lazily recomputes from `InputBox.getMentionChipsData()`
+   * whenever {@link mentionedAgentId} has been invalidated (`undefined`).
+   */
+  private getActiveMentionedAgentId(): string | null {
+    if (this.mentionedAgentId === undefined) {
+      if (!this.InputBox) {
+        return null;
+      }
+      const chips = this.InputBox.getMentionChipsData() || [];
+      this.mentionedAgentId = chips.find(chip => chip.type === 'agent')?.id ?? null;
+    }
+    return this.mentionedAgentId;
+  }
+
+  /**
    * The agent the '/' skill picker should narrow to. Mirrors routing's priority: an explicit
    * `@agent` chip already in the draft wins (routeMessage's Priority 1), else the agent the message
    * would otherwise go to ({@link resolveCurrentAgentId}). Bound to `mj-ai-composer`'s
    * `TargetAgentId`; null = unknown, no narrowing.
    */
   public get PickerTargetAgentId(): string | null {
-    if (this.mentionedAgentId === undefined) {
-      const chips = this.InputBox?.getMentionChipsData() || [];
-      this.mentionedAgentId = chips.find(chip => chip.type === 'agent')?.id ?? null;
-    }
-    return this.mentionedAgentId ?? this.ResolveCurrentAgentId();
+    return this.getActiveMentionedAgentId() ?? this.ResolveCurrentAgentId();
   }
 
   /** @deprecated Use {@link PickerTargetAgentId}. */
@@ -1404,16 +1465,13 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * scan `ConversationHistory` on every change-detection cycle.
    */
   public get CurrentRouteAgent(): { ID: string; Name: string; IsConversationManager: boolean } | null {
-    if (this.mentionedAgentId === undefined) {
-      const chips = this.InputBox?.getMentionChipsData() || [];
-      this.mentionedAgentId = chips.find(chip => chip.type === 'agent')?.id ?? null;
-    }
+    const activeMentionedAgentId = this.getActiveMentionedAgentId();
     const history = this.ConversationHistory ?? [];
     const lastRow = history.length > 0 ? history[history.length - 1] : null;
     const manager = this.ConverationManagerAgent;
     const floorMs = this.AgentHistoryFrom ? new Date(this.AgentHistoryFrom).getTime() : '';
     const allowedKey = this.AllowedAgentIDs ? this.AllowedAgentIDs.join(',') : '';
-    const cacheKey = `${history.length}|${lastRow?.ID ?? ''}|${lastRow?.AgentID ?? ''}|${this.mentionedAgentId ?? ''}|${this.ConversationDefaultAgentId ?? ''}|${this.DefaultAgentId ?? ''}|${manager?.ID ?? ''}|${floorMs}|${allowedKey}`;
+    const cacheKey = `${history.length}|${lastRow?.ID ?? ''}|${lastRow?.AgentID ?? ''}|${activeMentionedAgentId ?? ''}|${this.ConversationDefaultAgentId ?? ''}|${this.DefaultAgentId ?? ''}|${manager?.ID ?? ''}|${floorMs}|${allowedKey}`;
     if (this._cachedRouteAgentKey === cacheKey) {
       return this._cachedRouteAgent ?? null;
     }
@@ -1514,6 +1572,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       );
       if (inserted) {
         this.mentionedAgentId = manager.ID;
+        this.cdr?.markForCheck();
         return true;
       }
     }
@@ -1521,6 +1580,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     const existing = this.MessageText ?? '';
     this.SetDraft(`${prefix}${existing}`, true);
     this.mentionedAgentId = manager.ID;
+    this.cdr?.markForCheck();
     return true;
   }
 
@@ -2129,77 +2189,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       return;
     }
 
-    this.IsSending = true;
-
-    // Store attachments locally since we'll clear them after send
-    const attachmentsToSave = [...this.pendingAttachments];
-
-    try {
-      const branchId = await this.resolveSendBranch(undefined);
-      if (branchId === undefined) {
-        this.restoreUnsentText(text);
-        return;
-      }
-      const messageDetail = await this.createMessageDetailFromText(text?.trim() || '', branchId);
-
-      const saved = await messageDetail.Save();
-
-      if (saved) {
-        // Save attachments if any were pending
-        // Attachments are stored in ConversationDetailAttachment table and loaded
-        // separately when building AI messages - no need to add tokens to Message field
-        if (attachmentsToSave.length > 0) {
-          // Show upload indicator for attachments
-          this.IsUploadingAttachments = true;
-          this.UploadingMessage = `Uploading ${attachmentsToSave.length} attachment${attachmentsToSave.length > 1 ? 's' : ''}...`;
-          this.UploadStateChanged.emit({ isUploading: true, message: this.UploadingMessage });
-
-          let attachmentRejection: string | null = null;
-          try {
-            await this.attachmentService.saveAttachments(
-              messageDetail.ID,
-              attachmentsToSave,
-              this.CurrentUser
-            );
-          } catch (attachmentError) {
-            console.error('Failed to save attachments:', attachmentError);
-            attachmentRejection = attachmentError instanceof Error
-              ? attachmentError.message
-              : 'Some attachments could not be saved';
-          } finally {
-            this.IsUploadingAttachments = false;
-            this.UploadStateChanged.emit({ isUploading: false, message: '' });
-          }
-
-          // Plan §6: when attachments are rejected, the message itself must
-          // not go through. Roll back the ConversationDetail and notify the
-          // user with the server's rejection message so they can see exactly
-          // why and either remove the file or upload a supported one. The
-          // text and pending attachments stay in the input so the user can edit.
-          if (attachmentRejection) {
-            MJNotificationService.Instance?.CreateSimpleNotification(attachmentRejection, 'error', 5000);
-            try {
-              await messageDetail.Delete();
-            } catch (rollbackErr) {
-              console.error('Failed to roll back conversation detail after attachment rejection:', rollbackErr);
-            }
-            this.IsSending = false;
-            return;
-          }
-        }
-
-        // Clear pending attachments after successful send
-        this.pendingAttachments = [];
-
-        await this.handleSuccessfulSend(messageDetail);
-      } else {
-        this.handleSendFailure(messageDetail);
-      }
-    } catch (error) {
-      this.handleSendError(error);
-    } finally {
-      this.IsSending = false;
-    }
+    await this.sendUserMessage(text, [...this.pendingAttachments], 'composer');
   }
 
   /** @deprecated Use {@link OnTextSubmitted}. */
@@ -2219,26 +2209,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   async OnSend(): Promise<void> {
-    if (!this.CanSend) return;
-
-    this.IsSending = true;
-    try {
-      const branchId = await this.resolveSendBranch(undefined);
-      if (branchId === undefined) {
-        return;
-      }
-      const messageDetail = await this.createMessageDetail(branchId);
-      const saved = await messageDetail.Save();
-
-      if (saved) {
-        await this.handleSuccessfulSend(messageDetail);
-      } else {
-        this.handleSendFailure(messageDetail);
-      }
-    } catch (error) {
-      this.handleSendError(error);
-    } finally {
-      this.IsSending = false;
+    if (this.CanSend) {
+      await this.sendUserMessage(this.MessageText, [...this.pendingAttachments], 'legacy');
     }
   }
 
@@ -2269,125 +2241,199 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   public async SendMessageWithText(
     text: string,
     extraAttachments?: PendingAttachment[],
-    options?: { IsResend?: boolean; TargetBranchID?: string | null }
+    options?: { IsResend?: boolean; IsRetry?: boolean; TargetBranchID?: string | null }
   ): Promise<boolean> {
-    if (this.ReadOnly) {
+    // Retries replay only the supplied payload and leave newer drafts alone.
+    const source = options?.IsResend ? 'resend' : options?.IsRetry ? 'retry' : 'programmatic';
+    const draft = source === 'programmatic' ? this.pendingAttachments : [];
+    const attachments = new Map([...draft, ...(extraAttachments ?? [])].map(file => [file.id, file]));
+    return this.sendUserMessage(text, [...attachments.values()], source, options?.TargetBranchID);
+  }
+
+  /** Restore only if the user has not begun another draft. */
+  public EditFailedSend(text: string, attachments: PendingAttachment[]): boolean {
+    const editor = this.InputBox?.MentionEditor;
+    if (this.ReadOnly || this.Disabled || !editor || this.GetSerializedDraft() || this.MessageText?.trim()
+        || this.pendingAttachments.length || editor.PendingAttachments.length) {
       return false;
     }
-    const isResend = options?.IsResend === true;
-    const draftAttachments = isResend ? [] : this.pendingAttachments;
-    const merged: PendingAttachment[] = (() => {
-      if (!extraAttachments || extraAttachments.length === 0) {
-        return [...draftAttachments];
+    this.restoreUnsentDraft(text, attachments);
+    return true;
+  }
+
+  private async sendUserMessage(
+    text: string, attachments: PendingAttachment[], source: SendSource, targetBranch?: string | null
+  ): Promise<boolean> {
+    const message = text?.trim() ?? '';
+    // Ordinary composer turns can overlap on different forks. Programmatic
+    // sends (including retries) retain the existing single-send guard.
+    if (this.ReadOnly || (this.IsSending && source !== 'composer') || (!message && !attachments.length)) {
+      return false;
+    }
+    const user = this.CurrentUser;
+    const parentId = this.ParentMessageId;
+    // A cached composer receives empty history and different bindings when hidden.
+    const first = source !== 'resend' && this.ConversationHistory.length === 0;
+    const trackSend = this.TrackSend;
+    const originalDraft = this.MessageText;
+    const attempt: ChatSendProgress = {
+      AttemptID: String(++nextSendAttempt), ConversationID: this.ConversationId, UserID: user.ID,
+      BranchID: targetBranch !== undefined ? targetBranch : (this.TargetBranchID ?? null),
+      Text: message, Attachments: attachments, Stage: 'sending'
+    };
+    if (!parentId && source !== 'resend' && !this.AgentTurnHandler) {
+      attempt.ExpectedAgentID = ExpectedAgentID({
+        ...this.agentTurnRules, Text: message, EnableDecisionRouting: this.EnableDecisionRouting,
+        Candidates: () => {
+          const mentions = this.parseMentionsFromMessage(message);
+          return this.agentTurnCandidates(this.agentMentionIds(mentions), this.userMentionIds(mentions));
+        }
+      });
+    }
+    let settled = false;
+    const report = (stage: ChatSendProgress['Stage'], detail?: MJConversationDetailEntity, error?: string) => {
+      if (settled || source === 'resend' || parentId) return;
+      settled = stage === 'settled';
+      const turn = { ...attempt, Stage: stage, DetailID: detail?.ID ?? attempt.DetailID, ErrorMessage: error };
+      try {
+        if (stage === 'saved' && this.MessageSent.observed === false) {
+          trackSend?.(turn, detail);
+        } else {
+          trackSend?.(turn);
+        }
+      } catch (trackingError) {
+        // A host rendering failure must not interrupt persistence or agent dispatch.
+        console.error('Could not report send progress:', trackingError);
       }
-      const seen = new Set<string>();
-      const out: PendingAttachment[] = [];
-      for (const a of [...draftAttachments, ...extraAttachments]) {
-        if (seen.has(a.id)) continue;
-        seen.add(a.id);
-        out.push(a);
-      }
-      return out;
-    })();
+      this.SendProgress?.emit(turn);
+    };
 
-    const hasText = text && text.trim().length > 0;
-    const hasAttachments = merged.length > 0;
-
-    if (!hasText && !hasAttachments) {
-      return false;
-    }
-
-    if (this.IsSending) {
-      return false;
-    }
-
+    this.sendsInFlight = (this.sendsInFlight ?? 0) + 1;
     this.IsSending = true;
-    const attachmentsToSave = merged;
-
+    report('sending');
     try {
-      const branchId = await this.resolveSendBranch(options?.TargetBranchID);
+      const branchId = await this.resolveSendBranch(targetBranch);
       if (branchId === undefined) {
+        report('cancelled');
+        if ((source === 'composer' || source === 'initial' || source === 'retry')
+            && UUIDsEqual(this.ConversationId, attempt.ConversationID)) {
+          this.restoreUnsentDraft(text, attachments);
+        }
         return false;
       }
-      const detail = await this.dataCache.createConversationDetail(this.CurrentUser);
-      detail.ConversationID = this.ConversationId;
-      detail.Message = text?.trim() || '';
-      detail.Role = 'User';
-      detail.UserID = this.CurrentUser.ID; // Set the user who sent the message
-      detail.BranchID = branchId;
-
-      if (this.ParentMessageId) {
-        detail.ParentID = this.ParentMessageId;
+      attempt.BranchID = branchId;
+      const detail = await this.saveUserDetail(attempt, user, parentId, branchId);
+      let route = true;
+      if (attachments.length) {
+        // Realtime can deliver the row while files are uploading. Only publish
+        // its provisional ID here, since an upload rejection may delete that row.
+        report('uploading', detail);
+        route = await this.uploadForSend(detail, attachments, user);
       }
-
-      const saved = await detail.Save();
-
-      if (saved) {
-        // Save attachments if any were pending
-        if (attachmentsToSave.length > 0) {
-          // Show upload indicator for attachments
-          this.IsUploadingAttachments = true;
-          this.UploadingMessage = `Uploading ${attachmentsToSave.length} attachment${attachmentsToSave.length > 1 ? 's' : ''}...`;
-          this.UploadStateChanged.emit({ isUploading: true, message: this.UploadingMessage });
-
-          let attachmentRejection: string | null = null;
-          try {
-            await this.attachmentService.saveAttachments(
-              detail.ID,
-              attachmentsToSave,
-              this.CurrentUser
-            );
-          } catch (attachmentError) {
-            console.error('Failed to save attachments:', attachmentError);
-            attachmentRejection = attachmentError instanceof Error
-              ? attachmentError.message
-              : 'Some attachments could not be saved';
-          } finally {
-            this.IsUploadingAttachments = false;
-            this.UploadStateChanged.emit({ isUploading: false, message: '' });
-          }
-
-          // Plan §6: roll back the message when attachments are rejected so
-          // the user sees the rejection clearly instead of the agent answering
-          // a question that was supposed to include the file.
-          if (attachmentRejection) {
-            MJNotificationService.Instance?.CreateSimpleNotification(attachmentRejection, 'error', 5000);
-            try {
-              await detail.Delete();
-            } catch (rollbackErr) {
-              console.error('Failed to roll back conversation detail after attachment rejection:', rollbackErr);
-            }
-            this.IsSending = false;
-            return false;
-          }
-        }
-
-        if (!isResend) {
-          // Clear pending attachments after successful send
-          this.pendingAttachments = [];
-
-          // Also clear the mention editor's content + its own attachments list.
-          // The user-initiated send path (MessageInputBoxComponent.onSendClick)
-          // calls mentionEditor.clear() — we bypass that path here, so the chips
-          // would otherwise stay on screen after the message goes out.
-          this.InputBox?.mentionEditor?.clear();
-        }
-
-        this.MessageSent.emit(detail);
-
-        const mentionResult = this.parseMentionsFromMessage(detail.Message);
-        const isFirstMessage = !isResend && this.ConversationHistory.length === 0;
-        await this.routeMessage(detail, mentionResult, isFirstMessage);
-        return true;
-      } else {
-        this.handleSendFailure(detail);
-        return false;
+      attempt.DetailID = detail.ID;
+      const current = UUIDsEqual(attempt.ConversationID, this.ConversationId);
+      report('saved', detail);
+      this.MessageSent.emit(detail);
+      if (current) {
+        this.clearSentDraft(source, originalDraft, attachments);
       }
+      if (route && current) {
+        const mentions = this.parseMentionsFromMessage(detail.Message);
+        await this.routeMessage(detail, mentions, first, undefined, (stage, agentId) => {
+          attempt.ExpectedAgentID = agentId;
+          report(stage);
+        });
+        if (source === 'composer' || source === 'legacy') {
+          this.refocusTextarea();
+        }
+      }
+      report('settled');
+      return true;
     } catch (error) {
-      this.handleSendError(error);
+      console.error('Error sending message:', error);
+      if (attempt.DetailID) {
+        // A persisted row must never be offered for retry if agent dispatch fails.
+        report('settled');
+        this.toastService.error('Message saved, but the reply could not be started.');
+        return true;
+      }
+      const reason = error instanceof Error ? error.message : 'Could not send the message.';
+      report('failed', undefined, reason);
+      // Standalone and thread composers have no transcript retry control.
+      if (source === 'composer' && (parentId || (!trackSend && !this.SendProgress?.observed))
+          && UUIDsEqual(this.ConversationId, attempt.ConversationID)) {
+        this.restoreUnsentDraft(text, attachments);
+      }
+      // The chat area already announces its recoverable error inline.
+      if (!trackSend || parentId || source === 'resend') this.toastService.error(reason);
       return false;
     } finally {
-      this.IsSending = false;
+      this.IsSending = --this.sendsInFlight > 0;
+    }
+  }
+
+  private async saveUserDetail(
+    attempt: ChatSendProgress, user: UserInfo, parentId: string | null | undefined, branchId: string | null
+  ): Promise<MJConversationDetailEntity> {
+    const detail = await this.dataCache.createConversationDetail(user);
+    detail.ConversationID = attempt.ConversationID;
+    detail.Message = attempt.Text;
+    detail.Role = 'User';
+    detail.UserID = attempt.UserID;
+    detail.BranchID = branchId;
+    if (parentId) {
+      detail.ParentID = parentId;
+    }
+    if (!await detail.Save()) {
+      console.error('Failed to send message:', detail.LatestResult?.CompleteMessage);
+      throw new Error('Failed to send message. Please try again.');
+    }
+    return detail;
+  }
+
+  private clearSentDraft(source: SendSource, text: string, attachments: PendingAttachment[]): void {
+    // TextSubmitted clears itself synchronously. A later value belongs to a new draft.
+    if (source !== 'programmatic' && source !== 'legacy') {
+      return;
+    }
+    if (this.pendingAttachments.some(file => !attachments.some(sent => sent.id === file.id))) {
+      return;
+    }
+    this.pendingAttachments = [];
+    if (source === 'programmatic' && this.MessageText === text) {
+      this.InputBox?.mentionEditor?.clear();
+    } else if (this.MessageText === text) {
+      this.MessageText = '';
+    }
+  }
+
+  /** A rejected upload is retryable only after the saved user row is removed. */
+  private async uploadForSend(detail: MJConversationDetailEntity, attachments: PendingAttachment[], user: UserInfo): Promise<boolean> {
+    this.IsUploadingAttachments = true;
+    this.UploadingMessage = 'Uploading ' + attachments.length + (attachments.length > 1 ? ' attachments...' : ' attachment...');
+    this.UploadStateChanged.emit({ isUploading: true, message: this.UploadingMessage });
+    try {
+      await this.attachmentService.saveAttachments(detail.ID, attachments, user);
+      return true;
+    } catch (error) {
+      let removed = false;
+      try {
+        removed = await detail.Delete();
+        if (!removed) {
+          console.error('Could not roll back message:', detail.LatestResult?.CompleteMessage);
+        }
+      } catch (rollbackError) {
+        console.error('Could not roll back message:', rollbackError);
+      }
+      if (removed) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : 'Attachment upload failed.';
+      this.toastService.error(reason + ' The message could not be removed. Check the conversation before sending again.');
+      return false;
+    } finally {
+      this.IsUploadingAttachments = false;
+      this.UploadStateChanged.emit({ isUploading: false, message: '' });
     }
   }
 
@@ -2440,59 +2486,6 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * Creates and configures a new conversation detail message on `branchId` (null is Main)
-   */
-  private async createMessageDetail(branchId: string | null): Promise<MJConversationDetailEntity> {
-    const detail = await this.dataCache.createConversationDetail(this.CurrentUser);
-
-    detail.ConversationID = this.ConversationId;
-    detail.Message = this.MessageText.trim();
-    detail.Role = 'User';
-    detail.UserID = this.CurrentUser.ID; // Set the user who sent the message
-    detail.BranchID = branchId;
-
-    if (this.ParentMessageId) {
-      detail.ParentID = this.ParentMessageId;
-    }
-
-    return detail;
-  }
-
-  /**
-   * Creates and configures a new conversation detail message from provided text, on `branchId`
-   * (null is Main)
-   */
-  private async createMessageDetailFromText(text: string, branchId: string | null): Promise<MJConversationDetailEntity> {
-    const detail = await this.dataCache.createConversationDetail(this.CurrentUser);
-
-    detail.ConversationID = this.ConversationId;
-    detail.Message = text;
-    detail.Role = 'User';
-    detail.UserID = this.CurrentUser.ID; // Set the user who sent the message
-    detail.BranchID = branchId;
-
-    if (this.ParentMessageId) {
-      detail.ParentID = this.ParentMessageId;
-    }
-
-    return detail;
-  }
-
-  /**
-   * Handles successful message send - routes to appropriate agent
-   */
-  private async handleSuccessfulSend(messageDetail: MJConversationDetailEntity): Promise<void> {
-    this.MessageSent.emit(messageDetail);
-    this.MessageText = '';
-
-    const mentionResult = this.parseMentionsFromMessage(messageDetail.Message);
-    const isFirstMessage = this.ConversationHistory.length === 0;
-
-    await this.routeMessage(messageDetail, mentionResult, isFirstMessage);
-    this.refocusTextarea();
-  }
-
-  /**
    * Parses mentions from the message for routing decisions
    */
   private parseMentionsFromMessage(message: string): MentionParseResult {
@@ -2524,7 +2517,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     messageDetail: MJConversationDetailEntity,
     mentionResult: MentionParseResult,
     isFirstMessage: boolean,
-    turnBranchId?: string | null
+    turnBranchId?: string | null,
+    report?: ReportRouting
   ): Promise<void> {
     const branchId = turnBranchId !== undefined ? turnBranchId : (messageDetail.BranchID ?? null);
 
@@ -2561,20 +2555,28 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       messageDetail.ParentID ?? null,
       messageDetail.UserID ?? this.CurrentUser?.ID ?? null
     );
-    const routing = await this.decideAgentRouting(messageDetail, candidates, branchId);
+    const routing = await this.decideAgentRouting(messageDetail, candidates, branchId, report);
     const appliedCandidates = ApplyRoutingDecision(candidates, routing);
     const target = this.resolveAgentTurnTarget(appliedCandidates);
     if (!target) {
+      report?.('settled');
       const reason = IsAddressedToHuman(appliedCandidates) ? 'AddressedToHuman' : 'NoAgent';
       await this.finishWithoutAgentTurn(messageDetail, reason);
       return;
     }
     const turn = this.announceAgentTurn(messageDetail, target);
     if (!turn) {
+      report?.('settled');
       await this.finishWithoutAgentTurn(messageDetail, 'Declined');
       return;
     }
-    await this.runAgentTurn(messageDetail, mentionResult, turn, branchId, routing);
+    // Only MJ's built-in path will emit a reply placeholder. Host handlers own their own UI.
+    if (this.AgentTurnHandler) {
+      report?.('settled');
+    } else {
+      report?.('preparing', turn.AgentId);
+    }
+    await this.runAgentTurn(messageDetail, mentionResult, turn, branchId, routing, isFirstMessage);
   }
 
   /**
@@ -2588,7 +2590,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   private async decideAgentRouting(
     message: MJConversationDetailEntity,
     candidates: AgentTurnCandidates,
-    branchId: string | null
+    branchId: string | null,
+    report?: ReportRouting
   ): Promise<RoutingDecisionOutcome | null> {
     const continuityAgentId = candidates.ContinuityAgentId;
     const qualifies = ShouldRunRoutingDecision({
@@ -2610,6 +2613,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       if (!CanAskRoutingDecision(input)) {
         return null;
       }
+      report?.('routing');
       input.ArtifactVersions = this.AgentReplyMode === 'Always'
         ? await this.loadRoutingArtifactVersions(message.ConversationID, branchId, input.Participants)
         : [];
@@ -2837,7 +2841,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     mentionResult: MentionParseResult,
     turn: AgentTurnTarget,
     branchId: string | null,
-    routing: RoutingDecisionOutcome | null = null
+    routing: RoutingDecisionOutcome | null = null,
+    isFirstMessage = false
   ): Promise<void> {
     const mention = turn.Route === 'Mention' ? this.findAgentMention(mentionResult, turn.AgentId) : null;
     const targetArtifactVersionId = ArtifactVersionForTurn(routing, turn.AgentId);
@@ -2852,7 +2857,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (mention) {
       await this.invokeAgentDirectly(userMessage, mention, userMessage.ConversationID, branchId);
     } else if (isManagerTurn) {
-      await this.runConversationManagerTurn(userMessage, mentionResult, branchId, edgePreDiscoveryHint);
+      await this.runConversationManagerTurn(userMessage, mentionResult, branchId, edgePreDiscoveryHint, isFirstMessage);
     } else {
       // Pinned and host defaults keep their direct call even when they name the manager, as before.
       await this.handleAgentContinuity(userMessage, turn.AgentId, branchId, targetArtifactVersionId);
@@ -2870,7 +2875,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     }
     if (!mention.configurationId) {
       const chipData = this.InputBox?.getMentionChipsData() || [];
-      const agentChip = chipData.find(chip => chip.id === mention.id && chip.type === 'agent');
+      const agentChip = chipData.find(chip => chip.type === 'agent' && UUIDsEqual(chip.id, mention.id));
       if (agentChip?.presetId) {
         mention.configurationId = agentChip.presetId;
       }
@@ -2928,10 +2933,15 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     messageDetail: MJConversationDetailEntity,
     mentionResult: MentionParseResult,
     branchId: string | null,
-    edgePreDiscoveryHint: EdgePreDiscoveryHint | null = null
+    edgePreDiscoveryHint: EdgePreDiscoveryHint | null = null,
+    isFirstMessage = false
   ): Promise<void> {
     const manager = this.ConverationManagerAgent;
-    const managerPreset = manager?.ID && messageDetail.ConversationID
+    // An empty window alone proves nothing. The saved ordinal confirms no earlier message
+    // can pin a preset, and the fresh-send flag excludes reruns of an old first row.
+    const unmentionedFirst = isFirstMessage && messageDetail.Sequence === 1 && !branchId && !messageDetail.ParentID
+      && !mentionResult.mentions.length && !messageDetail.Message?.includes('@');
+    const managerPreset = !unmentionedFirst && manager?.ID && messageDetail.ConversationID
       ? await this.agentService.FindConfigurationPresetForAgent(messageDetail.ConversationID, manager.ID, branchId)
       : undefined;
     if (manager?.ID && managerPreset) {
@@ -3108,8 +3118,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       ApplicationId: this.ApplicationId,
       AppContext: this.AppContext,
       AgentHistoryFrom: this.AgentHistoryFrom,
-      // A mention carries its own preset (or none); every other route follows the header picker.
-      ConfigurationPresetId: turn.Route === 'Mention' ? (mention?.configurationId ?? null) : this.AgentConfigurationPresetId,
+      // An explicit mention chip preset wins; otherwise apply the mode picker preset if it belongs to the mentioned agent.
+      ConfigurationPresetId: turn.Route === 'Mention'
+        ? this.resolveMentionConfigurationPresetId(mention, turn.AgentId)
+        : this.AgentConfigurationPresetId,
       RequestedSkillIDs: [...this._pendingRequestedSkillIDs],
       PlanMode: this.PlanModeEnabled,
       TargetArtifactVersionId: targetArtifactVersionId,
@@ -3205,22 +3217,6 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         this.InputBox.focus();
       }
     }, 100);
-  }
-
-  /**
-   * Handles message send failure
-   */
-  private handleSendFailure(messageDetail: MJConversationDetailEntity): void {
-    console.error('Failed to send message:', messageDetail.LatestResult?.Message);
-    this.toastService.error('Failed to send message. Please try again.');
-  }
-
-  /**
-   * Handles message send error
-   */
-  private handleSendError(error: unknown): void {
-    console.error('Error sending message:', error);
-    this.toastService.error('Error sending message. Please try again.');
   }
 
   /**
@@ -3370,12 +3366,14 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       }
 
       // The server wrote the manager's reply; show it as the server left it before routing on.
-      await this.settleReply(conversationManagerMessage, `❌ ${managerName} could not start.`);
+      // A silent manager steps aside for a specialist and has no reply to announce.
+      const announceCompletion = !!result.agentRun.Message && this.shouldAnnounceCompletion(result);
+      await this.settleReply(conversationManagerMessage, `❌ ${managerName} could not start.`, announceCompletion);
       await this.routeConversationManagerResult(userMessage, result, conversationId, branchId, conversationManagerMessage);
     } catch (error) {
       console.error('❌ Error processing message through agents:', error);
       if (conversationManagerMessage) {
-        await this.settleReply(conversationManagerMessage, `❌ Error: ${String(error)}`);
+        await this.settleReply(conversationManagerMessage, `❌ Error: ${String(error)}`, false);
       }
       // Mark user message as complete
       await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
@@ -3418,7 +3416,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     // Mark as completing FIRST if status is Complete or Error
     // This ensures task cleanup happens even if we return early due to guard clause
     if (status === 'Complete' || status === 'Error') {
-      this.markMessageComplete(convoDetail);
+      this.markMessageComplete(convoDetail, this.shouldAnnounceCompletion(result));
     }
 
     // Race condition guard: Before writing Error *or* In-Progress, reload from DB.
@@ -3429,7 +3427,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if ((status === 'Error' || status === 'In-Progress') && convoDetail.ID) {
       await convoDetail.Load(convoDetail.ID);
       if (convoDetail.Status === 'Complete' || convoDetail.Status === 'Error') {
-        this.markMessageComplete(convoDetail);
+        this.markMessageComplete(convoDetail, this.shouldAnnounceCompletion(result));
         this.MessageSent.emit(convoDetail);
         return;
       }
@@ -3516,8 +3514,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * may have created some even when the result payload is empty, e.g. a remote stage server), and
    * completes the user's message.
    */
-  private async showDelegateReply(reply: MJConversationDetailEntity, userMessage: MJConversationDetailEntity): Promise<void> {
-    await this.settleReply(reply, '❌ The agent could not start.');
+  private async showDelegateReply(reply: MJConversationDetailEntity, userMessage: MJConversationDetailEntity, result: ExecuteAgentResult): Promise<void> {
+    await this.settleReply(reply, '❌ The agent could not start.', this.shouldAnnounceCompletion(result));
     this.emitArtifactReload(reply);
     this.MessageSent.emit(reply);
     await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
@@ -3616,7 +3614,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       );
 
       if (continuityResult && continuityResult.success) {
-        await this.showDelegateReply(reply, userMessage);
+        await this.showDelegateReply(reply, userMessage, continuityResult);
       } else {
         await this.applyAgentFailureToDetail(reply, userMessage, agentName, continuityResult, 'failed during refinement');
       }
@@ -3668,6 +3666,9 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         ? await this.loadPreviousPayloadForAgent(agent.ID, branchId)
         : { payload: null, artifactInfo: null };
 
+      // Resolve preset: explicit chip preset wins, else mode picker preset if it belongs to the mentioned agent.
+      const configurationPresetId = this.resolveMentionConfigurationPresetId(agentMention, agent?.ID ?? agentMention.id) ?? undefined;
+
       // Invoke the agent directly
       const result = await this.agentService.invokeSubAgent(
         agentName,
@@ -3680,7 +3681,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         this.createProgressCallback(agentResponseMessage, agentName),
         artifactInfo?.artifactId,
         artifactInfo?.versionId,
-        agentMention.configurationId, // Pass configuration preset ID
+        configurationPresetId, // Pass configuration preset ID
         this.AppContext, // Embedder-supplied app/form context
         this.PlanModeEnabled, // per-request Plan Mode toggle
         this._pendingRequestedSkillIDs, // user-requested skills (/skill mentions)
@@ -3690,7 +3691,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
       if (result && result.success) {
         this.emitAfterAgentTurn(conversationId, result);
-        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`);
+        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`, this.shouldAnnounceCompletion(result));
 
         // Normal chat response (handoffs and task graphs now execute server-side in AgentRunner)
         // Server created artifacts - emit event to trigger UI reload
@@ -3750,7 +3751,22 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * Returns `this.AgentConfigurationPresetId` only when it belongs to `agentId` (`preset.AgentID === agentId`).
+   * Resolves the configuration preset ID for a `@Mention` turn:
+   * 1. Explicit inline preset carried on the mention/chip (`mention.configurationId`) always wins;
+   * 2. Otherwise falls back to the composer mode picker's `AgentConfigurationPresetId` when it
+   *    belongs to `agentId` (or its `BaseAgentID` inheritance chain);
+   * 3. Otherwise `null` so the server uses the mentioned agent's default configuration.
+   */
+  private resolveMentionConfigurationPresetId(mention: Mention | null, agentId: string): string | null {
+    if (mention?.configurationId) {
+      return mention.configurationId;
+    }
+    return this.headerPresetForAgent(agentId) ?? null;
+  }
+
+  /**
+   * Returns `this.AgentConfigurationPresetId` only when it belongs to `agentId`
+   * (directly or via its `BaseAgentID` inheritance chain).
    */
   private headerPresetForAgent(agentId: string): string | undefined {
     const candidateId = this.AgentConfigurationPresetId;
@@ -3758,8 +3774,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       return undefined;
     }
     const allForAgent = AIEngineBase.Instance.GetAgentConfigurationPresets(agentId, false);
+    const chain = AIEngineBase.Instance.GetAgentInheritanceChain?.(agentId) ?? [];
+    const validOwnerIds = new UUIDSet(chain.length > 0 ? chain.map(a => a.ID) : [agentId]);
     const matched = (allForAgent ?? []).find(
-      p => UUIDsEqual(p.ID, candidateId) && (!p.AgentID || UUIDsEqual(p.AgentID, agentId))
+      p => UUIDsEqual(p.ID, candidateId) && (!p.AgentID || validOwnerIds.Has(p.AgentID))
     );
     return matched?.ID ?? undefined;
   }
@@ -3918,7 +3936,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
       if (result && result.success) {
         this.emitAfterAgentTurn(conversationId, result);
-        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`);
+        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`, this.shouldAnnounceCompletion(result));
 
         // Server created artifacts (handles versioning) - emit event to trigger UI reload
         if (result.payload && Object.keys(result.payload).length > 0) {
@@ -4034,14 +4052,22 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * A settled reply may be a handoff to another agent or a question the server announces
+   * separately. Chat and AwaitingFeedback alone also occur on ordinary answers.
+   */
+  private shouldAnnounceCompletion(result?: ExecuteAgentResult | null): boolean {
+    return !result?.feedbackRequestId && !result?.handoff;
+  }
+
+  /**
    * Shows a reply as the server left it once its run has returned. The server wrote the reply's
    * text and status (the chat no longer saves it), so the row is reloaded. A row still In-Progress
    * is watched until the server settles it. A placeholder the server never acknowledged has no row:
    * it is marked failed on screen only, with `failureText`, and never saved.
    */
-  private async settleReply(reply: MJConversationDetailEntity, failureText: string): Promise<void> {
+  private async settleReply(reply: MJConversationDetailEntity, failureText: string, announceCompletion: boolean): Promise<void> {
     if (!reply.IsSaved) {
-      this.markMessageComplete(reply);
+      this.markMessageComplete(reply, announceCompletion);
       reply.Status = 'Error';
       reply.Message = failureText;
       this.MessageSent.emit(reply);
@@ -4051,10 +4077,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     await reply.Load(reply.ID);
     if (reply.Status === 'In-Progress') {
       this.MessageSent.emit(reply);
-      this.startInFlightDetailWatch(reply);
+      this.startInFlightDetailWatch(reply, announceCompletion);
       return;
     }
-    this.markMessageComplete(reply);
+    this.markMessageComplete(reply, announceCompletion);
     this.MessageSent.emit(reply);
     this.cleanupCompletionTimestamp(reply.ID);
   }
@@ -4111,40 +4137,41 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
       return;
     }
+    const announceCompletion = this.shouldAnnounceCompletion(result);
     if (disposition.status === 'In-Progress' && agentResponseMessage.IsSaved) {
       await agentResponseMessage.Load(agentResponseMessage.ID);
       if (agentResponseMessage.Status === 'In-Progress') {
         agentResponseMessage.Message = `⏳ **${agentName}** is still running on the server.\n\n${disposition.message}`;
         this.MessageSent.emit(agentResponseMessage);
-        this.startInFlightDetailWatch(agentResponseMessage);
+        this.startInFlightDetailWatch(agentResponseMessage, announceCompletion);
       } else {
-        this.markMessageComplete(agentResponseMessage);
+        this.markMessageComplete(agentResponseMessage, announceCompletion);
         this.MessageSent.emit(agentResponseMessage);
       }
     } else {
-      await this.settleReply(agentResponseMessage, `❌ **${agentName}** ${failedVerb}\n\n${disposition.message}`);
+      await this.settleReply(agentResponseMessage, `❌ **${agentName}** ${failedVerb}\n\n${disposition.message}`, announceCompletion);
     }
     await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
   }
 
-  private startInFlightDetailWatch(detail: MJConversationDetailEntity): void {
+  private startInFlightDetailWatch(detail: MJConversationDetailEntity, announceCompletion: boolean): void {
     if (!detail.ID) {
       return;
     }
     this.stopInFlightDetailWatch(detail.ID);
-    this.scheduleInFlightDetailPoll(detail, 0);
+    this.scheduleInFlightDetailPoll(detail, 0, announceCompletion);
   }
 
-  private scheduleInFlightDetailPoll(detail: MJConversationDetailEntity, step: number): void {
+  private scheduleInFlightDetailPoll(detail: MJConversationDetailEntity, step: number, announceCompletion: boolean): void {
     const delays = MessageInputComponent.IN_FLIGHT_WATCH_BACKOFF_MS;
     const delay = delays[Math.min(step, delays.length - 1)];
     const handle = setTimeout(() => {
-      void this.pollInFlightDetail(detail, step);
+      void this.pollInFlightDetail(detail, step, announceCompletion);
     }, delay);
     this.inFlightWatches.set(detail.ID, handle);
   }
 
-  private async pollInFlightDetail(detail: MJConversationDetailEntity, step: number): Promise<void> {
+  private async pollInFlightDetail(detail: MJConversationDetailEntity, step: number, announceCompletion: boolean): Promise<void> {
     if (!this.inFlightWatches.has(detail.ID)) {
       return;
     }
@@ -4152,7 +4179,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       await detail.Load(detail.ID);
       if (detail.Status === 'Complete' || detail.Status === 'Error') {
         this.stopInFlightDetailWatch(detail.ID);
-        this.markMessageComplete(detail);
+        this.markMessageComplete(detail, announceCompletion);
         this.MessageSent.emit(detail);
         return;
       }
@@ -4162,7 +4189,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (!this.inFlightWatches.has(detail.ID)) {
       return;
     }
-    this.scheduleInFlightDetailPoll(detail, step + 1);
+    this.scheduleInFlightDetailPoll(detail, step + 1, announceCompletion);
   }
 
   private stopInFlightDetailWatch(detailId: string): void {
@@ -4184,7 +4211,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * Marks a conversation detail as complete and records timestamp to prevent race conditions
    * Emits event to parent to refresh agent run data from database
    */
-  private markMessageComplete(conversationDetail: MJConversationDetailEntity): void {
+  private markMessageComplete(conversationDetail: MJConversationDetailEntity, announceCompletion: boolean): void {
     const now = Date.now();
     this.completionTimestamps.set(conversationDetail.ID, now);
     this.stopInFlightDetailWatch(conversationDetail.ID);
@@ -4217,7 +4244,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       // If they're watching, the inline completion is sufficient.
       const isConvoVisible = UUIDsEqual(this.bridge.ActiveConversationID$.value, task.conversationId)
         && (this.bridge.OverlayActive$.value || this.bridge.WorkspaceActive$.value);
-      if (!isConvoVisible) {
+      if (announceCompletion && !isConvoVisible) {
         // The server announces the same completion through its Agent Completion notification
         // (when the run produced an artifact); the shared dedupe key folds the two into one
         // toast, and this wording — the later of the two — is what stays on screen.
@@ -4230,14 +4257,39 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         const currentName = this.engine.Conversations.find(c => UUIDsEqual(c.ID, task.conversationId))?.Name
           ?? task.conversationName;
         const conversationName = currentName && currentName !== 'New Conversation' ? currentName : null;
+        const conversationId = task.conversationId ?? conversationDetail.ConversationID;
+        const messageId = conversationDetail.ID;
+        const AGENT_COMPLETION_DEDUPE_WINDOW_MS = 8000; // Matches MJNotificationService push dedupe window to prevent duplicate agent-completion toasts
         MJNotificationService.Instance?.CreateRichNotification({
           title: `${task.agentName} finished`,
           message: conversationName ? `in ${conversationName}` : null,
           imageUrl: agent?.LogoURL ?? null,
           iconClass: agent?.IconClass ?? 'fa-solid fa-robot',
           hideAfter: 5000,
-          dedupeKey: `agent-completion:${task.conversationId ?? task.id}`,
-          context: { conversationId: task.conversationId, agentId: task.agentId, agentName: task.agentName }
+          dedupeKey: `agent-completion:${NormalizeUUID(conversationId ?? task.id)}`,
+          dedupeWindowMs: AGENT_COMPLETION_DEDUPE_WINDOW_MS,
+          context: {
+            conversationId,
+            messageId,
+            agentId: task.agentId,
+            agentName: task.agentName
+          },
+          onClick: conversationId
+            ? () => {
+                const notifSvc = MJNotificationService.Instance;
+                if (notifSvc?.OnPushNotificationClick) {
+                  notifSvc.OnPushNotificationClick({
+                    conversationId,
+                    ...(messageId ? { messageId } : {}),
+                  });
+                } else {
+                  this.bridge.NavigateToConversation({
+                    ConversationID: conversationId,
+                    ...(messageId ? { MessageID: messageId } : {}),
+                  });
+                }
+              }
+            : undefined
         });
       }
     } else {

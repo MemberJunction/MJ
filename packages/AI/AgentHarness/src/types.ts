@@ -4,8 +4,16 @@ import { SandboxExecutor } from './sandbox/SandboxExecutor.js';
 /** Sandbox execution provider kind. */
 export type HarnessSandboxProviderType = 'local' | 'docker' | 'cloud' | 'substrate';
 
-/** Snapshot fidelity preference for Agent Substrate actors. */
-export type SubstrateSnapshotFidelity = 'MEMORY' | 'ROOTFS' | 'VOLUMES';
+/**
+ * Snapshot fidelity preference for Agent Substrate actors.
+ *
+ * - `'DISK'` (Day-1 baseline): portable disk/workspace + browser-profile persistence across
+ *   GKE/EKS/AKS/`kind`/arm64 with a 5–10 min warm idle TTL and 15–30s cold wake budget.
+ * - `'MEMORY'` (optional turbo fast-path): full RAM + rootfs checkpoint/restore when supported
+ *   by the underlying runtime for sub-second resume.
+ * - `'ROOTFS'` / `'VOLUMES'`: explicit lower-level volume/rootfs persistence modes.
+ */
+export type SubstrateSnapshotFidelity = 'DISK' | 'MEMORY' | 'ROOTFS' | 'VOLUMES';
 
 /**
  * Agent Substrate runtime options when `sandbox.provider === 'substrate'`.
@@ -19,7 +27,17 @@ export interface SubstrateSandboxOptions {
     ateApiAddress?: string;
     /** Base URL of `atenet-router` for `ate-target-actor` HTTP routing. Defaults to `process.env.SUBSTRATE_ATE_ROUTER_URL` or `'http://127.0.0.1:8000'`. */
     ateRouterAddress?: string;
-    /** Preferred snapshot fidelity on suspend/resume. Defaults to `'MEMORY'`. */
+    /**
+     * Warm idle TTL budget in seconds before an idle actor is eligible for suspend.
+     * Defaults to `300` (5 minutes; within the 5–10 min Day-1 warm idle TTL budget).
+     */
+    warmIdleTtlSeconds?: number;
+    /**
+     * Preferred snapshot fidelity on suspend/resume.
+     * Defaults to `'DISK'` (portable disk/workspace + browser-profile persistence across
+     * GKE/EKS/AKS/`kind`/arm64). Set `'MEMORY'` as an optional turbo fast-path when supported
+     * by the underlying runtime.
+     */
     preferredFidelity?: SubstrateSnapshotFidelity;
     /** Additional egress hostnames allowed when `networkPolicy === 'allowlist'`. */
     allowedHosts?: string[];

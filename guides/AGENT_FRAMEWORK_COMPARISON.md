@@ -210,3 +210,14 @@ MJ runs anywhere Node and SQL Server/PostgreSQL run — on-prem, any cloud, air-
 If the hard part of your problem is a novel orchestration pattern or a standalone AI product, use a library. If the hard part is *many agents, many users, real business data, security, auditability, and non-developers configuring behavior* — that's the exact column MJ pre-builds, and it's where the libraries hand you a year of infrastructure work.
 
 For the full picture of building on MJ, see **[Building Applications on MemberJunction](BUILDING_APPS_ON_MJ.md)**; for the web/app-stack comparison, see **[Framework Comparison](FRAMEWORK_COMPARISON.md)**.
+
+---
+
+## Related Guides & Package References
+
+- [MemberJunction vs. Other Modern Frameworks](FRAMEWORK_COMPARISON.md) — Broader platform-level comparison
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and running agents in MemberJunction
+- [Agent Permissions and Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Security and delegation model for MJ agents
+- [Search Scopes & RAG+ Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md) — Retrieval and grounding architecture for agents
+- [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — Agent execution engine package
+- [`packages/AI/Engine/README.md`](../packages/AI/Engine/README.md) — Core AI metadata and model routing engine

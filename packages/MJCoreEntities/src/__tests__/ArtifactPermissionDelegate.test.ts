@@ -19,9 +19,36 @@ function createEntityInfoStub(id: string, name: string): EntityInfo {
     return { ID: id, Name: name } as EntityInfo;
 }
 
-function extractInQuotedIds(filter: RunViewParams['ExtraFilter']): string[] {
-    if (typeof filter !== 'string' || !filter) return [];
-    const match = /IN\s*\(([^)]+)\)/i.exec(filter);
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParams['Parameters']
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
+}
+
+function extractInQuotedIds(filter: RunViewParams['ExtraFilter'], parameters?: RunViewParams['Parameters']): string[] {
+    const expanded = expandMockExtraFilter(filter, parameters);
+    if (!expanded) return [];
+    const match = /IN\s*\(([^)]+)\)/i.exec(expanded);
     if (!match?.[1]) return [];
     return match[1]
         .split(',')
@@ -29,15 +56,20 @@ function extractInQuotedIds(filter: RunViewParams['ExtraFilter']): string[] {
         .filter((part) => part.length > 0);
 }
 
-function extractEqUuid(filter: RunViewParams['ExtraFilter'], column: string): string | null {
-    if (typeof filter !== 'string' || !filter) return null;
+function extractEqUuid(
+    filter: RunViewParams['ExtraFilter'],
+    column: string,
+    parameters?: RunViewParams['Parameters']
+): string | null {
+    const expanded = expandMockExtraFilter(filter, parameters);
+    if (!expanded) return null;
     const escapedCol = column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`${escapedCol}\\s*=\\s*'([^']+)'`, 'i');
-    return regex.exec(filter)?.[1] ?? null;
+    return regex.exec(expanded)?.[1] ?? null;
 }
 
-function extraFilterText(filter: RunViewParams['ExtraFilter']): string {
-    return typeof filter === 'string' ? filter : '';
+function extraFilterText(filter: RunViewParams['ExtraFilter'], parameters?: RunViewParams['Parameters']): string {
+    return expandMockExtraFilter(filter, parameters);
 }
 
 describe('ArtifactPermissionEngine Round 8 safeguards', () => {
@@ -254,7 +286,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     };
                 }
                 if (params.EntityName === 'MJ: Collection Artifacts') {
-                    const queriedIds = extractInQuotedIds(params.ExtraFilter);
+                    const queriedIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     const hit = queriedIds.includes(lastVersionId) ? [{ CollectionID: targetCollectionId }] : [];
                     return { Success: true, Results: hit, RowCount: hit.length, TotalRowCount: hit.length, ExecutionTime: 1, ErrorMessage: '' };
                 }
@@ -329,7 +361,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Collections') {
-                    const id = extractEqUuid(params.ExtraFilter, 'ID');
+                    const id = extractEqUuid(params.ExtraFilter, 'ID', params.Parameters);
                     const row = id ? collectionsMap.get(id) : undefined;
                     return {
                         Success: true,
@@ -338,8 +370,8 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     };
                 }
                 if (params.EntityName === 'MJ: Collection Permissions') {
-                    const userId = extractEqUuid(params.ExtraFilter, 'UserID');
-                    const queriedIds = extractInQuotedIds(params.ExtraFilter);
+                    const userId = extractEqUuid(params.ExtraFilter, 'UserID', params.Parameters);
+                    const queriedIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     if (userId === sharedUser.ID && queriedIds.includes(colRoot)) {
                         return {
                             Success: true,
@@ -435,7 +467,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const filterStr = extraFilterText(params.ExtraFilter);
+                    const filterStr = extraFilterText(params.ExtraFilter, params.Parameters);
                     const allArtifactRows = [
                         { ID: ownedArt, UserID: user.ID, DelegateEntityID: null, DelegateRecordID: null },
                         { ID: deniedOwnedArt, UserID: user.ID, DelegateEntityID: denyEntityId, DelegateRecordID: 'eeee0004-0000-4000-8000-000000000004' },
@@ -450,19 +482,19 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                         };
                     }
                     if (filterStr.includes('DelegateEntityID IN (')) {
-                        const entityIds = extractInQuotedIds(params.ExtraFilter);
+                        const entityIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                         const hits = allArtifactRows.filter((r) => r.DelegateEntityID && entityIds.includes(r.DelegateEntityID));
                         return { Success: true, Results: hits, RowCount: hits.length, TotalRowCount: hits.length, ExecutionTime: 1, ErrorMessage: '' };
                     }
-                    const inIds = extractInQuotedIds(params.ExtraFilter);
-                    const eqId = extractEqUuid(params.ExtraFilter, 'ID');
+                    const inIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
+                    const eqId = extractEqUuid(params.ExtraFilter, 'ID', params.Parameters);
                     const targetIds = inIds.length > 0 ? inIds : eqId ? [eqId] : [];
                     const rows = allArtifactRows.filter((r) => targetIds.includes(r.ID));
                     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Artifact Permissions') {
-                    const inIds = extractInQuotedIds(params.ExtraFilter);
-                    const eqArtId = extractEqUuid(params.ExtraFilter, 'ArtifactID');
+                    const inIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
+                    const eqArtId = extractEqUuid(params.ExtraFilter, 'ArtifactID', params.Parameters);
                     const targetIds = inIds.length > 0 ? inIds : eqArtId ? [eqArtId] : [];
                     if (targetIds.length === 0) {
                         return { Success: true, Results: [{ ArtifactID: directArt }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
@@ -473,18 +505,18 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Collections') {
-                    const filterStr = extraFilterText(params.ExtraFilter);
+                    const filterStr = extraFilterText(params.ExtraFilter, params.Parameters);
                     if (filterStr.includes('OwnerID=')) {
                         return { Success: true, Results: [{ ID: parentCol }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                     }
                     if (filterStr.includes('ParentID IN')) {
-                        const parents = extractInQuotedIds(params.ExtraFilter);
+                        const parents = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                         if (parents.includes(parentCol)) {
                             return { Success: true, Results: [{ ID: childCol }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                         }
                         return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
                     }
-                    const queried = extractInQuotedIds(params.ExtraFilter);
+                    const queried = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     const rows: Array<{ ID: string; OwnerID: string; ParentID: string | null }> = [];
                     if (queried.includes(childCol)) rows.push({ ID: childCol, OwnerID: otherId, ParentID: parentCol });
                     if (queried.includes(parentCol)) rows.push({ ID: parentCol, OwnerID: user.ID, ParentID: null });
@@ -494,15 +526,15 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Collection Artifacts') {
-                    const filterStr = extraFilterText(params.ExtraFilter);
-                    const queriedIds = extractInQuotedIds(params.ExtraFilter);
+                    const filterStr = extraFilterText(params.ExtraFilter, params.Parameters);
+                    const queriedIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     const hitByCollection = filterStr.includes('CollectionID') && queriedIds.includes(childCol);
                     const hitByVersion = filterStr.includes('ArtifactVersionID') && queriedIds.includes(descVersion);
                     const hits = hitByCollection || hitByVersion ? [{ CollectionID: childCol, ArtifactVersionID: descVersion }] : [];
                     return { Success: true, Results: hits, RowCount: hits.length, TotalRowCount: hits.length, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Artifact Versions') {
-                    const artId = extractEqUuid(params.ExtraFilter, 'ArtifactID');
+                    const artId = extractEqUuid(params.ExtraFilter, 'ArtifactID', params.Parameters);
                     if (artId === descendantArt) {
                         return { Success: true, Results: [{ ID: descVersion }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                     }
@@ -625,7 +657,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const f = String(params.ExtraFilter ?? '');
+                    const f = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
                     if (f.includes(`UserID='${actorId}'`)) {
                         return { Success: true, Results: [{ ID: childArtId }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                     }
@@ -707,7 +739,7 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
         };
 
         const execute = (params: RunViewParams) => {
-            const filter = extraFilterText(params.ExtraFilter);
+            const filter = extraFilterText(params.ExtraFilter, params.Parameters);
             if (params.EntityName === 'MJ: Artifacts') {
                 if (filter.startsWith('DelegateEntityID IN (')) {
                     const entIds = new Set(extractInQuotedIds(filter).map((id) => id.toLowerCase()));
@@ -1338,7 +1370,8 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
         );
         expect(depthBatch.get(hops[9])).toEqual(singleHop9);
 
-        // 5. Database provider preserves `viewer` actor on MJ: Artifacts / MJ: Artifact Permissions and uses `systemUser` on MJ: Artifact Versions
+        // 5. Database provider uses `systemUser` on MJ: Artifacts (4 minimal routing fields), MJ: Artifact Permissions,
+        //    and MJ: Artifact Versions so active native RLS cannot hide rows before delegate/share evaluation.
         const getSystemUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemActor);
         const observedActors: Array<{ entities: string[]; bypassCache: boolean[]; actorId: string | undefined }> = [];
         const baseDb = createBatchProvider(data);
@@ -1359,13 +1392,16 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
             })
         } as unknown as IMetadataProvider;
 
-        // First: all-owner + parent-delegated-to-owner batch never even touches GetSystemUser!
+        // First: all-owner + parent-delegated-to-owner batch resolves cleanly via systemUser metadata lookup
+        // without issuing MJ: Artifact Permissions or MJ: Artifact Versions queries.
         const ownedOnlyRes = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(dbProvider, [idC, idB], viewer);
         expect(ownedOnlyRes.get(idC)?.CanRead).toBe(true);
         expect(ownedOnlyRes.get(idB)?.CanRead).toBe(true);
-        expect(getSystemUserSpy).not.toHaveBeenCalled();
+        expect(getSystemUserSpy).toHaveBeenCalled();
+        expect(observedActors.some((a) => a.entities.includes('MJ: Artifact Permissions'))).toBe(false);
+        expect(observedActors.some((a) => a.entities.includes('MJ: Artifact Versions'))).toBe(false);
 
-        // Second: batch with a non-owned artifact uses `viewer` for MJ: Artifacts & MJ: Artifact Permissions, `systemActor` for MJ: Artifact Versions.
+        // Second: batch with a non-owned artifact uses `systemActor` for MJ: Artifacts, MJ: Artifact Permissions, and MJ: Artifact Versions.
         observedActors.length = 0;
         const dbRes = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(dbProvider, [idC, idNonOwned], viewer);
         expect(dbRes.get(idC)?.CanRead).toBe(true);
@@ -1373,11 +1409,112 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
         const artBatch = observedActors.find((a) => a.entities.includes('MJ: Artifacts'));
         const directBatch = observedActors.find((a) => a.entities.includes('MJ: Artifact Permissions'));
         const verBatch = observedActors.find((a) => a.entities.includes('MJ: Artifact Versions'));
-        expect(artBatch?.actorId).toBe(viewer.ID);
-        expect(directBatch?.actorId).toBe(viewer.ID);
+        expect(artBatch?.actorId).toBe(systemActor.ID);
+        expect(directBatch?.actorId).toBe(systemActor.ID);
         expect(verBatch?.actorId).toBe(systemActor.ID);
         for (const call of observedActors) {
             expect(call.bypassCache.every(Boolean)).toBe(true);
         }
+    });
+});
+
+describe('ArtifactPermissionEngine under active native RLS on MJ: Artifacts & MJ: Artifact Permissions', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('resolves delegated denials (citing delegate entity), direct shares, delegated shares, and zero-leak outsider denials when RLS hides rows from non-system callers', async () => {
+        const artifactsEntityId = 'f48d2341-8667-40bb-bca8-87d7f80e16cd';
+        const ownerId = '11111111-1111-4111-8111-111111111111';
+        const outsider = createTestUser('22222222-2222-4222-8222-222222222222', 'outsider@example.com');
+        const peer = createTestUser('33333333-3333-4333-8333-333333333333', 'peer@example.com');
+        const systemActor = createTestUser('99999999-9999-4999-8999-999999999999', 'system@example.com');
+
+        const privateParentId = 'a0000001-0000-4000-8000-000000000001';
+        const delegatedChildOfPrivateId = 'a0000001-0000-4000-8000-000000000002';
+        const sharedParentId = 'a0000001-0000-4000-8000-000000000003';
+        const delegatedChildOfSharedId = 'a0000001-0000-4000-8000-000000000004';
+
+        const artifactsTable = new Map([
+            [privateParentId, { ID: privateParentId, UserID: ownerId, DelegateEntityID: null, DelegateRecordID: null }],
+            [
+                delegatedChildOfPrivateId,
+                { ID: delegatedChildOfPrivateId, UserID: ownerId, DelegateEntityID: artifactsEntityId, DelegateRecordID: privateParentId }
+            ],
+            [sharedParentId, { ID: sharedParentId, UserID: ownerId, DelegateEntityID: null, DelegateRecordID: null }],
+            [
+                delegatedChildOfSharedId,
+                { ID: delegatedChildOfSharedId, UserID: ownerId, DelegateEntityID: artifactsEntityId, DelegateRecordID: sharedParentId }
+            ]
+        ]);
+        const permissionsTable = [
+            { ID: 'p0000001-0000-4000-8000-000000000001', ArtifactID: sharedParentId, UserID: peer.ID, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false }
+        ];
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemActor);
+        const entities = [createEntityInfoStub(artifactsEntityId, 'MJ: Artifacts')];
+
+        // Simulate strict native DB RLS: non-system RunView calls on MJ: Artifacts / MJ: Artifact Permissions return 0 rows!
+        const executeRlsAwareQuery = (params: RunViewParams, actor?: UserInfo) => {
+            if (!actor || actor.ID !== systemActor.ID) {
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                // Verify ONLY minimal authorization routing fields are requested (never content/metadata)
+                expect(params.Fields).toEqual(['ID', 'UserID', 'DelegateEntityID', 'DelegateRecordID']);
+                const eqId = extractEqUuid(params.ExtraFilter, 'ID', params.Parameters);
+                const ids = eqId ? [eqId] : extractInQuotedIds(params.ExtraFilter, params.Parameters);
+                const rows = ids.map((id) => artifactsTable.get(id.toLowerCase())).filter(Boolean);
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 1, ErrorMessage: '' };
+            }
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                const eqArt = extractEqUuid(params.ExtraFilter, 'ArtifactID', params.Parameters);
+                const artIds = new Set((eqArt ? [eqArt] : extractInQuotedIds(params.ExtraFilter, params.Parameters)).map((x) => x.toLowerCase()));
+                const uid = extractEqUuid(params.ExtraFilter, 'UserID', params.Parameters)?.toLowerCase();
+                const rows = permissionsTable.filter((r) => artIds.has(r.ArtifactID.toLowerCase()) && r.UserID.toLowerCase() === uid);
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 1, ErrorMessage: '' };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+        };
+
+        const dbProvider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: vi.fn(async (params: RunViewParams, actor?: UserInfo) => executeRlsAwareQuery(params, actor)),
+            RunViews: vi.fn(async (list: RunViewParams[], actor?: UserInfo) => list.map((p) => executeRlsAwareQuery(p, actor)))
+        } as unknown as IMetadataProvider;
+
+        // 1. Delegated denial for outsider MUST still deny AND cite delegate entity (NOT "Artifact ... was not found")
+        const outsiderDelegated = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, delegatedChildOfPrivateId, outsider);
+        expect(outsiderDelegated.CanRead).toBe(false);
+        expect(outsiderDelegated.CanEdit).toBe(false);
+        expect(outsiderDelegated.Source).toBe('Denied');
+        expect(outsiderDelegated.Reason).toContain('delegate entity');
+        expect(outsiderDelegated.Reason).toContain(privateParentId);
+
+        // 2. Non-delegated private artifact for outsider MUST be cleanly denied with zero data leakage
+        const outsiderPrivate = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, privateParentId, outsider);
+        expect(outsiderPrivate.CanRead).toBe(false);
+        expect(outsiderPrivate.CanEdit).toBe(false);
+        expect(outsiderPrivate.Source).toBe('Denied');
+
+        // 3. Peer with direct MJ: Artifact Permissions grant on sharedParentId MUST resolve CanRead=true
+        const peerDirect = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, sharedParentId, peer);
+        expect(peerDirect.CanRead).toBe(true);
+        expect(peerDirect.CanEdit).toBe(false);
+        expect(peerDirect.Source).toBe('ArtifactPermission');
+
+        // 4. Delegated child of sharedParentId MUST cascade CanRead=true to peer with Source='Delegate'
+        const peerCascaded = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, delegatedChildOfSharedId, peer);
+        expect(peerCascaded.CanRead).toBe(true);
+        expect(peerCascaded.CanEdit).toBe(false);
+        expect(peerCascaded.Source).toBe('Delegate');
+
+        // 5. Peer still cannot read privateParentId or its delegated child
+        const peerOnPrivate = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, privateParentId, peer);
+        expect(peerOnPrivate.CanRead).toBe(false);
+        expect(peerOnPrivate.Source).toBe('Denied');
     });
 });

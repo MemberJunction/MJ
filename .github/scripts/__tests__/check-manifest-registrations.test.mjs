@@ -188,6 +188,35 @@ describe('extractMonitoredRegistrations', () => {
          ['MyViewerPlugin', 'BaseArtifactViewerPluginComponent'],
       ]);
    });
+
+   it('captures concrete BaseAction, BaseAgent, BaseLLM, BaseRemotableOperation, and BaseScheduledJob classes while skipping excluded non-bootstrap families', () => {
+      const src = [
+         `@RegisterClass(BaseAction, 'Send Alert')`,
+         `export class SendAlertAction extends BaseAction {}`,
+         `@RegisterClass(BaseAction, 'Abstract Base')`,
+         `export abstract class BaseCustomAction extends BaseAction {}`,
+         `@RegisterClass(BaseAgent, 'Planner')`,
+         `export class PlannerAgent extends BaseAgent {}`,
+         `@RegisterClass(BaseLLM, 'CustomLLM')`,
+         `export class CustomLLM extends BaseLLM {}`,
+         `@RegisterClass(BaseRemotableOperation, 'MyOp')`,
+         `export class MyRemoteOp extends BaseRemotableOperation {}`,
+         `@RegisterClass(BaseScheduledJob, 'MyJob')`,
+         `export class MyScheduledJob extends BaseScheduledJob {}`,
+         `@RegisterClass(BaseLintRule, 'no-foo')`,
+         `export class NoFooRule extends BaseLintRule {}`,
+         `@RegisterClass(BaseFormComponent, 'Users')`,
+         `export class UsersFormComponent extends BaseFormComponent {}`,
+      ].join('\n');
+      const hits = extractMonitoredRegistrations(src);
+      expect(hits.map((h) => [h.className, h.baseClass])).toEqual([
+         ['SendAlertAction', 'BaseAction'],
+         ['PlannerAgent', 'BaseAgent'],
+         ['CustomLLM', 'BaseLLM'],
+         ['MyRemoteOp', 'BaseRemotableOperation'],
+         ['MyScheduledJob', 'BaseScheduledJob'],
+      ]);
+   });
 });
 
 describe('stripComments', () => {

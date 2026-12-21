@@ -30,6 +30,11 @@ import {
     GetMessagesResult,
     GetSingleMessageParams,
     GetSingleMessageResult,
+    BatchMessageOperationFailure,
+    CommunicationStructuredError,
+    CreateFolderParams,
+    CreateFolderResult,
+    DEFAULT_MAILBOX_BATCH_CONCURRENCY,
     DeleteMessageParams,
     DeleteMessageResult,
     MoveMessageParams,
@@ -40,6 +45,9 @@ import {
     MarkAsReadResult,
     ArchiveMessageParams,
     ArchiveMessageResult,
+    NormalizeProviderError,
+    ResolveBatchMessageIDs,
+    RunBoundedConcurrency,
     SearchMessagesParams,
     SearchMessagesResult,
     ListAttachmentsParams,
@@ -1628,9 +1636,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             };
         } catch (ex) {
             LogError('Error creating calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'CreateCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error creating calendar event: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error creating calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
@@ -1711,9 +1727,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             };
         } catch (ex) {
             LogError('Error updating calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'UpdateCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error updating calendar event: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error updating calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
@@ -1760,9 +1784,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return { Success: true };
         } catch (ex) {
             LogError('Error responding to calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'RespondToCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error responding to calendar event: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error responding to calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
@@ -1801,9 +1833,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return { Success: true };
         } catch (ex) {
             LogError('Error cancelling calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'CancelCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error cancelling calendar event: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error cancelling calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
@@ -1903,6 +1943,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             'DeleteMessage',
             'MoveMessage',
             'ListFolders',
+            'CreateFolder',
             'MarkAsRead',
             'ArchiveMessage',
             'SearchMessages',
@@ -2458,83 +2499,467 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Deletes a message using MS Graph.
+     * Deletes one or more messages using MS Graph.
      * If PermanentDelete is false, moves to Deleted Items folder.
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async DeleteMessage(
         params: DeleteMessageParams,
         credentials?: MSGraphCredentials
     ): Promise<DeleteMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'DeleteMessage requires MessageID or MessageIDs.' };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('DeleteMessage', creds, (params.ContextData?.Email as string));
-            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
 
-            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const messagePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}`;
+            // Validate every segment before issuing any Graph call
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
 
-            if (params.PermanentDelete) {
-                // Permanently delete the message
-                await client.api(messagePath).delete();
-            } else {
-                // Move to Deleted Items (soft delete)
-                const deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems', creds);
-                if (deletedItemsFolder) {
-                    await client.api(`${messagePath}/move`).post({
-                        destinationId: deletedItemsFolder
-                    });
-                } else {
-                    // Fall back to permanent delete if we can't find Deleted Items
-                    await client.api(messagePath).delete();
+            let deletedItemsFolder: string | null = null;
+            if (!params.PermanentDelete) {
+                deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems', creds);
+                if (!deletedItemsFolder) {
+                    const notFound: CommunicationStructuredError = {
+                        Code: 'FOLDER_NOT_FOUND',
+                        Message: 'Could not resolve Deleted Items folder for safe Trash delete; refusing permanent delete.',
+                        UserActionMessage:
+                            'Could not locate your Deleted Items folder to move the message(s) safely to Trash. No messages were deleted.',
+                        ProviderSlug: 'microsoft365',
+                        AccountTypeCode: 'microsoft365',
+                        HttpStatus: 404,
+                    };
+                    return {
+                        Success: false,
+                        DeletedCount: 0,
+                        ErrorMessage: notFound.Message,
+                        StructuredError: notFound,
+                    };
                 }
             }
 
-            LogStatus(`Message ${params.MessageID} deleted via MS Graph`);
-            return { Success: true };
+            if (safePairs.length === 1) {
+                const messagePath = `${userBaseUri}/messages/${safePairs[0].safeId}`;
+                if (params.PermanentDelete) {
+                    await client.api(messagePath).delete();
+                } else {
+                    await client.api(`${messagePath}/move`).post({ destinationId: deletedItemsFolder });
+                }
+                LogStatus(`Message ${safePairs[0].id} deleted via MS Graph`);
+                return { Success: true, DeletedCount: 1 };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let deletedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const messagePath = `${userBaseUri}/messages/${safeId}`;
+                    if (params.PermanentDelete) {
+                        await client.api(messagePath).delete();
+                    } else {
+                        await client.api(`${messagePath}/move`).post({ destinationId: deletedItemsFolder });
+                    }
+                    deletedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'DeleteMessage',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
+            });
+
+            if (failures.length > 0 && deletedCount === 0) {
+                return {
+                    Success: false,
+                    DeletedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error deleting messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
+            LogStatus(`Deleted ${deletedCount}/${safePairs.length} message(s) via MS Graph`);
+            return {
+                Success: failures.length === 0,
+                DeletedCount: deletedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to delete ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
+            };
         } catch (ex) {
             LogError('Error deleting message via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'DeleteMessage',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error deleting message: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error deleting message: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
 
     /**
-     * Moves a message to a different folder using MS Graph.
+     * Resolves a destination folder by ID or display name/path (`Parent/Child`), optionally creating
+     * missing folder segments when `createIfMissing` is true.
+     */
+    private async resolveDestinationFolder(
+        params: MoveMessageParams,
+        credentials?: MSGraphCredentials
+    ): Promise<{ Folder?: MessageFolder; FolderID?: string; ErrorResult?: MoveMessageResult }> {
+        if (params.DestinationFolderID?.trim()) {
+            return { FolderID: params.DestinationFolderID.trim() };
+        }
+        const rawName = params.DestinationFolderName?.trim();
+        if (!rawName) {
+            return {
+                ErrorResult: {
+                    Success: false,
+                    ErrorMessage: 'MoveMessage requires DestinationFolderID or DestinationFolderName.'
+                }
+            };
+        }
+
+        const segments = rawName.split('/').map((s) => s.trim()).filter(Boolean);
+        let parentId: string | undefined;
+        let currentFolder: MessageFolder | undefined;
+
+        for (const segment of segments) {
+            const listRes = await this.ListFolders(
+                { ParentFolderID: parentId, ContextData: params.ContextData },
+                credentials
+            );
+            if (!listRes.Success) {
+                return {
+                    ErrorResult: {
+                        Success: false,
+                        ErrorMessage: listRes.ErrorMessage ?? `Failed to list folders while resolving '${rawName}'.`,
+                        StructuredError: listRes.StructuredError
+                    }
+                };
+            }
+            const match = (listRes.Folders ?? []).find((f) => f.Name.trim().toLowerCase() === segment.toLowerCase());
+            if (match) {
+                currentFolder = match;
+                parentId = match.ID;
+                continue;
+            }
+            if (params.CreateFolderIfMissing) {
+                const created = await this.CreateFolder(
+                    {
+                        FolderName: segment,
+                        ParentFolderID: parentId,
+                        IfNotExists: true,
+                        ContextData: params.ContextData as Record<string, unknown> | undefined
+                    },
+                    credentials
+                );
+                if (!created.Success || !created.Folder) {
+                    return {
+                        ErrorResult: {
+                            Success: false,
+                            ErrorMessage: created.ErrorMessage ?? `Failed to create folder '${segment}'.`,
+                            StructuredError: created.StructuredError ?? created.ErrorInfo
+                        }
+                    };
+                }
+                currentFolder = created.Folder;
+                parentId = created.Folder.ID;
+                continue;
+            }
+            const structured: CommunicationStructuredError = {
+                Code: 'FOLDER_NOT_FOUND',
+                Message: `Mail folder '${rawName}' was not found in Microsoft 365 mailbox.`,
+                UserActionMessage: `Folder '${rawName}' does not exist. Create it first or pass CreateFolderIfMissing=true.`,
+                ProviderSlug: 'microsoft365',
+                AccountTypeCode: 'microsoft365',
+                HttpStatus: 404
+            };
+            return {
+                ErrorResult: {
+                    Success: false,
+                    ErrorMessage: structured.Message,
+                    StructuredError: structured
+                }
+            };
+        }
+
+        return { Folder: currentFolder, FolderID: currentFolder?.ID };
+    }
+
+    /**
+     * Moves one or more messages to a different folder using MS Graph.
+     * Supports single `MessageID` or batch `MessageIDs[]` (bounded concurrency) and resolving
+     * `DestinationFolderName` (with optional `CreateFolderIfMissing`).
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async MoveMessage(
         params: MoveMessageParams,
         credentials?: MSGraphCredentials
     ): Promise<MoveMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'MoveMessage requires MessageID or MessageIDs.' };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('MoveMessage', creds, (params.ContextData?.Email as string));
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
 
-            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
-            const movePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/move`;
-            const result = await client.api(movePath).post({
-                destinationId: params.DestinationFolderID
+            const resolvedDest = await this.resolveDestinationFolder(params, credentials);
+            if (resolvedDest.ErrorResult || !resolvedDest.FolderID) {
+                return resolvedDest.ErrorResult ?? { Success: false, ErrorMessage: 'Could not resolve destination folder.' };
+            }
+            const destinationFolderId = resolvedDest.FolderID;
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+
+            if (safePairs.length === 1) {
+                const movePath = `${userBaseUri}/messages/${safePairs[0].safeId}/move`;
+                const result = await client.api(movePath).post({
+                    destinationId: destinationFolderId
+                });
+                LogStatus(`Message ${safePairs[0].id} moved to folder ${destinationFolderId}`);
+                return {
+                    Success: true,
+                    NewMessageID: result?.id,
+                    MovedCount: 1,
+                    DestinationFolder: resolvedDest.Folder,
+                    Result: result
+                };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let movedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const movePath = `${userBaseUri}/messages/${safeId}/move`;
+                    await client.api(movePath).post({ destinationId: destinationFolderId });
+                    movedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'MoveMessage',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
             });
 
-            LogStatus(`Message ${params.MessageID} moved to folder ${params.DestinationFolderID}`);
+            if (failures.length > 0 && movedCount === 0) {
+                return {
+                    Success: false,
+                    MovedCount: 0,
+                    DestinationFolder: resolvedDest.Folder,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error moving messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
+
+            LogStatus(`Moved ${movedCount}/${safePairs.length} message(s) to folder ${destinationFolderId}`);
             return {
-                Success: true,
-                NewMessageID: result?.id,
-                Result: result
+                Success: failures.length === 0,
+                MovedCount: movedCount,
+                DestinationFolder: resolvedDest.Folder,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to move ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
             };
         } catch (ex) {
             LogError('Error moving message via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'MoveMessage',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error moving message: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error moving message: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
+            };
+        }
+    }
+
+    /**
+     * Creates a mail folder (root or nested child folder) using MS Graph.
+     * When `IfNotExists` is true (default), checks `ListFolders` first and returns the existing folder
+     * with `AlreadyExisted: true` instead of failing.
+     *
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
+     */
+    public override async CreateFolder(
+        params: CreateFolderParams,
+        credentials?: MSGraphCredentials
+    ): Promise<CreateFolderResult> {
+        try {
+            const folderName = (params.FolderName ?? '').trim();
+            if (!folderName) {
+                return { Success: false, ErrorMessage: 'CreateFolder requires a non-empty FolderName.' };
+            }
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const emailToUse = this.resolveMailbox(
+                'CreateFolder',
+                creds,
+                params.MailboxEmail ?? (params.ContextData?.Email as string | undefined)
+            );
+            const ifNotExists = params.IfNotExists !== false;
+            const listContext = params.ContextData ?? (emailToUse ? { Email: emailToUse } : undefined);
+
+            let parentFolderId = params.ParentFolderID?.trim() || undefined;
+            if (!parentFolderId && params.ParentFolderName?.trim()) {
+                const parentList = await this.ListFolders({ ContextData: listContext }, credentials);
+                if (!parentList.Success) {
+                    return {
+                        Success: false,
+                        ErrorMessage: parentList.ErrorMessage ?? `Failed to look up parent folder '${params.ParentFolderName}'.`,
+                        StructuredError: parentList.StructuredError,
+                        ErrorInfo: parentList.StructuredError
+                    };
+                }
+                const matchedParent = (parentList.Folders ?? []).find(
+                    (f) => f.Name.trim().toLowerCase() === params.ParentFolderName!.trim().toLowerCase()
+                );
+                if (!matchedParent) {
+                    const notFound: CommunicationStructuredError = {
+                        Code: 'FOLDER_NOT_FOUND',
+                        Message: `Parent folder '${params.ParentFolderName}' was not found in Microsoft 365 mailbox.`,
+                        UserActionMessage: `Parent folder '${params.ParentFolderName}' does not exist.`,
+                        ProviderSlug: 'microsoft365',
+                        AccountTypeCode: 'microsoft365',
+                        HttpStatus: 404
+                    };
+                    return {
+                        Success: false,
+                        ErrorMessage: notFound.Message,
+                        StructuredError: notFound,
+                        ErrorInfo: notFound
+                    };
+                }
+                parentFolderId = matchedParent.ID;
+            }
+
+            if (ifNotExists) {
+                const existingRes = await this.ListFolders(
+                    { ParentFolderID: parentFolderId, ContextData: listContext },
+                    credentials
+                );
+                if (!existingRes.Success) {
+                    return {
+                        Success: false,
+                        ErrorMessage: existingRes.ErrorMessage ?? 'Failed to check existing mail folders.',
+                        StructuredError: existingRes.StructuredError,
+                        ErrorInfo: existingRes.StructuredError
+                    };
+                }
+                const existing = (existingRes.Folders ?? []).find(
+                    (f) => f.Name.trim().toLowerCase() === folderName.toLowerCase()
+                );
+                if (existing) {
+                    return {
+                        Success: true,
+                        Folder: existing,
+                        AlreadyExisted: true
+                    };
+                }
+            }
+
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+            const foldersPath = parentFolderId
+                ? `${userBaseUri}/mailFolders/${this.encodeSafeGraphSegment(parentFolderId, 'ParentFolderID')}/childFolders`
+                : `${userBaseUri}/mailFolders`;
+
+            let created: Record<string, unknown>;
+            try {
+                created = (await client.api(foldersPath).post({
+                    displayName: folderName
+                })) as Record<string, unknown>;
+            } catch (createErr) {
+                const errText = createErr instanceof Error ? createErr.message : String(createErr);
+                const errCode = (createErr as { code?: string; statusCode?: number })?.code;
+                const statusCode = (createErr as { statusCode?: number })?.statusCode;
+                if (ifNotExists && (statusCode === 409 || errCode === 'ErrorFolderExists' || /ErrorFolderExists/i.test(errText))) {
+                    const retryList = await this.ListFolders(
+                        { ParentFolderID: parentFolderId, ContextData: listContext },
+                        credentials
+                    );
+                    const existing = (retryList.Folders ?? []).find(
+                        (f) => f.Name.trim().toLowerCase() === folderName.toLowerCase()
+                    );
+                    if (existing) {
+                        return { Success: true, Folder: existing, AlreadyExisted: true };
+                    }
+                }
+                throw createErr;
+            }
+
+            const displayName = (created['displayName'] as string | undefined) ?? folderName;
+            const folder: MessageFolder = {
+                ID: String(created['id'] ?? ''),
+                Name: displayName,
+                ParentFolderID: (created['parentFolderId'] as string | undefined) ?? parentFolderId,
+                IsSystemFolder: this.isSystemFolder(displayName),
+                SystemFolderType: this.mapSystemFolderType(displayName)
+            };
+            LogStatus(`Created mail folder '${folder.Name}' (${folder.ID}) via MS Graph`);
+            return {
+                Success: true,
+                Folder: folder,
+                AlreadyExisted: false,
+                Result: created
+            };
+        } catch (ex) {
+            LogError('Error creating mail folder via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'CreateFolder',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
+            return {
+                Success: false,
+                ErrorMessage: `Error creating folder: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured,
+                ErrorInfo: structured
             };
         }
     }
@@ -2563,16 +2988,41 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 foldersPath = `${userBaseUri}/mailFolders`;
             }
 
-            const response = await client.api(foldersPath).get();
+            const allRawFolders: Record<string, unknown>[] = [];
+            const visitedNextLinks = new Set<string>();
+            let pageResponse: Record<string, unknown> | null = await client
+                .api(foldersPath)
+                .top(MSGRAPH_FOLDER_PAGE_SIZE)
+                .get();
+            let pagesFetched = 1;
 
-            if (!response?.value) {
+            while (pageResponse) {
+                const pageValues = pageResponse['value'];
+                if (Array.isArray(pageValues)) {
+                    for (const rawFolder of pageValues) {
+                        if (rawFolder && typeof rawFolder === 'object') {
+                            allRawFolders.push(rawFolder as Record<string, unknown>);
+                        }
+                    }
+                }
+                const nextLinkRaw = pageResponse['@odata.nextLink'];
+                const nextLink = typeof nextLinkRaw === 'string' ? nextLinkRaw.trim() : '';
+                if (!nextLink || pagesFetched >= MSGRAPH_MAX_FOLDER_PAGES || visitedNextLinks.has(nextLink)) {
+                    break;
+                }
+                visitedNextLinks.add(nextLink);
+                pageResponse = await client.api(nextLink).get();
+                pagesFetched++;
+            }
+
+            if (allRawFolders.length === 0) {
                 return {
                     Success: true,
                     Folders: []
                 };
             }
 
-            const folders: MessageFolder[] = response.value.map((folder: Record<string, unknown>) => ({
+            const folders: MessageFolder[] = allRawFolders.map((folder: Record<string, unknown>) => ({
                 ID: folder.id as string,
                 Name: folder.displayName as string,
                 ParentFolderID: folder.parentFolderId as string | undefined,
@@ -2585,73 +3035,136 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return {
                 Success: true,
                 Folders: folders,
-                Result: response.value
+                Result: allRawFolders
             };
         } catch (ex) {
             LogError('Error listing folders via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'ListFolders',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.Read']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error listing folders: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error listing folders: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
 
     /**
-     * Marks messages as read or unread using MS Graph.
+     * Marks messages as read or unread using MS Graph with bounded concurrency.
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async MarkAsRead(
         params: MarkAsReadParams,
         credentials?: MSGraphCredentials
     ): Promise<MarkAsReadResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(undefined, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: true, UpdatedCount: 0 };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('MarkAsRead', creds, (params.ContextData?.Email as string));
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
             const userBaseUri = this.getUserBaseUri(creds, emailToUse);
-            const safeMessageIds = params.MessageIDs.map((messageId) =>
-                this.encodeSafeGraphSegment(messageId, 'MessageID')
-            );
-            const updatePromises = safeMessageIds.map(async (safeMessageId) => {
-                const updatePath = `${userBaseUri}/messages/${safeMessageId}`;
-                return client.api(updatePath).update({ isRead: params.IsRead });
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let updatedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const updatePath = `${userBaseUri}/messages/${safeId}`;
+                    await client.api(updatePath).update({ isRead: params.IsRead });
+                    updatedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'MarkAsRead',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
             });
 
-            await Promise.all(updatePromises);
+            if (failures.length > 0 && updatedCount === 0) {
+                return {
+                    Success: false,
+                    UpdatedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error marking messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
 
-            LogStatus(`Marked ${params.MessageIDs.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
-            return { Success: true };
+            LogStatus(`Marked ${updatedCount}/${safePairs.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
+            return {
+                Success: failures.length === 0,
+                UpdatedCount: updatedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to update ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
+            };
         } catch (ex) {
             LogError('Error marking messages as read via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'MarkAsRead',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error marking messages: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error marking messages: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
 
     /**
-     * Archives a message by moving it to the Archive folder using MS Graph.
+     * Archives one or more messages by moving them to the Archive folder using MS Graph.
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async ArchiveMessage(
         params: ArchiveMessageParams,
         credentials?: MSGraphCredentials
     ): Promise<ArchiveMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'ArchiveMessage requires MessageID or MessageIDs.' };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('ArchiveMessage', creds, (params.ContextData?.Email as string));
-            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
 
             // Find or create the Archive folder using /me for delegated tokens or /users/{email} for app tokens
             let archiveFolderId = await this.findSystemFolder(client, emailToUse, 'archive', creds);
             if (!archiveFolderId) {
-                // Try to create an Archive folder
                 archiveFolderId = await this.createMailFolder(client, emailToUse, 'Archive', creds);
             }
 
@@ -2662,19 +3175,72 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 };
             }
 
-            // Move the message to Archive
-            const movePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/move`;
-            await client.api(movePath).post({
-                destinationId: archiveFolderId
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+
+            if (safePairs.length === 1) {
+                const movePath = `${userBaseUri}/messages/${safePairs[0].safeId}/move`;
+                await client.api(movePath).post({ destinationId: archiveFolderId });
+                LogStatus(`Message ${safePairs[0].id} archived`);
+                return { Success: true, ArchivedCount: 1 };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let archivedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const movePath = `${userBaseUri}/messages/${safeId}/move`;
+                    await client.api(movePath).post({ destinationId: archiveFolderId });
+                    archivedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'ArchiveMessage',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
             });
 
-            LogStatus(`Message ${params.MessageID} archived`);
-            return { Success: true };
+            if (failures.length > 0 && archivedCount === 0) {
+                return {
+                    Success: false,
+                    ArchivedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error archiving messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
+
+            LogStatus(`Archived ${archivedCount}/${safePairs.length} message(s) via MS Graph`);
+            return {
+                Success: failures.length === 0,
+                ArchivedCount: archivedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to archive ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
+            };
         } catch (ex) {
             LogError('Error archiving message via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'ArchiveMessage',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error archiving message: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error archiving message: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }

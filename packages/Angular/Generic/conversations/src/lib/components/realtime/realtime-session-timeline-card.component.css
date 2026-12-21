@@ -31,7 +31,7 @@
 }
 
 .call--live .call__icon {
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   background: var(--mj-status-success);
   box-shadow: none;
   animation: call-ring 2s ease-out infinite;

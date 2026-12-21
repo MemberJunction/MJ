@@ -36,7 +36,8 @@ export * from './lib/services/conversation-tasks-filter';
 export * from './lib/services/conversation-streaming.service';
 export * from './lib/services/dialog.service';
 export * from './lib/services/export.service';
-export * from './lib/services/notification.service';
+// NOTE: OS-level and in-app notifications live in `@memberjunction/ng-notifications`
+// (`OSNotificationService` and `MJNotificationService`).
 export * from './lib/services/toast.service';
 export * from './lib/services/mention-parser.service';
 // AI-aware mention suggestion engine (BaseSingleton — use MentionAutocompleteService.Instance).
@@ -50,10 +51,14 @@ export * from './lib/services/collection-state.service';
 export * from './lib/services/library-creation.service';
 export * from './lib/services/conversation-attachment.service';
 export * from './lib/services/graphql-attachment-blob-store';
+export * from './lib/services/actionable-command-handler.base';
 export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';
 export * from './lib/services/realtime-session.service';
+export * from './lib/services/realtime-desktop-control.service';
+export { BrowserTabControlHost, MJ_SHARED_SURFACE_CONTROL_HOST } from './lib/services/realtime-tab-control.service';
+export type { RealtimeTabNavigationPolicy } from './lib/services/realtime-tab-actions';
 export * from './lib/services/browser-realtime-media-host';
 // NOTE: the realtime session types (RealtimeCaption, RealtimeConnectionState,
 // RealtimeSessionRunOptions, …), the channel plugin base class, and the delegation-result
@@ -84,6 +89,7 @@ export * from './lib/components/message/agent-approval-card.component';
 export * from './lib/components/message/agent-handoff-card.component';
 export * from './lib/components/message/message-list.component';
 export * from './lib/components/message/message-input.component';
+export type { ChatSendProgress } from './lib/components/message/send-progress';
 // AI-aware composer wrapper (mj-ai-composer): mj-message-input-box + the three AI trigger
 // plugins built in, proxying the input box's full inputs/outputs/methods surface.
 export * from './lib/components/composer/ai-composer.component';
@@ -112,7 +118,6 @@ export * from './lib/components/agent/agent-process-panel.component';
 export * from './lib/components/agent/active-agent-indicator.component';
 export * from './lib/components/agent/agent-instance-editor-modal.component';
 export * from './lib/components/active-tasks/active-tasks-panel.component';
-export * from './lib/components/share/share-modal.component';
 export * from './lib/components/notification/notification-badge.component';
 export * from './lib/components/notification/activity-indicator.component';
 export * from './lib/components/toast/toast.component';
@@ -138,6 +143,7 @@ export * from './lib/components/export/export-modal.component';
 export * from './lib/components/library/library-full-view.component';
 export * from './lib/components/library/library.models';
 export * from './lib/components/library/library-workspace.component';
+export * from './lib/components/library/library-prefetch.service';
 export * from './lib/components/library/library-remote-drive-pane.component';
 export * from './lib/components/library/library-create-dialog.component';
 export * from './lib/components/members/members-modal.component';
@@ -233,6 +239,22 @@ export * from './lib/components/realtime/artifact-workspace/artifact-workspace-t
 export * from './lib/components/realtime/artifact-workspace/artifact-workspace-engine';
 export * from './lib/components/realtime/artifact-workspace/artifact-workspace-channel';
 export * from './lib/components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
+// Reusable Two-Level Cards channel plugin + Level 1/Level 2 card UI components.
+export * from './lib/components/realtime/cards/realtime-cards-channel';
+export * from './lib/components/realtime/cards/realtime-cards-surface.component';
+export * from './lib/components/realtime/cards/realtime-card-item.component';
 // Time-aligned Evidence Playback component (recorded session audio synced to the transcript).
 export * from './lib/components/realtime/evidence-playback/realtime-evidence-playback.component';
 export * from './lib/services/composer-draft-store';
+
+// Browser Notetaker Studio (L2 reusable capture, live scratchpad, transcript, enhanced notes, MJ Doc publish).
+export * from './lib/notetaker/notetaker-types';
+export * from './lib/notetaker/notetaker-layout-prefs';
+export * from './lib/notetaker/notetaker-live-agent-prefs';
+export * from './lib/notetaker/browser-notetaker-audio-tap';
+export * from './lib/notetaker/graphql-notetaker-transport';
+export * from './lib/notetaker/browser-notetaker-media-host';
+export * from './lib/notetaker/notetaker-live-agent-picker.component';
+export * from './lib/notetaker/notetaker-live-agent-rail.component';
+export * from './lib/notetaker/notetaker-call-agent-tab.component';
+export * from './lib/notetaker/notetaker-studio.component';

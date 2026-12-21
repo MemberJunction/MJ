@@ -45,7 +45,8 @@ import {
 import {
     BuildVectorAgentContext,
     ResolveSyncRow,
-    VectorSyncRowCandidate,
+    ResolveSyncTarget,
+    VectorSyncTargetCandidate,
 } from './vector-management-agent-context';
 import { ValidateStringParam } from '../../../shared/agent-tool-validation';
 import { WithoutSensitiveFields, SensitiveFieldsInTemplate, VectorFieldPurpose } from './sensitive-fields';
@@ -75,6 +76,8 @@ interface EntitySyncRow {
     PercentComplete: number;
     /** Pipeline run ID for tracking active subscription */
     PipelineRunID?: string;
+    /** False when the document names no vector index, without which a sync always fails. */
+    CanSync: boolean;
 }
 
 /** Sidebar embedding model summary */
@@ -130,6 +133,9 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
     /** Toggle between view modes */
     public ToggleViewMode(): void {
         this.ViewMode = this.ViewMode === 'index' ? 'operations' : 'index';
+        if (!this.HideToolbar) {
+            this.UpdateQueryParams({ view: this.ViewMode !== 'index' ? this.ViewMode : null });
+        }
         this.cdr.detectChanges();
     }
 
@@ -601,6 +607,9 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
     // ================================================================
 
     async ngAfterViewInit(): Promise<void> {
+        if (!this.HideToolbar) {
+            this.applyQueryParams(this.GetQueryParams());
+        }
         await this.LoadData();
         // When embedded in a parent shell, that host owns agent reporting.
         if (!this.HideToolbar) {
@@ -608,6 +617,19 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
             this.registerAgentTools();
         }
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (this.HideToolbar) return;
+        this.applyQueryParams(params);
+        this.cdr.detectChanges();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const view = params['view'];
+        if (view === 'index' || view === 'operations') {
+            this.ViewMode = view;
+        }
     }
 
     // ================================================================
@@ -644,13 +666,14 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
     }
 
     /** Build the resolver candidate list from the loaded sync rows. */
-    private getSyncRowCandidates(): VectorSyncRowCandidate[] {
+    private getSyncRowCandidates(): VectorSyncTargetCandidate[] {
         return this.SyncRows.map(r => ({
             EntityDocumentID: r.EntityDocumentID,
             EntityName: r.EntityName,
             DocumentName: r.DocumentName,
             VectorCount: r.VectorCount,
             Status: r.Status,
+            CanSync: r.CanSync,
         }));
     }
 
@@ -694,7 +717,7 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
                 Handler: async (params: Record<string, unknown>) => {
                     const v = ValidateStringParam(params['entityName'], 'entityName');
                     if (!v.ok) return v.result;
-                    const resolved = ResolveSyncRow(v.value, this.getSyncRowCandidates());
+                    const resolved = ResolveSyncTarget(v.value, this.getSyncRowCandidates());
                     if (!resolved.ok) return { Success: false, ErrorMessage: resolved.error };
                     if (this.IsSyncing(resolved.value.EntityDocumentID)) {
                         return { Success: false, ErrorMessage: `"${resolved.value.EntityName}" is already syncing` };
@@ -1414,6 +1437,7 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
                 Status: status,
                 PercentComplete: existingRow?.PercentComplete ?? 0,
                 PipelineRunID: existingRow?.PipelineRunID,
+                CanSync: !!doc.VectorIndexID,
             };
         });
     }

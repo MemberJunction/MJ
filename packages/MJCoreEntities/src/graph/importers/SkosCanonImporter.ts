@@ -473,11 +473,16 @@ export class SkosCanonImporter implements ICanonTaxonomyImporter {
 
         const edgeItems: CanonImportEdgeItem[] = [];
         const seenEdges = new Set<string>();
+        const normalizeSkosEdgeEndpoint = (value: string): string => value.trim().toLowerCase().replace(/\s+/g, ' ');
         const addEdge = (edgeTypeName: string, srcName: string, tgtName: string, relation: string): void => {
-            if (srcName.toLowerCase() === tgtName.toLowerCase()) {
+            const srcNorm = normalizeSkosEdgeEndpoint(srcName);
+            const tgtNorm = normalizeSkosEdgeEndpoint(tgtName);
+            if (srcNorm === tgtNorm) {
                 return;
             }
-            const k = `${edgeTypeName}|${srcName.toLowerCase()}|${tgtName.toLowerCase()}`;
+            const isUndirected = edgeTypeName === 'RelatedTo';
+            const [keyA, keyB] = isUndirected && srcNorm > tgtNorm ? [tgtNorm, srcNorm] : [srcNorm, tgtNorm];
+            const k = `${edgeTypeName}|${keyA}|${keyB}`;
             if (seenEdges.has(k)) {
                 return;
             }

@@ -1,0 +1,140 @@
+{
+  "primaryKey": {
+    "ID": "4F6EF296-6DBF-4D84-896D-4A320F113AF2"
+  },
+  "fields": {
+    "Name": "Comms - Confirm Subscription Page",
+    "Description": "Link-scanner-safe double opt-in confirmation HTML page rendered by MJServer REST route GET/POST /comms/confirm/:token. Resolved by RenderCommsConfirmPageAsync in @memberjunction/server with autoescape enabled for all untrusted inputs.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "9104AE79-57E0-4904-BFA0-3EB6AA8A17D3"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=HTML",
+          "TemplateText": "@file:templates/comms-confirm-subscription.html",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "3242BE15-FE46-40F0-B6F3-AB743F29EEF6"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "title",
+          "Type": "Scalar",
+          "Description": "Browser tab title (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "AD979085-9E7D-4FAE-A4F2-FBA68567BF56"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "cspNonce",
+          "Type": "Scalar",
+          "Description": "Per-response CSP nonce attribute value (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "467CC728-A362-48F4-8735-5CF1B88BC31C"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "pageCss",
+          "Type": "Scalar",
+          "Description": "Trusted static stylesheet content injected inside the nonce-protected style tag."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "3EC9BA28-037E-456D-BB15-0FFAF1F5E61A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "brandHeading",
+          "Type": "Scalar",
+          "Description": "Card heading or brand name (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "31940989-E8F3-492A-A663-49A9EB92F1A2"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "confirmed",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, renders the post-confirmation thank-you view."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "BC81D746-FD7D-4D2B-AA9C-DB668BCB0E4C"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "statusMessage",
+          "Type": "Scalar",
+          "Description": "Confirmation status message displayed when confirmed is true (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "14C700D7-0B7B-4920-88C3-AEA8ADFD8425"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "token",
+          "Type": "Scalar",
+          "Description": "Confirmation token stored in data-token attribute (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "DB0D7B4F-2DDE-4FA4-828D-7FEE8D69F31E"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "apiRoot",
+          "Type": "Scalar",
+          "Description": "URL prefix for /comms endpoints stored in data-api-root attribute (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "B454DE11-D2ED-49D8-A2C1-512709297F3B"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "actionUrl",
+          "Type": "Scalar",
+          "Description": "Form POST action URL for confirming opt-in (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "8E6EFFD2-8FBE-4D4B-B119-F8BC1FD9BAD7"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "confirmBootScript",
+          "Type": "Scalar",
+          "Description": "Trusted static inline boot script injected inside the nonce-protected script tag."
+        }
+      }
+    ]
+  }
+}

@@ -1,4 +1,5 @@
 import { EntityInfo, CompositeKey } from '@memberjunction/core';
+import type { GridDensityMode } from '@memberjunction/viewing-core';
 import {
   ViewGridState,
   MJUserViewEntity_IGridSortSetting,
@@ -339,6 +340,66 @@ export interface EntityViewerConfig {
    * @default 'asc'
    */
   defaultSortDirection?: SortDirection;
+
+  /**
+   * Row height in pixels forwarded to grid view renderers (driven by density preference).
+   * @default 40
+   */
+  gridRowHeight?: number;
+
+  /**
+   * Grid row density mode (`'compact' | 'comfortable' | 'spacious'`) forwarded to grid view renderers.
+   * Leave `null`/`undefined` to let the grid renderer read the user's persisted density preference.
+   */
+  gridDensity?: GridDensityMode | null;
+
+  /**
+   * Explicitly shows or hides the Compact / Comfortable / Spacious density selector inside the grid toolbar.
+   * Leave `null`/`undefined` to use the grid renderer's default (`true` when the grid toolbar is shown).
+   */
+  gridShowDensitySelector?: boolean | null;
+
+  /**
+   * Enables AG Grid cell focus ring and Arrow/Tab/Enter/j/k keyboard navigation when true.
+   * @default false
+   */
+  gridAllowCellFocus?: boolean;
+
+  /**
+   * Enables FLS-gated inline cell editing inside grid view renderers.
+   * @default false
+   */
+  gridEnableInlineEdit?: boolean;
+
+  /**
+   * Controls visibility of the floating multi-select bulk action bar inside grid view renderers.
+   * @default false
+   */
+  gridShowBulkActionBar?: boolean;
+
+  /**
+   * Explicitly shows or hides the grid's own toolbar without forcing `chrome: 'embedded'`.
+   * Leave `null`/`undefined` to use the grid renderer's default (`true` in workspace, `false` in embedded).
+   */
+  gridShowToolbar?: boolean | null;
+
+  /**
+   * Explicitly shows or hides the Recycle Bin chip inside the grid toolbar.
+   * When `null`/`undefined`, automatically suppressed if the viewer header already renders one.
+   */
+  gridShowRecycleBin?: boolean | null;
+
+  /** Explicitly shows or hides the "+ New" button inside the grid toolbar. */
+  gridShowNewButton?: boolean | null;
+
+  /** Explicitly shows or hides the "Refresh" button inside the grid toolbar. */
+  gridShowRefreshButton?: boolean | null;
+
+  /** Explicitly shows or hides the "Add to List" button inside the grid toolbar. */
+  gridShowAddToListButton?: boolean | null;
+
+  /** Overrides the grid's row selection mode (`'none' | 'single' | 'multiple' | 'checkbox'`). */
+  gridSelectionMode?: 'none' | 'single' | 'multiple' | 'checkbox' | null;
 }
 
 /**
@@ -482,7 +543,19 @@ export const DEFAULT_VIEWER_CONFIG: Required<EntityViewerConfig> = {
   serverSideSorting: true,
   showPagination: true,
   defaultSortField: '',
-  defaultSortDirection: 'asc'
+  defaultSortDirection: 'asc',
+  gridRowHeight: 40,
+  gridDensity: null,
+  gridShowDensitySelector: null,
+  gridAllowCellFocus: false,
+  gridEnableInlineEdit: false,
+  gridShowBulkActionBar: false,
+  gridShowToolbar: null,
+  gridShowRecycleBin: null,
+  gridShowNewButton: null,
+  gridShowRefreshButton: null,
+  gridShowAddToListButton: null,
+  gridSelectionMode: null
 };
 
 /** Compact defaults applied when {@link EntityViewerConfig.chrome} is `embedded`. */

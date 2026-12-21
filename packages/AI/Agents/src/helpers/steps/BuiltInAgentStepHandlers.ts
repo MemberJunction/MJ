@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import { BaseAgentStepHandler } from './BaseAgentStepHandler';
 
@@ -168,7 +169,16 @@ export class RetryStepHandler extends BaseAgentStepHandler {
                 params,
                 ctx.PromptTurnCount
             );
-            if (expandFailure) {
+            const answered = AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                expandFailure
+                    ? `Message expansion failed: ${expandFailure}`
+                    : `Expanded message #${previousDecision.messageIndex}. Full uncompacted content is now visible in conversation history.`,
+                Boolean(expandFailure)
+            );
+            if (expandFailure && !answered) {
                 params.conversationMessages.push({
                     role: 'user',
                     content: `Message expansion failed: ${expandFailure}`,

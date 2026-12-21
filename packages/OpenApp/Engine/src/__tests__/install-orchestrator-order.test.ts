@@ -17,7 +17,7 @@
  * times (and in the wrong order).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // ── Stub every external collaborator the install path touches ──────────────
@@ -162,6 +162,7 @@ describe('InstallApp dependency orchestration', () => {
         // Default happy-path stubs for every install step.
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
@@ -343,6 +344,7 @@ describe('HandleMigrations — platform-aware dialect directory', () => {
         vi.clearAllMocks();
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true, MigrationsApplied: 1, AppliedFiles: ['V1__x.sql'] });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] } as never);
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true } as never);
@@ -378,6 +380,41 @@ describe('HandleMigrations — platform-aware dialect directory', () => {
             // package-tagged monorepo app's PG migrations would be skipped SILENTLY on this line.
             'https://github.com/MemberJunction/Integrations', '1.0.0', 'migrations-pg', expect.any(String), expect.anything(), 'CRM/HubSpot', 'connector-hubspot',
         );
+    });
+
+    it('falls back to migrations/ on PostgreSQL only when migrations-pg/ is NotFound and clears stale files first', async () => {
+        vi.mocked(DownloadMigrations)
+            .mockImplementationOnce(async (_repo, _ver, _dir, localDir: string) => {
+                // Simulate a stale file left in localDir before fallback.
+                writeFileSync(join(localDir, 'V0__stale_pg.sql'), '-- stale');
+                return { Success: false, NotFound: true, ErrorMessage: 'No .sql files found under migrations-pg' };
+            })
+            .mockImplementationOnce(async (_repo, _ver, _dir, localDir: string) => {
+                expect(readdirSync(localDir)).toEqual([]);
+                writeFileSync(join(localDir, 'V1__fallback.sql'), '-- fallback');
+                return { Success: true, LocalPath: localDir, Files: ['V1__fallback.sql'] };
+            });
+
+        const r = await InstallApp({ Source: source }, ctxFor('postgresql'));
+        expect(r.Success).toBe(true);
+        expect(vi.mocked(DownloadMigrations)).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(DownloadMigrations).mock.calls[0][2]).toBe('migrations-pg');
+        expect(vi.mocked(DownloadMigrations).mock.calls[1][2]).toBe('migrations');
+    });
+
+    it('does not fall back to migrations/ on PostgreSQL when migrations-pg/ fails with a hard error', async () => {
+        vi.mocked(DownloadMigrations).mockResolvedValue({
+            Success: false,
+            ErrorMessage: 'Failed to download migrations: Extracted migration files exceed maximum total size of 536870912 bytes',
+        });
+
+        const r = await InstallApp({ Source: source }, ctxFor('postgresql'));
+        expect(r.Success).toBe(false);
+        expect(r.ErrorMessage).toMatch(/maximum total size/i);
+        expect(RunAppMigrations).not.toHaveBeenCalled();
+        const requestedDirs = vi.mocked(DownloadMigrations).mock.calls.map((c) => c[2]);
+        expect(requestedDirs.length).toBeGreaterThan(0);
+        expect(requestedDirs.every((d) => d === 'migrations-pg')).toBe(true);
     });
 
     /** The temp dir the engine created for this install (4th arg of the download call). */
@@ -613,6 +650,7 @@ describe('InstallApp — compensation teardown runs the downloaded scripts (#350
         teardownOutcomes = [];
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(DropAppSchema).mockImplementation(async () => {
             events.push('drop');
             return { Success: true };
@@ -745,6 +783,7 @@ describe('InstallApp — post-install summary (#4238: no CodeGen step for a sche
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
@@ -793,6 +832,7 @@ describe('InstallApp — reinstall over a prior install (B17: Error apps are rei
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
@@ -853,6 +893,7 @@ describe('InstallApp — npm-install failure disables the app AND its dynamicPac
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         // npm install fails AFTER package.json was updated → app finalizes Disabled.
@@ -886,6 +927,17 @@ describe('InstallApp — npm-install failure disables the app AND its dynamicPac
         // server and client) so `mj codegen manifest --open-app-client-bootstrap` emits commented
         // imports — a static import of a not-yet-installed package would break the MJExplorer build.
         expect(vi.mocked(ToggleServerDynamicPackages)).toHaveBeenCalledWith(expect.anything(), 'app-x', false, undefined);
+        // Surface machine-readable final status and package install failure on AppOperationResult (#7577).
+        expect(result.Status).toBe('Disabled');
+        expect(result.PackageInstallFailed).toBe(true);
+    });
+
+    it('reports Status Active and omits PackageInstallFailed when package install succeeds (#7577)', async () => {
+        vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true, Added: [], Removed: [] });
+        const result = await InstallApp({ Source: 'https://github.com/test/app-x' }, context);
+        expect(result.Success).toBe(true);
+        expect(result.Status).toBe('Active');
+        expect(result.PackageInstallFailed).toBeUndefined();
     });
 });
 
@@ -1669,6 +1721,7 @@ describe('npm registry preflight runs before any database or file change (#3796,
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true, MigrationsApplied: 0, AppliedFiles: [] });
         vi.mocked(SetAppStatus).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
@@ -1789,6 +1842,7 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });

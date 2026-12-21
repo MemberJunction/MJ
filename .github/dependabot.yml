@@ -1,8 +1,10 @@
-# Dependabot: surface vulnerable dependency versions and stale action pins.
-# Scope is deliberately narrow — security updates only for npm (a ~300-package
-# workspace would otherwise generate unmanageable version-bump noise; routine
-# version currency is handled by the release process), plus weekly grouped
-# updates for GitHub Actions so SHA-pinned third-party actions keep moving.
+# Dependabot: weekly grouped updates for GitHub Actions, so SHA-pinned third-party
+# actions keep moving. npm is Renovate's job here (renovate.json, policy in
+# guides/DEPENDENCY_SECURITY_GUIDE.md): it groups updates, waits three days before
+# proposing a version, and gates its own merges. Keep Dependabot ALERTS on (Renovate
+# and the weekly report read them) but turn Dependabot SECURITY UPDATES off in the
+# repository settings once Renovate runs, or both bots open a PR for the same fix.
+# The npm entry below stays so those security updates still work until that switch.
 version: 2
 updates:
   - package-ecosystem: npm

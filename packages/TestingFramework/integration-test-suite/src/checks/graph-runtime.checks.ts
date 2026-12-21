@@ -35,8 +35,10 @@ import { randomUUID } from 'node:crypto';
 import { UserInfo, UserRoleInfo } from '@memberjunction/core';
 import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    CanonMemberAdapterRegistry,
     GraphEngine,
     GraphFindPathOperation,
+    IsCanonStateAdmitted,
     LoadGraphEdgeProviders,
     QueryEngine,
     type GraphEdgeView,
@@ -185,18 +187,36 @@ function entityNode(ctx: IntegrationCheckContext, entityName: string): { EntityN
     return { EntityName: 'MJ: Entities', RecordID: entity!.ID };
 }
 
-/** A query the caller can run but a role-less user cannot (it reads entities and has no explicit grants). */
+/**
+ * A seeded, Canon-admitted Approved query the caller can run but a role-less user cannot
+ * (reads entities, has no explicit grants, and is not an ephemeral parallel-shard fixture).
+ */
 async function queryOnlyTheCallerCanRun(ctx: IntegrationCheckContext, roleless: UserInfo): Promise<MJQueryEntityExtended> {
     await QueryEngine.Instance.Config(false, ctx.User, ctx.Provider);
-    const query = QueryEngine.Instance.Queries.find(
-        (q) =>
-            q.QueryEntities.length > 0 &&
-            q.QueryPermissions.length === 0 &&
-            q.UserCanRun(ctx.User).canRun &&
-            !q.UserCanRun(roleless).canRun,
-    );
-    Assert(query != null, 'a query that reads entities, has no explicit grants, and the test user can run is required as the fixture');
-    return query!;
+    const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter('MJ: Queries');
+    for (const q of QueryEngine.Instance.Queries) {
+        if (
+            q.Status !== 'Approved' ||
+            q.Name.startsWith('__') ||
+            q.Name.startsWith('IT120 ') ||
+            q.Name.startsWith('CW1 ') ||
+            q.QueryEntities.length === 0 ||
+            q.QueryPermissions.length > 0 ||
+            !q.UserCanRun(ctx.User).canRun ||
+            q.UserCanRun(roleless).canRun
+        ) {
+            continue;
+        }
+        if (adapter) {
+            const evaluation = await adapter.Evaluate(q);
+            if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: false, StaleMemberPolicy: 'Hide' })) {
+                continue;
+            }
+        }
+        return q;
+    }
+    Assert(false, 'an Approved seeded query that reads entities, has no explicit grants, and the test user can run is required as the fixture');
+    throw new Error('unreachable');
 }
 
 /** Run the registered, Active action `name` as the caller, with no execution log. */
@@ -557,7 +577,7 @@ export const GraphRuntimeChecks: NamedCheck[] = [
     },
     {
         Id: 'graph-runtime.GR9',
-        Name: 'GR9: live concept approval gate: Proposed/Draft allowed without Grant, Approved/Deprecated/Edit/Delete gated, pipeline scope creates and preserves Approved concepts',
+        Name: 'GR9: live concept approval gate: Proposed/Draft allowed without Grant, Approved/Deprecated/Edit/Delete gated, UpsertConcept refuses Approved writes (Frozen Test #8) and preserves existing Approved concepts',
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext) => {
             const engine = await configuredGraphEngine(ctx);
@@ -617,37 +637,39 @@ export const GraphRuntimeChecks: NamedCheck[] = [
                 Assert(await writerDelete.Load(proposed.ID), 'writer reloads Approved concept for Delete');
                 Assert(!(await writerDelete.Delete()), `writer must not delete an Approved concept without "${APPROVE_EDGES}"`);
 
-                // 3. EntityGraphOverlayStore.UpsertConcept as writer creates a new Approved concept in pipeline scope and preserves existing Approved ones
+                // 3. Frozen Test #8: EntityGraphOverlayStore.UpsertConcept is a proposer and MUST refuse 'Approved' writes,
+                // while re-ingesting with ExistingConceptID leaves an already-Approved concept's description intact.
                 const store = new EntityGraphOverlayStore();
                 const pipelineName = `__IT167 Pipeline Concept ${suffix} (mj-integration-test — safe to delete)`;
-                const pipelineConceptId = await store.UpsertConcept(
-                    canon!.ID,
-                    {
-                        Name: pipelineName,
-                        ConceptType: conceptType!.Name,
-                        ConceptTypeID: conceptType!.ID,
-                        AuthorityTier: 'Reference',
-                        Description: 'Original pipeline description.',
-                        Specification: '### Rule\nOriginal pipeline specification.',
-                        Synonyms: [],
-                        Confidence: 0.9,
-                        Citations: [],
-                    },
-                    'Approved',
-                    writer,
-                    ctx.Provider,
-                );
-                createdIds.push(pipelineConceptId);
+                let approvedRefused = false;
+                try {
+                    await store.UpsertConcept(
+                        canon!.ID,
+                        {
+                            Name: pipelineName,
+                            ConceptType: conceptType!.Name,
+                            ConceptTypeID: conceptType!.ID,
+                            AuthorityTier: 'Reference',
+                            Description: 'Direct Approved write must be refused.',
+                            Specification: '### Rule\nDirect Approved write must be refused.',
+                            Synonyms: [],
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                        'Approved',
+                        writer,
+                        ctx.Provider,
+                    );
+                } catch (err: unknown) {
+                    approvedRefused = String(err).includes('Frozen Test #8');
+                }
+                Assert(approvedRefused, 'Frozen Test #8: EntityGraphOverlayStore.UpsertConcept must refuse Approved status');
 
-                const reloaded = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                Assert(await reloaded.Load(pipelineConceptId), 'must load pipeline-created Approved concept');
-                AssertEqual(reloaded.Status, 'Approved', 'pipeline-created concept Status');
-
-                // Re-running UpsertConcept matching ExistingConceptID leaves Approved description intact
+                // Re-running UpsertConcept matching ExistingConceptID leaves the steward-approved concept intact
                 const returnedId = await store.UpsertConcept(
                     canon!.ID,
                     {
-                        Name: pipelineName,
+                        Name: proposed.Name,
                         ConceptType: conceptType!.Name,
                         ConceptTypeID: conceptType!.ID,
                         AuthorityTier: 'Reference',
@@ -656,17 +678,19 @@ export const GraphRuntimeChecks: NamedCheck[] = [
                         Synonyms: [],
                         Confidence: 0.9,
                         Citations: [],
-                        ExistingConceptID: pipelineConceptId,
+                        ExistingConceptID: proposed.ID,
                         ExistingStatus: 'Approved',
                     },
-                    'Approved',
+                    'Proposed',
                     writer,
                     ctx.Provider,
                 );
-                AssertEqual(returnedId, pipelineConceptId, 'UpsertConcept returns preserved ExistingConceptID');
-                Assert(await reloaded.Load(pipelineConceptId), 'reload preserved Approved concept');
-                AssertEqual(reloaded.Description, 'Original pipeline description.', 'Approved concept description must stay preserved');
-                console.log('      → concept Create/Transition/Edit/Delete gated; pipeline scope creates and preserves Approved concepts');
+                AssertEqual(returnedId, proposed.ID, 'UpsertConcept returns preserved ExistingConceptID');
+                const reloaded = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await reloaded.Load(proposed.ID), 'reload preserved Approved concept');
+                AssertEqual(reloaded.Status, 'Approved', 'preserved concept stays Approved');
+                AssertEqual(reloaded.Description, 'Initial proposal text.', 'Approved concept description must stay preserved');
+                console.log('      → concept Create/Transition/Edit/Delete gated; UpsertConcept refuses Approved (Frozen Test #8) and preserves existing Approved concepts');
             } finally {
                 for (const id of createdIds) {
                     try {

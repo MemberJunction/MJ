@@ -24,7 +24,7 @@
  * @see DatabaseDesignerService — for action invocation (create, modify, validate)
  */
 
-import { Metadata, RunView, AuthorizationEvaluator } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView, AuthorizationEvaluator } from '@memberjunction/core';
 import { BaseSingleton, UUIDsEqual, EscapeSQLString } from '@memberjunction/global';
 
 import type {
@@ -117,6 +117,17 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
 
     protected constructor() { super(); }
 
+    private _provider: IMetadataProvider | null = null;
+
+    /** Binds the active component MetadataProvider so all queries respect multi-provider isolation. */
+    public SetProvider(provider: IMetadataProvider): void {
+        this._provider = provider;
+    }
+
+    private getMetadata(): IMetadataProvider {
+        return this._provider ?? Metadata.Provider;
+    }
+
     // ─── Cache ────────────────────────────────────────────────────────────
 
     /** Per-user entity list cache. Key = userID. */
@@ -127,7 +138,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
 
     /** Invalidate all per-user caches for the current user (call after create/modify). */
     public InvalidateCache(): void {
-        const userId = new Metadata().CurrentUser?.ID; // global-provider-ok: client-side Angular engine, single provider
+        const userId = this.getMetadata().CurrentUser?.ID;
         if (userId) {
             this._cache.delete(userId);
             this._schemaCache.delete(userId);
@@ -151,7 +162,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
      * Results are cached per-user with a 5-minute TTL.
      */
     public async LoadAccessibleEntities(): Promise<AccessibleEntity[]> {
-        const md = new Metadata(); // global-provider-ok: client-side Angular engine, single provider
+        const md = this.getMetadata();
         const userId = md.CurrentUser?.ID;
         if (!userId) return [];
 
@@ -179,7 +190,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
      * Not cached — always fetches fresh data so the wizard reflects current DB state.
      */
     public async LoadEntityDetail(entityId: string): Promise<AccessibleEntityDetail | null> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.getMetadata());
         // BypassCache: true on both queries because CodeGen writes Entity Fields via direct
         // SQL (outside BaseEntity.Save()), so the server-side RunView cache never receives
         // an invalidation event after a pipeline run.  Without this, the detail view would
@@ -320,7 +331,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
 
     /** Query `MJ: Schema Info` for distinct schema names registered with this MJ instance. */
     private async loadDbSchemaNames(): Promise<string[]> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.getMetadata());
         const result = await rv.RunView<{ SchemaName: string }>({
             EntityName: 'MJ: Schema Info',
             Fields: ['SchemaName'],
@@ -341,7 +352,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
      * Returns true when the proposed names are safe to use.
      */
     public async IsNameAvailable(entityName: string, tableName: string, schemaName: string): Promise<boolean> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.getMetadata());
         const result = await rv.RunView<{ ID: string }>({
             EntityName: 'MJ: Entities',
             ExtraFilter:
@@ -363,7 +374,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
 
     /** Admin path: load all database-Designer-managed entities + ownership annotations. */
     private async loadAllEntities(currentUserId: string): Promise<AccessibleEntity[]> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.getMetadata());
 
         // Round 1: get entity IDs from provenance settings and owner map
         const [sourceResult, ownerResult] = await rv.RunViews([
@@ -418,7 +429,7 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
 
     /** Non-admin path: load only entities owned by the current user. */
     private async loadOwnedEntities(userId: string): Promise<AccessibleEntity[]> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.getMetadata());
 
         // Find entities owned by this user
         const ownerResult = await rv.RunView<SettingsRow>({
@@ -453,10 +464,10 @@ export class DatabaseDesignerEngine extends BaseSingleton<DatabaseDesignerEngine
 
     /** Check if the current user owns the given entity (via MJ:UDT:Owner setting). */
     private async isCurrentUserOwner(entityId: string): Promise<boolean> {
-        const userId = new Metadata().CurrentUser?.ID; // global-provider-ok: client-side Angular engine, single provider
+        const userId = this.getMetadata().CurrentUser?.ID;
         if (!userId) return false;
 
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.getMetadata());
         const result = await rv.RunView<SettingsRow>({
             EntityName: 'MJ: Entity Settings',
             ExtraFilter: (

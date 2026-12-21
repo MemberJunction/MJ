@@ -1,5 +1,289 @@
 # @memberjunction/task-graph
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 0c72686: Workflows enrollment (Slice 6):
+  - `@memberjunction/task-graph`: `WorkflowEnrollmentService` — `EnrollAudience` dispatches chunked `workflow.enroll` WorkQueue jobs and returns `{ BatchID, QueuedCount }`; the worker enforces `(AgentID, SubjectEntityID, SubjectRecordID, ReenrollmentKey)` dedup under `ReenrollmentPolicy` (`Once` / `Cooldown` / `Multiple`) and treats unique-constraint races as skips. Enrollment progress (`RootTaskID`, `CurrentTaskID`, `CurrentStepID`, `CurrentStepName`, `Status`, `CompletedAt`) follows the dispatcher through `WorkflowEnrollmentTaskGraphObserver` (new `TaskWaiting` frame for reached Wait/External steps). Adds `ListDeltaEnrollmentWatcher` (list-membership deltas → `EnrollmentSource = 'List'`), an EngagementEvent goal-exit hook (`'Exited Goal'` + cancellation of pending waits, honouring tracking consent), `GetStepFunnelCounts` (single `GROUP BY` on SQL providers, view fallback), and `CombineTaskGraphObservers`.
+  - `@memberjunction/server`: `WorkflowEnrollmentWorkHandler` for `workflow.enroll`, the EngagementEvent post-save goal-exit listener, and the enrollment observer wired into the task-graph dispatcher. New `workflow.enroll` Work Queue topic + subscription metadata.
+  - `@memberjunction/ng-flow-editor`: generic `FlowStepDomainPreset` extension seam (`FlowStepDomainPresetProvider` via ClassFactory + `FlowStepDomainPresetRegistry`) — presets render in the palette under their domain with token-based tints, instantiate steps of their base type with layered configuration, and show their identity on the canvas and properties panel.
+
+  Hardening (cross-model review): rejected WorkQueue publishes are reported (never counted as queued) and chunks are bounded by serialized size; the queue's real `DeduplicationKey` is populated; cooldown keys anchor to the delivery's `PublishedAt`; `Multiple`/`Cooldown` eligibility + insert run under a per-subject transaction-scoped lock (`sp_getapplock` / `pg_advisory_xact_lock`) with insert, graph submission and link committed atomically on SQL providers; unlinked enrollments are resumed on redelivery; the worker dead-letters permanent failures and exhausted retries; graphs start as the originating requester (agent must be an active Flow the requester may run); goal-exit consent fails closed and cancellation intent is durable; progress writes re-read under an enrollment lock with no cross-host negative cache, plus a periodic reconcile; the funnel applies the effective row filter and field-level read permission; the list watcher follows `__mj_UpdatedAt` with stable membership-event identities; `TaskWaiting` is emitted only for a confirmed park; `TaskGraphService.Cancel` reports failed guarded writes as uncancelled. `@memberjunction/server` starts the enrollment lifecycle (publisher bridge, goal-exit listener, reconciler) on every node via `StartWorkflowEnrollmentLifecycle`. `@memberjunction/ng-flow-editor` presets are restricted to compiler-supported base types and normalize Wait `until` / `durationSeconds`.
+
+  Hardening round 2: recovering a never-started enrollment refuses to start a second live run (or one inside a cooldown); every enrollment records a durable delivery identity (`Configuration.Custom.WorkflowEnrollmentDeliveryID`) so a batch replayed after the queue's de-duplication ledger expires is a `DuplicateDelivery`; a recovered enrollment adopts the recovering delivery's configuration, source and list; the originating request's API-key row filters and acting context travel with each chunk (`RequesterScope`) and are re-stamped on a clone of the requester (other per-request scopes are refused up front, tampered scopes fail closed); requester and agent-permission lookups that fail for infrastructure reasons are retryable instead of dead-lettered; missing visitor consent fields fail closed; the reconciler independently retries outstanding goal-exit cancellations and `TaskGraphService.Cancel` reports a failed child read as a failure; out-of-order step frames are validated against durable task rows and settlement keeps the real final step; legacy mixed-case UUID subjects are matched case-insensitively via `LOWER()`; blank subject IDs are refused; field-restricted funnel buckets stay separate by step name; a null `sp_getapplock` result is a lock failure; the list watcher keys batches by re-enrollment key and uses a bounded `(UpdatedAt, ID)` keyset cursor. `@memberjunction/server` configures `WorkQueueEngine` on demand for cold API-only publishing, refuses enrollment on hosts no dispatcher can serve (PostgreSQL today), and its lifecycle stop awaits in-flight sweeps and restarts cleanly after `ShutdownAll`. `@memberjunction/ng-flow-editor` Wait presets reject `duration`, empty / non-ISO `until`, and non-positive `durationSeconds`.
+
+  Hardening round 3: distinct `Once` campaign keys that share a colon prefix (`spring` / `spring:vip`) no longer suppress each other — only the policy's own `:cd:<digits>` / `:run:<id>` suffixes relate keys; an API-key-scoped requester's `APIKeyRowFilters` and `APIKeyActingContext` now survive the DURABLE graph boundary — `@memberjunction/ai-core-plus` adds a strictly validated `TaskSecurityEnvelope.CallerAPIKeyScope` (merge refuses two different scopes), `TaskGraphService.Submit` captures it from the submitting user, and the dispatcher (plus the continuation deliverer and agent runner) re-stamps it on a per-task clone of the execution user; concurrently parked Wait steps resolve through one deterministic rule shared by frame validation and reconciliation; the list watcher stamps a per-membership-version `DeliveryID` (so a Cooldown rescan never re-enrolls an unchanged member), runs a bounded late-commit sweep below its cursor, and refuses a non-integer `PageSize` (with a no-progress loop guard); a Wait `until` of an impossible calendar date (`2027-02-30`) is refused by the preset validator and by the runtime instead of rolling over, and a bare `payload` path is refused; enrollment honours explicit task-graph submission suppression (`MJ_DISABLE_TASK_GRAPH_DISPATCHER=1`) in both the graph starter and the lifecycle while ordinary API-only replicas keep enrolling. The dual-DBMS integration check now exercises the production WorkQueue publisher adapter and a real dispatcher's park + `TaskWaiting` emission.
+
+### Patch Changes
+
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [9455f9c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [2e247ea]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ai-prompts@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/notifications@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/sql-dialect@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 69ab07b: Action run authorization is now shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`).
+
+  Task graphs check who may run each action:
+  - An agent runs the actions bound to it (its active agent actions and the actions of its active steps) for any user who may run the agent. A sub-agent also runs the actions bound to the agents of its parent runs in the same run tree, when those runs belong to the same user and the user may run their agents. An action bound to no agent in that chain runs only when the user is authorized for it (an Owner, a linked authorization, or an action that checks its caller itself).
+  - A durable entity action runs its bound action for the user who saved the record. Any other action in that graph needs an authorization of the user.
+  - Host apps that submit workflows for a non-Owner through `HostGrantedWorkflowSubmitter` now require an Action Authorization for each action the workflow runs.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run: as a node, as a node's compensation action, or as the compensation action in the action's metadata. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - The dispatcher checks again before it runs each action: action steps, loop body actions and the steps of multi-step loops. It reads the authorization rows as its own server user.
+
+  `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID and only from the run's owner or an Owner-type user.
+
+  Test Runtime Action tests only Runtime actions the caller may run. Inline code needs an Owner: anyone else gets `OWNER_REQUIRED` and nothing runs. An Owner's supplied `allowAny*` permissions are kept; outbound network access is always off.
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [69ab07b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai-agents@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ai-prompts@6.3.0-edge.5
+  - @memberjunction/notifications@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/sql-dialect@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 611f4a4: Add structured key-value `data` (`Record<string, unknown>`) to agent scratchpads (`scratchpad_write`, `ScratchpadManager`, and `ForEach` / `While` / `Decisions` / loop `outputMapping` `scratchpad.*` resolution plus inline `ForEach.items`), and unify native-tool control flow for implicit Loop agents by unlocking all framework tools, promoting every remaining Loop step-transition primitive (`activate_skill`, `run_foreach`, `run_while`, `run_pipeline`, `submit_task_graph`, `handoff_conversation`, `submit_plan`, `run_client_tools`, `expand_message`) plus UI commands (`complete_task` / `emit_ui_commands`) onto native tool declarations, and updating the Loop Agent Type system prompt template accordingly.
+
+### Patch Changes
+
+- d90783b: Stop `TaskGraphDispatcher` instances without a `continuationDeliverer` from re-queuing settled graphs via `keepRetryingSettlement` and re-running full graph settlement and cost rollups (`GetAgentRunTree`) on every poll tick while leaving continuation delivery to a capable peer.
+- 47c9ffc: perf(task-graph): stop re-reading idle workflow graphs on every dispatcher poll. A graph whose last two passes loaded identical rows and claimed nothing now rests for 10s, 20s, 40s, then up to `IdleGraphMaxBackoffSeconds` (default 60; a value no greater than `PollIntervalSeconds` turns resting off). A kick, a step finishing on this instance, a control verb (cancel, skip, force-complete, input update, debugger writes), a released expired claim, or a local save of the graph's tasks, a dependency or any agent request wakes it at once. Graphs with reached waiting steps, an unpersisted pause checkpoint or a past-due unclaimed retry never rest, and a scheduled step retry caps the rest. MJServer reads the cap from `mj.config` `taskGraphDispatcher.idleGraphMaxBackoffSeconds` or `MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS`; in an `api`/`worker` deployment it also bounds how late user actions are seen. In production the per-poll `MJ: Tasks WHERE ParentID=…` read of long-waiting graphs was most of the database's load.
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [cf964fe]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [d14a61c]
+- Updated dependencies [bed927d]
+- Updated dependencies [de214d8]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [b473051]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [7322840]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [32469cb]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [a1b86fd]
+- Updated dependencies [b122654]
+- Updated dependencies [26982e7]
+- Updated dependencies [ada1a82]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [89009c8]
+- Updated dependencies [87241a9]
+- Updated dependencies [191bae5]
+- Updated dependencies [b770f6c]
+- Updated dependencies [a116cdc]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [f6745b1]
+- Updated dependencies [1bcdb52]
+- Updated dependencies [2e9a707]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [f5cef60]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [f97a902]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [070a396]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [7b46cd2]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-engine-base@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/ai-agents@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/ai-prompts@6.3.0-edge.4
+  - @memberjunction/sql-dialect@6.3.0-edge.4
+  - @memberjunction/actions-base@6.3.0-edge.4
+  - @memberjunction/notifications@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Minor Changes

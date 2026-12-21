@@ -18,7 +18,11 @@ import {
     RunWithTrustedSuggestionConfidence,
     RunWithTrustedSuggestionGroup,
 } from '@memberjunction/core-entities-server';
-import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
+import {
+    AgentUserPolicyEngine,
+    UNTRUSTED_SENDER_ACTION_BLOCKED,
+} from '@memberjunction/ai-core-plus';
+import { SendSingleMessageAction } from '../custom/communication/send-single-message.action';
 import {
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -370,6 +374,50 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         );
         expect(agentGroupAcceptRes.Success).toBe(false);
         expect(agentGroupAcceptRes.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
+    });
+
+    it('refuses Accept/Undo/AcceptGroup and SendSingleMessage during untrusted-sender turns', async () => {
+        const user = makeUser();
+        const provider = {
+            ProviderType: 'Network',
+            Entities: [],
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const untrustedContext = { UntrustedExternalSender: true, SenderTrustLevel: 'untrusted_external' };
+
+        const acceptParams = makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, user);
+        acceptParams.Context = untrustedContext;
+        const acceptRes = await new AcceptFieldSuggestionAction().Run(acceptParams);
+        expect(acceptRes.Success).toBe(false);
+        expect(acceptRes.ResultCode).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+
+        const acceptGroupParams = makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, user);
+        acceptGroupParams.Context = untrustedContext;
+        const acceptGroupRes = await new AcceptSuggestionGroupAction().Run(acceptGroupParams);
+        expect(acceptGroupRes.Success).toBe(false);
+        expect(acceptGroupRes.ResultCode).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+
+        const undoParams = makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, user);
+        undoParams.Context = untrustedContext;
+        const undoRes = await new UndoFieldSuggestionAction().Run(undoParams);
+        expect(undoRes.Success).toBe(false);
+        expect(undoRes.ResultCode).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+
+        const sendParams = makeRunParams(
+            [
+                { Name: 'Provider', Value: 'Twilio' },
+                { Name: 'MessageType', Value: 'SMS' },
+                { Name: 'From', Value: '+15551230000' },
+                { Name: 'To', Value: '+15550009999' },
+                { Name: 'Body', Value: 'Blocked outbound' },
+            ],
+            provider,
+            user
+        );
+        sendParams.Context = untrustedContext;
+        const sendRes = await new SendSingleMessageAction().Run(sendParams);
+        expect(sendRes.Success).toBe(false);
+        expect(sendRes.ResultCode).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
     });
 
     it('actions enforce real MJFieldSuggestionEntityServer Update/FLS/RLS gates on Accept/Reject/Undo and refuse executing agents unconditionally', async () => {

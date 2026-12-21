@@ -104,10 +104,37 @@ export type ArtifactVersionConfigurationValue =
   | ArtifactVersionConfigurationValue[]
   | { [key: string]: ArtifactVersionConfigurationValue };
 
+/**
+ * Metadata persisted inside `MJ: Artifact Versions.Configuration.sourceArchive` so exports can
+ * retrieve the original Office/ODF archive bytes and run lossless `Patch*Bytes` round-trip patching.
+ */
+export type ISourceArchiveParagraphNodeMapEntry = {
+  OriginalIndex: number;
+  XmlNodeID?: string;
+  Kind: 'p' | 'h' | 'tbl';
+  HeadingLevel?: number;
+  BaselineText: string;
+  MarkdownText: string;
+};
+
+export type ISourceArchiveMetadata = {
+  Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+  OriginalFileName: string;
+  MimeType: string;
+  SizeBytes: number;
+  Sha256: string;
+  FileID?: string;
+  InlineBase64?: string;
+  PreservedParts?: string[];
+  ParagraphNodeMap?: ISourceArchiveParagraphNodeMapEntry[];
+  ImportedAt: string;
+};
+
 export interface IArtifactVersionConfiguration {
   previewSnapshot?: IArtifactPreviewSnapshot;
   thumbnailDataUrl?: string;
   connectedDriveLink?: IConnectedDriveLinkMetadata;
   guestShareLinks?: IGuestShareLinkRecord[];
+  sourceArchive?: ISourceArchiveMetadata;
   [key: string]: ArtifactVersionConfigurationValue;
 }

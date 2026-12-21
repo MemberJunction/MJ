@@ -434,7 +434,10 @@ describe('MJAIAgentNoteEntityServer — D54 server-only Canon governance', () =>
                     Status: { Dirty: false, OldValue: 'Active' },
                     CanonApprovedByUserID: { Dirty: false, OldValue: steward.ID },
                     CanonApprovedAt: { Dirty: false, OldValue: approvedAt },
-                    [materialField]: { Dirty: true, OldValue: 'previous' },
+                    [materialField]: {
+                        Dirty: true,
+                        OldValue: materialField === 'UserID' ? regularUser.ID : 'previous',
+                    },
                 },
             });
             expect(await note.Save()).toBe(true);
@@ -451,4 +454,79 @@ describe('MJAIAgentNoteEntityServer — D54 server-only Canon governance', () =>
             expect(evaluation.State).toBe('Proposed');
         });
     }
+});
+
+describe('MJAIAgentNoteEntityServer — personal note ownership write/delete guards', () => {
+    const ownerAdmin = {
+        ID: 'user-owner-1',
+        Name: 'Owner Admin',
+        Email: 'owner@example.com',
+        Type: 'Owner',
+        UserRoles: [],
+    } as unknown as UserInfo;
+
+    it('refuses cross-user Save and ValidateAsync on another user personal note (including SkipAsyncValidation and ReplayOnly)', async () => {
+        const otherOwnerId = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const note = makeNote({
+            IsSaved: true,
+            User: regularUser,
+            FieldState: {
+                UserID: { Dirty: false, OldValue: otherOwnerId },
+                Note: { Dirty: true, OldValue: 'original' },
+            },
+        });
+        note.UserID = otherOwnerId;
+
+        const val = await note.ValidateAsync();
+        expect(val.Success).toBe(false);
+        expect(val.Errors[0].Source).toBe('UserID');
+
+        expect(await note.Save({ SkipAsyncValidation: true })).toBe(false);
+        expect(await note.Save({ ReplayOnly: true })).toBe(false);
+        expect(asInternals(note).SaveCalls).toBe(0);
+    });
+
+    it('refuses creating a note assigned to another user by a non-exempt caller', async () => {
+        const note = makeNote({ IsSaved: false, User: regularUser });
+        note.UserID = 'aaaaaaaa-0000-4000-8000-000000000001';
+
+        const val = await note.ValidateAsync();
+        expect(val.Success).toBe(false);
+        expect(await note.Save()).toBe(false);
+    });
+
+    it('refuses cross-user Delete of another user personal note and blocks in-memory UserID overwrite', async () => {
+        const victimId = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const note = makeNote({
+            IsSaved: true,
+            User: regularUser,
+            FieldState: {
+                UserID: { Dirty: true, OldValue: victimId },
+            },
+        });
+        note.UserID = regularUser.ID;
+
+        expect(await note.Delete()).toBe(false);
+    });
+
+    it('allows Owner/admin to update and delete another user personal note and allows user to modify own note', async () => {
+        const victimId = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const adminNote = makeNote({
+            IsSaved: true,
+            User: ownerAdmin,
+            FieldState: { UserID: { Dirty: false, OldValue: victimId } },
+        });
+        adminNote.UserID = victimId;
+        expect(await adminNote.Save()).toBe(true);
+        expect(await adminNote.Delete()).toBe(true);
+
+        const ownNote = makeNote({
+            IsSaved: true,
+            User: regularUser,
+            FieldState: { UserID: { Dirty: false, OldValue: regularUser.ID } },
+        });
+        ownNote.UserID = regularUser.ID;
+        expect(await ownNote.Save()).toBe(true);
+        expect(await ownNote.Delete()).toBe(true);
+    });
 });

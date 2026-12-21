@@ -152,10 +152,9 @@ describe('resolveRealtimeUi — per-affordance gating (flag AND runtime)', () =>
     expect(ResolveRealtimeUi({ chrome: 'auto', showSurfacePanel: false }, narrowPeek).SurfacePanelWaitsForRoom).toBe(false);
   });
 
-  it('channel focus hides the surface panel and channel strip', () => {
+  it('channel focus hides the surface panel', () => {
     const focused = { ...consoleSig, hasChannels: true, channelFocus: true };
     expect(ResolveRealtimeUi(undefined, focused).showSurfacePanel).toBe(false);
-    expect(ResolveRealtimeUi(undefined, focused).showChannelStrip).toBe(false);
   });
 
   it('activity tab needs activity (or review) and a console', () => {
@@ -181,11 +180,9 @@ describe('resolveRealtimeUi — per-affordance gating (flag AND runtime)', () =>
     expect(ResolveRealtimeUi(undefined, { ...consoleSig, IsReviewing: true }).showMinimize).toBe(false);
   });
 
-  it('density picker requires the flag and a visible gear', () => {
-    expect(ResolveRealtimeUi(undefined, consoleSig).showDensityPicker).toBe(true);
-    expect(ResolveRealtimeUi({ showDensityPicker: false }, consoleSig).showDensityPicker).toBe(false);
-    // orb with no gear permission → no picker
-    expect(ResolveRealtimeUi({ chrome: 'orb' }, signals({ DisclosureShowGear: false })).showDensityPicker).toBe(false);
+  it('offers no density picker: the call has one layout', () => {
+    expect(Object.keys(ResolveRealtimeUi(undefined, consoleSig))).not.toContain('showDensityPicker');
+    expect(Object.keys(ResolveRealtimeUi({ showDensityPicker: true }, consoleSig))).not.toContain('showDensityPicker');
   });
 });
 
@@ -217,15 +214,62 @@ describe('resolveRealtimeUi — typing and text', () => {
     expect(r.showThread).toBe(true);
     expect(r.showHero).toBe(false);
   });
-  it('the gear hides when it would be empty', () => {
-    expect(ResolveRealtimeUi({ showDensityPicker: false, showDevLinks: false }, consoleSig).showGear).toBe(false);
-    expect(ResolveRealtimeUi({ showDensityPicker: false }, consoleSig).showGear).toBe(true);
+  it('the gear shows in every live call, from the first, since it holds the call details', () => {
+    expect(ResolveRealtimeUi({ chrome: 'orb' }, signals({ DisclosureShowGear: false })).showGear).toBe(true);
     expect(ResolveRealtimeUi({ showDevLinks: false }, consoleSig).showGear).toBe(true);
+    expect(ResolveRealtimeUi(undefined, signals({ IsReviewing: true })).showGear).toBe(false);
   });
   it('the resolved view-model carries no dead outputs', () => {
     const keys = Object.keys(ResolveRealtimeUi(undefined, consoleSig));
-    for (const dead of ['showComposer', 'connecting', 'autoHideControls', 'allowResize']) {
+    for (const dead of ['connecting', 'autoHideControls', 'allowResize', 'showDensityPicker', 'showChannelStrip']) {
       expect(keys).not.toContain(dead);
     }
+  });
+
+  describe('Phase 2 granular chrome controls & surface-only / cards-rail mode', () => {
+    it('defaults showHeader, showOrb, showTranscript, showComposer, showChannelTabs to historical behavior', () => {
+      const r = ResolveRealtimeUi(undefined, consoleSig);
+      expect(r.showHeader).toBe(true);
+      expect(r.showComposer).toBe(true);
+      expect(r.showChannelTabs).toBe(true);
+      expect(r.surfaceOnly).toBe(false);
+    });
+
+    it('hides header, composer, and channel tabs independently when requested', () => {
+      const r = ResolveRealtimeUi(
+        { showHeader: false, showComposer: false, showChannelTabs: false },
+        consoleSig,
+      );
+      expect(r.showHeader).toBe(false);
+      expect(r.showComposer).toBe(false);
+      expect(r.showChannelTabs).toBe(false);
+      expect(r.surfaceOnly).toBe(false);
+    });
+
+    it('enables surface-only / cards-rail mode even on narrow containers when orb and transcript are disabled', () => {
+      const narrowRail = signals({
+        ContainerWidthPx: 360,
+        hasChannels: true,
+        SurfacePanelEarned: false,
+      });
+      const r = ResolveRealtimeUi(
+        {
+          chrome: 'console',
+          showOrb: false,
+          showTranscript: false,
+          showHeader: false,
+          showComposer: false,
+          showChannelTabs: false,
+          showSurfacePanel: true,
+        },
+        narrowRail,
+      );
+      expect(r.showHero).toBe(false);
+      expect(r.showThread).toBe(false);
+      expect(r.surfaceOnly).toBe(true);
+      expect(r.showSurfacePanel).toBe(true);
+      expect(r.SurfacePanelWaitsForRoom).toBe(false);
+      expect(r.showChannelTabs).toBe(false);
+    });
   });
 });

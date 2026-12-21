@@ -82,7 +82,7 @@ describe('RN MJ UI Primitives (G3) & Token Derivation (AC-MOB-4)', () => {
         expect(Type.bold).toBe(MJ_TYPOGRAPHY.fontWeights.bold);
         expect(ControlHeights.Coarse.md).toBe(MJ_CONTROL_HEIGHTS.coarse.md);
         expect(Shadow.card.elevation).toBe(2);
-        expect(ColorForAgent('Skip')).toBe(Colors.agentSkip);
+        expect(ColorForAgent('Sage')).toBe(Colors.agentDefault);
 
         const nativeLight = BuildNativeTokenTheme('light');
         const nativeDark = BuildNativeTokenTheme('dark');

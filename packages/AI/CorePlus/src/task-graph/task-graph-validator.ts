@@ -397,8 +397,9 @@ const REQUIRED_CONFIG_FIELDS: Record<TaskGraphNodeKind, readonly string[]> = {
     Prompt: ['promptName'],
     // `itemVariable` is NOT required (C6): the type marks it optional and `TaskLoopExecutor` defaults
     // it to `item`, so requiring it here refused compiled legacy flows at Submit for a setting the
-    // runtime was always going to supply. `collectionPath` stays — nothing can default a collection.
-    ForEach: ['collectionPath'],
+    // runtime was always going to supply. Either `collectionPath` or inline `items` supplies the
+    // collection (checked in `checkConfiguration` so absent collection reports missing `collectionPath`).
+    ForEach: [],
     // A While loop has NO items — it repeats until a condition stops holding — so `itemVariable`
     // is a ForEach concept and requiring it here rejected every valid While graph with a message
     // about a setting that does not apply to it.
@@ -760,6 +761,7 @@ function checkLoopConfiguration(
 
     const loopRoots = new Set<string>([
         'steps',
+        'scratchpad',
         'item',
         'index',
         'iteration',
@@ -1025,6 +1027,14 @@ function checkConfiguration(task: TaskGraphSpecNode, errors: TaskGraphValidation
         const v = config[f];
         return v === undefined || v === null || (typeof v === 'string' && v.trim().length === 0);
     });
+    if (task.kind === 'ForEach') {
+        const rawPath = config['collectionPath'];
+        const hasPath = typeof rawPath === 'string' && rawPath.trim().length > 0;
+        const hasItems = Array.isArray(config['items']);
+        if (!hasPath && !hasItems) {
+            missing.push('collectionPath');
+        }
+    }
     if (missing.length > 0) {
         errors.push({
             Code: 'InvalidConfiguration',
@@ -1083,7 +1093,24 @@ export function ValidateTaskGraphSpec(spec: TaskGraphSpec, options?: TaskGraphVa
         });
     }
 
-    const tasks = spec.tasks ?? [];
+    const tasks = [...(spec.tasks ?? []), ...(spec.finallyTasks ?? [])];
+    const cleanupIDs = new Set((spec.finallyTasks ?? []).map((t) => t.tempId));
+    for (const task of tasks) {
+        const cleanup = cleanupIDs.has(task.tempId) || task.isFinallyStep;
+        if (cleanup && (task.kind !== 'Action' || (task.dependsOn ?? []).length > 0)) {
+            errors.push({ Code: 'InvalidConfiguration', Message: 'Finally steps must be standalone actions.', TempId: task.tempId });
+        }
+        if (task.dependsOn?.some((d) => cleanupIDs.has(NormalizeDependency(d).tempId))) {
+            errors.push({ Code: 'InvalidConfiguration', Message: 'Forward steps cannot depend on a finally action.', TempId: task.tempId });
+        }
+        const group = task.policy?.concurrencyGroup;
+        const cost = task.policy?.maxCostUsd;
+        if ((group !== undefined && (typeof group?.key !== 'string' || !group.key.trim() || !Number.isSafeInteger(group.maxActive) || group.maxActive < 1)) ||
+            (cost !== undefined && (!Number.isFinite(cost) || cost < 0)) ||
+            (task.joinMode !== undefined && task.joinMode !== 'Any' && task.joinMode !== 'All')) {
+            errors.push({ Code: 'InvalidConfiguration', Message: 'Invalid concurrency group, step cost limit or join mode.', TempId: task.tempId });
+        }
+    }
     if (tasks.length === 0) {
         errors.push({ Code: 'EmptyGraph', Message: 'A task graph must contain at least one task.' });
         // Nothing further is meaningful without nodes.

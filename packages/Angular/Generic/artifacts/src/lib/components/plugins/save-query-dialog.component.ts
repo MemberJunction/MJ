@@ -449,10 +449,10 @@ export interface SaveQueryResult {
     }
     .sqp-btn-create {
       background: var(--mj-status-success);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-success);
     }
     .sqp-btn-create:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--mj-status-success) 85%, black);
+      background: var(--mj-status-success-hover);
     }
     .sqp-btn-cancel-create {
       background: none;

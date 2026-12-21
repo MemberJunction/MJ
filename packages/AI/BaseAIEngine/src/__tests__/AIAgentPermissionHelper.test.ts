@@ -76,17 +76,19 @@ describe('AIAgentPermissionHelper', () => {
                 canRun: true,
                 canEdit: true,
                 canDelete: true,
+                canInstantiate: true,
                 isOwner: true,
             });
         });
 
-        it('should grant view and run by default when no permission records exist', async () => {
+        it('should grant view, run, and instantiate by default on root when no permission records exist', async () => {
             mockAgents.push({ ID: 'agent-1', OwnerUserID: 'owner-1' });
             const user = createUser('user-2');
 
             const perms = await AIAgentPermissionHelper.GetEffectivePermissions('agent-1', user as never);
             expect(perms.canView).toBe(true);
             expect(perms.canRun).toBe(true);
+            expect(perms.canInstantiate).toBe(true);
             expect(perms.canEdit).toBe(false);
             expect(perms.canDelete).toBe(false);
             expect(perms.isOwner).toBe(false);
@@ -138,6 +140,7 @@ describe('AIAgentPermissionHelper', () => {
             expect(perms.canDelete).toBe(false);
             expect(perms.canEdit).toBe(true);
             expect(perms.canRun).toBe(true);
+            expect(perms.canInstantiate).toBe(true);
             expect(perms.canView).toBe(true);
         });
 
@@ -158,6 +161,7 @@ describe('AIAgentPermissionHelper', () => {
             expect(perms.canDelete).toBe(false);
             expect(perms.canEdit).toBe(false);
             expect(perms.canRun).toBe(true);
+            expect(perms.canInstantiate).toBe(false);
             expect(perms.canView).toBe(true);
         });
 

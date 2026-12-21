@@ -1,7 +1,11 @@
 import cors from 'cors';
-import type { RequestHandler } from 'express';
+import type { RequestHandler, Response } from 'express';
 import { IsPathUnderServerExtensionRoot, SkipForServerExtensionRoots } from '@memberjunction/server-extensions-core';
 import type { CorsConfig } from './config.js';
+import {
+    BUNDLED_DESKTOP_SHELL_ORIGIN,
+    IsLocalDevDesktopCorsOriginAllowed,
+} from './auth/desktopShellDevOrigin.js';
 
 /**
  * The `cors` section of the MJServer config that the global CORS middleware reads: `allowedOrigins`
@@ -12,6 +16,76 @@ import type { CorsConfig } from './config.js';
 export type GlobalCorsSettings = Partial<CorsConfig>;
 
 /**
+ * Resolves whether local dev auth is enabled. The default reads only `MJ_DEV_AUTH_ENABLED`
+ * (`true` or `1`). The server entry passes `IsLocalDevAuthEnabled` so `mj.config.cjs`
+ * `devAuth.enabled` is honored without this module importing server config.
+ */
+export type LocalDevAuthEnabledResolver = (env: NodeJS.ProcessEnv) => boolean;
+
+function defaultLocalDevAuthEnabled(env: NodeJS.ProcessEnv): boolean {
+    const rawEnv = env.MJ_DEV_AUTH_ENABLED?.trim().toLowerCase();
+    return rawEnv === 'true' || rawEnv === '1';
+}
+
+function isDesktopShellDevCorsOrigin(origin: string | undefined, isLocalDevAuthEnabled: LocalDevAuthEnabledResolver): boolean {
+    return IsLocalDevDesktopCorsOriginAllowed(origin, process.env, isLocalDevAuthEnabled(process.env));
+}
+
+function readHeaderToken(value: number | string | readonly string[] | undefined): string | undefined {
+    if (typeof value === 'string') {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        const first = value[0];
+        return typeof first === 'string' ? first : undefined;
+    }
+    return undefined;
+}
+
+function appendVaryOrigin(res: Response): void {
+    const current = res.getHeader('Vary');
+    const raw = Array.isArray(current) ? current.join(',') : current === undefined ? '' : String(current);
+    const parts = raw.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
+    if (parts.some((part) => part.toLowerCase() === 'origin')) {
+        return;
+    }
+    parts.push('Origin');
+    res.setHeader('Vary', parts.join(', '));
+}
+
+/**
+ * Rewrites a wildcard or already-exact desktop ACAO into the exact bundled origin and turns
+ * credentials on. Never sets credentials while ACAO is still `*`, and never touches any other
+ * origin. Route-level `cors()` mounts (`/auth`, GraphQL) overwrite ACAO to `*` after the global
+ * middleware; this runs at `writeHead` / `end`, so the final headers are what get upgraded.
+ */
+function upgradeDesktopShellCorsHeaders(res: Response): void {
+    if (res.headersSent) {
+        return;
+    }
+    const allowOrigin = readHeaderToken(res.getHeader('Access-Control-Allow-Origin'));
+    if (allowOrigin !== '*' && allowOrigin !== BUNDLED_DESKTOP_SHELL_ORIGIN) {
+        return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', BUNDLED_DESKTOP_SHELL_ORIGIN);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    appendVaryOrigin(res);
+}
+
+function armDesktopShellCredentialUpgrade(res: Response): void {
+    const originalEnd = res.end;
+    const originalWriteHead = res.writeHead;
+    res.writeHead = function (...args: Parameters<typeof originalWriteHead>): ReturnType<typeof originalWriteHead> {
+        upgradeDesktopShellCorsHeaders(res);
+        return Reflect.apply(originalWriteHead, this, args) as ReturnType<typeof originalWriteHead>;
+    } as typeof res.writeHead;
+    res.end = function (...args: Parameters<typeof originalEnd>): ReturnType<typeof originalEnd> {
+        upgradeDesktopShellCorsHeaders(res);
+        return Reflect.apply(originalEnd, this, args) as ReturnType<typeof originalEnd>;
+    } as typeof res.end;
+}
+
+/**
  * Builds MJServer's global CORS middleware, mounted before auth so 401 responses carry CORS
  * headers (without them the browser hides the error code and the client never refreshes its token).
  *
@@ -19,11 +93,17 @@ export type GlobalCorsSettings = Partial<CorsConfig>;
  * (see `GetCorsOwningServerExtensionRoots`). The global middleware skips requests under those
  * roots entirely, so it neither reflects an origin onto the extension's responses nor answers
  * its preflights; the extension's own CORS handling runs instead.
+ *
+ * When `MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true`, `NODE_ENV` is not production, and local dev auth
+ * is enabled, the exact origin `app://mj-shell` is allowed with credentials so the bundled
+ * Electron shell can call `/auth/dev-login`, `/auth/dev-users`, and GraphQL. Credentials are
+ * never paired with `*`.
  */
 export function CreateGlobalCorsMiddleware(
     settings: GlobalCorsSettings | undefined,
     extensionOwnedRoots: readonly string[] = [],
     additionalSkippedRoots: readonly string[] = [],
+    isLocalDevAuthEnabled: LocalDevAuthEnabledResolver = defaultLocalDevAuthEnabled,
 ): RequestHandler {
     const corsAllowed = settings?.allowedOrigins ?? ['*'];
     const corsWildcard = corsAllowed.includes('*');
@@ -33,8 +113,13 @@ export function CreateGlobalCorsMiddleware(
     // credentialed cross-origin reads. MJ's primary auth is a Bearer token (not auto-sent
     // cross-origin), so dropping credentials under the wildcard default is safe; deployments that
     // genuinely need credentialed CORS must configure an explicit allowedOrigins list.
+    // The bundled desktop shell is the one exception, and only as the exact origin string.
     const globalCors = cors<cors.CorsRequest>({
         origin: (origin, callback) => {
+            if (isDesktopShellDevCorsOrigin(origin, isLocalDevAuthEnabled)) {
+                callback(null, BUNDLED_DESKTOP_SHELL_ORIGIN);
+                return;
+            }
             // Allow all origins when ['*'] (default/backward-compatible),
             // or when no Origin header (server-to-server calls).
             if (corsWildcard || !origin || corsAllowed.includes(origin)) {
@@ -50,7 +135,16 @@ export function CreateGlobalCorsMiddleware(
     const skippedRoots = additionalSkippedRoots.length > 0
         ? [...extensionOwnedRoots, ...additionalSkippedRoots]
         : extensionOwnedRoots;
-    return SkipForServerExtensionRoots(globalCors, skippedRoots);
+    const inner = SkipForServerExtensionRoots(globalCors, skippedRoots);
+    const wrapped: RequestHandler = (req, res, next) => {
+        const originHeader = req.headers.origin;
+        const origin = typeof originHeader === 'string' ? originHeader : undefined;
+        if (isDesktopShellDevCorsOrigin(origin, isLocalDevAuthEnabled)) {
+            armDesktopShellCredentialUpgrade(res);
+        }
+        inner(req, res, next);
+    };
+    return wrapped;
 }
 
 /**

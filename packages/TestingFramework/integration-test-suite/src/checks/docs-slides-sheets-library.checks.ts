@@ -15,6 +15,8 @@
  *   - `docs-slides-sheets-library.DSL8` — (`RequiresMutation: true`) `NW-2` ancestor-cascading collection permissions (`ResolveCollectionAncestryPermissions`, `BuildReadableArtifactIdSet`), `CanShare` escalation / re-parenting guards, and `count_only` ACL oracle blocking
  *   - `docs-slides-sheets-library.DSL9` — HMAC frozen snapshot verification & tamper rejection, `>256`-cell range watcher recalculation & `UnfreezeLiveTable` purge, `__proto__` guard, formula AST depth cap (`128`), and `!queryInfo` fail-closed gate
  *   - `docs-slides-sheets-library.DSL10` — `NW-5` `ArtifactSynthesisEngine` prompt-injection strip (`SavedQuery`/`EntityView`/`Frozen` removal, backtick fence normalization) and deterministic fallback synthesis
+ *   - `docs-slides-sheets-library.DSL11` — (`RequiresMutation: true`) Dedicated `Comment Mention` notifications with human-friendly `anchorDisplayName` titles, deep-link `ResourceConfiguration` payloads for Artifact & Entity Record comments, and self-mention / unauthorized-recipient suppression
+ *   - `docs-slides-sheets-library.DSL12` — (`RequiresMutation: true`) Collaborator resolve/reopen auth (`userCanResolveAnchoredComment`) allowing Artifact editors (not thread creators) to toggle `IsResolved` while refusing outsiders, read-only peers, and bundled non-resolution mutations
  */
 
 import { spawn } from 'node:child_process';
@@ -29,6 +31,7 @@ import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { RegisterCommentMentionNotificationHandler } from '@memberjunction/notifications';
 import {
     ArtifactCreateGuestShareLinkOperation,
     ArtifactEvaluateAiFormulaOperation,
@@ -57,10 +60,19 @@ import {
     MJCollectionArtifactEntity,
     MJCollectionEntity,
     MJCollectionPermissionEntity,
+    MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJConversationEntity,
     MJRemoteOperationEntityType,
     MJUserEntityType,
+    MJUserNotificationEntity,
     MJUserRoleEntityType,
+    BuildSafeZipArchive,
+    BytesToBase64Isomorphic,
+    DocxOpenXmlAdapter,
+    EncodeUtf8,
+    ExtractSafeZipArchive,
+    OdfOpenDocumentAdapter,
     ParentArtifactPermissionDelegate,
     SLIDE_DECK_THEME_PRESETS,
     SlideDeckEngine,
@@ -254,15 +266,15 @@ async function checkDsl1MetadataAndAppWiring(ctx: IntegrationCheckContext): Prom
         libraryNav.some((item) => item.DriverClass === 'LibraryResource'),
         'Library DefaultNavItems must register LibraryResource',
     );
+    Assert(
+        libraryNav.some((item) => item.DriverClass === 'FileBrowserResource'),
+        'Library DefaultNavItems must include consolidated FileBrowserResource',
+    );
 
     const fileBrowserApp = appsRes.Results.find((a) => UUIDsEqual(a.ID, 'EB07016C-AE35-4EF9-804B-91563529A08A'));
     Assert(fileBrowserApp !== undefined, 'File Browser application (EB07016C-AE35-4EF9-804B-91563529A08A) must remain intact');
     AssertEqual(fileBrowserApp!.Name, 'File Browser', 'File Browser application Name preserved');
-    const fbNav = parseNavItems(fileBrowserApp!.DefaultNavItems);
-    Assert(
-        fbNav.some((item) => item.DriverClass === 'FileBrowserResource'),
-        'File Browser DefaultNavItems must retain FileBrowserResource for T118 compatibility',
-    );
+    AssertEqual(fileBrowserApp!.Status, 'Deprecated', 'File Browser application consolidated into Library (Status=Deprecated)');
 
     const chatApp = appsRes.Results.find((a) => UUIDsEqual(a.ID, '7A873E1A-692E-43FA-97F8-57D8161A985C'));
     Assert(chatApp !== undefined, 'Chat application (7A873E1A-692E-43FA-97F8-57D8161A985C) must exist');
@@ -1559,6 +1571,536 @@ async function checkDsl10SynthesisSanitizationAndFallback(): Promise<void> {
     Assert(parsedWb.Worksheets.length >= 1, 'Fallback spreadsheet synthesis must parse into a valid WorkbookSpec');
 }
 
+// ─── Helper: load a real seeded non-owner UserInfo with roles ─────────────────
+
+async function loadSeededPeerUser(
+    ctx: IntegrationCheckContext,
+    preferredEmail: string,
+    label: string,
+): Promise<UserInfo> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const escapedEmail = preferredEmail.replace(/'/g, "''");
+    const peerRes = await rv.RunView<MJUserEntityType>(
+        {
+            EntityName: 'MJ: Users',
+            ExtraFilter: `ID <> '${ctx.User.ID}' AND IsActive = 1`,
+            OrderBy: `CASE WHEN Email = '${escapedEmail}' THEN 0 ELSE 1 END`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(
+        peerRes.Success && peerRes.Results.length > 0 && Boolean(peerRes.Results[0].ID),
+        `${label} requires at least one real active non-owner user row in MJ: Users (seed metadata-optional/integration-test)`,
+    );
+    const peerRow = peerRes.Results[0];
+    const rolesRes = await rv.RunView<MJUserRoleEntityType>(
+        {
+            EntityName: 'MJ: User Roles',
+            ExtraFilter: `UserID = '${peerRow.ID}'`,
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(rolesRes.Success, `Failed to load MJ: User Roles for ${label}: ${rolesRes.ErrorMessage}`);
+    const userRoles = rolesRes.Results.map(
+        (r) =>
+            new UserRoleInfo({
+                UserID: peerRow.ID!,
+                RoleID: r.RoleID,
+                Role: r.Role ?? '',
+            }),
+    );
+    return new UserInfo(ctx.Provider, {
+        ID: peerRow.ID!,
+        Name: peerRow.Name ?? preferredEmail,
+        Email: peerRow.Email ?? preferredEmail,
+        IsActive: true,
+        UserRoles: userRoles,
+    });
+}
+
+// ─── DSL11: Dedicated Comment Mention notifications & deep-link payloads ──────
+
+interface NotificationCheckRow {
+    ID: string;
+    UserID: string;
+    Title: string | null;
+    NotificationType: string | null;
+    ResourceRecordID: string | null;
+    ResourceConfiguration: string | null;
+}
+
+async function deleteNotificationsForRecord(
+    ctx: IntegrationCheckContext,
+    resourceRecordId: string,
+): Promise<void> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const res = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: User Notifications',
+            ExtraFilter: `ResourceRecordID = '${resourceRecordId}'`,
+            Fields: ['ID'],
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    if (!res.Success) {
+        return;
+    }
+    for (const row of res.Results) {
+        const notif = await ctx.Provider.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', ctx.User);
+        if (await notif.Load(row.ID)) {
+            await notif.Delete();
+        }
+    }
+}
+
+async function checkDsl11CommentMentionNotificationsAndDeepLinks(ctx: IntegrationCheckContext): Promise<void> {
+    // Ensure the dedicated Comment Mention notification handler is wired even if imported out of order
+    RegisterCommentMentionNotificationHandler();
+
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const artifactsEnt = ctx.Provider.EntityByName('MJ: Artifacts');
+    const artifactTypesEnt = ctx.Provider.EntityByName('MJ: Artifact Types');
+    Assert(artifactsEnt !== undefined && artifactTypesEnt !== undefined, 'DSL11 requires MJ: Artifacts and MJ: Artifact Types metadata');
+
+    const typeRes = await rv.RunView<MJArtifactTypeEntityType>(
+        {
+            EntityName: 'MJ: Artifact Types',
+            ExtraFilter: "Name = 'Presentation'",
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(typeRes.Success && typeRes.Results.length > 0 && Boolean(typeRes.Results[0].ID), 'Presentation artifact type required for DSL11');
+    const presentationTypeId = typeRes.Results[0].ID!;
+
+    // Use a real active non-owner user with UI role so both Artifact (shared ACL) and Entity Record (MJ: Artifact Types) checks are real
+    const recipient = await loadSeededPeerUser(ctx, UI_READER_EMAIL, 'DSL11');
+
+    let sharedDeck: MJArtifactEntity | null = null;
+    let sharedPerm: MJArtifactPermissionEntity | null = null;
+    let artConv: MJConversationEntity | null = null;
+    let artDetail: MJConversationDetailEntity | null = null;
+    let privateDeck: MJArtifactEntity | null = null;
+    let privateConv: MJConversationEntity | null = null;
+    let privateDetail: MJConversationDetailEntity | null = null;
+    let recordConv: MJConversationEntity | null = null;
+    let recordDetail: MJConversationDetailEntity | null = null;
+
+    try {
+        // 1. Artifact anchored comment (SlideRegion with human-friendly anchorDisplayName)
+        sharedDeck = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+        sharedDeck.NewRecord();
+        sharedDeck.Name = `__IT170_MentionDeck_${suffix}`;
+        sharedDeck.TypeID = presentationTypeId;
+        sharedDeck.UserID = ctx.User.ID;
+        sharedDeck.Visibility = 'Always';
+        Assert(await sharedDeck.Save(), `DSL11 failed saving shared deck: ${sharedDeck.LatestResult?.CompleteMessage ?? ''}`);
+
+        sharedPerm = await ctx.Provider.GetEntityObject<MJArtifactPermissionEntity>('MJ: Artifact Permissions', ctx.User);
+        sharedPerm.NewRecord();
+        sharedPerm.ArtifactID = sharedDeck.ID;
+        sharedPerm.UserID = recipient.ID;
+        sharedPerm.CanRead = true;
+        sharedPerm.CanEdit = false;
+        sharedPerm.CanDelete = false;
+        sharedPerm.CanShare = false;
+        Assert(await sharedPerm.Save(), `DSL11 failed sharing deck with recipient: ${sharedPerm.LatestResult?.CompleteMessage ?? ''}`);
+
+        const rawAnchorKey = `slide-1:pillar-2-${suffix}`;
+        const friendlyDisplayName = 'Slide 1 · Pillar 2';
+        artConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        artConv.NewRecord();
+        artConv.UserID = ctx.User.ID;
+        artConv.Name = `__IT170_MentionArtConv_${suffix}`;
+        artConv.AnchorType = 'SlideRegion';
+        artConv.AnchorKey = rawAnchorKey;
+        artConv.LinkedEntityID = artifactsEnt!.ID;
+        artConv.LinkedRecordID = sharedDeck.ID;
+        artConv.AnchorMetadataObject = { anchorDisplayName: friendlyDisplayName };
+        Assert(await artConv.Save(), `DSL11 failed saving artifact comment thread: ${artConv.LatestResult?.CompleteMessage ?? ''}`);
+
+        artDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        artDetail.NewRecord();
+        artDetail.ConversationID = artConv.ID;
+        artDetail.Role = 'User';
+        artDetail.UserID = ctx.User.ID;
+        artDetail.Status = 'Complete';
+        const recipientMentionToken = `@${JSON.stringify({ type: 'user', id: recipient.ID, name: recipient.Name })}`;
+        const selfMentionToken = `@${JSON.stringify({ type: 'user', id: ctx.User.ID, name: ctx.User.Name || 'Owner' })}`;
+        artDetail.Message = `Please review ${recipientMentionToken} (cc ${selfMentionToken}).`;
+        Assert(await artDetail.Save(), `DSL11 failed saving artifact comment detail: ${artDetail.LatestResult?.CompleteMessage ?? ''}`);
+
+        // Verify recipient received dedicated Comment Mention notification with friendly title & deep-link payload
+        const artNotifRes = await rv.RunView<NotificationCheckRow>(
+            {
+                EntityName: 'MJ: User Notifications',
+                ExtraFilter: `UserID = '${recipient.ID}' AND ResourceRecordID = '${sharedDeck.ID}'`,
+                Fields: ['ID', 'UserID', 'Title', 'NotificationType', 'ResourceRecordID', 'ResourceConfiguration'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(
+            artNotifRes.Success && artNotifRes.Results.length === 1,
+            `DSL11 expected exactly 1 Comment Mention notification for recipient on shared artifact (got ${artNotifRes.Results?.length ?? 0})`,
+        );
+        const artNotif = artNotifRes.Results[0];
+        AssertEqual(artNotif.NotificationType, 'Comment Mention', 'DSL11 artifact NotificationType must be "Comment Mention"');
+        Assert(
+            Boolean(artNotif.Title?.includes(friendlyDisplayName)),
+            `DSL11 artifact notification Title must include anchorDisplayName '${friendlyDisplayName}' (got: '${artNotif.Title ?? ''}')`,
+        );
+        Assert(
+            !artNotif.Title?.includes(rawAnchorKey),
+            `DSL11 artifact notification Title must not expose raw AnchorKey '${rawAnchorKey}' (got: '${artNotif.Title ?? ''}')`,
+        );
+        const artCfg = JSON.parse(artNotif.ResourceConfiguration ?? '{}') as Record<string, unknown>;
+        AssertEqual(artCfg.Kind, 'Mention', 'DSL11 artifact ResourceConfiguration.Kind');
+        AssertEqual(artCfg.ResourceTypeName, 'Artifacts', 'DSL11 artifact ResourceConfiguration.ResourceTypeName');
+        Assert(UUIDsEqual(String(artCfg.ConversationID ?? ''), artConv.ID), 'DSL11 artifact ResourceConfiguration.ConversationID');
+        Assert(UUIDsEqual(String(artCfg.ConversationDetailID ?? ''), artDetail.ID), 'DSL11 artifact ResourceConfiguration.ConversationDetailID');
+        AssertEqual(artCfg.AnchorType, 'SlideRegion', 'DSL11 artifact ResourceConfiguration.AnchorType');
+        AssertEqual(artCfg.AnchorKey, rawAnchorKey, 'DSL11 artifact ResourceConfiguration.AnchorKey');
+
+        // Verify self-mention did NOT create a notification for the author
+        const selfNotifRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: User Notifications',
+                ExtraFilter: `UserID = '${ctx.User.ID}' AND ResourceRecordID = '${sharedDeck.ID}'`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(
+            selfNotifRes.Success && selfNotifRes.Results.length === 0,
+            'DSL11 self-mention must NOT create an MJ: User Notifications row for the author',
+        );
+
+        // 2. Unauthorized recipient on a private artifact must NOT receive a notification
+        privateDeck = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+        privateDeck.NewRecord();
+        privateDeck.Name = `__IT170_PrivateMentionDeck_${suffix}`;
+        privateDeck.TypeID = presentationTypeId;
+        privateDeck.UserID = ctx.User.ID;
+        privateDeck.Visibility = 'Always';
+        Assert(await privateDeck.Save(), `DSL11 failed saving private deck: ${privateDeck.LatestResult?.CompleteMessage ?? ''}`);
+
+        privateConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        privateConv.NewRecord();
+        privateConv.UserID = ctx.User.ID;
+        privateConv.Name = `__IT170_PrivateMentionConv_${suffix}`;
+        privateConv.AnchorType = 'DocBlock';
+        privateConv.AnchorKey = `blk-secret-${suffix}`;
+        privateConv.LinkedEntityID = artifactsEnt!.ID;
+        privateConv.LinkedRecordID = privateDeck.ID;
+        Assert(await privateConv.Save(), `DSL11 failed saving private comment thread: ${privateConv.LatestResult?.CompleteMessage ?? ''}`);
+
+        privateDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        privateDetail.NewRecord();
+        privateDetail.ConversationID = privateConv.ID;
+        privateDetail.Role = 'User';
+        privateDetail.UserID = ctx.User.ID;
+        privateDetail.Status = 'Complete';
+        privateDetail.Message = `Private ping for ${recipientMentionToken}.`;
+        Assert(await privateDetail.Save(), `DSL11 failed saving private comment detail: ${privateDetail.LatestResult?.CompleteMessage ?? ''}`);
+
+        const deniedNotifRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: User Notifications',
+                ExtraFilter: `UserID = '${recipient.ID}' AND ResourceRecordID = '${privateDeck.ID}'`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(
+            deniedNotifRes.Success && deniedNotifRes.Results.length === 0,
+            'DSL11 unauthorized recipient on a private artifact must NOT receive a Comment Mention notification',
+        );
+
+        // 3. Entity Record anchored comment (AnchorType = 'Field') on MJ: Artifact Types
+        recordConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        recordConv.NewRecord();
+        recordConv.UserID = ctx.User.ID;
+        recordConv.Name = `__IT170_MentionRecConv_${suffix}`;
+        recordConv.AnchorType = 'Field';
+        recordConv.AnchorKey = 'Name';
+        recordConv.LinkedEntityID = artifactTypesEnt!.ID;
+        recordConv.LinkedRecordID = presentationTypeId;
+        recordConv.AnchorMetadataObject = { anchorDisplayName: 'Presentation · Name' };
+        Assert(await recordConv.Save(), `DSL11 failed saving record comment thread: ${recordConv.LatestResult?.CompleteMessage ?? ''}`);
+
+        recordDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        recordDetail.NewRecord();
+        recordDetail.ConversationID = recordConv.ID;
+        recordDetail.Role = 'User';
+        recordDetail.UserID = ctx.User.ID;
+        recordDetail.Status = 'Complete';
+        recordDetail.Message = `Check field label ${recipientMentionToken}.`;
+        Assert(await recordDetail.Save(), `DSL11 failed saving record comment detail: ${recordDetail.LatestResult?.CompleteMessage ?? ''}`);
+
+        const recNotifRes = await rv.RunView<NotificationCheckRow>(
+            {
+                EntityName: 'MJ: User Notifications',
+                ExtraFilter: `UserID = '${recipient.ID}' AND ResourceRecordID = '${presentationTypeId}'`,
+                Fields: ['ID', 'UserID', 'Title', 'NotificationType', 'ResourceRecordID', 'ResourceConfiguration'],
+                OrderBy: '__mj_CreatedAt DESC',
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(recNotifRes.Success, `DSL11 failed querying record mention notifications: ${recNotifRes.ErrorMessage}`);
+        const matchingRecNotif = recNotifRes.Results.find((row) => {
+            try {
+                const parsed = JSON.parse(row.ResourceConfiguration ?? '{}') as Record<string, unknown>;
+                return UUIDsEqual(String(parsed.ConversationDetailID ?? ''), recordDetail!.ID);
+            } catch {
+                return false;
+            }
+        });
+        Assert(
+            matchingRecNotif !== undefined,
+            'DSL11 expected Comment Mention notification for recipient on Entity Record anchored comment',
+        );
+        AssertEqual(matchingRecNotif!.NotificationType, 'Comment Mention', 'DSL11 record NotificationType must be "Comment Mention"');
+        const recCfg = JSON.parse(matchingRecNotif!.ResourceConfiguration ?? '{}') as Record<string, unknown>;
+        AssertEqual(recCfg.Kind, 'Mention', 'DSL11 record ResourceConfiguration.Kind');
+        AssertEqual(recCfg.Entity, 'MJ: Artifact Types', 'DSL11 record ResourceConfiguration.Entity');
+        Assert(UUIDsEqual(String(recCfg.ConversationID ?? ''), recordConv.ID), 'DSL11 record ResourceConfiguration.ConversationID');
+        AssertEqual(recCfg.AnchorType, 'Field', 'DSL11 record ResourceConfiguration.AnchorType');
+        AssertEqual(recCfg.AnchorKey, 'Name', 'DSL11 record ResourceConfiguration.AnchorKey');
+    } finally {
+        if (sharedDeck?.IsSaved) {
+            await deleteNotificationsForRecord(ctx, sharedDeck.ID);
+        }
+        if (privateDeck?.IsSaved) {
+            await deleteNotificationsForRecord(ctx, privateDeck.ID);
+        }
+        if (recordDetail?.IsSaved) {
+            const rvCleanup = RunView.FromMetadataProvider(ctx.Provider);
+            const recNotifs = await rvCleanup.RunView<{ ID: string; ResourceConfiguration: string | null }>(
+                {
+                    EntityName: 'MJ: User Notifications',
+                    ExtraFilter: `ResourceRecordID = '${presentationTypeId}'`,
+                    Fields: ['ID', 'ResourceConfiguration'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                ctx.User,
+            );
+            for (const row of recNotifs.Results ?? []) {
+                try {
+                    const parsed = JSON.parse(row.ResourceConfiguration ?? '{}') as Record<string, unknown>;
+                    if (UUIDsEqual(String(parsed.ConversationDetailID ?? ''), recordDetail.ID)) {
+                        const n = await ctx.Provider.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', ctx.User);
+                        if (await n.Load(row.ID)) {
+                            await n.Delete();
+                        }
+                    }
+                } catch {
+                    // ignore malformed unrelated notifications
+                }
+            }
+        }
+        for (const entity of [
+            recordDetail,
+            recordConv,
+            privateDetail,
+            privateConv,
+            privateDeck,
+            artDetail,
+            artConv,
+            sharedPerm,
+            sharedDeck,
+        ]) {
+            if (entity?.IsSaved) {
+                await entity.Delete();
+            }
+        }
+    }
+}
+
+// ─── DSL12: Collaborator Resolve/Reopen Auth on Anchored Comments ─────────────
+
+async function checkDsl12CollaboratorResolveAuth(ctx: IntegrationCheckContext): Promise<void> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const artifactsEnt = ctx.Provider.EntityByName('MJ: Artifacts');
+    Assert(artifactsEnt !== undefined, 'MJ: Artifacts metadata required for DSL12');
+    const typeRes = await rv.RunView<MJArtifactTypeEntityType>(
+        {
+            EntityName: 'MJ: Artifact Types',
+            ExtraFilter: "Name = 'Markdown Document'",
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(typeRes.Success && typeRes.Results.length > 0 && Boolean(typeRes.Results[0].ID), 'Markdown Document artifact type required for DSL12');
+
+    const collaborator = await loadSeededPeerUser(ctx, UI_READER_EMAIL, 'DSL12');
+
+    let doc: MJArtifactEntity | null = null;
+    let perm: MJArtifactPermissionEntity | null = null;
+    let thread: MJConversationEntity | null = null;
+
+    try {
+        doc = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+        doc.NewRecord();
+        doc.Name = `__IT170_ResolveAuthDoc_${suffix}`;
+        doc.TypeID = typeRes.Results[0].ID!;
+        doc.UserID = ctx.User.ID;
+        doc.Visibility = 'Always';
+        Assert(await doc.Save(), `DSL12 failed saving doc: ${doc.LatestResult?.CompleteMessage ?? ''}`);
+
+        thread = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        thread.NewRecord();
+        thread.UserID = ctx.User.ID;
+        thread.Name = `__IT170_ResolveThread_${suffix}`;
+        thread.AnchorType = 'DocBlock';
+        thread.AnchorKey = `blk-${suffix}`;
+        thread.LinkedEntityID = artifactsEnt!.ID;
+        thread.LinkedRecordID = doc.ID;
+        thread.IsResolved = false;
+        Assert(await thread.Save(), `DSL12 failed saving anchored thread: ${thread.LatestResult?.CompleteMessage ?? ''}`);
+
+        // 1. Unauthorized peer cannot resolve the thread
+        const outsiderAttempt = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', collaborator);
+        const outsiderLoaded = await outsiderAttempt.Load(thread.ID);
+        if (outsiderLoaded) {
+            outsiderAttempt.IsResolved = true;
+            const outsiderSaved = await outsiderAttempt.Save();
+            Assert(!outsiderSaved, 'DSL12 outsider without artifact permission must be refused resolving an anchored comment');
+        }
+
+        // 2. Read-only peer can load the thread but MUST be refused toggling IsResolved
+        perm = await ctx.Provider.GetEntityObject<MJArtifactPermissionEntity>('MJ: Artifact Permissions', ctx.User);
+        perm.NewRecord();
+        perm.ArtifactID = doc.ID;
+        perm.UserID = collaborator.ID;
+        perm.CanRead = true;
+        perm.CanEdit = false;
+        perm.CanDelete = false;
+        perm.CanShare = false;
+        Assert(await perm.Save(), `DSL12 failed granting read-only permission: ${perm.LatestResult?.CompleteMessage ?? ''}`);
+
+        const readOnlyAttempt = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', collaborator);
+        Assert(await readOnlyAttempt.Load(thread.ID), 'DSL12 read-only collaborator must be able to load thread on readable artifact');
+        readOnlyAttempt.IsResolved = true;
+        const readOnlySaved = await readOnlyAttempt.Save();
+        Assert(!readOnlySaved, 'DSL12 read-only collaborator (CanEdit=false) must be refused resolving an anchored comment');
+
+        // 3. Upgrade collaborator to CanEdit=true: CAN resolve and reopen IsResolved (even though not thread creator)
+        perm.CanEdit = true;
+        Assert(await perm.Save(), `DSL12 failed upgrading collaborator to CanEdit: ${perm.LatestResult?.CompleteMessage ?? ''}`);
+
+        const editorResolve = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', collaborator);
+        Assert(await editorResolve.Load(thread.ID), 'DSL12 editor collaborator must load anchored thread');
+        editorResolve.IsResolved = true;
+        editorResolve.ResolvedByUserID = collaborator.ID;
+        editorResolve.ResolvedAt = new Date();
+        Assert(
+            await editorResolve.Save(),
+            `DSL12 editor collaborator must be allowed to resolve anchored comment: ${editorResolve.LatestResult?.CompleteMessage ?? ''}`,
+        );
+
+        const editorReopen = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', collaborator);
+        Assert(await editorReopen.Load(thread.ID), 'DSL12 editor collaborator must reload resolved thread');
+        AssertEqual(editorReopen.IsResolved, true, 'DSL12 thread must persist IsResolved=true after collaborator resolve');
+        editorReopen.IsResolved = false;
+        editorReopen.ResolvedByUserID = null;
+        editorReopen.ResolvedAt = null;
+        Assert(
+            await editorReopen.Save(),
+            `DSL12 editor collaborator must be allowed to reopen anchored comment: ${editorReopen.LatestResult?.CompleteMessage ?? ''}`,
+        );
+
+        // 4. Even with CanEdit=true, collaborator cannot bundle non-resolution mutations (e.g. changing AnchorKey)
+        const bundledTamper = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', collaborator);
+        Assert(await bundledTamper.Load(thread.ID), 'DSL12 editor collaborator must load thread for tamper check');
+        bundledTamper.IsResolved = true;
+        bundledTamper.AnchorKey = `tampered-${suffix}`;
+        const tamperSaved = await bundledTamper.Save();
+        Assert(!tamperSaved, 'DSL12 collaborator must be refused bundling AnchorKey changes with IsResolved');
+    } finally {
+        for (const entity of [thread, perm, doc]) {
+            if (entity?.IsSaved) {
+                await entity.Delete();
+            }
+        }
+    }
+}
+
+async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContext): Promise<void> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const opKeys = [
+        'Artifact.ImportDocument',
+        'Artifact.ExportDocument',
+        'Library.ExportCollection',
+        'Library.ImportFolder',
+    ];
+    const filter = opKeys.map((k) => `OperationKey = '${k}'`).join(' OR ');
+    const opRes = await rv.RunView<MJRemoteOperationEntityType>(
+        {
+            EntityName: 'MJ: Remote Operations',
+            ExtraFilter: filter,
+            Fields: ['OperationKey', 'ExecutionMode', 'RequiredScope', 'Status', 'CodeApprovalStatus'],
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(opRes.Success, `DSL13 failed querying MJ: Remote Operations: ${opRes.ErrorMessage ?? ''}`);
+    const byKey = new Map(opRes.Results.map((r) => [r.OperationKey, r]));
+    for (const key of opKeys) {
+        const row = byKey.get(key);
+        Assert(row !== undefined, `DSL13 missing Remote Operation '${key}'`);
+        AssertEqual(row!.Status, 'Active', `DSL13 '${key}' must be Active`);
+        AssertEqual(row!.CodeApprovalStatus, 'Approved', `DSL13 '${key}' must be Approved`);
+    }
+    AssertEqual(byKey.get('Library.ExportCollection')?.ExecutionMode, 'LongRunning', 'DSL13 Library.ExportCollection must be LongRunning');
+    AssertEqual(byKey.get('Library.ImportFolder')?.ExecutionMode, 'LongRunning', 'DSL13 Library.ImportFolder must be LongRunning');
+
+    // Verify lossless .docx pass-through & round-trip via isomorphic adapters
+    const headerBytes = EncodeUtf8('<?xml version="1.0"?><w:hdr><w:p><w:r><w:t>HDR</w:t></w:r></w:p></w:hdr>');
+    const srcDocx = BuildSafeZipArchive([
+        { Name: '[Content_Types].xml', Data: EncodeUtf8('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>') },
+        { Name: '_rels/.rels', Data: EncodeUtf8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>') },
+        { Name: 'word/_rels/document.xml.rels', Data: EncodeUtf8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>') },
+        { Name: 'word/document.xml', Data: EncodeUtf8('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Original</w:t></w:r></w:p><w:sectPr/></w:body></w:document>') },
+        { Name: 'word/header1.xml', Data: headerBytes },
+    ]);
+    const imported = DocxOpenXmlAdapter.Instance.ImportFromDocxBytes(srcDocx, { FileName: 'dsl13.docx' });
+    Assert(imported.Markdown.includes('Original'), 'DSL13 docx import must extract body text');
+    const patched = DocxOpenXmlAdapter.Instance.PatchDocxBytes(srcDocx, 'Updated Body', {
+        FileName: 'dsl13.docx',
+        ExportMode: 'markup',
+        Comments: [{ CommentID: 'c1', Author: 'IT', Date: '2026-12-20T00:00:00Z', BodyText: 'Round-trip comment' }],
+    });
+    const outEntries = ExtractSafeZipArchive(patched.Bytes);
+    Assert(patched.Report.UsedLosslessPatch, 'DSL13 PatchDocxBytes must report UsedLosslessPatch=true');
+    AssertEqual(outEntries.get('word/header1.xml')?.byteLength, headerBytes.byteLength, 'DSL13 header1.xml must be preserved byte-for-byte');
+    Assert(BytesToBase64Isomorphic(patched.Bytes).length > 50, 'DSL13 base64 serialization must succeed');
+
+    // Verify ODF .odt round-trip
+    const odt = OdfOpenDocumentAdapter.Instance.ExportToOdtBytes('# ODF Title\n\nBody text', { FileName: 'dsl13.odt' });
+    const odtBack = OdfOpenDocumentAdapter.Instance.ImportFromOdtBytes(odt.Bytes, { FileName: 'dsl13.odt' });
+    Assert(odtBack.Markdown.includes('ODF Title'), 'DSL13 ODT round-trip must preserve title');
+}
+
 export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
     {
         Id: 'docs-slides-sheets-library.DSL1',
@@ -1612,6 +2154,23 @@ export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
         Name: 'DSL10: NW-5 ArtifactSynthesisEngine prompt-injection block strip, backtick normalization, and deterministic fallback synthesis',
         Fn: checkDsl10SynthesisSanitizationAndFallback,
     },
+    {
+        Id: 'docs-slides-sheets-library.DSL11',
+        Name: 'DSL11: dedicated Comment Mention notifications with anchorDisplayName titles, deep-link ResourceConfiguration, and self/unauthorized suppression',
+        Fn: checkDsl11CommentMentionNotificationsAndDeepLinks,
+        RequiresMutation: true,
+    },
+    {
+        Id: 'docs-slides-sheets-library.DSL12',
+        Name: 'DSL12: collaborator resolve/reopen auth (userCanResolveAnchoredComment) allows Artifact editors while denying read-only/outsiders/tampering',
+        Fn: checkDsl12CollaboratorResolveAuth,
+        RequiresMutation: true,
+    },
+    {
+        Id: 'docs-slides-sheets-library.DSL13',
+        Name: 'DSL13: Office/ODF lossless round-trip adapters and 4 Office/Library Remote Operation metadata rows',
+        Fn: checkDsl13OfficeRoundTripAndRemoteOps,
+    },
 ];
 
 for (const c of DocsSlidesSheetsLibraryChecks) {
@@ -1622,6 +2181,13 @@ for (const c of DocsSlidesSheetsLibraryChecks) {
 
 const CLIENT_BUNDLE = 'docs-slides-sheets-library-client';
 const GRANTEE_EMAIL = 'it-artifact-viewer@integration.test';
+/**
+ * A non-owner holding only the stock UI role, seeded in
+ * `metadata-optional/integration-test/users/.integration-test-artifact-users.json`. DSLC14's anchored-conversation
+ * step (B3) needs a caller who may run the conversation stored queries at all, so their own access gate is
+ * what returns zero rows. {@link GRANTEE_EMAIL} holds only artifact permissions, so the queries refuse it outright.
+ */
+const UI_READER_EMAIL = 'it-artifact-ui-reader@integration.test';
 
 interface DslClientFixture extends MintedUserKeyIds {
     SkipReason?: string;
@@ -3623,7 +4189,20 @@ async function allocateFreeTcpPort(): Promise<number> {
     });
 }
 
-async function waitForHealthcheck(baseUrl: string, childExited: () => string | null, timeoutMs: number): Promise<void> {
+/**
+ * Cold-boot ceiling for the ephemeral MJAPI spawned by DSLC13. On contended parallel CI runners
+ * (especially PostgreSQL alongside sibling server shards), Node startup + metadata reload +
+ * TypeGraphQL schema compilation can exceed 60s; 120s leaves headroom while failing promptly on
+ * real boot hangs.
+ */
+const EPHEMERAL_MJAPI_HEALTHCHECK_TIMEOUT_MS = 120_000;
+
+async function waitForHealthcheck(
+    baseUrl: string,
+    childExited: () => string | null,
+    getLogTail: () => string,
+    timeoutMs: number,
+): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const exitMsg = childExited();
@@ -3640,7 +4219,7 @@ async function waitForHealthcheck(baseUrl: string, childExited: () => string | n
         }
         await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error(`Ephemeral MJAPI did not become healthy within ${timeoutMs}ms`);
+    throw new Error(`Ephemeral MJAPI did not become healthy within ${timeoutMs}ms (tail=${getLogTail()})`);
 }
 
 async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContext): Promise<void> {
@@ -3660,8 +4239,30 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
     const port = await allocateFreeTcpPort();
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     delete childEnv.MJ_ARTIFACT_GUEST_SHARING_ENABLED;
+    // DSLC13 only probes ExecuteRemoteOperation and /magic-link/redeem — skip opening a secondary
+    // CodeGen/RSU pool and loading @memberjunction/codegen-lib during ephemeral boot.
+    delete childEnv.CODEGEN_DB_USERNAME;
+    delete childEnv.CODEGEN_DB_PASSWORD;
+    // Under default-on native DB RLS (rlsEnforcement.mode = 'sensitive'), MJAPI enforces a
+    // non-exempt DB service login while the integration test harness itself connects with an
+    // admin/DDL login. Prefer MJ_API_DB_* / MJ_API_PG_* overrides when configured.
+    if (process.env.MJ_API_DB_USERNAME) {
+        childEnv.DB_USERNAME = process.env.MJ_API_DB_USERNAME;
+    }
+    if (process.env.MJ_API_DB_PASSWORD) {
+        childEnv.DB_PASSWORD = process.env.MJ_API_DB_PASSWORD;
+    }
+    if (process.env.MJ_API_PG_USERNAME || (process.env.DB_PLATFORM === 'postgresql' && process.env.MJ_API_DB_USERNAME)) {
+        childEnv.PG_USERNAME = process.env.MJ_API_PG_USERNAME || process.env.MJ_API_DB_USERNAME;
+    }
+    if (process.env.MJ_API_PG_PASSWORD || (process.env.DB_PLATFORM === 'postgresql' && process.env.MJ_API_DB_PASSWORD)) {
+        childEnv.PG_PASSWORD = process.env.MJ_API_PG_PASSWORD || process.env.MJ_API_DB_PASSWORD;
+    }
     childEnv.GRAPHQL_PORT = String(port);
     childEnv.MJ_API_KEY = apiKey;
+    // Run the ephemeral process in API-only role so it skips background workers (scheduled jobs,
+    // integration sync, work queue, RSU recovery) that otherwise contend with the main CI server.
+    childEnv.MJ_SERVER_ROLE = 'api';
     childEnv.MJ_DISABLE_TASK_GRAPH_DISPATCHER = '1';
     childEnv.MJ_REST_API_ENABLED = 'false';
     childEnv.MJ_TELEMETRY_ENABLED = 'false';
@@ -3687,7 +4288,12 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
 
     const baseUrl = `http://127.0.0.1:${port}`;
     try {
-        await waitForHealthcheck(baseUrl, () => exitedMsg, 60_000);
+        await waitForHealthcheck(
+            baseUrl,
+            () => exitedMsg,
+            () => logs.join('').slice(-800),
+            EPHEMERAL_MJAPI_HEALTHCHECK_TIMEOUT_MS,
+        );
 
         const gqlResp = await fetch(`${baseUrl}/`, {
             method: 'POST',
@@ -3959,63 +4565,113 @@ async function checkDslc14ChildDelegateCountOracleAndStoredQueries(ctx: Integrat
             `Non-system RunView on MJ: Collection Artifacts must succeed without 260-table overflow (B5): ${colArtViewRes.ErrorMessage}`,
         );
 
-        // 5. B3: Grantee calling GetConversationComplete or GetConversationArtifactsForAgent on a conversation
-        // anchored to a record they cannot read receives 0 rows
-        const convEntity = ownerProvider.EntityByName('MJ: Conversations');
+        // 5. B3: a non-owner who may run GetConversationComplete and GetConversationArtifactsForAgent gets 0 rows
+        // for a conversation anchored to a record outside the queries' Artifact/Collection anchor gate.
+        // The caller holds only the stock UI role (UI_READER_EMAIL): the artifact-only grantee lacks Read on the
+        // queries' entities, so a refusal would prove nothing about the gate. The conversation carries one
+        // message, and the owner must see it, so the non-owner's 0 is not vacuous.
         const userEntity = ownerProvider.EntityByName('MJ: Users');
-        if (convEntity && userEntity) {
-            const anchoredConv = await ownerProvider.GetEntityObject<MJConversationEntity>(
-                'MJ: Conversations',
+        Assert(Boolean(userEntity?.ID), 'MJ: Users entity metadata is required for DSLC14 B3');
+        const readerRes = await typesRv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Users',
+                ExtraFilter: `Email = '${UI_READER_EMAIL}' AND IsActive = 1`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        Assert(
+            readerRes.Success && readerRes.Results.length === 1,
+            `seeded user '${UI_READER_EMAIL}' not found (run: pnpm mj sync push --dir=metadata-optional/integration-test)`,
+        );
+        const readerTracker: MintedUserKeyIds = { CreatedKeyIds: [], CreatedScopeRuleIds: [] };
+        let readerProvider: GraphQLDataProvider | undefined;
+        const anchoredConv = await ownerProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        anchoredConv.NewRecord();
+        anchoredConv.UserID = ctx.User.ID;
+        anchoredConv.Name = `__IT171_AnchoredAclCheck_${Date.now()} (mj-integration-test — safe to delete)`;
+        anchoredConv.AnchorType = 'Record';
+        anchoredConv.LinkedEntityID = userEntity!.ID;
+        anchoredConv.LinkedRecordID = ctx.User.ID;
+        Assert(
+            await anchoredConv.Save(),
+            `B3 setup: the anchored conversation must save: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        let anchoredMsg: MJConversationDetailEntity | null = null;
+        try {
+            anchoredMsg = await ownerProvider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+            anchoredMsg.NewRecord();
+            anchoredMsg.ConversationID = anchoredConv.ID;
+            anchoredMsg.Role = 'User';
+            anchoredMsg.Message = 'IT171 B3 anchored conversation message (mj-integration-test — safe to delete)';
+            anchoredMsg.Status = 'Complete';
+            Assert(
+                await anchoredMsg.Save(),
+                `B3 setup: the anchored conversation's message must save: ${anchoredMsg.LatestResult?.CompleteMessage ?? ''}`,
+            );
+
+            const ownerB3Res = await new RunQuery(ownerProvider).RunQuery(
+                {
+                    QueryName: 'GetConversationComplete',
+                    CategoryPath: 'MJ/Conversations',
+                    Parameters: { ConversationID: anchoredConv.ID },
+                },
                 ctx.User,
             );
-            anchoredConv.NewRecord();
-            anchoredConv.UserID = ctx.User.ID;
-            anchoredConv.Name = `__IT171_AnchoredAclCheck_${Date.now()} (mj-integration-test — safe to delete)`;
-            anchoredConv.AnchorType = 'Record';
-            anchoredConv.LinkedEntityID = userEntity.ID;
-            anchoredConv.LinkedRecordID = ctx.User.ID;
-            if (await anchoredConv.Save()) {
-                try {
-                    const granteeRq = new RunQuery(granteeProvider);
-                    const b3CompleteRes = await granteeRq.RunQuery(
-                        {
-                            QueryName: 'GetConversationComplete',
-                            CategoryPath: 'MJ/Conversations',
-                            Parameters: { ConversationID: anchoredConv.ID },
-                        },
-                        granteeProvider.CurrentUser,
-                    );
-                    Assert(
-                        b3CompleteRes.Success,
-                        `Grantee GetConversationComplete failed unexpectedly: ${b3CompleteRes.ErrorMessage}`,
-                    );
-                    AssertEqual(
-                        b3CompleteRes.Results.length,
-                        0,
-                        'Grantee calling GetConversationComplete on an unreadable non-artifact anchored conversation must return 0 rows (B3)',
-                    );
+            Assert(ownerB3Res.Success, `Owner GetConversationComplete on the anchored conversation failed: ${ownerB3Res.ErrorMessage}`);
+            AssertEqual(
+                ownerB3Res.Results.length,
+                1,
+                'B3 control: the owner must see the anchored conversation message, or the non-owner 0-row assertions prove nothing',
+            );
 
-                    const b3ForAgentRes = await granteeRq.RunQuery(
-                        {
-                            QueryName: 'GetConversationArtifactsForAgent',
-                            CategoryPath: 'MJ/Conversations',
-                            Parameters: { ConversationID: anchoredConv.ID },
-                        },
-                        granteeProvider.CurrentUser,
-                    );
-                    Assert(
-                        b3ForAgentRes.Success,
-                        `Grantee GetConversationArtifactsForAgent failed unexpectedly: ${b3ForAgentRes.ErrorMessage}`,
-                    );
-                    AssertEqual(
-                        b3ForAgentRes.Results.length,
-                        0,
-                        'Grantee calling GetConversationArtifactsForAgent on an unreadable non-artifact anchored conversation must return 0 rows (N1/B3)',
-                    );
-                } finally {
-                    await anchoredConv.Delete();
-                }
+            const rawKey = await MintFullAccessUserKey(ctx, readerTracker, readerRes.Results[0].ID, 'IT171 DSLC14 B3 UI reader (mj-integration-test)');
+            readerProvider = (await BuildUserKeyProviderWithRetry(rawKey)) as GraphQLDataProvider;
+            const readerRq = new RunQuery(readerProvider);
+
+            const b3CompleteRes = await readerRq.RunQuery(
+                {
+                    QueryName: 'GetConversationComplete',
+                    CategoryPath: 'MJ/Conversations',
+                    Parameters: { ConversationID: anchoredConv.ID },
+                },
+                readerProvider.CurrentUser,
+            );
+            Assert(
+                b3CompleteRes.Success,
+                `UI reader GetConversationComplete failed unexpectedly: ${b3CompleteRes.ErrorMessage}`,
+            );
+            AssertEqual(
+                b3CompleteRes.Results.length,
+                0,
+                'A non-owner calling GetConversationComplete on a non-artifact anchored conversation must return 0 rows (B3)',
+            );
+
+            const b3ForAgentRes = await readerRq.RunQuery(
+                {
+                    QueryName: 'GetConversationArtifactsForAgent',
+                    CategoryPath: 'MJ/Conversations',
+                    Parameters: { ConversationID: anchoredConv.ID },
+                },
+                readerProvider.CurrentUser,
+            );
+            Assert(
+                b3ForAgentRes.Success,
+                `UI reader GetConversationArtifactsForAgent failed unexpectedly: ${b3ForAgentRes.ErrorMessage}`,
+            );
+            AssertEqual(
+                b3ForAgentRes.Results.length,
+                0,
+                'A non-owner calling GetConversationArtifactsForAgent on a non-artifact anchored conversation must return 0 rows (N1/B3)',
+            );
+        } finally {
+            if (readerProvider) CloseWireSession(readerProvider);
+            await DeleteMintedUserKeys(ctx, readerTracker);
+            if (anchoredMsg?.IsSaved) {
+                await anchoredMsg.Delete();
             }
+            await anchoredConv.Delete();
         }
     } finally {
         if (childVerId) {
@@ -4028,6 +4684,201 @@ async function checkDslc14ChildDelegateCountOracleAndStoredQueries(ctx: Integrat
             const a = await ownerProvider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
             if (await a.Load(childArtId)) {
                 await a.Delete();
+            }
+        }
+    }
+}
+
+// ─── DSLC15: InvokeAgentInCommentThread GraphQL Contract & A19 Write Gate ─────
+
+async function checkDslc15InvokeAgentInCommentThreadAndA19(ctx: IntegrationCheckContext): Promise<void> {
+    const fx = requireDslClientFixture();
+    const ownerProvider = fx.OwnerProvider!;
+    const granteeProvider = fx.GranteeProvider!;
+    const clientCfg = LoadClientConfig();
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const artifactsEnt = ownerProvider.EntityByName('MJ: Artifacts');
+    Assert(artifactsEnt !== undefined, 'MJ: Artifacts metadata required for DSLC15');
+
+    const INVOKE_MUTATION = `mutation InvokeCommentAgent(
+        $conversationId: String!
+        $commentBody: String!
+        $agentHandle: String
+        $agentMode: String
+    ) {
+        InvokeAgentInCommentThread(
+            conversationId: $conversationId
+            commentBody: $commentBody
+            agentHandle: $agentHandle
+            agentMode: $agentMode
+        ) {
+            Success
+            Status
+            SessionID
+            ConversationID
+            AgentID
+            AgentName
+            ErrorMessage
+        }
+    }`;
+
+    interface InvokeResult {
+        InvokeAgentInCommentThread?: {
+            Success: boolean;
+            Status: string;
+            SessionID?: string | null;
+            ErrorMessage?: string | null;
+        };
+    }
+
+    let sharedConv: MJConversationEntity | null = null;
+    let privateConv: MJConversationEntity | null = null;
+    let serverAuthoredAiDetail: MJConversationDetailEntityExtended | null = null;
+
+    try {
+        sharedConv = await ownerProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        sharedConv.NewRecord();
+        sharedConv.UserID = ctx.User.ID;
+        sharedConv.Name = `__IT171_CommentAgentShared_${suffix}`;
+        sharedConv.AnchorType = 'DocBlock';
+        sharedConv.AnchorKey = `blk-shared-${suffix}`;
+        sharedConv.LinkedEntityID = artifactsEnt!.ID;
+        sharedConv.LinkedRecordID = fx.ParentDocID!;
+        Assert(await sharedConv.Save(), `DSLC15 failed saving shared thread: ${sharedConv.LatestResult?.CompleteMessage ?? ''}`);
+
+        privateConv = await ownerProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        privateConv.NewRecord();
+        privateConv.UserID = ctx.User.ID;
+        privateConv.Name = `__IT171_CommentAgentPrivate_${suffix}`;
+        privateConv.AnchorType = 'DocBlock';
+        privateConv.AnchorKey = `blk-private-${suffix}`;
+        privateConv.LinkedEntityID = artifactsEnt!.ID;
+        privateConv.LinkedRecordID = fx.PrivateDocID!;
+        Assert(await privateConv.Save(), `DSLC15 failed saving private thread: ${privateConv.LatestResult?.CompleteMessage ?? ''}`);
+
+        // 1. Unauthenticated caller fails closed
+        const unauthResp = await fetch(clientCfg.Url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                query: INVOKE_MUTATION,
+                variables: {
+                    conversationId: sharedConv.ID,
+                    commentBody: '@Sage summarize this block',
+                    agentHandle: 'Sage',
+                    agentMode: 'suggest',
+                },
+            }),
+        });
+        const unauthJson = (await unauthResp.json()) as {
+            data?: InvokeResult;
+            errors?: Array<{ message: string }>;
+        };
+        const unauthBlocked =
+            !unauthResp.ok ||
+            Boolean(unauthJson.errors?.length) ||
+            unauthJson.data?.InvokeAgentInCommentThread?.Success === false;
+        Assert(unauthBlocked, 'DSLC15 unauthenticated InvokeAgentInCommentThread must fail closed');
+
+        // 2. Read-only grantee cannot invoke edit mode on shared doc
+        const readonlyEditRes = (await granteeProvider.ExecuteGQL(INVOKE_MUTATION, {
+            conversationId: sharedConv.ID,
+            commentBody: '@Sage rewrite this block',
+            agentHandle: 'Sage',
+            agentMode: 'edit',
+        })) as InvokeResult | null;
+        AssertEqual(
+            readonlyEditRes?.InvokeAgentInCommentThread?.Success,
+            false,
+            'DSLC15 read-only grantee must be refused InvokeAgentInCommentThread in edit mode',
+        );
+        AssertEqual(
+            readonlyEditRes?.InvokeAgentInCommentThread?.Status,
+            'Error',
+            'DSLC15 read-only edit refusal must return Status="Error"',
+        );
+
+        // 3. Grantee cannot invoke agent on unshared private artifact thread
+        const privateRes = (await granteeProvider.ExecuteGQL(INVOKE_MUTATION, {
+            conversationId: privateConv.ID,
+            commentBody: '@Sage leak private doc',
+            agentHandle: 'Sage',
+            agentMode: 'comment',
+        })) as InvokeResult | null;
+        AssertEqual(
+            privateRes?.InvokeAgentInCommentThread?.Success,
+            false,
+            'DSLC15 grantee must be refused InvokeAgentInCommentThread on unshared private artifact',
+        );
+        AssertEqual(
+            privateRes?.InvokeAgentInCommentThread?.Status,
+            'Error',
+            'DSLC15 private artifact refusal must return Status="Error"',
+        );
+
+        // 4. Owner with invalid conversationId or missing agent handle returns Status='Error'
+        const invalidConvRes = (await ownerProvider.ExecuteGQL(INVOKE_MUTATION, {
+            conversationId: randomUUID(),
+            commentBody: '@Sage check nonexistent thread',
+            agentHandle: 'Sage',
+            agentMode: 'comment',
+        })) as InvokeResult | null;
+        AssertEqual(invalidConvRes?.InvokeAgentInCommentThread?.Success, false, 'DSLC15 invalid conversationId must return Success=false');
+        AssertEqual(invalidConvRes?.InvokeAgentInCommentThread?.Status, 'Error', 'DSLC15 invalid conversationId must return Status="Error"');
+
+        const missingAgentRes = (await ownerProvider.ExecuteGQL(INVOKE_MUTATION, {
+            conversationId: sharedConv.ID,
+            commentBody: 'missing agent handle',
+            agentMode: 'comment',
+        })) as InvokeResult | null;
+        AssertEqual(missingAgentRes?.InvokeAgentInCommentThread?.Success, false, 'DSLC15 missing agentId/agentHandle must return Success=false');
+        AssertEqual(missingAgentRes?.InvokeAgentInCommentThread?.Status, 'Error', 'DSLC15 missing agentId/agentHandle must return Status="Error"');
+
+        // 5. A19 write gate on MJ: Conversation Details over the GraphQL wire:
+        //    - Role='AI' WITHOUT MarkServerAuthoredReply() is refused by the server.
+        //    - Calling MarkServerAuthoredReply() on a client entity instance is strictly in-memory
+        //      and MUST NOT cross the GraphQL wire, so Save() is STILL refused by the server.
+        const forgedAiDetail = await ownerProvider.GetEntityObject<MJConversationDetailEntityExtended>(
+            'MJ: Conversation Details',
+            ctx.User,
+        );
+        forgedAiDetail.NewRecord();
+        forgedAiDetail.ConversationID = sharedConv.ID;
+        forgedAiDetail.Role = 'AI';
+        forgedAiDetail.UserID = ctx.User.ID;
+        forgedAiDetail.Message = 'Forged AI reply without server-authored marker';
+        forgedAiDetail.Status = 'Complete';
+        const forgedSaved = await forgedAiDetail.Save();
+        Assert(
+            !forgedSaved,
+            'DSLC15 A19 gate must refuse Role="AI" MJ: Conversation Details Save() without MarkServerAuthoredReply()',
+        );
+
+        serverAuthoredAiDetail = await ownerProvider.GetEntityObject<MJConversationDetailEntityExtended>(
+            'MJ: Conversation Details',
+            ctx.User,
+        );
+        serverAuthoredAiDetail.NewRecord();
+        serverAuthoredAiDetail.ConversationID = sharedConv.ID;
+        serverAuthoredAiDetail.Role = 'AI';
+        serverAuthoredAiDetail.UserID = ctx.User.ID;
+        serverAuthoredAiDetail.Message = 'Client-marked AI reply must not spoof server authorship over GraphQL';
+        serverAuthoredAiDetail.Status = 'Complete';
+        serverAuthoredAiDetail.MarkServerAuthoredReply();
+        const spoofedSaved = await serverAuthoredAiDetail.Save();
+        Assert(
+            !spoofedSaved,
+            'DSLC15 A19 gate must still refuse client-side MarkServerAuthoredReply() over the GraphQL wire',
+        );
+        Assert(
+            /only the server writes/i.test(serverAuthoredAiDetail.LatestResult?.CompleteMessage ?? ''),
+            `DSLC15 A19 refusal message must explain server-only authorship (got: ${serverAuthoredAiDetail.LatestResult?.CompleteMessage ?? ''})`,
+        );
+    } finally {
+        for (const entity of [serverAuthoredAiDetail, privateConv, sharedConv]) {
+            if (entity?.IsSaved) {
+                await entity.Delete();
             }
         }
     }
@@ -4103,6 +4954,11 @@ export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
         Id: 'docs-slides-sheets-library-client.DSLC14',
         Name: 'DSLC14: Child delegated artifact count_only blocks LIKE oracle for non-owners and all 3 shipped artifact/conversation stored queries execute cleanly (R1, R2)',
         Fn: checkDslc14ChildDelegateCountOracleAndStoredQueries,
+    },
+    {
+        Id: 'docs-slides-sheets-library-client.DSLC15',
+        Name: 'DSLC15: InvokeAgentInCommentThread GraphQL auth/validation contract and A19 MarkServerAuthoredReply gate on MJ: Conversation Details',
+        Fn: checkDslc15InvokeAgentInCommentThreadAndA19,
     },
 ];
 

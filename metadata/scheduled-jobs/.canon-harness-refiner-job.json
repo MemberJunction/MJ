@@ -1,0 +1,29 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Harness Refiner",
+      "Description": "Runs the Run Canon Harness Refiner action on a weekly schedule when canon.learning.harnessRefinerEnabled is true. Bounded by canon.learning.maxHarnessRefinerCostUSD with D33 proposer/blind-judge model separation. Shipped Disabled until an administrator configures TargetAgentName/TargetAgentID and enables both the setting and job.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 30 4 * * 0",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Run Canon Harness Refiner",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=DryRun&Action=Run Canon Harness Refiner",
+            "ValueType": "Static",
+            "Value": "false"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "5DFA0ECE-3B99-45E8-A21F-B7D06EAB4633"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:44.562Z",
+      "checksum": "a3c46fc746631f6598b5f17a43128154d4724d39b6aac67aac10378de3f2b1e4"
+    }
+  }
+]

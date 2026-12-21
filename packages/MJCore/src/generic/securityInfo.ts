@@ -12,6 +12,7 @@ import { DatabasePlatform } from "./platformSQL";
 import { ParsePlatformVariants, PlatformVariantsJSON, ResolvePlatformVariant } from "./platformVariants";
 import { UUIDsEqual } from "@memberjunction/global";
 import { GetDialect } from "@memberjunction/sql-dialect";
+import { IsUnscopedAnonymousMagicLinkUser, ResolveRLSScopeResourceID } from "./rlsSessionIdentity";
 
 /**
  * Represents the tenant context for a given request in a multi-tenant deployment.
@@ -209,6 +210,16 @@ export class UserInfo extends BaseInfo {
      * User account type (User, Owner)
      */
     Type: string = null
+
+    /**
+     * True for an Owner. Only an Owner may administer users, roles and the records that define
+     * access (entity, field and row-level permissions, authorizations, application roles); the
+     * server enforces that, and UI uses this to offer only what will succeed. `Type` is a
+     * fixed-width column, so it arrives space-padded and is compared trimmed and case-insensitively.
+     */
+    public get IsOwner(): boolean {
+        return (this.Type ?? '').trim().toLowerCase() === 'owner';
+    }
     
     /**
      * Whether this user account is currently active and can log in
@@ -655,19 +666,26 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
         const allowBracketIdentifiers = RowLevelSecurityFilterInfo.allowsBracketIdentifiers(options?.platform);
         const ret = this.substituteTokens(rawFilterText, user, allowBracketIdentifiers);
-        const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
+        const unresolvedMatch = ret.match(/\{\{(?:User\w+|Acting\w+|ScopeResource\w+|SupportScope\w+|IsAnonymous)\}\}/);
         if (unresolvedMatch) {
-            // Session-scoped {{Acting*}} tokens have no value outside an explicit acting/audit
-            // context; fail closed to (1=0) rather than emitting raw '{{Acting*}}' into SQL
-            // (which crashes UUID/typed columns on both SQL Server and PostgreSQL).
+            const failClosedUnresolved =
+                user != null &&
+                this.isFailClosedUser(user) &&
+                unresolvedMatch[0].startsWith('{{User');
+            // Session-scoped {{Acting*}}, {{IsAnonymous}}, and fail-closed {{User*}} tokens cannot stay
+            // literal when unresolved (e.g. `'{{IsAnonymous}}' <> '1'` or inline/unquoted
+            // `Email LIKE '%{{UserEmail}}%' OR OwnerID = {{UserID}}`); fail closed to (1=0).
             if (
                 options?.unresolvedBehavior === 'match-nothing' ||
-                (options?.unresolvedBehavior !== 'legacy' && unresolvedMatch[0].startsWith('{{Acting'))
+                (options?.unresolvedBehavior !== 'legacy' &&
+                    (unresolvedMatch[0].startsWith('{{Acting') ||
+                        unresolvedMatch[0] === '{{IsAnonymous}}' ||
+                        failClosedUnresolved))
             ) {
                 // Fail closed AND diagnosably: '' substitution is only safe for equality shapes
                 // (Col <> '' or LIKE '%%' match everything), so an unresolved token collapses
                 // the ENTIRE filter to a predicate that matches nothing regardless of operators.
-                if (options?.unresolvedBehavior === 'match-nothing') {
+                if (options?.unresolvedBehavior === 'match-nothing' || failClosedUnresolved) {
                     LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
                 }
                 return '(1=0)';
@@ -713,6 +731,13 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
             // `'{{Token}}'` / `N'{{Token}}'` tokens with an empty resolved value become SQL NULL
             // (never breaking out of embedded escaped quotes inside larger string literals).
             ret = this.replaceEmptyWholeLiteralTokensWithNull(ret, user, allowBracketIdentifiers);
+            if (this.isFailClosedUser(user)) {
+                // Fail-closed anonymous / blank-ID users produce EMPTY_RLS_SESSION_STAMP on DB RLS;
+                // never substitute User* (e.g. SHARED_ANONYMOUS_USER_ID), SupportScope*, or Acting*
+                // into any inline/unquoted position, and resolve scalar session tokens to ''.
+                ret = ret.replace(/\{\{(?:ScopeResourceID|ScopeResourceType|SupportScopeUserID|SupportScopeConversationID|IsAnonymous)\}\}/g, () => '');
+                return ret;
+            }
             const keys = Object.keys(user)
             for (let i = 0; i < keys.length; i++) {
                 const key = keys[i];
@@ -739,10 +764,11 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                     }
                 }
             }
-            // Per-session magic-link resource scope. Whole-literal empty scopes already became
-            // SQL NULL above; any remaining inline occurrences inside larger literals become ''.
+            // Per-session magic-link resource scope (with AnonymousVisitorID fallback when
+            // IsMagicLinkAnonymous === true, matching BuildRLSSessionStamp). Whole-literal empty
+            // scopes already became SQL NULL above; any remaining inline occurrences become ''.
             const scope = user.MagicLinkScope;
-            const rawScopeID = scope?.ResourceID ?? '';
+            const rawScopeID = ResolveRLSScopeResourceID(user) ?? '';
             const rawScopeType = scope?.ResourceType ?? '';
             if (rawScopeID.length === 0) {
                 ret = ret.replace(/\{\{ScopeResourceID\}\}/g, () => '');
@@ -774,6 +800,9 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                 const supportConvID = rawSupportConvID.replace(/'/g, "''");
                 ret = ret.replace(/\{\{SupportScopeConversationID\}\}/g, () => supportConvID);
             }
+
+            const isAnonymousVal = this.scalarTokenValue('IsAnonymous', user) ?? '';
+            ret = ret.replace(/\{\{IsAnonymous\}\}/g, () => isAnonymousVal);
 
             ret = this.resolveActingTokens(ret, user);
         }
@@ -835,13 +864,36 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         return GetDialect(platform).Lexical.IdentifierQuotes.some(q => q.Open === '[');
     }
 
+    private isFailClosedUser(user: UserInfo): boolean {
+        return IsUnscopedAnonymousMagicLinkUser(user);
+    }
+
     /**
      * The value a scalar token resolves to for `user`, unescaped, or undefined when it does not
      * resolve (or is the list token, which stays literal). Same rules as {@link substituteTokens}.
      */
     private scalarTokenValue(token: string, user: UserInfo): string | undefined {
+        if (this.isFailClosedUser(user)) {
+            if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
+                return undefined;
+            }
+            if (
+                token === 'ScopeResourceID' ||
+                token === 'ScopeResourceType' ||
+                token === 'SupportScopeUserID' ||
+                token === 'SupportScopeConversationID' ||
+                token === 'IsAnonymous'
+            ) {
+                return '';
+            }
+            if (token.startsWith('User')) {
+                const key = token.slice('User'.length);
+                return Object.keys(user).includes(key) ? '' : undefined;
+            }
+            return undefined;
+        }
         if (token === 'ScopeResourceID') {
-            return user.MagicLinkScope?.ResourceID ?? '';
+            return ResolveRLSScopeResourceID(user) ?? '';
         }
         if (token === 'ScopeResourceType') {
             return user.MagicLinkScope?.ResourceType ?? '';
@@ -855,6 +907,12 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
             const value = user.APIKeyActingContext?.[token];
             return value != null && value.length > 0 ? value : undefined;
+        }
+        if (token === 'IsAnonymous') {
+            if (!user.ID || user.ID.trim().length === 0) {
+                return '';
+            }
+            return user.IsMagicLinkAnonymous || Boolean(user.WidgetGuestContext) ? '1' : '0';
         }
         if (token.startsWith('User')) {
             const key = token.slice('User'.length);

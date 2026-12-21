@@ -103,3 +103,125 @@ Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage`
 3. **Direct model call, not full agent run**: Wave 0 measures direct LLM calls with `Get Graph Context` output prepended (`ExecutionPath: "direct-llm-with-get-graph-context"`); agent-loop evaluation through `CanonContextResolver` arrives in Slice 4.3.
 4. **Full answer auditability**: Each verdict in `plans/canon-wave0-answer-eval-baseline.json` records `CanonOnAnswerText`, `CanonOffAnswerText`, `CanonOnTokens`, and `CanonOffTokens`.
 5. Deterministic unit-test fixtures for rubric/ambiguity/lift math live in `packages/ContentPipeline/engine/src/evaluation/answer-eval/` (moved out of browser-loaded `@memberjunction/core-entities`).
+
+---
+
+## Waves 1–8 — Execution & Measurement Log
+
+Under Decision **D74** (`2026-12-01`), Waves 0, 1, and 1b landed together on [MJ 7002](https://github.com/MemberJunction/MJ/pull/7002), and Waves 2 through 8 landed wave by wave into `next` with merge commits (`--merge`) and dual-database SQL Server + PostgreSQL 16+ verification (with Wave 3 landing across [MJ 7115](https://github.com/MemberJunction/MJ/pull/7115) and [MJ 7132](https://github.com/MemberJunction/MJ/pull/7132), and the Waves 6–8 schema landing together in [MJ 7191](https://github.com/MemberJunction/MJ/pull/7191)). Note that `next` still carries **47 `KnownFailures`** in `.github/integration-known-failures/postgresql.json`, scheduled to be cleared in Slice 11 via `/pg-migrate`.
+
+### Wave 1 & Wave 1b — Membership, Model-Driven Extraction & Vector Matching ([MJ 7002](https://github.com/MemberJunction/MJ/pull/7002))
+
+- **Merged:** `2026-12-01` (`7a93932bba`, `--merge`)
+- **Schema:** `V202611301600__v6.3.x__Canon_Full_Run_Schema.{sql,pg.sql}` (extended with D68 `'Rejected'` concept status on `2026-11-30`)
+- **Slices Executed:**
+  - **Wave 1 (`1.1`–`1.4`):** U1 `CanonState` read-model and member adapters across concepts, queries, views, notes, actions, skills, and components (D1, D52–D55); `Get Graph Context` multi-graph ambiguity handling (D52); `RunView` / server fingerprint recording without inventing approvers (D55); memory/action canonicalization guards (`IT198`–`IT200`). Reviewed clean at `42216d639` (`2026-11-30`).
+  - **Wave 1b (`1b.1`–`1b.4`, plus Slice `6.1` moved into Wave 1b per D56):** Model-driven extraction via managed prompts (`Gemini 4 Neon` Strong / `Gemini 4 Hydrogen` Draft, D56–D59); per-source multi-graph fan-out (D60); mandatory Gemini Embedding 2 vector resolution by meaning (D14, D63–D65); multimodal diagram/audio/video extraction with Kokoro-regenerated audio fixture (D66, A10); D68 rejected-concept suppression; D69 human spot-audit request owned by `Canon Reviewer`; D71 PostgreSQL 16+ floor (`pg_input_is_valid`); D72/D73 prompt & scorer updates (`IT201`–`IT205`).
+- **Remediation & Review:** 9 review rounds on Wave 1 (findings `41`–`81`) + 18 review rounds on Wave 1b (findings `82`–`229`; finding `214` stripped gold-fitted cue words and re-ran both tiers at ~$36).
+- **Measurements Recorded:**
+  - **Strong-tier gold-set recall (post-finding-214 clean prompt, `B6`):** Concepts **`25/46` (`0.54`)**, Edges **`11/24` (`0.46`)** vs. D50 targets `0.70` / `0.50` (**missed** — later waived in writing under **Q1**, `2026-12-06`).
+  - **Draft-tier 5-run mean (`B6`):** Concepts **`0.452`** (down from `0.548` pre-D72), Edges **`0.342`** (up from `0.300`).
+  - **Judged precision (D49, `B6`):** **`81/100` (`0.81`)** vs. `0.80` reported target (pending human audit `C2`).
+  - **Vector matching (`B2`):** Merged 9 duplicate concepts with neutral recall impact.
+
+### Wave 2 — Reach, Entity Indexes, Weighted Path Search & Graph Links ([MJ 7106](https://github.com/MemberJunction/MJ/pull/7106))
+
+- **Merged:** `2026-12-01` (`2b60ec1f7c`, `--merge`)
+- **Schema:** `V202612011300__v6.3.x__Canon_Wave2_Schema.{sql,pg.sql}` (added `EntityIndex`, `EntityIndexField` folding in [MJ 6932](https://github.com/MemberJunction/MJ/pull/6932), and `GraphLink` per D70)
+- **Slices Executed:**
+  - **2.1:** U2 derived edge providers and D22 derived `Tagged` edges (`IT206`).
+  - **2.2:** Per-concept `AuthoritativeFor` and `AuthorityTierID` overrides (`IT207`, D17, A15).
+  - **2.3:** Concept `EffectiveFrom`/`EffectiveTo` point-in-time filtering across `Get Graph Context`, search, and authority ranking (`IT208`, D16, A16).
+  - **2.4:** `EntityIndex` / `EntityIndexField` metadata, `MJ Schema` graph, weighted path ranking (`tier → meaning → physical cost → hops`), and D45 active-only entity guard (`IT209`, A18–A19, A22).
+  - **2.5:** `MJ: Graph Links` polymorphic FK (`EntityIDFieldName`), bidirectional lookup, cascade delete, and write gate (`IT210`, D70, A17, A20–A21).
+- **Remediation & Review:** 18 review rounds (findings `230`–`349`, clean at `eeaed268f`). Surfaced non-Canon PostgreSQL FLS view omission (Finding `310` → tracked in [MJ 7154](https://github.com/MemberJunction/MJ/pull/7154), later fixed in [MJ 7228](https://github.com/MemberJunction/MJ/pull/7228)). Companion type fix [MJ 7119](https://github.com/MemberJunction/MJ/pull/7119) merged on `next`.
+
+### Wave 3 — Access Control, Unified Visibility & Per-Graph Permissions ([MJ 7115](https://github.com/MemberJunction/MJ/pull/7115) & [MJ 7132](https://github.com/MemberJunction/MJ/pull/7132))
+
+- **Merged:** `2026-12-01` (`83c8554992`, `--merge`, green CI on `9d2353a90`) + follow-up [MJ 7132](https://github.com/MemberJunction/MJ/pull/7132) on `2026-12-02` (`f1c1334c8e`)
+- **Schema:** None (tables landed in Wave 0)
+- **Slices Executed:**
+  - **3.1:** Core `ResolveVisibility` unified across search, graph provenance policies, and delegated document permissions (U3, D6, A25).
+  - **3.2:** `MJ: Graph Permissions` activation (`Read`/`Use`/`Approve`, user-direct `None` deny override, `MJ: Graphs` & `MJ: Graph Edges` RLS filters, `PublishNonHumanApprovals` guard, D3–D4, D31, A26–A29, A31).
+  - **3.3:** Concept read security hook on plain `RunView` (D7, A32), allow-list redaction across edges/search/concepts/Record Changes, batched `'Visibility Evaluation'` audit logs, and Frozen Tests `#1`–`#6` & `#10` (`IT211`, `W3A1`–`W3A5`).
+  - **Follow-up `#7132` (Finding `427`):** Unforgeable server security predicate channel fixing PostgreSQL `DSLC14`; established standing merge rule **A37** (green CI + verified pass lines on both DBs).
+- **Remediation & Review:** 4 review rounds on `#7115` (findings `350`–`399`) + `#7132`.
+- **Measurements Recorded:** **0 visibility leaks** across Frozen Tests `#1`–`#6` & `#10` on both SQL Server and PostgreSQL.
+
+### Wave 4 — Scope Graphs, Proposal Ledger, `CanonContextResolver` & Full-Size Answer Eval ([MJ 7123](https://github.com/MemberJunction/MJ/pull/7123))
+
+- **Merged:** `2026-12-02` (`649f63cba1`, `--merge`, green CI on `36bdba37a` under A37)
+- **Schema:** `V202612020415__v6.3.x__Canon_Wave4_Proposal_ApprovalRequest_Unique.{sql,pg.sql}` (filtered unique index `UX_AIAgentLearningCycleProposal_ApprovalRequestID`)
+- **Slices Executed:**
+  - **4.1:** `MJ: Search Scope Graphs` governed graph lane, empty-scope isolation, legacy fallback marker, and `ExplainScope` (`IT212`, D8, A33).
+  - **4.2:** Proposal ledger, Frozen Test `#8`, non-waking settlement, and D43 source-retraction proposals (`IT213`, D12, A34–A36, A38, A41–A43).
+  - **4.3:** Unified `CanonContextResolver`, Frozen Test `#7`, D11/D13/D37/D44/D47/D63/D64, `MJ: AI Agent Context Items` traces, and real `BaseAgent` route (`IT214`, D9–D10).
+  - **4.4:** Full-size D51 live answer evaluation (60 questions across `MJ Canon` and a second populated demonstration graph).
+  - **4.5:** Agent instance instructions, persona precedence, and owner-first conflict routing (`IT215`, D62, A40). Also tightened saved-query Record Changes re-read rebuild (`A39`).
+- **Remediation & Review:** 14 review rounds (findings `400`–`576`). Model spend ~$6.67 vs. $6.00 approved ceiling (`B9`, disclosed).
+- **Measurements Recorded (`eval-report-v3.json`, `B7`):**
+  - **Canon-ON Accuracy:** **`0.7675`** vs. `0.85` D50 target (**missed** — later waived under **Q1**); Canon-OFF `0.29`.
+  - **Canon-ON Wins / Losses:** **`33/60` (`55%`)** wins vs. `80%` target (**missed** — waived under **Q1**); **`1/60` (`1.7%`)** losses vs. `<= 10%` target (**met**).
+  - **Visibility leaks (Frozen `#7`–`#8`):** **`0`** (**met**).
+
+### Wave 5 — Promotion, Blind Reviews, Provisional Expiry, Replay & Contradictions ([MJ 7167](https://github.com/MemberJunction/MJ/pull/7167))
+
+- **Merged:** `2026-12-04` (`fe9252100b`, `--merge`, green dual-DB CI)
+- **Schema:** `V202612040915__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.{sql,pg.sql}` (added server-only `AIAgentProposalBlindReview` + `AIReviewAttemptCount`/`AIReviewState`/`AIReviewLastError` + widened proposal CHECKs)
+- **Slices Executed:**
+  - **5.1–5.3:** Evidence ladder, AI Reviewer & review brief with D33 distinct-model enforcement, blind-sampled hidden verdicts (`A50`–`A52`), per-graph/per-class `GraphDecisionClass` autonomy routing (`Review` default), D32 hard floors, Provisional expiry & extension cap of 2 (`A54`/`A58`), and Frozen Tests `#9`–`#12` (`IT221`).
+  - **5.4–5.6:** Stewards' review queue & fleet view (`D41`, `D67` lexical clustering `A53`), batch settlement, replay verification & random holdout (`D34`, `A64`–`A66`, `IT222`), and vector-narrowed contradiction sweep (`D37`, `D63`, `A67`, `A69`–`A71`, `IT223`, `IT224`).
+- **Remediation & Review:** 29 remote Fable rounds (findings `577`–`1258`) + 2 local Fable 5.2 rounds (`ADV-1`–`ADV-4`). Companion PRs: [MJ 7201](https://github.com/MemberJunction/MJ/pull/7201) (core cost-race fix), [MJ 7154](https://github.com/MemberJunction/MJ/pull/7154) (PG FLS plan), [MJ 7222](https://github.com/MemberJunction/MJ/pull/7222).
+- **Measurements Recorded:**
+  - **Policy approval reversals:** **`0`** (all autonomy classes ship in `Review`; D32 hard floors enforced — **met**).
+  - **Contradiction sweep (`B10`, `A70`):** Strong-tier run found `0/2` planted contradictions (hit `UnknownCost` after 93/500 pairs at `$1.375`; extraction had proposed both and sweep skipped existing edges). Scheduled contradiction sweep job shipped `Disabled`.
+
+### Waves 6–8 Unified Schema ([MJ 7191](https://github.com/MemberJunction/MJ/pull/7191)) & PostgreSQL FLS View Fix ([MJ 7228](https://github.com/MemberJunction/MJ/pull/7228))
+
+- **Merged:** `2026-12-05` (`2a30eaa9b5`, 41/41 CI green; `6edd7cb8c3`, 47/47 CI green)
+- **Schema:**
+  - `V202612041015__v6.3.x__Canon_Waves6_to_8_Schema.{sql,pg.sql}` — 6 evidence/scorecard/trigger tables (`GraphExtractionEvaluationRun`, `GraphExtractionEvaluationItem`, `GraphScorecardRun`, `GraphScorecardMeasure`, `GraphMetricTrigger`, `GraphMetricTriggerEvent`) + 2 D38 `GraphEdge` covering indexes (`A55`–`A63`, `A68`).
+  - `V202612041030__v6.3.x__PG_Recreate_vwEntities_And_vwEntityFields_FLS.pg-only.sql` — restored FLS columns on PG `vwEntities`/`vwEntityFields`, regenerated PG CRUD sprocs, added cross-DB `IT226` (`fls-cross-db-enforcement`), closing Finding `310` / `#7154`.
+
+### Wave 6 — Training & Learning ([MJ 7223](https://github.com/MemberJunction/MJ/pull/7223))
+
+- **Merged:** `2026-12-05` (`f5af1ee5e5`, `--merge`, 44/44 CI green)
+- **Slices Executed (`6.2`–`6.4`):** Concept profile synthesis (`D23`), learning cycles / dreaming / harness refiner / verification routing / in-flight memory search / D46 pre-action governing policy hook (all shipped switched off), and usage-driven `Measures` edge proposals (`IT225`).
+- **Remediation & Review:** Converged via Local Fable 5.2 (`$0` cost). Post-merge audit (`C19(a)`) identified missing action/job entry points, managed prompts, cost caps, and D33 distinct-model checks — subsequently closed in **Post-Merge Slice 2 ([MJ 7350](https://github.com/MemberJunction/MJ/pull/7350))**.
+
+### Wave 7 — Health, Scale & Demo Metadata ([MJ 7231](https://github.com/MemberJunction/MJ/pull/7231))
+
+- **Merged:** `2026-12-05` (`53d08d9166`, `--merge`, 44/44 CI green)
+- **Slices Executed (`7.1`–`7.4`):** U6 Canon scorecard service & scheduled job, extraction evaluation persistence helpers (`A55`–`A59`, `A62`–`A63`, `A68`), D47 synonyms comparison, D67 near-duplicate clustering, D36 retrospective proposals (shipped switched off), D38 lazy per-graph loading + 250k/2M in-memory load harness (`A74`), and D75 optional golden demo metadata under `metadata-optional/` with provenance guard (`IT227`).
+- **Remediation & Review:** Converged via Local Fable 5.2 R2 `VERDICT: CLEAN` (`$0` cost). Post-merge audit (`C19(b),(c),(i),(j)`) identified unpersisted production extraction eval runs, unpopulated scorecard DB sources, word-only near-duplicate clustering, and in-memory-only D38 load testing — subsequently closed in **Post-Merge Slice 3 ([MJ 7357](https://github.com/MemberJunction/MJ/pull/7357))** and **Post-Merge Slice 7 ([MJ 7361](https://github.com/MemberJunction/MJ/pull/7361))**.
+
+### Wave 8 — Importers, Metric Triggers & Skip Bridge ([MJ 7234](https://github.com/MemberJunction/MJ/pull/7234))
+
+- **Merged:** `2026-12-05` (`3da83f874e`, `--merge`, 44/44 CI green)
+- **Slices Executed (`8.1`–`8.4`):** `ICanonTaxonomyImporter`, W3C SKOS (JSON-LD & linear-scanned RDF/XML) importer, portable `MJ-Canon-Bundle` 1.0.0 export/import (`MJ 6811`), Apache Ossie `0.1.1` import-only importer (`D48`, dry-run by default), Canon metric threshold triggers + `Graph.AcknowledgeMetricTriggerEvent` Remote Operation (scheduled job `Disabled`, `A60`–`A61`, `A73`), and `BuildSkipCanonContextPayload` Skip bridge (`IT228`). Updated open D40 Skip PRs ([Skip-Client-Open-App#50](https://github.com/BlueCypress/Skip-Client-Open-App/pull/50) & [Skip-Brain#677](https://github.com/BlueCypress/Skip-Brain/pull/677)).
+- **Remediation & Review:** Converged via Local Fable 5.2 R3 `VERDICT: CLEAN` (`$0` cost). Post-merge audit (`C19(d),(e),(g),(h)`) identified unwired trigger dispatch/Metric enforcement and taxonomy authority/Provisional gaps — subsequently closed in **Post-Merge Slice 4 ([MJ 7298](https://github.com/MemberJunction/MJ/pull/7298))** and **Post-Merge Slice 5 ([MJ 7291](https://github.com/MemberJunction/MJ/pull/7291))**.
+
+---
+
+## Post-Merge Follow-Up Slices ([MJ 7254](https://github.com/MemberJunction/MJ/pull/7254), `2026-12-06` – `2026-12-08`)
+
+| Slice | Scope | PR | Status | Key Outcome / Measurements |
+|---|---|---|---|---|
+| **Audit quick fixes** | Small fixes from `3a924cf504` audit | [#7253](https://github.com/MemberJunction/MJ/pull/7253) | Merged (`50f822ec93`) | Updated guide "Known Limits As Shipped" & quick fixes |
+| **Slice 8** | Nightly PostgreSQL workflow lane | [#7280](https://github.com/MemberJunction/MJ/pull/7280) | Merged (`2a8be4cda4`) | Cloned `mj_pg_ci` for Step 5b idempotency; extended Step 6b parity; green `workflow_dispatch` (`47728725941`) |
+| **Slice 1** | Settings parity & moved limits (`Q2`) | [#7267](https://github.com/MemberJunction/MJ/pull/7267) | Merged (`42d973fc40`) | Removed unused `canon.autonomy.*`, seeded all read `canon.*` keys, added `CanonSettingsParity.test.ts` |
+| **Slice 5** | Taxonomy import authority & D61 (`Q3`/`Q4`) | [#7291](https://github.com/MemberJunction/MJ/pull/7291) | Merged (`babb1b1cbc`) | Ignored file tiers, capped unbacked imports at `Provisional` with 2-person ratification & `ClaimHash` dedup |
+| **Slice 4** | Metric trigger breach dispatch & `Metric` guard (`Q7`) | [#7298](https://github.com/MemberJunction/MJ/pull/7298) | Merged (`b23ff9e58f`) | Enforced `Metric` concept type, dispatched `NotifyUserID`/`NotifyRoleID`/`ActionID` with graph-Read skip |
+| **Fix PR (`PB8`/`PB18`)** | Eliminate redundant `ExplainEntity` / `GraphEngine` preload queries & graph-permission equivalence | [#7286](https://github.com/MemberJunction/MJ/pull/7286) | Merged (`d907396de5`) | Replaced preload RLS re-queries with graph-permission equivalence (`EntityReadRLSMatchesFilterOnly`, 7 Dec ruling) |
+| **Fix PR (`IT223`)** | Bind GCR models, bounded concurrency, `UQ_GraphConcept` recovery & `IT223` grounding/teardown | [#7299](https://github.com/MemberJunction/MJ/pull/7299) | Merged (`56347d0bdd`) | Stabilized `IT223` live sweep (`MaxExecutionTimeMS: 600000`, `Draft` default per 7 Dec ruling) |
+| **Fix PR (`IT56.PG3`)** | Record blocked upstream payload deletes & close empty-object bypass | [#7342](https://github.com/MemberJunction/MJ/pull/7342) | Merged (`4275a54f73`) | Fixed `IT56.PG3` upstream payload-delete audit & deferred array slot preservation |
+| **Fix PR (`IT128.PB7`)** | Chain end-payload pointer step updates after in-flight source saves | [#7344](https://github.com/MemberJunction/MJ/pull/7344) | Merged (`42f214afee`) | Fixed SQL Server `IT128.PB7` async save race on `FindPayloadAtEndSource` |
+| **Slice 2** | Wave 6 learning actions, managed prompts, cost caps & D33 (`Q6`) | [#7350](https://github.com/MemberJunction/MJ/pull/7350) | Merged (`37e646a15c`) | Added CoreActions + scheduled jobs (`Disabled`), managed prompts, fail-closed D33 & cost caps |
+| **Slice 3** | Wave 7 evidence persistence, scorecard DB sources & D67 embeddings | [#7357](https://github.com/MemberJunction/MJ/pull/7357) | Merged (`dd44ce34e5`, `2026-12-08 03:54Z`) | Real `GraphExtractionEvaluationRun` persistence, `IT211` `MJ: Test Runs` visibility source, stored concept embeddings |
+| **Slice 10** | Restrict `canon.*` `MJ: Application Settings` writes to Administrators | [#7360](https://github.com/MemberJunction/MJ/pull/7360) | Merged (`100b75acb9`) | Application-layer RLS filter (`databaseProviderBase.ts`) + `DeleteOptionsInput.SanitizeFromWire` + `W3A6` in `IT211` (`Developer`, Integration API key, Admin); `#7331` tracks permission-defining record writes |
+| **Slice 7** | Real-DB 250k/2M scale optimization, Q1 re-measurement & Citation Share | [#7361](https://github.com/MemberJunction/MJ/pull/7361) | Merged (`7a7fd969f0`) | Keyset paging + live per-provider visibility optimization (`1408` re-measured): PG 16 `18.98s`/`102.65ms`/`52.33ms`, SQL Server 2022 `16.09s`/`118.74ms`/`123.86ms` (`B11`); smaller 10-Q/1-graph/1-Draft-run pass (`B12`): Draft recall `0.5217/0.3750`, `IT197` `0.8050` acc / `60%` wins / **`20%` losses MISSED vs. `<= 10%`** (`1400`, pending sponsor waiver/hold); programmatic Citation Share `80.0%` per-answer (`44.44%` `Cited/(Injected+Cited)`) / `0%` unapproved (`B13`) |
+| **Fix PR (`W8_2`)** | Repair `canon-wave8-importers-triggers-skip.W8_2` regression on `next` since `#7329` (`1406`) | [#7372](https://github.com/MemberJunction/MJ/pull/7372) | Merged (`cd41f887ae`) | Fixes `W8_2` failure introduced on `next` by `#7329` |
+| **Slice 6** | Contradiction verdict table & `Load` guards (`Q5`) | [#7297](https://github.com/MemberJunction/MJ/pull/7297) | Open / Review & CI | Persists contradiction verdicts keyed by graph/pair/fingerprints & closes `Load(ID)` bypasses on 7 Canon/security server subclasses |
+| **Companion fix/perf PRs** | `PB18` paired calibration gate, `BettyAction` barrel/manifests, metadata snapshot perf | [#7375](https://github.com/MemberJunction/MJ/pull/7375), [#7377](https://github.com/MemberJunction/MJ/pull/7377), [#7382](https://github.com/MemberJunction/MJ/pull/7382) | Open / Review & CI | `#7375` gates `PB18` aggregates on same-run paired calibration; `#7377` restores `BettyAction` export & manifests; `#7382` halves metadata snapshot size & skips redundant RLS/query validation |
+| **Slice 9** | Paperwork (`canon-master-plan`, run log, run status, `A44`–`A74`, PG 16 docs) | [#7383](https://github.com/MemberJunction/MJ/pull/7383) (replaces auto-closed [#7362](https://github.com/MemberJunction/MJ/pull/7362)) | Open (Ready / CI) | Brings all Canon plans & active v6 PG 16+ docs (`C5`) up to date directly against `next` |
+| **Slice 9b / 11** | Non-Canon `Load` bypasses (`9b`), PG known-failures clearout (`11`) | Pending | Pending | Scheduled after preceding slices merge (Slice 11 clears the 47 `KnownFailures` in `.github/integration-known-failures/postgresql.json` via `/pg-migrate` last) |

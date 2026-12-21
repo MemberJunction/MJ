@@ -86,7 +86,7 @@ Factor these in — e.g. a failed script/chunk load or a failed API request mean
 
 {% if interactiveElements %}
 ## Interactive Elements (this page)
-Each line is `[index] role "name"`. A `*` marks an element new since the previous step; `|SCROLL|` marks a scrollable container.
+Each line is `[index] role "name"`. A `*` marks an element new since the previous step; `|SCROLL|` marks a scrollable container. A dropdown shows its selected option after `=` and its choices after `options:`; change it with `SelectOption`.
 {{ interactiveElements }}
 **Prefer targeting these by index** — `{ "Type": "ClickElement", "Index": 12 }` or `{ "Type": "TypeIntoElement", "Index": 13, "Text": "…" }` — over estimating coordinates. Index targeting waits for the element and clicks it precisely. Fall back to coordinate Click only for elements not in this list (e.g. canvas/custom-rendered surfaces).
 {% endif %}

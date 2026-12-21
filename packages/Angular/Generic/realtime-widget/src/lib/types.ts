@@ -1,5 +1,12 @@
-import type { JSONObject } from '@memberjunction/ai';
-import type { IRealtimeSessionLauncher } from '@memberjunction/realtime-runtime';
+import type { JSONObject, RealtimeOutputMode } from '@memberjunction/ai';
+import type {
+  RealtimeOpenAppEvent,
+  RealtimeOpenEntityRecordEvent,
+  RealtimeOpenUrlEvent,
+  RealtimeRunProposedActionEvent,
+  RealtimeToolPolicy
+} from '@memberjunction/ai-core-plus';
+import type { INotetakerAudioTap, IRealtimeSessionLauncher } from '@memberjunction/realtime-runtime';
 
 /**
  * How the widget gets its credential.
@@ -118,6 +125,34 @@ export interface WidgetConfig {
   preload: WidgetPreload;
   /** Where the call chunk lives, when it is not next to this script (the element derives it from its own URL). */
   sessionUrl: string | null;
+
+  // ── Granular UI chrome overrides (undefined = overlay default) ──
+  compact: boolean | undefined;
+  allowTextReveal: boolean | undefined;
+  allowTyping: boolean | undefined;
+  showHeader: boolean | undefined;
+  showOrb: boolean | undefined;
+  showTranscript: boolean | undefined;
+  showComposer: boolean | undefined;
+  showChannelTabs: boolean | undefined;
+  showCaptionsControl: boolean | undefined;
+  showDensityPicker: boolean | undefined;
+  showMinimize: boolean | undefined;
+  showEnd: boolean | undefined;
+  showSurfacePanel: boolean | undefined;
+  showChannels: boolean | undefined;
+  showActivityRail: boolean | undefined;
+  showDevLinks: boolean | undefined;
+  allowResize: boolean | undefined;
+
+  // ── Session narrowing & host context overrides ──
+  outputMode: RealtimeOutputMode | null;
+  toolPolicy: RealtimeToolPolicy | null;
+  allowedChannels: string[] | null;
+  excludedChannels: string[] | null;
+  externalAudioTap: INotetakerAudioTap | null;
+  preferredModelId: string | null;
+  agentIds: string[] | null;
 }
 
 /** The names of the DOM events the element dispatches (bubbling and composed). */
@@ -132,6 +167,10 @@ export const WIDGET_EVENTS = {
   ChannelEvent: 'mj-channel-event',
   ChannelOutput: 'mj-channel-output',
   PerceptionChanged: 'mj-perception-changed',
+  OpenEntityRecord: 'mj-open-entity-record',
+  OpenApp: 'mj-open-app',
+  OpenUrl: 'mj-open-url',
+  RunProposedAction: 'mj-run-proposed-action',
   Error: 'mj-error'
 } as const;
 
@@ -242,6 +281,10 @@ export interface WidgetEventDetailMap {
   'mj-channel-event': WidgetChannelEventDetail;
   'mj-channel-output': WidgetChannelOutputDetail;
   'mj-perception-changed': WidgetPerceptionChangedDetail;
+  'mj-open-entity-record': RealtimeOpenEntityRecordEvent;
+  'mj-open-app': RealtimeOpenAppEvent;
+  'mj-open-url': RealtimeOpenUrlEvent;
+  'mj-run-proposed-action': RealtimeRunProposedActionEvent;
   'mj-error': WidgetErrorDetail;
 }
 

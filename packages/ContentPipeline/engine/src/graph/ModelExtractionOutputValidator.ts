@@ -13,12 +13,14 @@
 import { LogStatus } from '@memberjunction/core';
 import { SafeJSONParse } from '@memberjunction/global';
 import {
+    ExtractionEvidence,
     GraphConceptTypeDescriptor,
     GraphExtractionEdgeTypeRule,
     MediaChunkRange,
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
 } from '@memberjunction/content-pipeline-base';
+import { AlignEvidenceQuote } from './EvidenceAligner.js';
 
 /** Entity name constant for Graph Concepts endpoints. */
 export const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
@@ -38,11 +40,34 @@ export const MAX_CONCEPT_NAME_LENGTH = 250; // Matches GraphConcept.Name column 
 /** Maximum characters accepted for a description or specification; a longer one rejects the entry. */
 export const MAX_CONCEPT_TEXT_LENGTH = 8000; // Bounds pathological LLM outputs; a section-level spec is far shorter
 
-/** Characters of the description kept as a citation excerpt (an excerpt by design, not a stored field). */
-const CITATION_EXCERPT_LENGTH = 250; // Short pointer into the cited chunk
+/**
+ * Characters kept as a citation excerpt: the located evidence passage when the quote was found, otherwise the
+ * start of the model's description (which is the model's summary, not source text).
+ */
+const CITATION_EXCERPT_LENGTH = 250; // Short pointer into the cited chunk; fits the edge Description it is written to
 
-/** Default confidence assigned when the model omits a valid [0, 1] confidence score. */
+/** Default confidence assigned when the model omits a valid [0, 1] confidence score and no evidence was checked. */
 const DEFAULT_EXTRACTION_CONFIDENCE = 0.7; // Neutral moderate confidence for unranked model outputs
+
+/**
+ * Default confidence when the model omits one but its evidence quote was checked: a quote found verbatim is
+ * stronger support than the neutral default, a quote found only approximately is no better than it, and a quote
+ * that was not found at all is weak support.
+ */
+const DEFAULT_CONFIDENCE_BY_EVIDENCE: Readonly<Record<ExtractionEvidence['Status'], number>> = {
+    Exact: 0.85, // Verbatim support in the cited section
+    Normalized: 0.85, // Verbatim up to case, whitespace and typography
+    Fuzzy: 0.7, // Same as the neutral default: most words found in order, some paraphrase
+    NotFound: 0.4, // The claimed support is not in the section
+    NotProvided: DEFAULT_EXTRACTION_CONFIDENCE,
+    NotApplicable: DEFAULT_EXTRACTION_CONFIDENCE,
+};
+
+/** Highest confidence an extraction keeps when its evidence quote was not found, whatever the model claimed. */
+export const UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING = 0.5; // Keeps ungrounded items below every grounded default in review ordering
+
+/** Longest evidence quote accepted; a longer one is ignored with a notice (a passage dump is not a quote). */
+export const MAX_EVIDENCE_QUOTE_LENGTH = 1000; // Roughly 150-200 words, far more than one supporting sentence
 
 /** Default edge weight assigned when the model omits a valid [0, 1] weight. */
 const DEFAULT_EXTRACTION_EDGE_WEIGHT = 0.75; // Default directional strength below human-declared 1.0
@@ -88,9 +113,10 @@ export interface ModelExtractionValidationContext {
     readonly ChunkAliasToID?: Readonly<Record<string, string>>;
     /**
      * Optional timed chunk ranges for this section so edges targeting `chunk-N` or `section:current`
-     * with an explicit `startMs`/`endMs` range resolve to the matching timed chunk (Findings 153, 167).
+     * with an explicit `startMs`/`endMs` range resolve to the matching timed chunk (Findings 153, 167)
+     * and evidence quotes can resolve chunk-relative offsets into each timed chunk's `Text`.
      */
-    readonly MediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs'>[];
+    readonly MediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs' | 'Text'>[];
     readonly HeadingPath: string | null;
     readonly AuthorityTier: SynthesizedGraphConcept['AuthorityTier'];
     readonly AuthorityTierID: string | null;
@@ -100,6 +126,25 @@ export interface ModelExtractionValidationContext {
     readonly ConceptTypes: readonly Pick<GraphConceptTypeDescriptor, 'ID' | 'Name' | 'Rank'>[];
     readonly GroundingTargets: readonly GroundingTargetValidationRef[];
     readonly EdgeTypeRules: readonly GraphExtractionEdgeTypeRule[];
+    /**
+     * The section text the model read. When supplied, every concept's and edge's `evidenceQuote` is located in it
+     * ({@link AlignEvidenceQuote}) and the result is recorded on the citation and edge. When omitted, no evidence
+     * is checked and the output is unchanged from earlier versions.
+     */
+    readonly SectionText?: string | null;
+    /**
+     * False when {@link SectionText} is not one chunk's stored text (a combined timed-media transcript), so
+     * evidence offsets cannot point into a single chunk and are left `null`. Defaults to true.
+     */
+    readonly SectionTextIsChunkText?: boolean;
+    /** When true, a concept or edge whose evidence quote was supplied but not found in the section text is rejected. */
+    readonly RejectUngroundedEvidence?: boolean;
+    /**
+     * Optional per-section cache mapping raw evidence quote text -> aligned {@link ExtractionEvidence}.
+     * Avoids recomputing fuzzy LCS alignment when re-validating already-extracted output or rebinding
+     * after name-collision lookups against the exact same `SectionText`.
+     */
+    readonly EvidenceCache?: Map<string, ExtractionEvidence>;
 }
 
 /** Record of one rejected candidate item or edge with an explicit validation reason. */
@@ -154,6 +199,8 @@ interface RawConceptCandidate {
     ParentConceptName?: ExtractionRawValue;
     confidence?: ExtractionRawValue;
     Confidence?: ExtractionRawValue;
+    evidenceQuote?: ExtractionRawValue;
+    EvidenceQuote?: ExtractionRawValue;
 }
 
 interface RawEdgeCandidate {
@@ -181,6 +228,8 @@ interface RawEdgeCandidate {
     StartMs?: ExtractionRawValue;
     endMs?: ExtractionRawValue;
     EndMs?: ExtractionRawValue;
+    evidenceQuote?: ExtractionRawValue;
+    EvidenceQuote?: ExtractionRawValue;
 }
 
 /**
@@ -272,35 +321,141 @@ export function ValidateModelExtractionOutput(
             }
         }
     }
-    const conceptsWithResolvedCitations =
-        sourcedChunkByConceptKey.size === 0
-            ? conceptsWithBoundParents
-            : conceptsWithBoundParents.map((concept) => {
-                  const targetChunkID =
-                      sourcedChunkByConceptKey.get(normalizeLabel(concept.Name)) ??
-                      (concept.ExistingConceptID
-                          ? sourcedChunkByConceptKey.get(normalizeLabel(concept.ExistingConceptID))
-                          : undefined);
-                  if (!targetChunkID || concept.Citations.length === 0 || concept.Citations[0].ChunkID === targetChunkID) {
-                      return concept;
-                  }
-                  return {
-                      ...concept,
-                      Citations: [
-                          { ...concept.Citations[0], ChunkID: targetChunkID },
-                          ...concept.Citations.slice(1),
-                      ],
-                  };
-              });
+    const conceptsWithResolvedCitations = conceptsWithBoundParents.map((concept) => {
+        if (concept.Citations.length === 0) {
+            return concept;
+        }
+        const targetChunkID =
+            sourcedChunkByConceptKey.get(normalizeLabel(concept.Name)) ??
+            (concept.ExistingConceptID ? sourcedChunkByConceptKey.get(normalizeLabel(concept.ExistingConceptID)) : undefined) ??
+            concept.Citations[0].ChunkID;
+        const resolvedEvidence = concept.Citations[0].Evidence
+            ? resolveChunkRelativeEvidence(
+                  concept.Citations[0].Evidence,
+                  'MJ: Content Item Chunks',
+                  targetChunkID,
+                  context.MediaChunkRanges,
+              )
+            : undefined;
+        if (targetChunkID === concept.Citations[0].ChunkID && resolvedEvidence === concept.Citations[0].Evidence) {
+            return concept;
+        }
+        return {
+            ...concept,
+            Citations: [
+                {
+                    ...concept.Citations[0],
+                    ChunkID: targetChunkID,
+                    ...(resolvedEvidence ? { Evidence: resolvedEvidence } : {}),
+                },
+                ...concept.Citations.slice(1),
+            ],
+        };
+    });
+    const edgesWithEvidence = inheritConceptEvidence(
+        validatedEdges,
+        conceptsWithResolvedCitations,
+        context.MediaChunkRanges,
+    );
 
     return {
         Concepts: conceptsWithResolvedCitations,
-        Edges: validatedEdges,
+        Edges: edgesWithEvidence,
         Rejected: rejected,
         PayloadParsed: true,
         EntryCount: rawConcepts.length + rawEdges.length,
         Notices: notices,
     };
+}
+
+/**
+ * A `SourcedFrom` edge says "this concept came from this chunk", so the concept's own evidence is the edge's
+ * evidence. When the model gave the edge no usable quote of its own, the concept's checked evidence is attached,
+ * which is what lets the review queue show the passage a proposed concept rests on.
+ */
+function inheritConceptEvidence(
+    edges: readonly SynthesizedGraphEdge[],
+    concepts: readonly SynthesizedGraphConcept[],
+    mediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs' | 'Text'>[],
+): SynthesizedGraphEdge[] {
+    const evidenceByConcept = new Map<string, ExtractionEvidence>();
+    for (const concept of concepts) {
+        const evidence = concept.Citations[0]?.Evidence;
+        if (evidence) {
+            evidenceByConcept.set(normalizeLabel(concept.Name), evidence);
+            if (concept.ExistingConceptID) {
+                evidenceByConcept.set(normalizeLabel(concept.ExistingConceptID), evidence);
+            }
+        }
+    }
+    if (evidenceByConcept.size === 0) {
+        return [...edges];
+    }
+    return edges.map((edge) => {
+        if (normalizeEdgeType(edge.EdgeTypeName) !== 'sourcedfrom' || hasOwnQuote(edge)) {
+            return edge;
+        }
+        const conceptName = stripConceptPrefix(edge.SourceRecordID) ?? edge.SourceRecordID;
+        const evidence = evidenceByConcept.get(normalizeLabel(conceptName));
+        if (!evidence) {
+            return edge;
+        }
+        const resolved = resolveChunkRelativeEvidence(evidence, edge.TargetEntityName, edge.TargetRecordID, mediaChunkRanges);
+        return { ...edge, Attributes: EvidenceEdgeAttributes(resolved) };
+    });
+}
+
+/**
+ * When a combined multi-chunk audio/video transcript (`SectionTextIsChunkText: false`) produced
+ * null offsets against the combined transcript, re-aligns the quote against the specific target
+ * timed chunk's own `Text` (from `MediaChunkRanges`) so timed-media edges still carry permission-safe
+ * chunk-relative `[StartOffset, EndOffset)` highlights.
+ */
+function resolveChunkRelativeEvidence(
+    evidence: ExtractionEvidence,
+    targetEntityName: string,
+    targetRecordID: string | null | undefined,
+    mediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs' | 'Text'>[],
+): ExtractionEvidence {
+    if (
+        (evidence.StartOffset != null && evidence.EndOffset != null) ||
+        evidence.Status === 'NotFound' ||
+        evidence.Status === 'NotProvided' ||
+        !evidence.Quote ||
+        !targetRecordID ||
+        !mediaChunkRanges ||
+        mediaChunkRanges.length === 0 ||
+        normalizeLabel(targetEntityName) !== 'mj: content item chunks'
+    ) {
+        return evidence;
+    }
+    const targetNorm = normalizeLabel(targetRecordID);
+    const range = mediaChunkRanges.find((r) => normalizeLabel(r.ChunkID) === targetNorm && typeof r.Text === 'string' && r.Text.length > 0);
+    if (!range?.Text) {
+        return evidence;
+    }
+    const aligned = AlignEvidenceQuote(evidence.Quote, range.Text, true);
+    return aligned.StartOffset != null && aligned.EndOffset != null ? aligned : evidence;
+}
+
+function hasOwnQuote(edge: SynthesizedGraphEdge): boolean {
+    if (typeof edge.EvidenceQuote === 'string' && edge.EvidenceQuote.trim().length > 0) {
+        return true;
+    }
+    const evidence = edge.Attributes?.[EDGE_EVIDENCE_ATTRIBUTE_KEY];
+    return IsExtractionEvidence(evidence) && Boolean(evidence.Quote);
+}
+
+/**
+ * Narrows a value read from an edge's `Attributes` bag to {@link ExtractionEvidence}. The parameter is `unknown`
+ * because `SynthesizedGraphEdge.Attributes` is declared `Record<string, unknown>`; this guard is the narrowing.
+ */
+export function IsExtractionEvidence(value: unknown): value is ExtractionEvidence {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const status: ExtractionRawValue = (value as { Status?: ExtractionRawValue }).Status;
+    return typeof status === 'string' && status in DEFAULT_CONFIDENCE_BY_EVIDENCE;
 }
 
 /**
@@ -332,16 +487,81 @@ function bindParentNames(
     });
 }
 
-function parsePayload(rawOutput: ExtractionRawValue): RawModelPayload | null {
+/**
+ * Extracts a plain JSON object from untrusted model output, unwrapping optional markdown fences
+ * and any leading/trailing non-JSON reasoning text (for example thinking-token preambles).
+ * Returns `null` when no valid plain JSON object is present.
+ */
+export function ParseModelJSONObject(rawOutput: ExtractionRawValue): ExtractionRawRecord | null {
+    if (rawOutput == null) {
+        return null;
+    }
     if (typeof rawOutput === 'string') {
-        const unwrapped = stripCodeFence(rawOutput.trim());
-        if (unwrapped.length === 0) {
+        const trimmed = rawOutput.trim();
+        if (trimmed.length === 0) {
             return null;
         }
-        const parsed = SafeJSONParse<ExtractionRawValue>(unwrapped);
-        return isPlainObject(parsed) ? (parsed as RawModelPayload) : null;
+        const unwrapped = stripCodeFence(trimmed);
+        const directParsed = unwrapped.length > 0 ? SafeJSONParse<ExtractionRawValue>(unwrapped) : null;
+        if (directParsed !== null && directParsed !== undefined) {
+            return isPlainObject(directParsed) ? directParsed : null;
+        }
+        return extractEmbeddedJsonObject(trimmed);
     }
-    return isPlainObject(rawOutput) ? (rawOutput as RawModelPayload) : null;
+    return isPlainObject(rawOutput) ? (rawOutput as ExtractionRawRecord) : null;
+}
+
+function parsePayload(rawOutput: ExtractionRawValue): RawModelPayload | null {
+    return ParseModelJSONObject(rawOutput) as RawModelPayload | null;
+}
+
+function extractEmbeddedJsonObject(text: string): ExtractionRawRecord | null {
+    let cursor = 0;
+    while (cursor < text.length) {
+        const start = text.indexOf('{', cursor);
+        if (start < 0) {
+            return null;
+        }
+        const end = findBalancedJsonObjectEnd(text, start);
+        if (end > start) {
+            const parsed = SafeJSONParse<ExtractionRawValue>(text.slice(start, end + 1));
+            if (isPlainObject(parsed)) {
+                return parsed;
+            }
+        }
+        cursor = start + 1;
+    }
+    return null;
+}
+
+function findBalancedJsonObjectEnd(text: string, startIndex: number): number {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = startIndex; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+        } else if (ch === '{') {
+            depth++;
+        } else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
 }
 
 /** Extracts JSON body from an optional markdown fence without ReDoS-prone regexes. */
@@ -428,7 +648,11 @@ function validateSingleConcept(
         rawParentName && normalizeLabel(rawParentName) !== normalizeLabel(canonicalName)
             ? rawParentName
             : null;
-    const confidence = clampUnitInterval(item.confidence ?? item.Confidence, DEFAULT_EXTRACTION_CONFIDENCE);
+    const evidence = checkEvidence(item.evidenceQuote ?? item.EvidenceQuote, context, `Concept '${rawName}'`, notices);
+    if (evidence && evidence.Status === 'NotFound' && context.RejectUngroundedEvidence) {
+        return ungroundedRejectionReason(evidence);
+    }
+    const confidence = resolveConfidence(item.confidence ?? item.Confidence, evidence);
 
     return {
         ...(existing ? { ExistingConceptID: existing.ConceptID, ExistingStatus: existing.Status } : {}),
@@ -448,10 +672,66 @@ function validateSingleConcept(
                 ContentItemID: context.ContentItemID,
                 HeadingPath: context.HeadingPath,
                 AuthorityTier: context.AuthorityTier,
-                Excerpt: description.slice(0, CITATION_EXCERPT_LENGTH),
+                Excerpt: citationExcerpt(evidence, description),
+                ...(evidence ? { Evidence: evidence } : {}),
             },
         ],
+        ...(evidence?.Quote ? { EvidenceQuote: evidence.Quote } : {}),
     };
+}
+
+/**
+ * Locates the entry's evidence quote in the section text. Returns `undefined` when the caller supplied no
+ * section text (evidence checking is off), so output stays identical to earlier versions for such callers.
+ */
+function checkEvidence(
+    rawQuote: ExtractionRawValue,
+    context: ModelExtractionValidationContext,
+    label: string,
+    notices: string[],
+): ExtractionEvidence | undefined {
+    if (context.SectionText === undefined) {
+        return undefined;
+    }
+    let quote = readString(rawQuote);
+    if (quote && quote.length > MAX_EVIDENCE_QUOTE_LENGTH) {
+        notices.push(`${label}: evidence quote is ${quote.length} characters (limit ${MAX_EVIDENCE_QUOTE_LENGTH}); it was ignored`);
+        quote = null;
+    }
+    const cacheKey = quote ?? '';
+    const cached = context.EvidenceCache?.get(cacheKey);
+    const evidence = cached ?? AlignEvidenceQuote(quote, context.SectionText, context.SectionTextIsChunkText ?? true);
+    if (!cached && context.EvidenceCache) {
+        context.EvidenceCache.set(cacheKey, evidence);
+    }
+    if (evidence.Status === 'NotFound') {
+        notices.push(`${label}: evidence quote '${clip(evidence.Quote ?? '')}' was not found in the section text`);
+    }
+    return evidence;
+}
+
+/** Rejection reason for an entry whose supplied evidence quote is not in the section text. */
+function ungroundedRejectionReason(evidence: ExtractionEvidence): string {
+    return `Evidence quote '${clip(evidence.Quote ?? '')}' was not found in the section text`;
+}
+
+/**
+ * The model's confidence when valid, otherwise a default set by how well its evidence was located; an
+ * extraction whose quote was not found never keeps more than {@link UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING}.
+ */
+function resolveConfidence(rawConfidence: ExtractionRawValue, evidence: ExtractionEvidence | undefined): number {
+    const fallback = evidence ? DEFAULT_CONFIDENCE_BY_EVIDENCE[evidence.Status] : DEFAULT_EXTRACTION_CONFIDENCE;
+    const confidence = clampUnitInterval(rawConfidence, fallback);
+    return evidence?.Status === 'NotFound' ? Math.min(confidence, UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING) : confidence;
+}
+
+/**
+ * Short description recorded on a `SourcedFrom` edge. Uses the concept's own graph-level
+ * description rather than verbatim chunk `SourceText` so source text retains the exact read
+ * permissions of `MJ: Content Item Chunks` and never leaks through `MJ: Graph Edges`.
+ */
+function citationExcerpt(_evidence: ExtractionEvidence | undefined, description: string): string {
+    return description.slice(0, CITATION_EXCERPT_LENGTH);
 }
 
 function validateSingleEdge(
@@ -534,6 +814,14 @@ function validateSingleEdge(
         }
     }
 
+    const rawEvidence = checkEvidence(item.evidenceQuote ?? item.EvidenceQuote, context, `Edge '${edgeTypeName}'`, notices);
+    if (rawEvidence && rawEvidence.Status === 'NotFound' && context.RejectUngroundedEvidence) {
+        return ungroundedRejectionReason(rawEvidence);
+    }
+    const evidence = rawEvidence
+        ? resolveChunkRelativeEvidence(rawEvidence, targetEndpoint.EntityName, targetEndpoint.RecordID, context.MediaChunkRanges)
+        : undefined;
+
     return {
         EdgeTypeName: rule ? rule.EdgeTypeName : edgeTypeName,
         SourceEntityName: sourceEndpoint.EntityName,
@@ -541,9 +829,46 @@ function validateSingleEdge(
         TargetEntityName: targetEndpoint.EntityName,
         TargetRecordID: targetEndpoint.RecordID,
         Weight: clampUnitInterval(item.weight ?? item.Weight, DEFAULT_EXTRACTION_EDGE_WEIGHT),
-        Confidence: clampUnitInterval(item.confidence ?? item.Confidence, DEFAULT_EXTRACTION_CONFIDENCE),
+        Confidence: resolveConfidence(item.confidence ?? item.Confidence, evidence),
         Origin: 'Inferred',
         Description: edgeDescription ?? `${sourceEndpoint.DisplayName} ${edgeTypeName} ${targetEndpoint.DisplayName}`,
+        ...(evidence ? { Attributes: EvidenceEdgeAttributes(evidence) } : {}),
+        ...(evidence?.Quote ? { EvidenceQuote: evidence.Quote } : {}),
+    };
+}
+
+/**
+ * Permission-safe evidence locator persisted in `MJ: Graph Edges.Attributes.Evidence`.
+ * Deliberately omits verbatim `SourceText` and `Quote` so source text retains the exact read
+ * permissions of `MJ: Content Item Chunks`: readers resolve the passage by loading the cited
+ * chunk under their own permissions and slicing `[StartOffset, EndOffset)`.
+ * For combined multi-chunk audio/video transcripts (`SectionTextIsChunkText: false`), chunk-relative
+ * offsets are resolved against each target timed chunk's `MediaChunkRanges[].Text` when available;
+ * offsets stay `null` only if the quote spans across chunk boundaries or has no per-chunk text.
+ */
+export interface StoredEdgeEvidenceAttributes {
+    readonly Status: ExtractionEvidence['Status'];
+    readonly StartOffset: number | null;
+    readonly EndOffset: number | null;
+    readonly Coverage: number | null;
+}
+
+/** Key under which an edge's evidence is stored in `MJ: Graph Edges.Attributes`. */
+export const EDGE_EVIDENCE_ATTRIBUTE_KEY = 'Evidence';
+
+/**
+ * The `Attributes` object recorded on a graph edge for its checked evidence: `{ "Evidence": { ... } }`.
+ * Persists only non-text grounding locators (`Status`, `StartOffset`, `EndOffset`, `Coverage`) —
+ * never verbatim `SourceText` or `Quote`.
+ */
+export function EvidenceEdgeAttributes(evidence: ExtractionEvidence): Record<string, StoredEdgeEvidenceAttributes> {
+    return {
+        [EDGE_EVIDENCE_ATTRIBUTE_KEY]: {
+            Status: evidence.Status,
+            StartOffset: evidence.StartOffset,
+            EndOffset: evidence.EndOffset,
+            Coverage: evidence.Coverage,
+        },
     };
 }
 

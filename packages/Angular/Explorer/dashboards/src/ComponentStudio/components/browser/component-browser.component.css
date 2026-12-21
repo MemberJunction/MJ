@@ -31,6 +31,7 @@
 .browser-header .header-top-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
 }
@@ -668,4 +669,10 @@
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--mj-border-default);
+}
+
+@media (max-width: 768px) {
+  .component-list {
+    padding-bottom: 84px;
+  }
 }

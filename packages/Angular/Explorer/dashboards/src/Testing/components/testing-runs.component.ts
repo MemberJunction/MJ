@@ -13,7 +13,7 @@ import {
 import { Observable, Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, map, tap } from 'rxjs/operators';
 import { CompositeKey } from '@memberjunction/core';
-import { SharedService } from '@memberjunction/ng-shared';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
 import { EvaluationPreferences, DEFAULT_EVALUATION_PREFERENCES } from '@memberjunction/ng-testing';
 import {
@@ -1099,7 +1099,7 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   /**
    * @deprecated Use {@link StateChange}.

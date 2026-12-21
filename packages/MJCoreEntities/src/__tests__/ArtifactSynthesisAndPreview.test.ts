@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     BuildArtifactPreviewSnapshot,
@@ -174,7 +176,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
     const allowedArtifactId = '11111111-1111-4111-8111-111111111111';
     const forbiddenArtifactId = '99999999-9999-4999-8999-999999999999';
 
-    it('BuildSynthesisPrompts emits :::mj-block syntax (never backtick ```mj-block)', () => {
+    it('Multi-Artifact Synthesis template emits :::mj-block syntax (never backtick ```mj-block) and BuildSynthesisPrompts stays prompt-free', () => {
         const prompts = engine.BuildSynthesisPrompts({
             Digests: [
                 {
@@ -201,8 +203,15 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
             LinkChartsAndRanges: true
         });
 
-        expect(prompts.SystemPrompt).toContain(':::mj-block');
-        expect(prompts.SystemPrompt).not.toContain('```mj-block');
+        expect(prompts.SystemPrompt).toBe('');
+        expect(prompts.UserPrompt).toContain('Create executive board update');
+
+        const templatePath = resolve(__dirname, '../../../../metadata/prompts/templates/artifacts/multi-artifact-synthesis.template.md');
+        const templateText = readFileSync(templatePath, 'utf8');
+        expect(templateText).toContain('Multi-Artifact Synthesis AI');
+        expect(templateText).toContain('ChartAndText');
+        expect(templateText).toContain(':::mj-block');
+        expect(templateText).not.toContain('```mj-block');
     });
 
     it('NormalizeSynthesizedOutput rejects injected EntityView/SavedQuery and unauthorized ArtifactID blocks in Markdown and Slides, strips FrozenSnapshot, and mints unique BlockIDs', () => {

@@ -28,6 +28,9 @@ on:
       # The content detector runs in this workflow (self-test + verify steps), so a
       # PR that changes only the detector must still exercise it here.
       - 'scripts/check-pg-migration-content.mjs'
+      # The R__RefreshMetadata generator and the migrate-only invariants run here too (#6570).
+      - 'scripts/sync-pg-metadata-support-objects.mjs'
+      - 'scripts/pg-migrate-only-invariants.sql'
       # The managed-host job (TLS, the migrate preflight, the extensions a migration needs).
       - 'packages/PostgreSQLDataProvider/src/pgSsl.ts'
       - 'packages/PostgreSQLDataProvider/src/pgCredentials.ts'
@@ -41,7 +44,10 @@ on:
     paths:
       - 'migrations-pg/**'
       - 'packages/SQLConverter/**'
+      - 'packages/CodeGenLib/src/Database/providers/postgresql/**'
       - 'scripts/check-pg-migration-content.mjs'
+      - 'scripts/sync-pg-metadata-support-objects.mjs'
+      - 'scripts/pg-migrate-only-invariants.sql'
   # Nightly: beyond migration parity, run the FUNCTIONAL PG lane (metadata seed + a curated
   # server-transport subset of the deterministic integration tier against the migrated PG DB).
   # PostgreSQL previously shipped on migration-apply + object-count evidence alone — and this
@@ -104,12 +110,41 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
 
-      # ─── Step 1: Validate PG migration filenames ─────────────────────
+      # ─── Step 1: Validate PG migration filenames & static content ───
+      # Pure file checks run BEFORE pnpm install and Build MJ CLI + SQLConverter so an invalid
+      # filename or empty/broken .pg.sql counterpart fails in seconds instead of waiting ~5-8 min.
       - name: Validate PG migration filenames
         run: |
           for d in migrations-pg/v*/; do
             ./.github/scripts/validate-migration-filenames.sh "${d%/}"
           done
+
+      # Verify committed PG migration files directly instead of regenerating V*.pg.sql on CI:
+      #   1. Real `mj migrate` (the install path) applies the committed `.pg.sql` files as-is;
+      #      regenerating on CI would test something different from what users run.
+      #   2. Several PG migrations carry hand-fixes that the converter does not produce natively
+      #      (managed-PG boolean rewrites, vwEntityPermissions RoleName alias, Scoped_EntityField_SPs
+      #      hand-port), which regeneration would overwrite.
+      # Converter coverage is preserved by `packages/SQLConverter/src/__tests__/pg-migration-regression.test.ts`.
+      - name: Verify committed PG migration files
+        id: verify_committed
+        run: |
+          PG_FILES=$(ls migrations-pg/v*/*.pg.sql migrations-pg/v*/*.pg-only.sql 2>/dev/null | wc -l)
+          BASELINE=$(ls migrations-pg/v*/B*.pg.sql 2>/dev/null | head -1)
+          echo "Committed PG migration files: $PG_FILES"
+          echo "Baseline file: ${BASELINE:-(none)}"
+          if [ "$PG_FILES" -eq 0 ]; then
+            echo "::notice::No committed PG migration files — skipping apply step. Migration content lives in the companion PR."
+            echo "skip_apply=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_apply=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Self-test the PG content detector
+        run: node scripts/check-pg-migration-content.mjs --self-test
+
+      - name: Verify PG migration content
+        run: node scripts/check-pg-migration-content.mjs
 
       # ─── Step 2: Build MJCLI + SQLConverter ─────────────────────────
       # MJCLI (`@memberjunction/cli`) is the production migration entry point —
@@ -138,72 +173,13 @@ jobs:
       - name: Build MJ CLI + SQLConverter
         run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/sql-converter
 
-      # ─── Step 3: Verify committed PG migration files exist ──────────
-      # Previously this step regenerated all V*.pg.sql from T-SQL via the
-      # converter. We've moved away from regenerate-on-CI for two reasons:
-      #
-      #   1. Real `mj migrate` (the install path) applies the COMMITTED
-      #      .pg.sql files as-is. Regenerating during CI tested something
-      #      different from what users actually run.
-      #   2. Some PG migrations have hand-fixes that the converter doesn't
-      #      produce natively (managed-PG boolean rewrites, the
-      #      vwEntityPermissions RoleName alias fix, the Scoped_EntityField_SPs
-      #      hand-port). Regenerating overwrites those fixes.
-      #
-      # Coverage of the converter is preserved by:
-      #   - packages/SQLConverter/src/__tests__/pg-migration-regression.test.ts
-      #     (107 conversion tests + sequence-dedup + TODO-marker check)
-      #   - The CONTENT check in Step 3b below, for the counterparts that exist.
-      #
-      # Counterpart EXISTENCE is deliberately NOT gated here — see Step 3b's note.
-      #
-      # If the migrations-pg version folders are empty (e.g. on a tooling-only PR before the
-      # migrations PR has merged), this step skips the apply gracefully so the
-      # workflow doesn't block.
-      - name: Verify committed PG migration files
-        id: verify_committed
-        run: |
-          PG_FILES=$(ls migrations-pg/v*/*.pg.sql migrations-pg/v*/*.pg-only.sql 2>/dev/null | wc -l)
-          BASELINE=$(ls migrations-pg/v*/B*.pg.sql 2>/dev/null | head -1)
-          echo "Committed PG migration files: $PG_FILES"
-          echo "Baseline file: ${BASELINE:-(none)}"
-          if [ "$PG_FILES" -eq 0 ]; then
-            echo "::notice::No committed PG migration files — skipping apply step. Migration content lives in the companion PR."
-            echo "skip_apply=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_apply=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # ─── Step 3b: Verify PG counterparts have CONTENT, not just existence ──
-      # NOTE ON COUNTERPART EXISTENCE: there is deliberately no gate for it.
-      # Authoring the `.pg.sql` counterpart is BUILD-ENGINEER work performed at
-      # release time, not something a feature PR does — see migrations/CLAUDE.md
-      # ("PostgreSQL counterparts are BUILD-ENGINEER work"). An unconverted
-      # migration between releases is therefore the EXPECTED state, and failing
-      # feature PRs for it only taught engineers to convert against a moving
-      # schema. The former check-pg-migration-parity.mjs gate was removed for
-      # this reason. This step still runs, because a counterpart that DOES exist
-      # and is empty is a real defect at any time.
-      #
-      # Step 3 asserts a .pg.sql counterpart EXISTS. Nothing
-      # asserted it contains anything, and that gap shipped a broken release:
-      # v5.45's Metadata_Sync.pg.sql is 126 bytes against 12,041 lines of T-SQL,
-      # so PG deployments migrating through v5.45 silently received none of that
-      # release's metadata.
-      #
-      # Critically, the apply step below CANNOT catch this. An empty migration
-      # applies perfectly cleanly — there is nothing in it to fail. So this must
-      # be its own gate, and it must run BEFORE the apply, where the failure is
-      # still attributable to conversion rather than to SQL.
-      #
-      # The detector self-tests first (same convention as changes.yml running
-      # check-migration-id-determinism.sh --self-test), so a broken detector
-      # fails loudly instead of silently passing everything.
-      - name: Self-test the PG content detector
-        run: node scripts/check-pg-migration-content.mjs --self-test
-
-      - name: Verify PG migration content
-        run: node scripts/check-pg-migration-content.mjs
+      # ─── Step 2b: R__RefreshMetadata carries CodeGen's current support objects ──
+      # A migrate-only install never runs CodeGen, so R__RefreshMetadata.pg-only.sql installs
+      # CodeGen's metadata support objects (the sync view and routines) before it calls them.
+      # That section is generated from CodeGenLib (built above as an MJCLI dependency); this
+      # fails when metadataSupportObjects.ts changed and the file was not regenerated (#6570).
+      - name: Verify R__RefreshMetadata support objects match CodeGenLib
+        run: node scripts/sync-pg-metadata-support-objects.mjs --check
 
       # ─── Step 4: Bootstrap PG roles ─────────────────────────────────
       # Skyway creates `__mj.flyway_schema_history` itself at startup, so the
@@ -265,6 +241,21 @@ jobs:
           PG_APPLIED=$(psql -tA -c "SELECT COUNT(*) FROM __mj.flyway_schema_history WHERE success = TRUE" 2>/dev/null || echo "0")
           echo "pg_applied=$PG_APPLIED" >> "$GITHUB_OUTPUT"
           echo "Applied $PG_APPLIED migrations via mj migrate"
+
+      # ─── Step 5a: Migrate-only invariants (#6570) ───────────────────
+      # What a database built by `mj migrate` alone must look like: no EntityField parked at
+      # Sequence >= 100000, CodeGen's support objects installed, unique indexes that treat NULLs
+      # as SQL Server does, alternate views with their base view's columns, and a metadata sync
+      # that finds nothing left to change.
+      - name: Verify migrate-only invariants (fresh install)
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: mj_pg_ci
+        run: psql -v ON_ERROR_STOP=1 -f scripts/pg-migrate-only-invariants.sql
 
       # ─── Step 5b: Idempotency check (re-apply each V-migration) ─────
       # Skyway prevents re-runs at the framework level via flyway_schema_history,
@@ -591,6 +582,58 @@ jobs:
             exit 1
           fi
           echo "::notice::PG base-view column parity passed: compared $ENTITIES_COUNT entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views — 0 missing views or columns"
+
+      # ─── Step 6c: Upgrade path (#6570) ──────────────────────────────
+      # Every check above runs on a fresh install, but most installs are upgrades, and an
+      # upgrade can end in a different state: R__RefreshMetadata runs once per release, against
+      # that release's views, so what it did in between is never replayed on a fresh install.
+      # This builds a database from the latest stable release's migrations, upgrades it with
+      # this commit's, and requires the same EntityField rows as the fresh install plus the
+      # same invariants.
+      - name: Verify the upgrade path from the latest stable release
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          DB_PLATFORM: postgresql
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          CODEGEN_DB_USERNAME: postgres
+          CODEGEN_DB_PASSWORD: testpass
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+        run: |
+          set -euo pipefail
+          UPGRADE_DB=mj_pg_ci_upgrade
+          FROM_TAG=$(git ls-remote --tags --refs origin 'refs/tags/v*' | awk '{print $2}' | sed 's#refs/tags/##' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -z "$FROM_TAG" ]; then
+            echo "::error::No stable release tag (vX.Y.Z) found on origin; cannot test the upgrade path."
+            exit 1
+          fi
+          WORK_DIR=$(mktemp -d)
+          git fetch --no-tags --depth=1 origin "refs/tags/$FROM_TAG:refs/tags/$FROM_TAG"
+          git archive "$FROM_TAG" migrations-pg | tar -x -C "$WORK_DIR"
+          PGDATABASE=postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$UPGRADE_DB\""
+
+          echo "=== $FROM_TAG migrations, then this commit's ==="
+          DB_DATABASE=$UPGRADE_DB node packages/MJCLI/bin/run.js migrate --dir="$WORK_DIR/migrations-pg"
+          DB_DATABASE=$UPGRADE_DB node packages/MJCLI/bin/run.js migrate --dir=migrations-pg
+
+          PGDATABASE=$UPGRADE_DB psql -v ON_ERROR_STOP=1 -f scripts/pg-migrate-only-invariants.sql
+
+          # Every EntityField attribute the schema decides, not just the row list: R__RefreshMetadata and
+          # V202612131200 repair attributes (Sequence, AllowsNull, DefaultValue), and a drift in one of
+          # them on an upgraded install is exactly what #6570 was.
+          FIELDS_SQL='SELECT concat_ws('"'"' | '"'"', e."Name", ef."Name", ef."Sequence", ef."Type", ef."Length", ef."Precision", ef."Scale", ef."AllowsNull", ef."DefaultValue", ef."IsVirtual", ef."IsComputed", ef."IsPrimaryKey", ef."IsUnique", ef."RelatedEntityID", ef."RelatedEntityFieldName") FROM __mj."EntityField" ef JOIN __mj."Entity" e ON e."ID" = ef."EntityID"'
+          PGDATABASE=mj_pg_ci psql -v ON_ERROR_STOP=1 -tA -c "$FIELDS_SQL" | LC_ALL=C sort > "$WORK_DIR/fresh.txt"
+          PGDATABASE=$UPGRADE_DB psql -v ON_ERROR_STOP=1 -tA -c "$FIELDS_SQL" | LC_ALL=C sort > "$WORK_DIR/upgraded.txt"
+          if ! diff "$WORK_DIR/fresh.txt" "$WORK_DIR/upgraded.txt" > "$WORK_DIR/fields.diff"; then
+            echo "::error::An install upgraded from $FROM_TAG has different EntityField metadata than a fresh install (< fresh only, > upgraded only):"
+            cat "$WORK_DIR/fields.diff"
+            exit 1
+          fi
+          echo "::notice::Upgrade from $FROM_TAG: $(wc -l < "$WORK_DIR/fresh.txt") EntityField rows, the same metadata as a fresh install; migrate-only invariants pass"
 
       # ─── Step 7: Parity report ──────────────────────────────────────
       - name: Generate parity report

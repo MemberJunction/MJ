@@ -360,6 +360,22 @@ When developing against both SQL Server and PostgreSQL on the same URL/port, **c
 
 This package implements the `createViewUserSearchSQL()` method which generates platform-specific full-text search SQL. When `entity.FullTextSearchEnabled` is true, it calls the CodeGen-generated search function. Otherwise, it falls back to `LIKE` on fields with `IncludeInUserSearchAPI`. See the **[Full-Text Search Guide](../MJCore/docs/FULL_TEXT_SEARCH_GUIDE.md)** for the complete architecture.
 
+## Native Row-Level Security (RLS) Enforcement
+
+`GenericDatabaseProvider` owns the dialect-neutral native database RLS orchestration, rollout evaluation, filter classification, and session-stamping helpers shared by SQL Server and PostgreSQL providers:
+
+| Export | Kind | Description |
+|--------|------|-------------|
+| `SENSITIVE_RLS_ENTITY_NAMES` | `ReadonlySet<string>` | Canonical set of sensitive core entities enforced by default when `RLSEnforcementRolloutConfig.Mode === 'sensitive'` (including conversations, AI runs, transcripts/notetaker, connected accounts, notifications/routines, operational/auth logs, collections/artifacts/files, `MJ: Meetings`, `MJ: Meeting Participants`, and `MJ: Meeting Waiting Room Entries`) |
+| `AuditBaseEngineConfigsForSensitiveEntities()` | Function | Audits `BaseEngine` property configs to ensure process-global caches never load entities in `SENSITIVE_RLS_ENTITY_NAMES` |
+| `EvaluateRLSEntityRollout()` / `ValidateRLSRolloutAtStartup()` | Functions | Evaluates per-entity RLS enforcement rollout (`'off'`, `'sensitive'`, `'all'`, and `EntityOverrides`) and emits startup diagnostics |
+| `CompileRLSEntityEnforcementRules()` / `GenerateEntityRLSEnforcementPlan()` | Functions | Compiles `Allow`/`Deny` role permission rules into `Native` / `View` / `Application` enforcement plans via `IRowLevelSecurityEnforcementDriver` |
+| `RLS_HELPER_VIEW_SOURCE_ENTITIES` / `IsRLSHelperViewSourceEntity()` | Set / Function | Infrastructure entities unconditionally excluded from user-row DB RLS enforcement to prevent policy recursion |
+| `DEFAULT_RLS_BYPASS_ROLE` | Constant | Default database bypass role name (`mj_rls_bypass`) for migrations, CodeGen, and metadata sync |
+| `NodeAsyncRLSIdentityTracker` / `AssertRLSEnforcementStartupHealth()` | Class / Function | `AsyncLocalStorage`-backed request identity tracking and startup login/policy health verification |
+
+See the **[Native Database Row-Level Security (RLS) Guide](../../guides/NATIVE_RLS_GUIDE.md)** for full architecture, session stamping, and dual-database policy details.
+
 ## Dependencies
 
 - `@memberjunction/core` — Base class and entity types
@@ -374,3 +390,10 @@ This package implements the `createViewUserSearchSQL()` method which generates p
 - `@memberjunction/query-processor` — Template rendering and parameter validation for queries
 - `sql-formatter` — SQL pretty-printing for log output
 - `uuid` — Session ID generation
+
+## Related Guides
+
+- [Transactions & Batching Guide](../../guides/TRANSACTIONS_AND_BATCHING_GUIDE.md)
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [UUID Comparison Guide](../../guides/UUID_COMPARISON_GUIDE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)

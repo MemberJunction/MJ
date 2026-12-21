@@ -14,7 +14,7 @@ import {
   ViewChild,
   ElementRef
 } from '@angular/core';
-import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, MJAISkillEntity, RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
 import { UserInfo, RunView, CompositeKey, KeyValuePair } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -29,6 +29,7 @@ import { PlanModePreference } from '../../utils/plan-mode-preference';
 import { MarkdownService, type ImageClickedEventArgs } from '@memberjunction/ng-markdown';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { UICommandHandlerService } from '../../services/ui-command-handler.service';
+import type { ActionableCommandExecutionState } from './actionable-commands.component';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 import {
   BeforeResponseFormSubmittedEventArgs,
@@ -38,6 +39,7 @@ import {
 import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
 import { BadgeTextForAttachment } from '../../util/attachment-badge';
 import { EMPTY_FORK_CHIPS, ForkChipAriaLabel, ForkChipIcon, ForkChipOpenRequestOf, type ForkChipOpenRequest, type MessageForkChip } from '../../utils/conversation-forks';
 import { ResolveMessageSourceBadge, type MessageSourceBadge } from '../../utils/home-thread-filters';
@@ -212,6 +214,7 @@ const NO_PENDING_ARTIFACTS: readonly MessagePendingArtifactRef[] = Object.freeze
   selector: 'mj-conversation-message-item',
   templateUrl: './message-item.component.html',
   styleUrls: [
+    './message-row.css',
     './message-item.component.css',
     '../../styles/custom-agent-icons.css'
   ]
@@ -756,12 +759,21 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     if (!this.IsAIMessage) return null;
     const agentID = this.message?.AgentID;
     if (!agentID) return null;
-    const agent = AIEngineBase.Instance.ReadableAgents.find(a => UUIDsEqual(a.ID, agentID));
+    let agent: ReturnType<AIEngineBase['ReadableAgents']['find']>;
+    try {
+      agent = AIEngineBase.Instance?.ReadableAgents?.find(a => UUIDsEqual(a.ID, agentID));
+    } catch {
+      // Permission-constrained users may lack AI Agents read access.
+    }
     const logoUrl = agent?.LogoURL?.trim();
     if (logoUrl) return logoUrl;
-    if (typeof AIEngineBase.Instance.ResolveAgentPersona === 'function') {
-      const personaUrl = AIEngineBase.Instance.ResolveAgentPersona(agentID)?.Persona?.PreviewImageURL?.trim();
-      if (personaUrl) return personaUrl;
+    if (typeof AIEngineBase.Instance?.ResolveAgentPersona === 'function') {
+      try {
+        const personaUrl = AIEngineBase.Instance.ResolveAgentPersona(agentID)?.Persona?.PreviewImageURL?.trim();
+        if (personaUrl) return personaUrl;
+      } catch {
+        // Permission-constrained users (e.g. Space Participant) may lack persona/model permissions.
+      }
     }
     return null;
   }
@@ -1781,7 +1793,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
 
     // Look up agent from AIEngineBase cache
     if (agentID) {
-      const agent = AIEngineBase.Instance.ReadableAgents.find(a => UUIDsEqual(a.ID, agentID));
+      let agent: ReturnType<AIEngineBase['ReadableAgents']['find']>;
+      try {
+        agent = AIEngineBase.Instance?.ReadableAgents?.find(a => UUIDsEqual(a.ID, agentID));
+      } catch {
+        // Permission-constrained users may lack AI Agents read access.
+      }
       if (agent) {
         return {
           name: agent.Name || 'AI Assistant',
@@ -2114,25 +2131,43 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     let recordEntityDisplayName = '';
 
     // Look up actual name and icon if ID provided
-    if (content.type === 'agent' && agents) {
-      const agent = agents.find(a => UUIDsEqual(a.ID, content.id));
+    if (content.type === 'agent') {
+      let readableAgents: Array<{ ID: string; Name?: string | null; IconClass?: string | null; LogoURL?: string | null }> | undefined;
+      try {
+        readableAgents = AIEngineBase.Instance?.ReadableAgents;
+      } catch {
+        // Permission-constrained users may lack AI Agents read access.
+      }
+      const agent =
+        agents?.find(a => UUIDsEqual(a.ID, content.id)) ??
+        readableAgents?.find(a => UUIDsEqual(a.ID, content.id));
       if (agent) {
-        name = agent.Name || name;
-        iconClass = agent.IconClass || '';
-        logoURL = agent.LogoURL || '';
+        name = typeof agent.Name === 'string' && agent.Name ? agent.Name : name;
+        iconClass = typeof agent.IconClass === 'string' ? agent.IconClass : '';
+        logoURL = typeof agent.LogoURL === 'string' ? agent.LogoURL : '';
+      }
 
-        // Check for configuration preset (only show if non-default)
+      const rawConfigName = typeof content.config === 'string' ? content.config.trim() : '';
+      if (rawConfigName) {
+        // Check for configuration preset (suppress only if it matches the agent's default preset)
         if (content.configId && content.id && AIEngineBase.Instance) {
-          const presets = AIEngineBase.Instance.GetAgentConfigurationPresets(content.id, true);
-          if (presets && presets.length > 0) {
-            const defaultPreset = presets.find(p => p.IsDefault) || presets[0];
-            const isNonDefault = content.configId !== defaultPreset?.ID;
-
-            // Only include preset name if it's not the default
-            if (isNonDefault && content.config) {
-              configPresetName = content.config;
+          try {
+            const presets = AIEngineBase.Instance.GetAgentConfigurationPresets?.(content.id, true);
+            if (presets && presets.length > 0) {
+              const defaultPreset = presets.find(p => p.IsDefault) || presets[0];
+              const isNonDefault = !UUIDsEqual(content.configId, defaultPreset?.ID);
+              if (isNonDefault) {
+                configPresetName = rawConfigName;
+              }
+            } else {
+              configPresetName = rawConfigName;
             }
+          } catch {
+            // Permission-constrained users may lack AI Agent Configurations access; keep raw config name.
+            configPresetName = rawConfigName;
           }
+        } else {
+          configPresetName = rawConfigName;
         }
       }
     } else if (content.type === 'user' && users) {
@@ -2147,21 +2182,28 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       if (query) name = query.Name;
       iconClass = this.normalizeIconClass(this.mentionAutocomplete.getQueriesEntityIcon());
     } else if (content.type === 'skill') {
-      const skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
+      let skill: MJAISkillEntity | undefined;
+      try {
+        skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
+      } catch {
+        // Permission-constrained users may lack AI Skills read access; fall back to token label.
+      }
       if (skill) name = skill.Name;
       iconClass = this.normalizeIconClass(skill?.IconClass || 'fa-solid fa-wand-magic-sparkles');
-      // Per-skill accent color (AISkill.Color) overrides the standard skill green — same
-      // logic as the composer chip (mention-editor's createMentionChip). Keep in sync.
+      // Per-skill accent color (AISkill.Color) overrides the standard skill fill. The label must
+      // follow that fill, so both come from the composer chip's ResolveSkillChipColors.
       if (skill?.Color) {
-        inlineStyle = ` style="background: ${this.escapeHtml(skill.Color)}; border-color: rgba(255, 255, 255, 0.35);"`;
+        const colors = ResolveSkillChipColors(skill.Color);
+        inlineStyle = ` style="background: ${this.escapeHtml(colors.Background)}; color: ${this.escapeHtml(colors.Label)}; border-color: rgba(255, 255, 255, 0.35);"`;
       }
     } else if (content.type === 'record') {
-      name = (content.name ?? '').trim();
-      const recordEntity = content.entityName
-        ? this.ProviderToUse?.EntityByName?.(content.entityName)
+      name = name.trim();
+      const entityName = typeof content.entityName === 'string' ? content.entityName.trim() : '';
+      const recordEntity = entityName
+        ? this.ProviderToUse?.EntityByName?.(entityName)
         : undefined;
-      recordEntityDisplayName = recordEntity?.DisplayNameOrName?.trim() || content.entityName?.trim() || 'record';
-      if (name && content.entityName && name.toLowerCase() === content.entityName.trim().toLowerCase()) {
+      recordEntityDisplayName = recordEntity?.DisplayNameOrName?.trim() || entityName || 'record';
+      if (name && entityName && name.toLowerCase() === entityName.toLowerCase()) {
         name = recordEntityDisplayName;
       }
       iconClass = this.normalizeIconClass(recordEntity?.Icon || 'fa-solid fa-up-right-from-square');
@@ -2187,6 +2229,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
         ? `<span class="citation-index">[${citationIndex}]</span>`
         : '';
 
+    const recordEntityName = typeof content.entityName === 'string' ? content.entityName.trim() : '';
     const recordOpenLabel = content.type === 'record'
       ? (name
           ? (recordEntityDisplayName && recordEntityDisplayName.toLowerCase() !== name.toLowerCase()
@@ -2194,18 +2237,53 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
               : `Open ${name}`)
           : `Open ${recordEntityDisplayName || 'record'}`)
       : '';
-    const recordAttrs = content.type === 'record' && content.entityName
-      ? ` role="link" tabindex="0" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(content.entityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content as MentionContent)))}"${citationIndex != null ? ` data-citation-index="${citationIndex}"` : ''}`
+    const recordAttrs = content.type === 'record' && recordEntityName
+      ? ` role="link" tabindex="0" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(recordEntityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content as MentionContent)))}"${citationIndex != null ? ` data-citation-index="${citationIndex}"` : ''}`
       : '';
 
+    const safeLogoURL = typeof logoURL === 'string' && this.isSafeImageUrl(logoURL) ? logoURL.trim() : '';
+
     // Generate HTML based on whether we have an icon
-    if (logoURL) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(logoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
+    if (safeLogoURL) {
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(safeLogoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
     } else if (iconClass) {
       return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
     } else {
       return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}${escapedName}${presetIndicator}</span>`;
     }
+  }
+
+  /**
+   * Validates that an image URL uses an allowed scheme (`https:`, `http:`, relative `/`, or
+   * `data:image/`) and contains no ASCII control characters before interpolating into `<img src=...>`.
+   */
+  private isSafeImageUrl(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      return false;
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+      const code = trimmed.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        return false;
+      }
+    }
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      return true;
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('data:image/')) {
+      return true;
+    }
+    if (lower.startsWith('https://') || lower.startsWith('http://')) {
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   /**
@@ -4287,18 +4365,74 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Per-command UI execution state map for inline `invoke:handler` actionable commands. */
+  public ActionableCommandStates: Record<string, ActionableCommandExecutionState> = {};
+
   /**
    * Handle actionable command execution
    */
   public async OnCommandExecuted(command: ActionableCommand): Promise<void> {
+    const commandIndex = this.ActionableCommands.indexOf(command);
+    const stateKey = commandIndex >= 0 ? `${command.type}_${commandIndex}` : `${command.type}_0`;
+    const isInvokeHandler = command.type === 'invoke:handler';
+    if (isInvokeHandler) {
+      this.ActionableCommandStates = {
+        ...this.ActionableCommandStates,
+        [stateKey]: { Status: 'running' },
+      };
+      this.cdRef.markForCheck();
+    }
     try {
-      await this.uiCommandHandler.ExecuteActionableCommand(command, {
+      const result = await this.uiCommandHandler.ExecuteActionableCommand(command, {
         conversationId: this.message.ConversationID,
-        conversationDetailId: this.message.ID
+        conversationDetailId: this.message.ID,
+        Provider: this.ProviderToUse,
       });
+      if (isInvokeHandler) {
+        if (result) {
+          if (result.Success) {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'completed',
+                CompletedLabel: result.CompletedLabel ?? 'Completed',
+              },
+            };
+            this.cdRef.markForCheck();
+            if (result.ShouldTriggerFollowUp && command.onSuccessPrompt) {
+              this.SuggestedResponseSelected.emit({ text: command.onSuccessPrompt });
+            }
+          } else {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'error',
+                ErrorMessage: result.Message ?? 'Action could not be completed.',
+              },
+            };
+            this.cdRef.markForCheck();
+          }
+        } else {
+          this.ActionableCommandStates = {
+            ...this.ActionableCommandStates,
+            [stateKey]: { Status: 'idle' },
+          };
+          this.cdRef.markForCheck();
+        }
+      }
     } catch (error) {
       // compose:email by TYPE ONLY: its body and recipients are the user's correspondence.
       console.error('Failed to execute command:', command.type === 'compose:email' ? command.type : command, error);
+      if (isInvokeHandler) {
+        this.ActionableCommandStates = {
+          ...this.ActionableCommandStates,
+          [stateKey]: {
+            Status: 'error',
+            ErrorMessage: error instanceof Error ? error.message : 'Action failed unexpectedly.',
+          },
+        };
+        this.cdRef.markForCheck();
+      }
     }
   }
 

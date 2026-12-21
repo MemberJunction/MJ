@@ -63,4 +63,45 @@ describe('SubstrateCodeExecutionBackend', () => {
         expect(res.output).toEqual({ rows: 10, sum: 420 });
         expect(res.logs).toEqual(['loaded dataframe']);
     });
+
+    it('sends Authorization bearer header on SuspendSession and DeleteSession when ateApiToken is configured', async () => {
+        const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+        const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+            calls.push({
+                url: String(url),
+                headers: (init?.headers ?? {}) as Record<string, string>,
+                body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+            });
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+
+        const backend = new SubstrateCodeExecutionBackend({
+            ateApiBaseUrl: 'http://127.0.0.1:8080',
+            ateApiToken: 'code-ate-token',
+            atespace: 'mj-code',
+            fetchImpl: fetchMock as unknown as typeof fetch,
+        });
+
+        await backend.SuspendSession('python', 'sess-1');
+        await backend.DeleteSession('python', 'sess-1');
+
+        expect(calls).toEqual([
+            {
+                url: 'http://127.0.0.1:8080/substrate.ateapi.v1.Control/SuspendActor',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: 'Bearer code-ate-token',
+                },
+                body: { actor: { atespace: 'mj-code', name: 'code-py-sess-1' } },
+            },
+            {
+                url: 'http://127.0.0.1:8080/substrate.ateapi.v1.Control/DeleteActor',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: 'Bearer code-ate-token',
+                },
+                body: { actor: { atespace: 'mj-code', name: 'code-py-sess-1' } },
+            },
+        ]);
+    });
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
     BaseEntity,
     DatabaseProviderBase,
@@ -60,6 +60,9 @@ class TestTransactionGroup extends TransactionGroupBase {
 class EnlistmentTestProvider extends DatabaseProviderBase {
     public EnlistSave = false;
     public FailDurableHook = false;
+    public SqlError: Error | null = null;
+    /** The insert runs, but no row comes back: what a policy that hides the new row looks like. */
+    public ReturnNoRow = false;
     public readonly Events: string[] = [];
     public ObservedPkInDurableHook: string | null = null;
     private txDepth = 0;
@@ -158,6 +161,10 @@ class EnlistmentTestProvider extends DatabaseProviderBase {
         _contextUser?: UserInfo,
     ): Promise<Array<T>> {
         this.Events.push(`sql:tx=${this.txDepth}`);
+        if (this.SqlError) {
+            throw this.SqlError;
+        }
+        if (this.ReturnNoRow) return [];
         const row: Record<string, string> = { ID: 'db-generated-id-99', Name: 'Saved Order' };
         return [row as T];
     }
@@ -233,6 +240,37 @@ describe('DatabaseProviderBase durable after-save transactional enlistment', () 
             'inline-after-save:tx=0',
         ]);
         expect(provider.ObservedPkInDurableHook).toBe('ID|db-generated-id-99');
+    });
+
+    it('hands a failed save SQL call to logSaveFailure, which keeps a duplicate key out of the log as a batch (#7316)', async () => {
+        const provider = new EnlistmentTestProvider();
+        const failure = new Error('Violation of UNIQUE KEY constraint');
+        provider.SqlError = failure;
+        const logSaveFailure = vi
+            .spyOn(provider as unknown as { logSaveFailure(e: unknown, entity: BaseEntity): void }, 'logSaveFailure')
+            .mockImplementation(() => undefined);
+        const user = new UserInfo(provider, { ID: 'u1', Name: 'Admin', Email: 'admin@example.com', UserRoles: [] });
+        const entity = createFakeNewEntity(provider);
+
+        await expect(provider.Save(entity, user, new EntitySaveOptions())).rejects.toBe(failure);
+        expect(logSaveFailure).toHaveBeenCalledTimes(1);
+        expect(logSaveFailure).toHaveBeenCalledWith(failure, entity);
+    });
+
+    it('marks a create whose row did not come back, because the row may be stored (#7921)', async () => {
+        const provider = new EnlistmentTestProvider();
+        vi.spyOn(provider as unknown as { logSaveFailure(e: unknown, entity: BaseEntity): void }, 'logSaveFailure').mockImplementation(() => undefined);
+        const user = new UserInfo(provider, { ID: 'u1', Name: 'Admin', Email: 'admin@example.com', UserRoles: [] });
+
+        provider.ReturnNoRow = true;
+        const hidden = createFakeNewEntity(provider);
+        await expect(provider.Save(hidden, user, new EntitySaveOptions())).rejects.toThrow('no rows returned');
+        expect(hidden.LatestResult?.CreatedRowNotReturned).toBe(true);
+
+        provider.SqlError = new Error('Timeout');
+        const failed = createFakeNewEntity(provider);
+        await expect(provider.Save(failed, user, new EntitySaveOptions())).rejects.toThrow('Timeout');
+        expect(failed.LatestResult?.CreatedRowNotReturned).toBeFalsy();
     });
 
     it('rolls back the entity transaction when OnDurableAfterSaveExecute throws', async () => {

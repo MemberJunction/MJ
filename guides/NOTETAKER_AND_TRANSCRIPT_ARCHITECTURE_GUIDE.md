@@ -149,3 +149,17 @@ Applications extend `BaseNotetaker` (`packages/AI/Agents/src/notetaker/BaseNotet
 - `NotetakerType.IsActive` and `MeetingProvider.IsActive` default to `1` in schema DDL, while external platform calls remain safely inactive until an administrator supplies OAuth app credentials on `MJ: Meeting Providers` and individual users opt in by connecting their own `MJ: User Connected Accounts` entry.
 - Disconnecting a `UserConnectedAccount` revokes tokens and stops background polling immediately.
 - `Transcript.VisibilityScope` and `NotetakerSession.VisibilityScope` always default to `'Private'`.
+
+---
+
+## Related Guides & Package References
+
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [Realtime Session Capture & Recording Guide](REALTIME_SESSION_CAPTURE_GUIDE.md) — Media recording lifecycle and HTTP Range playback
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Live room channels and UI overlays
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live voice/session co-agents in meetings
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — Chief of Staff integration with transcripts and action items
+- [MJ Docs, Comments & Quick Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Turning transcripts into collaborative notes and docs
+- [`@memberjunction/meeting-providers` README](../packages/MeetingProviders/README.md) — Meeting provider and transcript source abstractions
+- [`@memberjunction/realtime-runtime` README](../packages/RealtimeRuntime/README.md) — Realtime session runtime and dispatch
+- [`@memberjunction/ng-livekit-room` README](../packages/Angular/Generic/livekit-room/README.md) — LiveKit room Angular component

@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { CHANNEL_INBOUND_VIDEO_TRACK, type RealtimeTrackDescriptor } from '@memberjunction/ai';
 import { ChannelInboundVideoBridge, VideoSourceArbiter, type MediaDevice, type SampledFrame } from '@memberjunction/ai-realtime-client';
 import {
+    DEFAULT_CAMERA_MAX_DIMENSION,
+    DEFAULT_SCREEN_MAX_DIMENSION,
     RealtimeCaptures,
     type RealtimeCaptureAdmission,
     type RealtimeCaptureKind,
@@ -15,6 +17,8 @@ import { FakeController, FakeShare, ShareHost, VideoClient, stream } from './cap
 interface FakeSampler {
     Stream: MediaStream;
     Rate: number;
+    MaxDimension?: number;
+    MaxFrameBytes?: number | (() => number | undefined);
     Push(frame: string): void;
     Running: boolean;
 }
@@ -36,6 +40,8 @@ function harness(
         const sampler: FakeSampler = {
             Stream: s,
             Rate: options.Rate,
+            MaxDimension: options.MaxDimension,
+            MaxFrameBytes: options.MaxFrameBytes,
             Running: false,
             Push: (data) => options.OnFrame({ Data: data, MimeType: 'image/jpeg', Width: 1, Height: 1, TimestampMs: Date.now() } satisfies SampledFrame),
         };
@@ -60,9 +66,35 @@ describe('RealtimeCaptures', () => {
         expect(controller.StartCalls).toEqual([['camera', 'cam-2']]);
         expect(client.IsTrackEstablished('video', 'inbound')).toBe(true);
         expect(sources()).toEqual([{ SourceID: 'capture:camera', Label: 'Camera', Kind: 'camera' }]);
-        expect(samplers[0]).toMatchObject({ Stream: controller.CameraStream, Rate: 2, Running: true });
+        expect(samplers[0]).toMatchObject({ Stream: controller.CameraStream, Rate: 2, MaxDimension: DEFAULT_CAMERA_MAX_DIMENSION, Running: true });
+        expect(typeof samplers[0].MaxFrameBytes).toBe('function');
         samplers[0].Push('frame-1');
         expect(client.Frames).toEqual(['frame-1']);
+    });
+
+    it('passes MaxDimension 1280 for screen, 640 for camera, and a live MaxFrameBytes getter', async () => {
+        const { client, samplers, captures } = harness();
+        let currentLimit: number | undefined = 65000;
+        Object.defineProperty(client, 'MaxInboundVideoFrameBytes', {
+            configurable: true,
+            get: () => currentLimit,
+        });
+
+        await captures.Start('camera');
+        await captures.Start('screen');
+
+        expect(samplers[0].MaxDimension).toBe(640);
+        expect(samplers[1].MaxDimension).toBe(1280);
+        expect(typeof samplers[0].MaxFrameBytes).toBe('function');
+        expect(typeof samplers[1].MaxFrameBytes).toBe('function');
+        const resolveCameraLimit = samplers[0].MaxFrameBytes as () => number | undefined;
+        const resolveScreenLimit = samplers[1].MaxFrameBytes as () => number | undefined;
+        expect(resolveCameraLimit()).toBe(65000);
+        expect(resolveScreenLimit()).toBe(65000);
+
+        currentLimit = 260000;
+        expect(resolveCameraLimit()).toBe(260000);
+        expect(resolveScreenLimit()).toBe(260000);
     });
 
     it('refuses on a model that takes no video, before asking for the camera', async () => {

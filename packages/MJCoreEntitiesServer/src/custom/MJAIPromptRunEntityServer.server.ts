@@ -18,6 +18,7 @@ import {
     PricedAvatarVideo,
     PriceAudioTokens,
     PriceAvatarVideoOutput,
+    PriceLiveDurationBreakdown,
     PromptRunCostLine,
     ReadRealtimeUsageRecord,
     RealtimeUsageRecord,
@@ -332,6 +333,25 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
             // cache rates get the (usually much cheaper) cached-token cost instead of being billed as
             // full input. Continuous-media pricing ignores the cache buckets entirely.
             const defaultCost = pricing.Calculator.CalculateCost(pricing.CostRow, usage);
+            if (!byTokens && record) {
+                const unitsPerMinute =
+                    pricing.Calculator.UnitsPerBillingUnit > 0
+                        ? (pricing.CostRow.InputPricePerUnit / pricing.Calculator.UnitsPerBillingUnit) * 60
+                        : pricing.CostRow.InputPricePerUnit;
+                const liveDuration = PriceLiveDurationBreakdown(
+                    pricing.CostRow.ID,
+                    usage.input,
+                    unitsPerMinute,
+                    record,
+                    this.resolveModelConfiguration(),
+                    pricing.CostRow.Currency
+                );
+                if (liveDuration) {
+                    this.setCost(liveDuration.TotalCost, pricing.CostRow.Currency);
+                    this.writeCostLines(liveDuration.Lines);
+                    return;
+                }
+            }
             this.setCost(defaultCost + (video?.Cost ?? 0) + audioCost, pricing.CostRow.Currency);
             if (record) {
                 const measure = recorded.unitsKind ?? 'Tokens';
@@ -551,6 +571,9 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
         try {
             // Load the parent prompt run using entity's provider
             const md = this.ProviderToUse as any as IMetadataProvider;
+            // Reuses this run's own identity: the system user when the run came from
+            // GetPromptRunLogEntityObject (MJ#7634), so the parent row stays readable to its writer.
+            // prompt-run-writer-ok: same identity as the child run being saved
             const parent = await md.GetEntityObject<MJAIPromptRunEntityServer>(
                 'MJ: AI Prompt Runs',
                 this.ContextCurrentUser

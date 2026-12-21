@@ -8,6 +8,8 @@ export interface SubstrateCodeExecutionOptions {
     routerBaseUrl?: string;
     /** Base URL of `ate-api-server` for lifecycle suspend/delete (defaults to `process.env.SUBSTRATE_ATE_API_URL`). */
     ateApiBaseUrl?: string;
+    /** Optional bearer token for `ate-api-server` (`Authorization: Bearer <token>`). Defaults to `process.env.SUBSTRATE_ATE_API_TOKEN`. */
+    ateApiToken?: string;
     /** Substrate atespace for code execution actors (defaults to `'mj-code'`). */
     atespace?: string;
     /** Golden Snapshot ActorTemplate for Python data science workloads. */
@@ -29,16 +31,22 @@ interface KernelExecuteResponse {
 }
 
 /**
- * Stateful polyglot code execution backend backed by Agent Substrate Golden Snapshot Actors
+ * Stateful polyglot code execution backend backed by Agent Substrate Actors
  * (`mj-python-datascience` for Python and `mj-node-runtime` for stateful Node).
  *
  * Pure, stateless JavaScript stays on the `<10ms` local `isolated-vm` `WorkerPool`; this backend
- * handles `'python'` workloads and stateful sessions (`statefulSessionId`) where variables and
- * `/workspace` files survive suspend/resume across turns.
+ * handles `'python'` workloads and stateful sessions (`statefulSessionId`).
+ *
+ * **Persistence baseline**: Day-1 portable disk/workspace persistence (`DISK`/`ROOTFS` +
+ * 5–10 min warm idle TTL, 15–30s cold wake) is the baseline across GKE/EKS/AKS/`kind`/arm64,
+ * preserving `/workspace` files across suspend/resume without host-kernel checkpoint coupling.
+ * Full RAM snapshot resume (`MEMORY`) for live in-memory kernel variables is an optional turbo
+ * fast-path when supported by the cluster.
  */
 export class SubstrateCodeExecutionBackend {
     private readonly routerBaseUrl: string;
     private readonly ateApiBaseUrl: string;
+    private readonly ateApiToken: string | undefined;
     private readonly atespace: string;
     private readonly pythonTemplateName: string;
     private readonly nodeTemplateName: string;
@@ -56,6 +64,7 @@ export class SubstrateCodeExecutionBackend {
             process.env.SUBSTRATE_ATE_API_URL ??
             ''
         ).replace(/\/+$/, '');
+        this.ateApiToken = options.ateApiToken ?? process.env.SUBSTRATE_ATE_API_TOKEN;
         this.atespace = options.atespace ?? process.env.SUBSTRATE_CODE_ATESPACE ?? 'mj-code';
         this.pythonTemplateName = options.pythonTemplateName ?? 'mj-python-datascience';
         this.nodeTemplateName = options.nodeTemplateName ?? 'mj-node-runtime';
@@ -173,13 +182,17 @@ export class SubstrateCodeExecutionBackend {
         }
     }
 
-    /** Suspends a stateful code execution actor to free worker capacity while retaining RAM + `/workspace`. */
+    /**
+     * Suspends a stateful code execution actor to free worker capacity.
+     * Day-1 baseline persists `/workspace` via portable `DISK`/`ROOTFS` storage (5–10 min warm idle TTL);
+     * live RAM checkpointing (`MEMORY`) is an optional turbo fast-path.
+     */
     public async SuspendSession(language: 'javascript' | 'python', sessionId: string): Promise<void> {
         if (!this.ateApiBaseUrl) return;
         const actorName = this.BuildActorName(language, sessionId);
         await this.fetchImpl(`${this.ateApiBaseUrl}/substrate.ateapi.v1.Control/SuspendActor`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.buildAteApiHeaders(),
             body: JSON.stringify({ actor: { atespace: this.atespace, name: actorName } }),
         });
     }
@@ -190,8 +203,16 @@ export class SubstrateCodeExecutionBackend {
         const actorName = this.BuildActorName(language, sessionId);
         await this.fetchImpl(`${this.ateApiBaseUrl}/substrate.ateapi.v1.Control/DeleteActor`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.buildAteApiHeaders(),
             body: JSON.stringify({ actor: { atespace: this.atespace, name: actorName } }),
         });
+    }
+
+    private buildAteApiHeaders(): Record<string, string> {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (this.ateApiToken) {
+            headers['Authorization'] = `Bearer ${this.ateApiToken}`;
+        }
+        return headers;
     }
 }

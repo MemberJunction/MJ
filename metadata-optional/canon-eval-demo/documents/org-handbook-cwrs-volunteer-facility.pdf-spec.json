@@ -1,0 +1,122 @@
+{
+  "SchemaVersion": "cwrs-pdf-spec/v1",
+  "Provenance": {
+    "Origin": "Fictional organization document written for the MemberJunction document-structure evaluation (pages, headings, outlines and section retrieval). Not real policy; not seeded or published.",
+    "Organization": "Cascadia Wildlife Rescue & Sanctuary (CWRS)",
+    "DocumentDate": "2026-03-02",
+    "SourceKind": "ProcessDocumentation",
+    "Notes": "The PDF next to this file is built from it by BuildCwrsHandbookPdf in @memberjunction/integration-test-suite (src/checks/document-structure-world.ts). Edit this file, then regenerate the PDF as the README says; a unit test fails while the two disagree. Page 11 deliberately prints no heading line, so the extractor has to insert the bookmark's heading. Page text is printable ASCII only."
+  },
+  "Title": "CWRS Volunteer and Facility Handbook",
+  "Pages": [
+    [
+      "Cascadia Wildlife Rescue & Sanctuary",
+      "Volunteer and Facility Handbook",
+      "Edition 3, March 2026",
+      "",
+      "1 Welcome",
+      "This handbook covers what every volunteer and facility staff member needs on shift:",
+      "onboarding, animal handling, facility operations, records, and who to call.",
+      "Where this handbook and Board Policy BP-2026-01 disagree, the Board Policy wins.",
+      "Questions about this handbook go to the Volunteer Coordinator, Priya Natarajan."
+    ],
+    [
+      "2 Volunteer Onboarding",
+      "Every new volunteer is assigned an onboarding mentor for their first 30 days.",
+      "",
+      "2.1 Orientation Schedule",
+      "Orientation runs on the first Saturday of each month at the Bellingham campus.",
+      "A new volunteer must complete 6 hours of orientation before handling any animal.",
+      "The 6 hours are split into a 2-hour facility tour and a 4-hour handling workshop.",
+      "Volunteers who miss orientation wait for the next monthly session."
+    ],
+    [
+      "2.2 Background Checks",
+      "Volunteers aged 18 or older complete a background check through Clearpath Screening.",
+      "A background check is valid for 24 months and must be renewed before it lapses.",
+      "Volunteers aged 16 or 17 need a signed guardian consent form, form CWRS-V7.",
+      "No volunteer under 16 may work on the animal floor."
+    ],
+    [
+      "3 Animal Handling",
+      "Only volunteers who have finished orientation may handle animals, and never alone.",
+      "",
+      "3.1 Personal Protective Equipment",
+      "Nitrile gloves are required for every animal contact.",
+      "Kevlar gauntlets are required when handling raptors and any adult otter.",
+      "Eye protection is required in the oiled-wildlife wash room.",
+      "Damaged protective equipment is tagged red and left at the supply desk."
+    ],
+    [
+      "3.2 Bite and Scratch Reporting",
+      "Report every bite or scratch to the shift lead within 1 hour, even if the skin is not broken.",
+      "Wash the wound for 15 minutes with soap and running water before reporting.",
+      "The shift lead files incident form CWRS-IR2 before the end of the shift.",
+      "A bite from any mammal is also reported to the county health office the same day."
+    ],
+    [
+      "4 Facility Operations",
+      "The facility has three wards: intake, quarantine, and pre-release.",
+      "",
+      "4.1 Quarantine Ward Access",
+      "Entry to the quarantine ward requires a green badge issued by the veterinary team.",
+      "Step through both footbaths, which hold a 1 to 32 dilution of disinfectant.",
+      "Footbaths are refreshed every 4 hours and the time is written on the door sheet.",
+      "Nothing leaves the quarantine ward without going through the autoclave."
+    ],
+    [
+      "4.2 Pool Water Quality",
+      "Otter and seal pools are tested twice daily, at 7am and 5pm.",
+      "Salinity is held between 30 and 34 parts per thousand.",
+      "Water temperature for otter pools is held between 10C and 14C.",
+      "A reading outside range is logged and the aquatics lead is paged at once."
+    ],
+    [
+      "4.3 Power Outage Procedure",
+      "The backup generator starts automatically within 10 seconds of a power loss.",
+      "The generator holds 36 hours of fuel and is test-run every Monday at 9am.",
+      "During an outage, incubators and pool pumps are checked every 30 minutes.",
+      "Call the facilities manager if the generator has not started within 2 minutes."
+    ],
+    [
+      "5 Records and Data",
+      "Records are kept in the intake registry and on the floor tablets.",
+      "",
+      "5.1 Intake Registry Entries",
+      "Every admitted animal is entered in the intake registry within 2 hours of arrival.",
+      "Each entry records species, weight in grams, finder contact, and the location found.",
+      "Registry entries are never deleted; a mistaken entry is marked void with a reason.",
+      "Marine mammals also get an archival identifier in the format CWRS-MM-YYYY-NNN."
+    ],
+    [
+      "5.2 Shift Handoff Logs",
+      "The outgoing shift lead writes a handoff log on the floor tablet before leaving.",
+      "A handoff log names every animal on medication and every open incident.",
+      "Handoff logs are kept for 7 years under Board Policy BP-2026-01.",
+      "Tablet copies sync to the records server every 15 minutes."
+    ],
+    [
+      "For an animal emergency after hours, call the on-call veterinarian at 360-555-0147.",
+      "For a facility emergency, call the facilities manager, Marcus Lee, at 360-555-0199.",
+      "For a human injury, call 911 first, then the shift lead.",
+      "The non-emergency front desk line is 360-555-0100, staffed 8am to 6pm daily."
+    ]
+  ],
+  "Outline": [
+    { "Title": "Welcome", "PageNumber": 1, "Depth": 1 },
+    { "Title": "Volunteer Onboarding", "PageNumber": 2, "Depth": 1 },
+    { "Title": "Orientation Schedule", "PageNumber": 2, "Depth": 2 },
+    { "Title": "Background Checks", "PageNumber": 3, "Depth": 2 },
+    { "Title": "Animal Handling", "PageNumber": 4, "Depth": 1 },
+    { "Title": "Personal Protective Equipment", "PageNumber": 4, "Depth": 2 },
+    { "Title": "Bite and Scratch Reporting", "PageNumber": 5, "Depth": 2 },
+    { "Title": "Facility Operations", "PageNumber": 6, "Depth": 1 },
+    { "Title": "Quarantine Ward Access", "PageNumber": 6, "Depth": 2 },
+    { "Title": "Pool Water Quality", "PageNumber": 7, "Depth": 2 },
+    { "Title": "Power Outage Procedure", "PageNumber": 8, "Depth": 2 },
+    { "Title": "Records and Data", "PageNumber": 9, "Depth": 1 },
+    { "Title": "Intake Registry Entries", "PageNumber": 9, "Depth": 2 },
+    { "Title": "Shift Handoff Logs", "PageNumber": 10, "Depth": 2 },
+    { "Title": "Emergency Contacts", "PageNumber": 11, "Depth": 1 }
+  ]
+}
