@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import * as mjCore from '@memberjunction/core';
 import {
     BuildVerificationEmail,
     BuildVerifyConfirmHtml,
@@ -12,6 +13,7 @@ import {
     BuildVerifyFailureHtml,
     BuildVerifySuccessHtml,
     CreateVerifyLinkRouter,
+    EscapeHtml,
     type VerifyLinkRedeemResult,
 } from '../../realtimeSessions/core.js';
 
@@ -22,9 +24,16 @@ interface TestServer {
     Close: () => Promise<void>;
 }
 
-async function startRouterServer(mountPath: string, router: express.Router): Promise<TestServer> {
+async function startRouterServer(
+    mountPath: string,
+    router: express.Router,
+    afterMiddleware?: Array<express.RequestHandler | express.ErrorRequestHandler>,
+): Promise<TestServer> {
     const app = express();
     app.use(mountPath, router);
+    for (const mw of afterMiddleware ?? []) {
+        app.use(mw);
+    }
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
@@ -129,34 +138,456 @@ describe('CreateVerifyLinkRouter', () => {
         expect(seenTokens).toEqual(['good-token', 'expired-token', 'persist-err-token', 'throw-token']);
     });
 
-    it('supports custom Pages overrides and enforces per-IP rate limiting with 429 failure page', async () => {
-        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: true }));
+    it('supports custom Pages overrides (using EscapeHtml) and enforces per-IP rate limiting with 429 failure page', async () => {
+        const outcomes: VerifyLinkRedeemResult[] = [
+            { Success: true },
+            { Success: false, ErrorCode: 'persist_failed' },
+        ];
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => outcomes.shift() ?? { Success: true });
         const srv = await startRouterServer(
             '/cc/verify',
             CreateVerifyLinkRouter({
                 RedeemLink: redeem,
                 ActionPath: '/cc/verify',
                 RateLimitWindowMs: 60_000,
-                RateLimitMaxRequests: 2,
+                RateLimitMaxRequests: 3,
                 Pages: {
-                    BuildConfirmHtml: (tok, act) => `<confirm tok="${tok}" act="${act}"/>`,
+                    BuildConfirmHtml: (tok, act) => `<confirm tok="${EscapeHtml(tok)}" act="${EscapeHtml(act)}"/>`,
+                    BuildSuccessHtml: () => '<custom-success/>',
                     BuildFailureHtml: () => '<custom-failure/>',
+                    BuildErrorHtml: () => '<custom-error/>',
                 },
             }),
         );
         servers.push(srv);
 
-        const r1 = await fetch(`${srv.BaseUrl}/cc/verify/t1`);
+        const r1 = await fetch(`${srv.BaseUrl}/cc/verify/${encodeURIComponent('<b>t1</b>')}`);
         expect(r1.status).toBe(200);
-        expect(await r1.text()).toBe('<confirm tok="t1" act="/cc/verify"/>');
+        assertSecurityHeaders(r1.headers);
+        expect(await r1.text()).toBe('<confirm tok="&lt;b&gt;t1&lt;/b&gt;" act="/cc/verify"/>');
 
-        const r2 = await fetch(`${srv.BaseUrl}/cc/verify/t2`);
+        const r2 = await fetch(`${srv.BaseUrl}/cc/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: 't1' }).toString(),
+        });
         expect(r2.status).toBe(200);
+        assertSecurityHeaders(r2.headers);
+        expect(await r2.text()).toBe('<custom-success/>');
 
-        const r3 = await fetch(`${srv.BaseUrl}/cc/verify/t3`);
+        const r3 = await fetch(`${srv.BaseUrl}/cc/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: 't2' }).toString(),
+        });
+        expect(r3.status).toBe(500);
+        assertSecurityHeaders(r3.headers);
+        expect(await r3.text()).toBe('<custom-error/>');
+
+        const r4 = await fetch(`${srv.BaseUrl}/cc/verify/t3`);
+        expect(r4.status).toBe(429);
+        assertSecurityHeaders(r4.headers);
+        expect(await r4.text()).toBe('<custom-failure/>');
+    });
+
+    it('catches throwing custom BuildConfirmHtml inside GET without reaching downstream error handlers', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const downstreamErrorHandler = vi.fn((_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+            res.status(500).json({ error: 'downstream-handler-reached' });
+        });
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                Pages: {
+                    BuildConfirmHtml: () => {
+                        throw new Error('template render fault');
+                    },
+                    BuildErrorHtml: () => '<custom-error-page/>',
+                },
+            }),
+            [downstreamErrorHandler],
+        );
+        servers.push(srv);
+
+        const res = await fetch(`${srv.BaseUrl}/custom/verify/tok_should_stay_contained`);
+        const body = await res.text();
+
+        expect(res.status).toBe(500);
+        assertSecurityHeaders(res.headers);
+        expect(body).toBe('<custom-error-page/>');
+        expect(downstreamErrorHandler).not.toHaveBeenCalled();
+        expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it('falls back to BuildVerifyErrorHtml when custom BuildErrorHtml also throws', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                Pages: {
+                    BuildConfirmHtml: () => {
+                        throw new Error('confirm threw');
+                    },
+                    BuildErrorHtml: () => {
+                        throw new Error('error builder threw');
+                    },
+                },
+            }),
+        );
+        servers.push(srv);
+
+        const res = await fetch(`${srv.BaseUrl}/custom/verify/tok_fallback`);
+        expect(res.status).toBe(500);
+        assertSecurityHeaders(res.headers);
+        expect(await res.text()).toBe(BuildVerifyErrorHtml());
+    });
+
+    it('falls back to BuildVerifySuccessHtml when custom BuildSuccessHtml throws after redemption succeeds', async () => {
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: true }));
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildSuccessHtml: () => {
+                            throw new Error('success template boom');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const res = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token: 'secret_success_tok_987' }).toString(),
+            });
+            expect(res.status).toBe(200);
+            assertSecurityHeaders(res.headers);
+            expect(await res.text()).toBe(BuildVerifySuccessHtml());
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+            expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('secret_success_tok_987');
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('falls back to BuildVerifyFailureHtml when custom BuildFailureHtml throws', async () => {
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: false, ErrorCode: 'invalid_link' }));
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildFailureHtml: () => {
+                            throw new Error('failure template boom');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const res = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token: 'secret_fail_tok_654' }).toString(),
+            });
+            expect(res.status).toBe(410);
+            assertSecurityHeaders(res.headers);
+            expect(await res.text()).toBe(BuildVerifyFailureHtml());
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+            expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('secret_fail_tok_654');
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('never logs the token or path segment when page builders throw or percent-decoding fails', async () => {
+        const secretToken = 'SECRET_PATH_TOKEN_NEVER_LOG_12345';
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        const logStatusSpy = vi.spyOn(mjCore, 'LogStatus').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildConfirmHtml: () => {
+                            throw new Error('confirm template fault');
+                        },
+                        BuildErrorHtml: () => {
+                            throw new Error('error template fault');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const rConfirm = await fetch(`${srv.BaseUrl}/custom/verify/${secretToken}`);
+            expect(rConfirm.status).toBe(500);
+            assertSecurityHeaders(rConfirm.headers);
+
+            const rMalformed = await fetch(`${srv.BaseUrl}/custom/verify/%E0%A4%A`);
+            expect(rMalformed.status).toBe(400);
+            assertSecurityHeaders(rMalformed.headers);
+
+            const logged = [...logErrorSpy.mock.calls, ...logStatusSpy.mock.calls].flat().map(String).join('\n');
+            expect(logged).not.toContain(secretToken);
+            expect(logged).not.toContain('%E0%A4%A');
+        } finally {
+            logErrorSpy.mockRestore();
+            logStatusSpy.mockRestore();
+        }
+    });
+
+    it('rejects non-integer, non-positive, non-number, or overflowing rate-limit bounds at factory creation', () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const badCommon: unknown[] = [
+            0,
+            -1,
+            0.5,
+            2.5,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            Number.NEGATIVE_INFINITY,
+            null,
+            '3',
+            true,
+        ];
+        for (const bad of badCommon) {
+            expect(() =>
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    RateLimitMaxRequests: bad as number,
+                }),
+            ).toThrow(RangeError);
+            expect(() =>
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    RateLimitWindowMs: bad as number,
+                }),
+            ).toThrow(RangeError);
+        }
+        // Node.js clamps setTimeout delays above signed 32-bit int max (2**31 - 1) to 1 ms.
+        expect(() =>
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                RateLimitWindowMs: 2_147_483_648,
+            }),
+        ).toThrow(RangeError);
+        expect(() =>
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                RateLimitWindowMs: 2_147_483_647,
+                RateLimitMaxRequests: 1,
+            }),
+        ).not.toThrow();
+    });
+
+    it('answers 415 for unsupported charset or content-encoding without logging request header text', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        const logStatusSpy = vi.spyOn(mjCore, 'LogStatus').mockImplementation(() => undefined);
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' }),
+            );
+            servers.push(srv);
+
+            const badCharset = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=klingon' },
+                body: 'token=abc',
+            });
+            expect(badCharset.status).toBe(415);
+            assertSecurityHeaders(badCharset.headers);
+            expect(await badCharset.text()).toBe(BuildVerifyFailureHtml());
+
+            const badEncoding = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Content-Encoding': 'br2',
+                },
+                body: 'token=abc',
+            });
+            expect(badEncoding.status).toBe(415);
+            assertSecurityHeaders(badEncoding.headers);
+            expect(await badEncoding.text()).toBe(BuildVerifyFailureHtml());
+
+            const allLogs = [
+                ...logErrorSpy.mock.calls,
+                ...logStatusSpy.mock.calls,
+                ...consoleErrorSpy.mock.calls,
+                ...consoleWarnSpy.mock.calls,
+            ]
+                .flat()
+                .map(String)
+                .join('\n');
+            expect(logErrorSpy).not.toHaveBeenCalled();
+            expect(allLogs.toUpperCase()).not.toContain('KLINGON');
+            expect(allLogs).not.toContain('br2');
+            expect(redeem).not.toHaveBeenCalled();
+        } finally {
+            logErrorSpy.mockRestore();
+            logStatusSpy.mockRestore();
+            consoleErrorSpy.mockRestore();
+            consoleWarnSpy.mockRestore();
+        }
+    });
+
+    it('answers 500 with error page and headers when non-4xx or non-integer middleware errors reach the router error handler', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const router = CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' });
+            const faultRouter = express.Router();
+            faultRouter.use((req, _res, next) => {
+                if (req.path === '/trigger-500') {
+                    next(new Error('internal parser fault'));
+                    return;
+                }
+                if (req.path === '/trigger-fractional-4xx') {
+                    const err = new Error('fractional status fault') as Error & { status?: number };
+                    err.status = 400.5;
+                    next(err);
+                    return;
+                }
+                next();
+            });
+            // Prepend the synthetic middleware fault layer so the router's own 4-arg error handler handles it.
+            const routerStack = (router as unknown as { stack: unknown[] }).stack;
+            const faultLayer = (faultRouter as unknown as { stack: unknown[] }).stack[0];
+            routerStack.unshift(faultLayer);
+
+            const srv = await startRouterServer('/custom/verify', router);
+            servers.push(srv);
+
+            const res = await fetch(`${srv.BaseUrl}/custom/verify/trigger-500`);
+            expect(res.status).toBe(500);
+            assertSecurityHeaders(res.headers);
+            expect(await res.text()).toBe(BuildVerifyErrorHtml());
+
+            const resFrac = await fetch(`${srv.BaseUrl}/custom/verify/trigger-fractional-4xx`);
+            expect(resFrac.status).toBe(500);
+            assertSecurityHeaders(resFrac.headers);
+            expect(await resFrac.text()).toBe(BuildVerifyErrorHtml());
+
+            expect(logErrorSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('throttles unmatched methods under the mount using the same per-IP limiter', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                RateLimitWindowMs: 60_000,
+                RateLimitMaxRequests: 2,
+            }),
+        );
+        servers.push(srv);
+
+        const r1 = await fetch(`${srv.BaseUrl}/custom/verify/tok_a`, { method: 'PUT' });
+        const r2 = await fetch(`${srv.BaseUrl}/custom/verify/tok_b`, { method: 'PUT' });
+        const r3 = await fetch(`${srv.BaseUrl}/custom/verify/tok_c`, { method: 'PUT' });
+        expect(r1.status).toBe(404);
+        expect(r2.status).toBe(404);
         expect(r3.status).toBe(429);
         assertSecurityHeaders(r3.headers);
-        expect(await r3.text()).toBe('<custom-failure/>');
+        expect(await r3.text()).toBe(BuildVerifyFailureHtml());
+    });
+
+    it('applies default rate limit of 30 requests per window when rate-limit options are omitted', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/default-limit',
+            CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/default-limit' }),
+        );
+        servers.push(srv);
+
+        for (let i = 0; i < 30; i++) {
+            const res = await fetch(`${srv.BaseUrl}/default-limit/tok_${i}`);
+            expect(res.status).toBe(200);
+        }
+        const throttled = await fetch(`${srv.BaseUrl}/default-limit/tok_30`);
+        expect(throttled.status).toBe(429);
+        assertSecurityHeaders(throttled.headers);
+        expect(await throttled.text()).toBe(BuildVerifyFailureHtml());
+    });
+
+    it('sends security headers on unmatched methods/paths, malformed percent-encoding, and oversized POST bodies without falling through', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const downstreamFallback = vi.fn((_req: express.Request, res: express.Response) => {
+            res.status(200).send('downstream-fallback-reached');
+        });
+        const downstreamError = vi.fn((_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+            res.status(500).send('downstream-error-reached');
+        });
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' }),
+            [downstreamFallback, downstreamError],
+        );
+        servers.push(srv);
+
+        const wrongMethod = await fetch(`${srv.BaseUrl}/custom/verify/tok_abc`, { method: 'PUT' });
+        expect(wrongMethod.status).toBe(404);
+        assertSecurityHeaders(wrongMethod.headers);
+        expect(await wrongMethod.text()).toBe(BuildVerifyFailureHtml());
+
+        const postToToken = await fetch(`${srv.BaseUrl}/custom/verify/tok_abc`, { method: 'POST' });
+        expect(postToToken.status).toBe(404);
+        assertSecurityHeaders(postToToken.headers);
+        expect(await postToToken.text()).toBe(BuildVerifyFailureHtml());
+
+        const badPercent = await fetch(`${srv.BaseUrl}/custom/verify/%E0%A4%A`);
+        expect(badPercent.status).toBe(400);
+        assertSecurityHeaders(badPercent.headers);
+        expect(await badPercent.text()).toBe(BuildVerifyFailureHtml());
+
+        const oversized = await fetch(`${srv.BaseUrl}/custom/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: `token=${'x'.repeat(5_000)}`,
+        });
+        expect(oversized.status).toBe(413);
+        assertSecurityHeaders(oversized.headers);
+        expect(await oversized.text()).toBe(BuildVerifyFailureHtml());
+
+        expect(downstreamFallback).not.toHaveBeenCalled();
+        expect(downstreamError).not.toHaveBeenCalled();
+        expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it('BuildVerifyConfirmHtml escapes HTML special characters in both token and actionPath', () => {
+        const html = BuildVerifyConfirmHtml('"><img src=x>', '/api/"quoted"<verify>');
+        expect(html).toContain('action="/api/&quot;quoted&quot;&lt;verify&gt;"');
+        expect(html).toContain('value="&quot;&gt;&lt;img src=x&gt;"');
+        expect(html).not.toContain('<img src=x>');
     });
 });
 
@@ -299,12 +730,8 @@ describe('email verification HTML byte-identical baseline', () => {
 });
 
 describe('@memberjunction/server/realtime-sessions subpath export', () => {
-    it('imports cleanly without DB_* env vars or config.js boot when dist is built', () => {
-        const builtCore = path.join(PACKAGE_ROOT, 'dist', 'realtimeSessions', 'core.js');
-        if (!existsSync(builtCore)) {
-            // Skip only when running tests against unbuilt source; CI & build-then-test always build first.
-            return;
-        }
+    const builtCore = path.join(PACKAGE_ROOT, 'dist', 'realtimeSessions', 'core.js');
+    it.skipIf(!existsSync(builtCore))('imports cleanly without DB_* env vars or config.js boot when dist is built', () => {
         const script = `
             const mod = await import('@memberjunction/server/realtime-sessions');
             const required = [
@@ -317,6 +744,7 @@ describe('@memberjunction/server/realtime-sessions subpath export', () => {
                 'HashVerificationCode',
                 'HashVerificationToken',
                 'HashesEqual',
+                'EscapeHtml',
                 'BuildVerificationEmail',
                 'BuildVerifyConfirmHtml',
                 'BuildVerifySuccessHtml',
@@ -337,6 +765,6 @@ describe('@memberjunction/server/realtime-sessions subpath export', () => {
             env: { PATH: process.env.PATH ?? '' },
             encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('SUBPATH_IMPORT_OK:16');
+        expect(stdout.trim()).toBe('SUBPATH_IMPORT_OK:17');
     });
 });

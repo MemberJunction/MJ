@@ -60,6 +60,8 @@ export function BuildVerificationSms(input: VerificationSmsInput): string {
     return `${prefix}Your verification code is ${input.Code}.${linkPart} Expires in ${ttl}. If you did not request this, ignore this message.`;
 }
 
+export { EscapeHtml };
+
 /** Inputs to {@link BuildVerificationEmail}. */
 export interface VerificationEmailInput {
     /** The person's sanitised name. */
