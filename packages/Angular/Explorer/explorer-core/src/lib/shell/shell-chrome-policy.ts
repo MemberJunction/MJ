@@ -30,6 +30,14 @@ export interface ShellChromeFlags {
    * portal, say) narrows it here instead of hiding the bubble with route-scoped CSS.
    */
   chatOverlay: boolean;
+  /** Global Activity indicator button and drawer in the shell header. */
+  activity: boolean;
+  /** Action buttons in the mobile navigation drawer footer (Search, Notifications). */
+  mobileNavActions: boolean;
+  /** Main Golden Layout workspace tab strip visibility. */
+  tabStrip: boolean;
+  /** "Configure…" button in the app switcher launcher footer. */
+  appConfigure: boolean;
   recordOpenStyle: RecordOpenStyle;
 }
 
@@ -94,6 +102,10 @@ export function ApplyShellChromePolicy(baseline: ShellChromeFlags, policy: BaseS
     navBarApps: baseline.navBarApps && ('navBarApps' in answer ? answer.navBarApps === true : true),
     appNav: baseline.appNav && answer.appNav,
     chatOverlay: baseline.chatOverlay && answer.chatOverlay,
+    activity: baseline.activity && ('activity' in answer ? answer.activity === true : true),
+    mobileNavActions: baseline.mobileNavActions && ('mobileNavActions' in answer ? answer.mobileNavActions === true : true),
+    tabStrip: baseline.tabStrip && ('tabStrip' in answer ? answer.tabStrip === true : true),
+    appConfigure: baseline.appConfigure && ('appConfigure' in answer ? answer.appConfigure === true : true),
     recordOpenStyle: baseline.recordOpenStyle,
   };
 }

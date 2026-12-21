@@ -643,6 +643,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
           chatOverlay: engine.GetBoolean('Shell.ChatOverlay.Enabled', true),
+          activity: true,
+          mobileNavActions: true,
+          tabStrip: true,
+          appConfigure: true,
           // Resolved (and pushed to collaborators) in resolveRecordOpenStyle()
           // during initializeShell — NEVER as a getter side effect; getters
           // run at change detection's whim and startup correctness must not
@@ -807,6 +811,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
       return this.chromeFlags.appNav;
+  }
+  /** Chrome-policy gate for the global Activity indicator in the header. */
+  get ShowActivity(): boolean {
+      return this.chromeFlags.activity;
+  }
+  /** Chrome-policy gate for the mobile navigation drawer footer action buttons. */
+  get ShowMobileNavActions(): boolean {
+      return this.chromeFlags.mobileNavActions;
+  }
+  /** Chrome-policy gate for the main workspace tab strip. */
+  get ShowTabStrip(): boolean {
+      return this.chromeFlags.tabStrip;
+  }
+  /** Chrome-policy gate for the "Configure…" button inside the app switcher launcher. */
+  get ShowAppConfigure(): boolean {
+      return this.chromeFlags.appConfigure;
   }
   get ShowSearchPreview(): boolean {
       return this.chromeFlags.searchPreview;

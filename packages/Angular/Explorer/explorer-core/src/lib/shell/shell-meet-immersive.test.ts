@@ -23,6 +23,10 @@ const BASE_FLAGS: ShellChromeFlags = {
     navBarApps: true,
     appNav: true,
     chatOverlay: true,
+    activity: true,
+    mobileNavActions: true,
+    tabStrip: true,
+    appConfigure: true,
     recordOpenStyle: 'records',
 };
 
@@ -197,7 +201,7 @@ describe('ShellComponent — MJ Meet immersive mode', () => {
         const html = readFileSync(join(__dirname, 'shell.component.html'), 'utf8');
         const css = readFileSync(join(__dirname, 'shell.component.css'), 'utf8');
         expect(html).toContain('[class.shell-container--meet-immersive]="IsMeetImmersiveMode"');
-        expect(html).toContain('[class.hide-tab-bar]="!tabBarVisible || TabStripHidden || IsMeetImmersiveMode"');
+        expect(html).toContain('[class.hide-tab-bar]="!tabBarVisible || !ShowTabStrip || TabStripHidden || IsMeetImmersiveMode"');
         expect(html).toContain('[Hidden]="IsMeetImmersiveMode"');
         expect(css).toMatch(/\.shell-container--meet-immersive > \.shell-header,[\s\S]*?display: none;/);
     });

@@ -48,6 +48,10 @@ function makeContext(userName: string): AppShellContext {
     navBarApps: true,
     appNav: true,
     chatOverlay: true,
+    activity: true,
+    mobileNavActions: true,
+    tabStrip: true,
+    appConfigure: true,
     recordOpenStyle: 'records',
   };
   return {
