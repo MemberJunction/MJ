@@ -1,5 +1,30 @@
 # Change Log - @memberjunction/aiengine
 
+## 6.1.13
+
+### Patch Changes
+
+- 8e4f9a4: Security fix in file storage access (backport of #5175).
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/storage@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/ai-vectors-memory@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

@@ -90,7 +90,7 @@ function submitContext(provider: IMetadataProvider, user: UserInfo): TaskGraphSu
  * entity permissions never see them. Fails closed: a graph with no recorded owner (submitted before
  * ownership stamping) is controllable only by Owner-type users.
  */
-async function authorizeGraphControl(
+export async function authorizeGraphControl(
     parentTaskID: string,
     provider: IMetadataProvider,
     user: UserInfo,
@@ -115,7 +115,7 @@ async function authorizeGraphControl(
  * the table, and for an Owner-type caller that gate returns before loading anything. The guarded
  * statements carry the same discriminator as a second layer; this is the first.
  */
-async function graphOfTask(
+export async function graphOfTask(
     taskID: string,
     provider: IMetadataProvider,
     user: UserInfo,
