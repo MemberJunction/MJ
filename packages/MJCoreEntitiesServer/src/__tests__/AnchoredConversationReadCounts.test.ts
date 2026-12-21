@@ -15,11 +15,18 @@ import {
     AnchoredConversationPostRunViewHook,
     AnchoredConversationPreRunViewHook
 } from '../custom/AnchoredConversationReadSecurityHook';
-import {
-    CONVERSATION_SCAN_MAX_PAGES,
-    CONVERSATION_SCAN_PAGE_SIZE,
-    MAX_INLINE_CONVERSATION_IDS
-} from '../custom/AnchoredConversationReadScope';
+import { BuildConversationReadScope, BuildReadablePredicate, ConversationScanLimits } from '../custom/AnchoredConversationReadScope';
+
+/** Runs `body` with lower scan limits, so a small table reaches them; restores the limits after. */
+async function withLimits(limits: Partial<typeof ConversationScanLimits>, body: () => Promise<void>): Promise<void> {
+    const saved = { ...ConversationScanLimits };
+    Object.assign(ConversationScanLimits, limits);
+    try {
+        await body();
+    } finally {
+        Object.assign(ConversationScanLimits, saved);
+    }
+}
 
 /**
  * Counts and paged totals of `MJ: Conversations` / `MJ: Conversation Details` cover only the rows
@@ -435,7 +442,7 @@ describe('Anchored conversation read hooks — work done per run', () => {
         expect(store.Queries).toHaveLength(0);
     });
 
-    it("reads only the caller's own anchored matches: a count with none runs three queries", async () => {
+    it("reads only the caller's own anchored matches: a count with none runs two queries", async () => {
         const store = smallStore();
         for (let i = 0; i < 300; i++) {
             const id = uuid('8', i);
@@ -449,15 +456,19 @@ describe('Anchored conversation read hooks — work done per run', () => {
             CALLER
         );
         expect(result.TotalRowCount).toBe(0);
-        expect(store.Queries).toHaveLength(3);
+        expect(store.Queries).toHaveLength(2);
     });
 });
 
 describe('Anchored conversation read hooks — readable sets above the inline cap', () => {
-    const readableCount = MAX_INLINE_CONVERSATION_IDS + 1;
+    const inlineLimit = 50;
+    const readableCount = inlineLimit + 1;
     let store: Store;
+    let savedLimit = ConversationScanLimits.MaxInlineIds;
 
     beforeEach(() => {
+        savedLimit = ConversationScanLimits.MaxInlineIds;
+        ConversationScanLimits.MaxInlineIds = inlineLimit;
         const conversations: Row[] = [conversation(N1, U1, null), conversation(A2, U1, HIDDEN_RECORD)];
         const details: Row[] = [
             { ID: 'D1000000-0000-4000-8000-000000000001', ConversationID: N1 },
@@ -473,6 +484,7 @@ describe('Anchored conversation read hooks — readable sets above the inline ca
     });
 
     afterEach(() => {
+        ConversationScanLimits.MaxInlineIds = savedLimit;
         vi.restoreAllMocks();
         ClearPostRunViewProtectedEntities();
     });
@@ -506,34 +518,6 @@ describe('Anchored conversation read hooks — readable sets above the inline ca
             expect(query.ForceAuditLog).toBeUndefined();
             expect(query.AuditLogDescription).toBeUndefined();
         }
-    });
-});
-
-describe('Anchored conversation read hooks — scan cap', () => {
-    afterEach(() => {
-        vi.restoreAllMocks();
-        ClearPostRunViewProtectedEntities();
-    });
-
-    it('counts only checked rows it confirmed, and pages only rows the caller may always read, past the scan cap', async () => {
-        const total = CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES + 10;
-        const conversations: Row[] = [conversation(N1, U1, null)];
-        for (let i = 0; i < total; i++) {
-            // Every other thread is on a record the caller cannot read.
-            conversations.push(conversation(uuid('7', i), U2, i % 2 === 0 ? READABLE_RECORD : HIDDEN_RECORD));
-        }
-        const store: Store = { Conversations: conversations, Details: [], ReadableRecords: new Set([READABLE_RECORD]), Queries: [] };
-        installStore(store);
-
-        const count = await runThroughHooks(store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, CALLER);
-        const pages = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && q.MaxRows === CONVERSATION_SCAN_PAGE_SIZE);
-        expect(pages).toHaveLength(CONVERSATION_SCAN_MAX_PAGES);
-        // N1, plus the readable half of the scanned threads: never more than the caller may read.
-        expect(count.TotalRowCount).toBe(1 + (CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES) / 2);
-
-        const page = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: 0, MaxRows: 100 }, CALLER);
-        expect(page.Results).toEqual([expect.objectContaining({ ID: N1 })]);
-        expect(page.TotalRowCount).toBe(1);
     });
 });
 
@@ -618,15 +602,15 @@ interface Walk {
 }
 
 /** Pages a grid the way the entity viewer and infinite grid do: 100 rows a page until the total is reached. */
-async function walkPages(store: Store, entityName: string, orderBy: string, user: UserInfo, extraFilter?: string): Promise<Walk> {
+async function walkPages(store: Store, entityName: string, orderBy: string, user: UserInfo, extraFilter?: string, pageSize = 100): Promise<Walk> {
     const count = await runThroughHooks(store, { EntityName: entityName, ExtraFilter: extraFilter, ResultType: 'count_only' }, user);
     const seen: string[] = [];
     const totals: number[] = [];
-    for (let start = 0, page = 0; page < 1000; page++, start += 100) {
-        const result = await runThroughHooks(store, { EntityName: entityName, ExtraFilter: extraFilter, OrderBy: orderBy, StartRow: start, MaxRows: 100 }, user);
+    for (let start = 0, page = 0; page < 1000; page++, start += pageSize) {
+        const result = await runThroughHooks(store, { EntityName: entityName, ExtraFilter: extraFilter, OrderBy: orderBy, StartRow: start, MaxRows: pageSize }, user);
         seen.push(...(result.Results as Row[]).map((row) => String(row.ID)));
         totals.push(result.TotalRowCount ?? -1);
-        if (start + 100 >= (result.TotalRowCount ?? 0)) {
+        if (start + pageSize >= (result.TotalRowCount ?? 0)) {
             break;
         }
     }
@@ -813,5 +797,86 @@ describe('Conversation read hooks — totals and side effects', () => {
         } finally {
             conversations.AuditViewRuns = false;
         }
+    });
+});
+
+/**
+ * The caller owns one chat; another user has `threads` threads, alternately on a readable and a
+ * hidden record, each with two messages.
+ */
+function pastCapFixture(threads: number): WalkFixture {
+    const store: Store = { Conversations: [], Details: [], ReadableRecords: new Set([READABLE_RECORD]), Queries: [] };
+    const readable = new Set<string>();
+    const readableDetails = new Set<string>();
+    const add = (row: Row, canRead: boolean): void => {
+        const details = addConversation(store, row, 2);
+        if (canRead) {
+            readable.add(String(row.ID));
+            details.forEach((id) => readableDetails.add(id));
+        }
+    };
+    add(conversation(uuid('C', 0), U1, null), true);
+    for (let i = 0; i < threads; i++) {
+        add(conversation(uuid('7', i), U2, i % 2 === 0 ? READABLE_RECORD : HIDDEN_RECORD), i % 2 === 0);
+    }
+    return { Store: store, ReadableConversations: readable, ReadableDetails: readableDetails };
+}
+
+describe('Conversation read hooks — past the scan and inline limits', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        ClearPostRunViewProtectedEntities();
+    });
+
+    for (const [label, limits] of [
+        ['a scan that stops at its page cap', { PageSize: 10, MaxPages: 3 }],
+        ['readable and unreadable sets both above the inline cap', { MaxInlineIds: 5 }]
+    ] as const) {
+        for (const orderBy of ['ID ASC', 'ID DESC']) {
+            it(`pages and count_only describe the same readable rows, threads included, past ${label} (${orderBy})`, async () => {
+                await withLimits(limits, async () => {
+                    const fixture = pastCapFixture(60);
+                    installStore(fixture.Store);
+                    for (const [entityName, readable] of [
+                        ['MJ: Conversations', fixture.ReadableConversations],
+                        ['MJ: Conversation Details', fixture.ReadableDetails]
+                    ] as const) {
+                        const walk = await walkPages(fixture.Store, entityName, orderBy, CALLER, undefined, 7);
+                        expect(new Set(walk.Totals)).toEqual(new Set([walk.Count]));
+                        expect(walk.Seen).toHaveLength(walk.Count);
+                        expect(walk.Seen.every((id) => readable.has(id))).toBe(true);
+                        // More than the caller's own chat: readable threads are on the pages.
+                        expect(walk.Count).toBeGreaterThan(entityName === 'MJ: Conversations' ? 1 : 2);
+                    }
+                });
+            });
+        }
+    }
+
+    it('reaches every readable thread when the readable set fits inline, however many rows are scanned', async () => {
+        await withLimits({ PageSize: 10, MaxPages: 100, MaxInlineIds: 40 }, async () => {
+            const fixture = pastCapFixture(60);
+            installStore(fixture.Store);
+            const walk = await walkPages(fixture.Store, 'MJ: Conversation Details', 'ID DESC', CALLER, undefined, 7);
+            expect(walk.Count).toBe(fixture.ReadableDetails.size);
+            expect(walk.Seen.sort()).toEqual([...fixture.ReadableDetails].sort());
+        });
+    });
+
+    it('never names the unreadable set of an incomplete scan', () => {
+        const metadata = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+        const scope = BuildConversationReadScope(metadata, 'conversations', {
+            OwnerUserID: U1,
+            SharedConversationIds: [],
+            SharedFolderIds: [],
+            ReadableEntityIds: [EMPLOYEES_ID],
+            UnreadableEntityIds: []
+        });
+        const readable = [uuid('7', 0), uuid('7', 2)];
+        const predicate = BuildReadablePredicate(metadata, scope, { Readable: readable, Unreadable: [uuid('7', 1)], Complete: false });
+        expect(predicate).not.toContain('NOT [ID] IN');
+        expect(predicate).toContain(`'${readable[1].toLowerCase()}'`);
+        const complete = BuildReadablePredicate(metadata, scope, { Readable: readable, Unreadable: [uuid('7', 1)], Complete: true });
+        expect(complete).toContain('NOT [ID] IN');
     });
 });

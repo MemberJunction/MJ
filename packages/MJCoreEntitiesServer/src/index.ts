@@ -52,10 +52,8 @@ export {
     BuildCheckedPredicate,
     BuildConversationReadScope,
     BuildDirectPredicate,
-    BuildExactPredicate,
-    CONVERSATION_SCAN_MAX_PAGES,
-    CONVERSATION_SCAN_PAGE_SIZE,
-    MAX_INLINE_CONVERSATION_IDS,
+    BuildReadablePredicate,
+    ConversationScanLimits,
     NO_ROWS_PREDICATE
 } from './custom/AnchoredConversationReadScope';
 export type { AnchoredScopeKind, ConversationReadScope } from './custom/AnchoredConversationReadScope';

@@ -24,12 +24,18 @@ import { INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS } from '@memberjunction/core-entit
 /** Which of the two guarded entities a run targets. */
 export type AnchoredScopeKind = 'conversations' | 'details';
 
-/** Rows read per keyset page of the checked-conversation scan. */
-export const CONVERSATION_SCAN_PAGE_SIZE = 2000;
-/** Keyset pages read per scan, at most. Above this the scan is incomplete. */
-export const CONVERSATION_SCAN_MAX_PAGES = 25;
-/** Conversation IDs inlined into one predicate, at most, per ID list. */
-export const MAX_INLINE_CONVERSATION_IDS = 10000;
+/**
+ * Bounds on the checked-conversation scan and on the ID lists the predicates inline. Tests lower
+ * these to reach the bounds with small tables; nothing else changes them.
+ */
+export const ConversationScanLimits = {
+    /** Rows read per keyset page of the scan. */
+    PageSize: 2000,
+    /** Keyset pages read per scan, at most (500,000 rows). Past this the scan is incomplete. */
+    MaxPages: 250,
+    /** Conversation IDs inlined into one predicate, at most, per ID list (in `IN` lists of 200). */
+    MaxInlineIds: 25000
+};
 /** UUID literals per SQL `IN (...)` list. */
 const UUID_IN_CHUNK_SIZE = 200;
 
@@ -72,9 +78,7 @@ interface ScanRow {
 export interface CheckedConversationScan {
     readonly Readable: readonly string[];
     readonly Unreadable: readonly string[];
-    /** Rows of the run, among those scanned, that belong to a readable checked conversation. */
-    readonly ReadableRowCount: number;
-    /** False when the scan stopped at its page cap, or was not started because it could not finish. */
+    /** False when the scan stopped at its page cap. */
     readonly Complete: boolean;
 }
 
@@ -83,14 +87,11 @@ const SCOPE_STATE = Symbol.for('__MJ_ANCHORED_CONVERSATION_SCOPE_STATE__');
 
 /**
  * How the `PreRunView` hook scoped a counted run, read back by the `PostRunView` hook:
- * - `exact`: the run matches only rows the caller may read;
- * - `lowerBound`: the run matches the direct rows, which the caller may always read; its total
- *   adds `CheckedRows` (for `count_only`, the readable checked rows the scan confirmed before its cap);
+ * - `exact`: the run matches only rows the caller may read ({@link BuildReadablePredicate}), so its
+ *   pages and its total describe the same rows;
  * - `failed`: the check could not finish; the run matches no rows and is reported as failed.
  */
-export type AnchoredScopeState =
-    | { readonly Mode: 'exact' | 'failed' }
-    | { readonly Mode: 'lowerBound'; readonly CheckedRows: number };
+export type AnchoredScopeState = { readonly Mode: 'exact' | 'failed' };
 
 /**
  * Marks a query this module or the read hooks run for themselves, so the hooks pass it through.
@@ -199,7 +200,7 @@ function userLiteral(userId: string): string {
 
 /** An ID list that fits inline, else null. */
 function inlineIdList(column: string, ids: readonly string[]): string | null {
-    return ids.length <= MAX_INLINE_CONVERSATION_IDS ? BuildChunkedUuidInClause(column, ids) : null;
+    return ids.length <= ConversationScanLimits.MaxInlineIds ? BuildChunkedUuidInClause(column, ids) : null;
 }
 
 /**
@@ -233,7 +234,7 @@ function inheritsSQL(c: (name: string) => string): string {
  */
 function folderCandidateSQL(provider: IMetadataProvider, c: (name: string) => string, ownerUserId: string, sharedFolderIds: readonly string[]): string {
     const inherits = `${c('ProjectID')} IS NOT NULL AND ${inheritsSQL(c)}`;
-    if (sharedFolderIds.length > MAX_INLINE_CONVERSATION_IDS) {
+    if (sharedFolderIds.length > ConversationScanLimits.MaxInlineIds) {
         return `(${inherits})`;
     }
     const projects = entityViewSQL(provider, 'MJ: Projects', 'vwProjects');
@@ -258,7 +259,7 @@ export function BuildConversationReadScope(provider: IMetadataProvider, kind: An
     // NULL-safe complement of ownOrShared.
     const notOwnOrShared = `(${c('UserID')} IS NULL OR ${c('UserID')} <> ${user})${sharedIn ? ` AND NOT ${sharedIn}` : ''}`;
     // When the shares do not fit inline, every other unanchored conversation goes to the check.
-    const unshared = inputs.SharedConversationIds.length > MAX_INLINE_CONVERSATION_IDS
+    const unshared = inputs.SharedConversationIds.length > ConversationScanLimits.MaxInlineIds
         ? ''
         : ` AND ${folderCandidateSQL(provider, c, inputs.OwnerUserID, inputs.SharedFolderIds)}`;
     return {
@@ -287,25 +288,29 @@ export function BuildCheckedPredicate(provider: IMetadataProvider, scope: Conver
 export const NO_ROWS_PREDICATE = '1 = 0';
 
 /**
- * Rows the caller may read, given a complete scan of the run's checked conversations: the direct
- * ones plus the readable checked ones, naming whichever of the readable and unreadable sets is
- * smaller. Null when the scan is incomplete or the smaller set does not fit inline.
+ * Rows the caller may read, given a scan of the run's checked conversations: the direct ones plus
+ * readable checked ones. Every row it matches is readable, so a run's pages and its SQL total
+ * describe the same rows.
+ * - A complete scan whose unreadable set is the smaller and fits inline names that set: exactly the
+ *   readable rows.
+ * - Otherwise it names the readable checked conversations: all of them when they fit inline, else
+ *   the first {@link ConversationScanLimits.MaxInlineIds} by ID. An incomplete scan names only the
+ *   readable ones it reached, never the unreadable ones, so rows it did not check are left out.
  */
-export function BuildExactPredicate(provider: IMetadataProvider, scope: ConversationReadScope, scan: CheckedConversationScan): string | null {
-    if (!scan.Complete) {
-        return null;
+export function BuildReadablePredicate(provider: IMetadataProvider, scope: ConversationReadScope, scan: CheckedConversationScan): string {
+    const id = columnFor(scope.Kind)('ID');
+    const limit = ConversationScanLimits.MaxInlineIds;
+    if (scan.Complete && scan.Unreadable.length < scan.Readable.length && scan.Unreadable.length <= limit) {
+        const unreadableIn = BuildChunkedUuidInClause(id, scan.Unreadable);
+        const checked = unreadableIn ? `(${scope.CheckedSQL} AND NOT ${unreadableIn})` : scope.CheckedSQL;
+        return scopeToKind(provider, scope, `${scope.DirectSQL} OR ${checked}`);
     }
-    const byReadable = scan.Readable.length <= scan.Unreadable.length;
-    const named = byReadable ? scan.Readable : scan.Unreadable;
-    if (named.length > MAX_INLINE_CONVERSATION_IDS) {
-        return null;
+    const named = [...scan.Readable].map((r) => NormalizeUUID(r)).sort().slice(0, limit);
+    const readableIn = BuildChunkedUuidInClause(id, named);
+    if (!readableIn) {
+        return scopeToKind(provider, scope, scope.DirectSQL);
     }
-    const namedIn = BuildChunkedUuidInClause(columnFor(scope.Kind)('ID'), named);
-    if (!namedIn) {
-        return scopeToKind(provider, scope, byReadable ? scope.DirectSQL : `${scope.DirectSQL} OR ${scope.CheckedSQL}`);
-    }
-    const checked = byReadable ? `${scope.CheckedSQL} AND ${namedIn}` : `${scope.CheckedSQL} AND NOT ${namedIn}`;
-    return scopeToKind(provider, scope, `${scope.DirectSQL} OR (${checked})`);
+    return scopeToKind(provider, scope, `${scope.DirectSQL} OR (${scope.CheckedSQL} AND ${readableIn})`);
 }
 
 /** The conversation each scanned row belongs to: itself, or a detail's conversation. */
@@ -314,46 +319,37 @@ function conversationIdOf(kind: AnchoredScopeKind, row: ScanRow): string {
 }
 
 /**
- * Counts the caller's own run limited to rows of checked conversations, then pages by `ID` (at most
- * {@link CONVERSATION_SCAN_MAX_PAGES} pages of {@link CONVERSATION_SCAN_PAGE_SIZE}) through them, run
- * as the caller, and splits the conversations those rows belong to with `check`. With
- * `skipWhenOverCap`, a scan the count shows cannot finish is not started. Built from
- * {@link PickCallerScope}, so it carries no side-effecting params. Throws when a read fails.
+ * Pages by `ID` (at most {@link ConversationScanLimits.MaxPages} pages of
+ * {@link ConversationScanLimits.PageSize}) through the caller's own run limited to rows of checked
+ * conversations, run as the caller, and splits the conversations those rows belong to with
+ * `check`. Built from {@link PickCallerScope}, so it carries no side-effecting params. Throws when a
+ * read fails.
  */
 export async function ScanCheckedConversations(
     provider: IMetadataProvider,
     user: UserInfo,
     callerScope: RunViewParams,
     scope: ConversationReadScope,
-    check: ReadableConversationCheck,
-    skipWhenOverCap: boolean
+    check: ReadableConversationCheck
 ): Promise<CheckedConversationScan> {
     const kind = scope.Kind;
+    const { PageSize: pageSize, MaxPages: maxPages } = ConversationScanLimits;
     const base: RunViewParams = {
         ...callerScope,
         ExtraFilter: AndFilter(callerScope.ExtraFilter, BuildCheckedPredicate(provider, scope)),
         Fields: kind === 'conversations' ? ['ID'] : ['ID', 'ConversationID']
     };
     const rv = RunView.FromMetadataProvider(provider);
-    const counted = await rv.RunView(MarkInternalAnchoredQuery({ ...base, Fields: undefined, ResultType: 'count_only' }), user);
-    if (!counted?.Success) {
-        throw new Error(`checked conversation count failed: ${counted?.ErrorMessage ?? 'no result'}`);
-    }
-    const total = counted.TotalRowCount ?? counted.RowCount ?? 0;
-    if (skipWhenOverCap && total > CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES) {
-        return { Readable: [], Unreadable: [], ReadableRowCount: 0, Complete: false };
-    }
     const readable = new Map<string, string>();
     const unreadable = new Map<string, string>();
-    let readableRows = 0;
     let afterKey: CompositeKey | undefined;
-    for (let page = 0; page < CONVERSATION_SCAN_MAX_PAGES; page++) {
+    for (let page = 0; page < maxPages; page++) {
         // Keyset pages are bounded by MaxRows; IgnoreMaxRows would lift that bound.
         const pageParams = MarkInternalAnchoredQuery({
             ...base,
             OrderBy: 'ID ASC',
             AfterKey: afterKey,
-            MaxRows: CONVERSATION_SCAN_PAGE_SIZE,
+            MaxRows: pageSize,
             SkipTotalRowCount: true,
             ResultType: 'simple'
         });
@@ -367,13 +363,12 @@ export async function ScanCheckedConversations(
             const norm = NormalizeUUID(id);
             (allowed.has(norm) ? readable : unreadable).set(norm, id);
         }
-        readableRows += res.Results.filter((row) => allowed.has(NormalizeUUID(conversationIdOf(kind, row)))).length;
         const lastId = String(res.Results[res.Results.length - 1]?.ID ?? '').trim();
-        const finished = res.Results.length < CONVERSATION_SCAN_PAGE_SIZE;
+        const finished = res.Results.length < pageSize;
         if (finished || !IsValidUUID(lastId)) {
-            return { Readable: [...readable.values()], Unreadable: [...unreadable.values()], ReadableRowCount: readableRows, Complete: finished };
+            return { Readable: [...readable.values()], Unreadable: [...unreadable.values()], Complete: finished };
         }
         afterKey = CompositeKey.FromID(lastId); // first-pk-ok: keyset cursor on MJ: Conversations / MJ: Conversation Details, whose single key is the UUID ID
     }
-    return { Readable: [...readable.values()], Unreadable: [...unreadable.values()], ReadableRowCount: readableRows, Complete: false };
+    return { Readable: [...readable.values()], Unreadable: [...unreadable.values()], Complete: false };
 }

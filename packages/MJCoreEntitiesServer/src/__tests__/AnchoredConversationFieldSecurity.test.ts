@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { EntityInfo, FieldPermissionAccess, FieldSecuritySQLGate, IMetadataProvider, UserInfo, UserRoleInfo } from '@memberjunction/core';
-import { BuildCandidatePredicate, BuildConversationReadScope, BuildExactPredicate } from '../custom/AnchoredConversationReadScope';
+import { BuildCandidatePredicate, BuildConversationReadScope, BuildReadablePredicate } from '../custom/AnchoredConversationReadScope';
 
 /**
  * The conversation read predicates name `MJ: Conversations` and `MJ: Projects` columns only through
@@ -82,10 +82,9 @@ describe('Conversation read predicates and field security', () => {
     it('a detail read scoped to readable conversations passes a field rule on message authors', () => {
         expect(FieldSecuritySQLGate.CatalogHasDenialsForUser(catalog, userWith(OTHER_ROLE))).toBe(true);
         const candidates = BuildCandidatePredicate(provider, scope);
-        const exact = BuildExactPredicate(provider, scope, {
+        const exact = BuildReadablePredicate(provider, scope, {
             Readable: ['C1000000-0000-4000-8000-000000000001'],
             Unreadable: ['C2000000-0000-4000-8000-000000000001', 'C3000000-0000-4000-8000-000000000001'],
-            ReadableRowCount: 1,
             Complete: true
         });
         expect(violationFor(candidates)).toBeNull();

@@ -250,6 +250,36 @@ describe('AnchoredConversationSecurity', () => {
             expect(runViewSpy).toHaveBeenCalledTimes(2); // 100 records, then 50
         });
 
+        it('decides every record of a UUID-keyed entity from one bulk read, readable or not', async () => {
+            const entity = makeEntityInfo({ id: 'entity-emp' });
+            Object.defineProperty(entity.PrimaryKeys[0], 'IsUniqueIdentifier', { value: true });
+            const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;
+            const recordId = (i: number) => `${String(i).padStart(8, '0')}-0000-4000-8000-00000000000A`;
+            // Even-numbered records are readable; the read returns their keys in lower case.
+            const runViewSpy = vi.fn().mockImplementation(async (params: { ExtraFilter: string }) => ({
+                Success: true,
+                Results: [...params.ExtraFilter.matchAll(/'([0-9A-F-]{36})'/gi)]
+                    .map((m) => m[1])
+                    .filter((id) => Number(id.slice(0, 8)) % 2 === 0)
+                    .map((id) => ({ ID: id.toLowerCase() }))
+            }));
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+            const conversations = Array.from({ length: 150 }, (_v, i) => ({
+                ID: `conv-${i}`,
+                LinkedEntityID: 'entity-emp',
+                LinkedRecordID: recordId(i),
+                AnchorType: 'Record',
+                AnchorKey: null,
+                AnchorMetadata: null,
+                AnchorMetadataObject: null
+            })) as unknown as MJConversationEntity[];
+
+            const visible = await FilterAnchoredConversationsForUser(provider, allowedUser, conversations);
+
+            expect(visible.map((c) => c.ID)).toEqual(Array.from({ length: 75 }, (_v, i) => `conv-${i * 2}`));
+            expect(runViewSpy).toHaveBeenCalledTimes(2); // 100 records, then 50; none one by one
+        });
+
         it('checks records one by one when a bulk read fails', async () => {
             const entity = makeEntityInfo({ id: 'entity-emp' });
             const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;

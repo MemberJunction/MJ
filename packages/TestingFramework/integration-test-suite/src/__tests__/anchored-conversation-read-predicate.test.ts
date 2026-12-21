@@ -10,7 +10,7 @@ import {
     BuildCheckedPredicate,
     BuildConversationReadScope,
     BuildDirectPredicate,
-    BuildExactPredicate,
+    BuildReadablePredicate,
     NO_ROWS_PREDICATE,
     type AnchoredScopeKind,
     type ConversationReadScope
@@ -73,11 +73,11 @@ describe('anchored conversation read predicates through the database providers',
                     ReadableEntityIds: [ENTITY_ID],
                     UnreadableEntityIds: [OWNER_ID, SHARED_ID]
                 });
-                const readable = BuildExactPredicate(METADATA, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, ReadableRowCount: 2, Complete: true });
-                const unreadable = BuildExactPredicate(METADATA, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, ReadableRowCount: 3, Complete: true });
+                const readable = BuildReadablePredicate(METADATA, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, Complete: true });
+                const unreadable = BuildReadablePredicate(METADATA, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, Complete: true });
                 return [
-                    [`readable (${who})`, readable ?? ''],
-                    [`readable by exclusion (${who})`, unreadable ?? ''],
+                    [`readable (${who})`, readable],
+                    [`readable by exclusion (${who})`, unreadable],
                     [`candidate (${who})`, BuildCandidatePredicate(METADATA, scope)],
                     [`checked (${who})`, BuildCheckedPredicate(METADATA, scope)],
                     [`direct (${who})`, BuildDirectPredicate(METADATA, scope)]
