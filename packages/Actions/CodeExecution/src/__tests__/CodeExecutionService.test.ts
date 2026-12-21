@@ -151,21 +151,52 @@ describe('CodeExecutionService', () => {
       expect(result.errorType).toBe('RUNTIME_ERROR');
     });
 
-    it('dispatches python execution to SubstrateCodeExecutionBackend when configured without starting local WorkerPool', async () => {
+    it('dispatches pre-provisioned stateful python execution in router-only mode without starting local WorkerPool', async () => {
       const fetchMock: typeof fetch = vi.fn(async () =>
         new Response(JSON.stringify({ success: true, output: 123, logs: [] }), { status: 200 }),
       );
       const configuredService = new CodeExecutionService({
-        substrate: { routerBaseUrl: 'http://127.0.0.1:8000', fetchImpl: fetchMock },
+        substrate: { routerBaseUrl: 'http://127.0.0.1:8000', ateApiBaseUrl: '', fetchImpl: fetchMock },
       });
       const result = await configuredService.Execute({
         code: 'output = 123',
         language: 'python',
+        statefulSessionId: 'preprovisioned-session',
       });
 
       expect(result.success).toBe(true);
       expect(result.output).toBe(123);
       expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('provisions and cleans up ephemeral python execution when control plane ateApiBaseUrl is configured', async () => {
+      const ops: string[] = [];
+      const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+        const op = String(url).split('/').pop() ?? '';
+        ops.push(op);
+        if (op === 'GetActor') {
+          return new Response('missing', { status: 404 });
+        }
+        if (op === 'execute') {
+          return new Response(JSON.stringify({ success: true, output: 456, logs: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+      const configuredService = new CodeExecutionService({
+        substrate: {
+          routerBaseUrl: 'http://127.0.0.1:8000',
+          ateApiBaseUrl: 'http://127.0.0.1:8080',
+          fetchImpl: fetchMock,
+        },
+      });
+      const result = await configuredService.Execute({
+        code: 'output = 456',
+        language: 'python',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.output).toBe(456);
+      expect(ops).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'execute', 'DeleteActor']);
     });
 
     it('should delegate valid requests to worker pool', async () => {

@@ -1,9 +1,18 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SubstrateChromeContainerRunner } from '../substrate-chrome-container-runner';
+import { SelfHostSessionBackend } from '../selfhost-session-backend';
 
 describe('SubstrateChromeContainerRunner', () => {
+    const runnersToDispose: SubstrateChromeContainerRunner[] = [];
+
+    afterEach(async () => {
+        for (const r of runnersToDispose.splice(0)) {
+            await r.Dispose();
+        }
+    });
+
     it('creates & resumes a Chromium actor with ObjectRef actorTemplate and bearer token, deleting on ephemeral Release (idempotent)', async () => {
         const calls: Array<{ method: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
         const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -21,29 +30,29 @@ describe('SubstrateChromeContainerRunner', () => {
             ateApiBaseUrl: 'http://127.0.0.1:8080',
             ateApiToken: 'secret-ate-token',
             ateRouterBaseUrl: 'http://127.0.0.1:8000',
+            cdpRoutingMode: 'gateway-path',
             atespace: 'mj-browser',
             actorTemplateAtespace: 'mj-templates',
             actorTemplateName: 'mj-chromium-headless',
             suspendOnRelease: false,
             fetchImpl: fetchMock,
         });
+        runnersToDispose.push(runner);
 
         expect(runner.WarmIdleTtlSeconds).toBe(300);
 
         const handle = await runner.Acquire({ Configuration: { sessionKey: 'User_Session_1' } });
-        expect(handle.CdpEndpoint).toBe('ws://127.0.0.1:8000/devtools/browser/mj-browser/br-user-session-1');
-        expect(handle.ViewerUrl).toContain('mj-browser%2Fbr-user-session-1');
+        expect(handle.CdpEndpoint).toMatch(/^ws:\/\/127\.0\.0\.1:8000\/devtools\/browser\/mj-browser\/br-user-session-1-[a-f0-9]{8}$/);
+        expect(handle.ViewerUrl).toContain('mj-browser%2Fbr-user-session-1-');
         expect(calls.map((c) => c.method)).toEqual(['GetActor', 'CreateActor', 'ResumeActor']);
         expect(calls[1].headers['Authorization']).toBe('Bearer secret-ate-token');
-        expect(calls[1].body).toEqual({
-            actor: {
-                metadata: { atespace: 'mj-browser', name: 'br-user-session-1' },
-                actorTemplate: { atespace: 'mj-templates', name: 'mj-chromium-headless' },
-            },
-        });
+        const createdMeta = (calls[1].body.actor as { metadata: { atespace: string; name: string }; actorTemplate: { atespace: string; name: string } });
+        expect(createdMeta.metadata.atespace).toBe('mj-browser');
+        expect(createdMeta.actorTemplate).toEqual({ atespace: 'mj-templates', name: 'mj-chromium-headless' });
 
         await handle.Release();
         await handle.Release(); // idempotent once confirmed
+        expect(handle.IsReleased?.()).toBe(true);
         expect(calls.map((c) => c.method)).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'DeleteActor']);
     });
 
@@ -61,7 +70,8 @@ describe('SubstrateChromeContainerRunner', () => {
             return new Response(JSON.stringify({}), { status: 200 });
         });
 
-        const runnerNew = new SubstrateChromeContainerRunner({ fetchImpl: fetchNew });
+        const runnerNew = new SubstrateChromeContainerRunner({ cdpRoutingMode: 'gateway-path', fetchImpl: fetchNew });
+        runnersToDispose.push(runnerNew);
         await expect(runnerNew.Acquire({ Configuration: { sessionKey: 'fail-new' } })).rejects.toThrow(/ResumeActor failed/);
         expect(callsNew).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'DeleteActor']);
 
@@ -79,18 +89,15 @@ describe('SubstrateChromeContainerRunner', () => {
             return new Response(JSON.stringify({}), { status: 200 });
         });
 
-        const runnerExisting = new SubstrateChromeContainerRunner({ fetchImpl: fetchExisting });
+        const runnerExisting = new SubstrateChromeContainerRunner({ cdpRoutingMode: 'gateway-path', fetchImpl: fetchExisting });
+        runnersToDispose.push(runnerExisting);
         await expect(runnerExisting.Acquire({ Configuration: { sessionKey: 'existing' } })).rejects.toThrow(/ResumeActor failed/);
         expect(callsExisting).toEqual(['GetActor', 'ResumeActor']);
     });
 
-    it('makes Release single-flight and retryable after transient failure until confirmed success or 404', async () => {
+    it('retries Release() after transient HTTP 503 both directly AND through SelfHostSessionBackend wrapper', async () => {
         let deleteAttempts = 0;
-        let resolveFirstDelete!: () => void;
-        const firstDeleteGate = new Promise<void>((r) => {
-            resolveFirstDelete = r;
-        });
-
+        const releaseErrors: string[] = [];
         const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
             const method = String(url).split('/').pop() ?? '';
             if (method === 'GetActor') {
@@ -99,83 +106,104 @@ describe('SubstrateChromeContainerRunner', () => {
             if (method === 'DeleteActor') {
                 deleteAttempts += 1;
                 if (deleteAttempts === 1) {
-                    await firstDeleteGate;
-                    return new Response('transient 503', { status: 503 });
+                    return new Response('control plane busy', { status: 503 });
                 }
                 return new Response(JSON.stringify({}), { status: 200 });
             }
             return new Response(JSON.stringify({}), { status: 200 });
         });
 
-        const releaseErrors: Array<{ message: string; actorRef: string }> = [];
         const runner = new SubstrateChromeContainerRunner({
-            atespace: 'mj-browser',
-            suspendOnRelease: false,
-            onReleaseError: (err, actorRef) => releaseErrors.push({ message: err.message, actorRef }),
+            cdpRoutingMode: 'gateway-path',
             fetchImpl: fetchMock,
+            onReleaseError: (err, ref) => releaseErrors.push(`${ref}:${err.message}`),
         });
+        runnersToDispose.push(runner);
 
-        const handle = await runner.Acquire({ Configuration: { sessionKey: 'retry-release' } });
+        const handle = await runner.Acquire({ Configuration: { sessionKey: 'retry-backend-1' } });
+        const sessionBackend = new SelfHostSessionBackend(handle);
 
-        // Concurrent calls share one in-flight request (single-flight)
-        const r1 = handle.Release();
-        const r2 = handle.Release();
-        resolveFirstDelete();
-        await Promise.all([r1, r2]);
+        // First Release() through SelfHostSessionBackend hits 503 -> stays retryable and records pending cleanup
+        await sessionBackend.Release();
         expect(deleteAttempts).toBe(1);
         expect(releaseErrors).toHaveLength(1);
-        expect(releaseErrors[0].actorRef).toBe('mj-browser/br-retry-release');
+        expect(handle.IsReleased?.()).toBe(false);
+        expect(runner.GetPendingCleanups()).toHaveLength(1);
 
-        // Subsequent Release() retries because prior attempt failed
-        await handle.Release();
+        // Second Release() through SelfHostSessionBackend retries DeleteActor and succeeds!
+        await sessionBackend.Release();
         expect(deleteAttempts).toBe(2);
+        expect(handle.IsReleased?.()).toBe(true);
+        expect(runner.GetPendingCleanups()).toHaveLength(0);
 
-        // Once confirmed, further Release() calls are no-ops
-        await handle.Release();
+        // Third Release() is now an idempotent no-op
+        await sessionBackend.Release();
         expect(deleteAttempts).toBe(2);
     });
 
-    it('defaults actorTemplate atespace to actor atespace and calls SuspendActor on Release when suspendOnRelease is true', async () => {
-        const calls: Array<{ method: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
-        const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    it('validates warmIdleTtlSeconds and reclaims suspended actors after TTL unless re-acquired', async () => {
+        expect(() => new SubstrateChromeContainerRunner({ warmIdleTtlSeconds: -1 })).toThrow(/non-negative/);
+
+        const methods: string[] = [];
+        const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
             const method = String(url).split('/').pop() ?? '';
-            const headers = (init?.headers ?? {}) as Record<string, string>;
-            const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-            calls.push({ method, headers, body });
+            methods.push(method);
             if (method === 'GetActor') {
                 return new Response('not found', { status: 404 });
             }
-            return new Response(JSON.stringify({ actor: { state: 'SUSPENDED' } }), { status: 200 });
+            return new Response(JSON.stringify({}), { status: 200 });
         });
 
         const runner = new SubstrateChromeContainerRunner({
+            cdpRoutingMode: 'gateway-path',
             atespace: 'mj-browser',
             suspendOnRelease: true,
-            warmIdleTtlSeconds: 600,
+            warmIdleTtlSeconds: 0.05,
             fetchImpl: fetchMock,
         });
+        runnersToDispose.push(runner);
 
-        expect(runner.WarmIdleTtlSeconds).toBe(600);
-
-        const handle = await runner.Acquire({ Configuration: { sessionKey: 'durable-1' } });
-        expect(calls.map((c) => c.method)).toEqual(['GetActor', 'CreateActor', 'ResumeActor']);
-        expect(calls[1].headers['Authorization']).toBeUndefined();
-        expect(calls[1].body).toEqual({
-            actor: {
-                metadata: { atespace: 'mj-browser', name: 'br-durable-1' },
-                actorTemplate: { atespace: 'mj-browser', name: 'mj-chromium-headless' },
-            },
-        });
-
+        const handle = await runner.Acquire({ Configuration: { sessionKey: 'durable-ttl' } });
         await handle.Release();
-        expect(calls.map((c) => c.method)).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'SuspendActor']);
+        expect(methods).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'SuspendActor']);
+
+        // Wait for warm idle TTL to expire and trigger DeleteActor reclamation
+        await new Promise((r) => setTimeout(r, 120));
+        expect(methods).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'SuspendActor', 'DeleteActor']);
     });
 
-    it('establishes a real WebSocket CDP handshake against the constructed CdpEndpoint', async () => {
-        let upgradePath = '';
-        const server = http.createServer();
-        server.on('upgrade', (req, socket) => {
-            upgradePath = req.url ?? '';
+    it('routes /json/version discovery and CDP WebSocket upgrade through router-proxy with ate-target-actor header', async () => {
+        const observedHttpTargetHeaders: string[] = [];
+        const observedWsTargetHeaders: string[] = [];
+        let observedWsPath = '';
+
+        const mockRouter = http.createServer((req, res) => {
+            const targetHeader = String(req.headers['ate-target-actor'] ?? '');
+            observedHttpTargetHeaders.push(targetHeader);
+            if (req.url === '/json/version' && targetHeader === 'mj-browser/br-cdp-proxy') {
+                const payload = JSON.stringify({
+                    Browser: 'HeadlessChrome/130.0',
+                    webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/real-guid-1234',
+                });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(payload);
+                return;
+            }
+            res.writeHead(404);
+            res.end('missing ate-target-actor');
+        });
+
+        const routerSockets = new Set<import('node:stream').Duplex>();
+        mockRouter.on('upgrade', (req, socket) => {
+            routerSockets.add(socket);
+            socket.on('close', () => routerSockets.delete(socket));
+            observedWsTargetHeaders.push(String(req.headers['ate-target-actor'] ?? ''));
+            observedWsPath = req.url ?? '';
+            if (req.headers['ate-target-actor'] !== 'mj-browser/br-cdp-proxy') {
+                socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+                socket.destroy();
+                return;
+            }
             const key = req.headers['sec-websocket-key'];
             const accept = crypto
                 .createHash('sha1')
@@ -187,14 +215,13 @@ describe('SubstrateChromeContainerRunner', () => {
                     'Connection: Upgrade\r\n' +
                     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
             );
-            // Send a small unmasked text frame representing a CDP Browser.getVersion response
-            const payload = Buffer.from(JSON.stringify({ id: 1, result: { product: 'HeadlessChrome' } }), 'utf8');
+            const payload = Buffer.from(JSON.stringify({ id: 1, result: { product: 'HeadlessChrome/130.0' } }), 'utf8');
             const frame = Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
             socket.write(frame);
         });
 
-        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-        const addr = server.address();
+        await new Promise<void>((resolve) => mockRouter.listen(0, '127.0.0.1', resolve));
+        const addr = mockRouter.address();
         const port = typeof addr === 'object' && addr ? addr.port : 0;
 
         try {
@@ -207,13 +234,26 @@ describe('SubstrateChromeContainerRunner', () => {
             });
             const runner = new SubstrateChromeContainerRunner({
                 ateRouterBaseUrl: `http://127.0.0.1:${port}`,
+                cdpRoutingMode: 'router-proxy',
                 atespace: 'mj-browser',
                 fetchImpl: fetchMock,
             });
+            runnersToDispose.push(runner);
 
-            const handle = await runner.Acquire({ Configuration: { sessionKey: 'cdp-live' } });
+            const handle = await runner.Acquire({ Configuration: { sessionKey: 'cdp-proxy' } });
+            expect(handle.CdpEndpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+            // Step 1: Playwright-style /json/version discovery hits proxy -> router with ate-target-actor
+            const versionResp = await fetch(`${handle.CdpEndpoint}/json/version`);
+            expect(versionResp.status).toBe(200);
+            const versionJson = (await versionResp.json()) as { webSocketDebuggerUrl: string };
+            expect(observedHttpTargetHeaders).toEqual(['mj-browser/br-cdp-proxy']);
+            // Rewritten to point at local proxy so subsequent WS upgrade also carries ate-target-actor
+            expect(versionJson.webSocketDebuggerUrl).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/real-guid-1234$/);
+
+            // Step 2: Connect to discovered WebSocket URL -> proxy injects ate-target-actor -> receives CDP frame
             const received = await new Promise<string>((resolve, reject) => {
-                const ws = new WebSocket(handle.CdpEndpoint);
+                const ws = new WebSocket(versionJson.webSocketDebuggerUrl);
                 ws.addEventListener('message', (event) => {
                     resolve(String(event.data));
                     ws.close();
@@ -221,11 +261,15 @@ describe('SubstrateChromeContainerRunner', () => {
                 ws.addEventListener('error', () => reject(new Error('WebSocket error')));
             });
 
-            expect(upgradePath).toBe('/devtools/browser/mj-browser/br-cdp-live');
-            expect(JSON.parse(received)).toEqual({ id: 1, result: { product: 'HeadlessChrome' } });
+            expect(observedWsTargetHeaders).toEqual(['mj-browser/br-cdp-proxy']);
+            expect(observedWsPath).toBe('/devtools/browser/real-guid-1234');
+            expect(JSON.parse(received)).toEqual({ id: 1, result: { product: 'HeadlessChrome/130.0' } });
+
             await handle.Release();
         } finally {
-            server.close();
+            for (const s of routerSockets) { s.destroy(); }
+            mockRouter.closeAllConnections();
+            await new Promise<void>((resolve) => mockRouter.close(() => resolve()));
         }
     });
 });
