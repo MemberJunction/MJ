@@ -180,6 +180,12 @@ const AUTH_CALLBACK_PARAM_KEYS: ReadonlySet<string> = new Set([
     'client_info',
 ]);
 
+/**
+ * Keys that mark a callback only in the URL fragment. MJAPI's magic-link redemption returns to
+ * Explorer with `#token=<jwt>`; a `token` in the query string is left to the page.
+ */
+const AUTH_CALLBACK_FRAGMENT_PARAM_KEYS: ReadonlySet<string> = new Set([...AUTH_CALLBACK_PARAM_KEYS, 'token']);
+
 /** Longest accepted hostname (RFC 1035 total length). */
 export const MAX_HOSTNAME_LENGTH = 253; // RFC 1035 §2.3.4 maximum fully-qualified domain name length
 
@@ -242,13 +248,14 @@ function hasParamInQuery(raw: string, keys: ReadonlySet<string>): boolean {
 }
 
 /**
- * True when `search` or `hash` contains OAuth/OIDC redirect callback parameters that Explorer's
- * auth provider must consume before any bare-root public-page redirect.
+ * True when `search` or `hash` contains OAuth/OIDC redirect callback parameters, or `hash` holds a
+ * magic-link `token`, that Explorer's auth provider must consume before any bare-root public-page
+ * redirect.
  */
 export function HasPublicAuthCallbackParams(search: string, hash: string): boolean {
     return (
         hasParamInQuery(search.replace(/^\?/, ''), AUTH_CALLBACK_PARAM_KEYS) ||
-        hasParamInQuery(hash.replace(/^#/, ''), AUTH_CALLBACK_PARAM_KEYS)
+        hasParamInQuery(hash.replace(/^#/, ''), AUTH_CALLBACK_FRAGMENT_PARAM_KEYS)
     );
 }
 

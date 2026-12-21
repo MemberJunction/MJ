@@ -11,7 +11,10 @@ vi.mock('@angular/core', async (importOriginal) => ({
   effect: (run: () => void) => { angular.effects.push(run); },
 }));
 
-import { PUBLIC_HOST_CONFIG, PublicHostComponent } from '../public-host.component';
+const { bootstrapApplication } = vi.hoisted(() => ({ bootstrapApplication: vi.fn() }));
+vi.mock('@angular/platform-browser', () => ({ bootstrapApplication }));
+
+import { PUBLIC_HOST_CONFIG, PublicHostComponent, StartPublicHost } from '../public-host.component';
 
 /** A document that holds only the tags added to its head. */
 function fakeDocument(): { Document: Document; Tags: { name: string; content: string }[] } {
@@ -28,6 +31,7 @@ describe('PublicHostComponent', () => {
     vi.unstubAllGlobals();
     angular.tokens.clear();
     angular.effects.length = 0;
+    bootstrapApplication.mockReset();
   });
 
   it('tells search engines not to index an address with no page', () => {
@@ -60,6 +64,31 @@ describe('PublicHostComponent', () => {
   it('links its error view to /?signin=1 on a hostname routed to a public page, so the link reaches Explorer', () => {
     const routes = [{ Hostname: 'dev.example.com', Slug: 'marketplace' }];
     expect(signInLinkOn('dev.example.com', routes)).toBe('/?signin=1');
+  });
+
+  /** Starts the host on the given hostname and returns where the page context's StartSignIn() goes. */
+  function startSignInTargetOn(hostname: string): string {
+    const assign = vi.fn();
+    vi.stubGlobal('window', { location: { pathname: '/p/marketplace', search: '', hostname, assign } });
+    vi.stubGlobal('document', { documentElement: { classList: { add: vi.fn() } }, body: { appendChild: vi.fn() }, createElement: () => ({}) });
+    const config: PublicHostConfig = {
+      Environment: { MJAPI_URI: 'https://api.example.com' } as PublicHostConfig['Environment'],
+      PublicPages: [],
+      HostnameRoutes: [{ Hostname: 'dev.example.com', Slug: 'marketplace' }],
+    };
+
+    void StartPublicHost(config);
+
+    const providers = bootstrapApplication.mock.calls[0]?.[1]?.providers as { provide?: unknown; useValue?: unknown }[];
+    const context = providers.find((provider) => provider.provide === PublicPageContext)?.useValue as PublicPageContext;
+    context.StartSignIn();
+    return assign.mock.calls[0]?.[0] as string;
+  }
+
+  it('starts the page context so StartSignIn() uses /?signin=1 on a routed hostname and / elsewhere', () => {
+    expect(startSignInTargetOn('dev.example.com')).toBe('/?signin=1');
+    bootstrapApplication.mockReset();
+    expect(startSignInTargetOn('intranet.example.test')).toBe('/');
   });
 
   it('links its error view to / when the hostname is not routed', () => {

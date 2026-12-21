@@ -87,9 +87,20 @@ describe('public page paths', () => {
         expect(HasPublicAuthCallbackParams('?code=abc&state=xyz', '')).toBe(true);
         expect(HasPublicAuthCallbackParams('', '#id_token=tok&state=xyz')).toBe(true);
         expect(HasPublicAuthCallbackParams('?listing=42', '#details')).toBe(false);
+        expect(HasPublicAuthCallbackParams('', '#token=jwt')).toBe(true);
+        expect(HasPublicAuthCallbackParams('?token=abc', '')).toBe(false);
         expect(HasExplicitSignInIntent('?signin=1')).toBe(true);
         expect(HasExplicitSignInIntent('?listing=42&SIGNIN=1')).toBe(true);
         expect(HasExplicitSignInIntent('?listing=42')).toBe(false);
+    });
+
+    it('leaves a magic-link redemption at the root to Explorer, with or without an AppPath', () => {
+        const location = { hostname: 'dev.example.com', pathname: '/', search: '', hash: '#token=jwt' };
+        const routes = [{ Hostname: 'dev.example.com', Slug: 'catalog', AppPath: '/app/catalog' }];
+        expect(ResolveHostnamePublicPagePath(location, routes)).toBeNull();
+        expect(ResolveHostnameAppPath(location, routes)).toBeNull();
+        // A token in the query string belongs to the page, so the route still applies.
+        expect(ResolveHostnamePublicPagePath({ ...location, search: '?token=abc', hash: '' }, routes)).toBe('/p/catalog?token=abc');
     });
 
     it('resolves bare-root visits on matched hostnames while preserving sign-in and OAuth flows', () => {
