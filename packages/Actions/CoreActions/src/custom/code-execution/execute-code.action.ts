@@ -8,7 +8,7 @@
  */
 
 import { ActionEngineServer, BaseAction } from '@memberjunction/actions';
-import { IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, IsValidUUID, MJGlobal, RegisterClass } from '@memberjunction/global';
 import { RunActionParams, ActionResultSimple, RuntimeActionBridgeBuilder } from '@memberjunction/actions-base';
 import {
     BridgeHandlerMap,
@@ -319,6 +319,7 @@ export class ExecuteCodeAction extends BaseAction {
             await engine.Config(false, contextUser);
         }
         const availableActions = engine.Actions ?? [];
+        const actionsById = IndexByUUID(availableActions, (a) => a.ID);
         const references: Array<{ id: string; name: string }> = [];
 
         for (const rawToken of tokens) {
@@ -327,7 +328,7 @@ export class ExecuteCodeAction extends BaseAction {
                 continue;
             }
             if (IsValidUUID(token)) {
-                const byId = availableActions.find((a) => UUIDsEqual(a.ID, token));
+                const byId = actionsById.Get(token);
                 if (!byId) {
                     return {
                         Success: false,
