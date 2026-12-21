@@ -6,13 +6,27 @@ import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsReco
 import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
 import { fromEvent, BehaviorSubject, Subject, Subscription, Observable, combineLatest } from 'rxjs';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
-import { map, distinctUntilChanged, filter } from 'rxjs/operators';
+import { map, distinctUntilChanged, filter, scan } from 'rxjs/operators';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import type { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from './base-resource-component';
 import { ResolveMovedNavItem, ResolveRetiredApplication } from './moved-nav-items';
 import { RecordTabShowsRecord } from './record-delete';
 import { ExtractPrimaryKeyDisplayValue, FormatEntityRecordDisplayTitle, IsRawUUIDString } from './record-tab-title';
+
+/** Internal snapshot emitted before per-subscription tab-visibility state tracking. */
+interface TabQueryParamSnapshot {
+  shows: boolean;
+  params: Record<string, string>;
+}
+
+/** Internal per-subscription state for {@link NavigationService.ObserveTabQueryParams}. */
+interface TabQueryParamEmissionState {
+  prevShows: boolean | undefined;
+  hadNonEmptyParams: boolean;
+  emit: boolean;
+  params: Record<string, string>;
+}
 
 /**
  * Event emitted when query params change on a tab (e.g., from browser back/forward).
@@ -1897,19 +1911,59 @@ export class NavigationService implements OnDestroy {
    * identical param emissions for the same visible owner are deduplicated, while
    * switching away to another resource (or temporarily removing the tab) and returning
    * re-emits the current params even when they are unchanged.
+   *
+   * Exception: when a visible owner previously had non-empty params and becomes visible
+   * again with an empty `{}` object (a plain tab switch before the tab container restores
+   * `savedQueryParams`), that transient empty emission is skipped so cached component
+   * state is not reset. Returning with non-empty params still emits immediately, clearing
+   * params while the owner remains visible still emits `{}`, and explicit resets still
+   * flow through {@link SwitchToAppHome} (which calls {@link NotifyQueryParamsChanged}
+   * with `force = true`). State is tracked per subscription via `scan` so observers do
+   * not share it.
    */
   public ObserveTabQueryParams(tabId: string, owner?: ResourceData): Observable<Record<string, string>> {
+    const initialState: TabQueryParamEmissionState = {
+      prevShows: undefined,
+      hadNonEmptyParams: false,
+      emit: false,
+      params: {}
+    };
     return this.workspaceManager.Configuration.pipe(
-      map(config => {
+      map((config): TabQueryParamSnapshot => {
         const tab = config?.tabs?.find(t => t.id === tabId);
         const shows = !owner || (!!tab && this.tabShowsResource(tab, owner));
         const params = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
         return { shows, params };
       }),
       distinctUntilChanged((a, b) => a.shows === b.shows && this.shallowParamsEqual(a.params, b.params)),
-      filter(({ shows }) => shows),
-      map(({ params }) => params)
+      scan<TabQueryParamSnapshot, TabQueryParamEmissionState>(
+        (state, next) => this.nextQueryParamEmissionState(state, next),
+        initialState
+      ),
+      filter(state => state.emit),
+      map(state => state.params)
     );
+  }
+
+  /**
+   * Advances per-subscription visibility/params state for {@link ObserveTabQueryParams},
+   * suppressing a transient empty `{}` placeholder when an owner that previously had
+   * non-empty params becomes visible again.
+   */
+  private nextQueryParamEmissionState(
+    state: TabQueryParamEmissionState,
+    next: TabQueryParamSnapshot
+  ): TabQueryParamEmissionState {
+    const isEmpty = Object.keys(next.params).length === 0;
+    const isReturning = next.shows && state.prevShows === false;
+    const skipEmptyReturn = isReturning && isEmpty && state.hadNonEmptyParams;
+    const emit = next.shows && !skipEmptyReturn;
+    return {
+      prevShows: next.shows,
+      hadNonEmptyParams: emit ? !isEmpty : state.hadNonEmptyParams,
+      emit,
+      params: next.params
+    };
   }
 
   /**
